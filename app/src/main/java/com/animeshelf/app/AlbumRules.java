@@ -12,8 +12,14 @@ final class AlbumRules {
         final SmartRule.Sql sql;
         final boolean timeSensitive;
         final boolean valid;
+        final int dependencies;
 
         CompiledRule(SmartRule.Sql sql, boolean timeSensitive, boolean valid) {
+            this(sql, timeSensitive, valid, CatalogRevision.ALL);
+        }
+
+        CompiledRule(SmartRule.Sql sql, boolean timeSensitive, boolean valid, int dependencies) {
+            this.dependencies = dependencies;
             this.sql = sql;
             this.timeSensitive = timeSensitive;
             this.valid = valid;
@@ -25,12 +31,14 @@ final class AlbumRules {
         final SmartRule.Sql staticSql;
         final boolean timeSensitive;
         final boolean valid;
+        final int dependencies;
 
         CacheEntry(SmartRule resolved, SmartRule.Sql staticSql, boolean timeSensitive, boolean valid) {
             this.resolved = resolved;
             this.staticSql = staticSql;
             this.timeSensitive = timeSensitive;
             this.valid = valid;
+            this.dependencies = AlbumRules.dependencies(resolved.conditions, resolved.groups);
         }
     }
 
@@ -73,6 +81,10 @@ final class AlbumRules {
     }
 
     static CompiledRule compile(AppDatabase db,long id,Map<Long,Models.Album> sharedDefs){
+        return compile(db,id,sharedDefs,QueryDefinition.now());
+    }
+
+    static CompiledRule compile(AppDatabase db,long id,Map<Long,Models.Album> sharedDefs,java.time.ZonedDateTime at){
         SQLiteDatabase sql=db.getReadableDatabase();
         String path=sql.getPath()+"#"+System.identityHashCode(sql);
         long defRev=LibrarySchema.readAlbumDefRevision(sql);
@@ -91,8 +103,8 @@ final class AlbumRules {
         if(hit!=null){
             try{
                 QueryDefinition.checkReferences(sql,hit.resolved,null);
-                SmartRule.Sql compiled=hit.timeSensitive?QueryDefinition.compile(hit.resolved,QueryDefinition.now()):hit.staticSql;
-                return new CompiledRule(compiled,hit.timeSensitive,true);
+                SmartRule.Sql compiled=hit.timeSensitive?QueryDefinition.compile(hit.resolved,at):hit.staticSql;
+                return new CompiledRule(compiled,hit.timeSensitive,true,hit.dependencies);
             }catch(IllegalArgumentException invalid){return new CompiledRule(new SmartRule.Sql("0=1",List.of()),false,false);}
         }
 
@@ -101,18 +113,39 @@ final class AlbumRules {
         try{
             SmartRule resolved=resolve(db,id,new LinkedHashSet<>(),defs);
             boolean timeSensitive=isTimeSensitive(resolved);
-            SmartRule.Sql librarySql=QueryDefinition.compile(resolved,QueryDefinition.now());
+            SmartRule.Sql librarySql=QueryDefinition.compile(resolved,at);
             built=new CacheEntry(resolved,timeSensitive?null:librarySql,timeSensitive,true);
             if(defRev>=0&&!hasText(resolved.conditions,resolved.groups)){
                 synchronized(CACHE_LOCK){
                     if(defRev==cacheDefRev&&Objects.equals(path,cacheDbPath))CACHE.put(id,built);
                 }
             }
-            return new CompiledRule(librarySql,timeSensitive,true);
+            return new CompiledRule(librarySql,timeSensitive,true,built.dependencies);
         }catch(IllegalArgumentException e){
             // A deleted reference or unavailable platform may become valid again.
             return new CompiledRule(new SmartRule.Sql("0=1",new ArrayList<>()),false,false);
         }
+    }
+
+    // Walk the resolved rule, including expanded smart album references and parent scopes.
+    static int dependencies(List<SmartRule.Condition> conditions, List<SmartRule.Group> groups) {
+        int mask = 0;
+        for (SmartRule.Condition c : conditions) {
+            mask |= switch (c.field) {
+                case "rating" -> CatalogRevision.RATING;
+                case "favorite" -> CatalogRevision.FAVORITE;
+                case "tag", "tagId", "tagCount", "tagGroup" -> CatalogRevision.TAGS;
+                case "albumId" -> CatalogRevision.MEMBERS;
+                case "video", "name", "path", "mime", "extension", "width", "height", "size",
+                        "dateAdded", "dateModified", "dateTaken", "duration", "aspectRatio", "megapixels",
+                        "orientation", "cameraMake", "cameraModel", "lens", "iso", "aperture", "exposure",
+                        "focalLength", "offline", "folder", "fullPath", "hasGps", "nestedFolder",
+                        "origin", "stack" -> 0;
+                default -> CatalogRevision.ALL;
+            };
+        }
+        for (SmartRule.Group group : groups) mask |= dependencies(group.conditions, group.groups);
+        return mask;
     }
 
     static boolean isTimeSensitive(SmartRule rule){

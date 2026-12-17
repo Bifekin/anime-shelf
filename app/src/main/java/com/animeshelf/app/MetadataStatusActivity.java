@@ -249,7 +249,7 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
     }
 
     void startCleanEmptyXmp(){
-        if(MetadataWriteService.running){
+        if(MetadataWriteService.busy()){
             Ui.toast(this,"元数据任务正在运行，请稍后清理");
             return;
         }
@@ -290,9 +290,26 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         });
     }
 
+    private void resumeBatch(){
+        MetadataWriteBatch.Run pendingRun=run;
+        if(pendingRun==null||!pendingRun.active()||MetadataWriteService.busy())return;
+        if(!pendingRun.restoring()){
+            MetadataWriteService.start(this,pendingRun.id);
+            reload();
+            return;
+        }
+        int left=pendingRun.total-pendingRun.processed;
+        Ui.confirmDanger(this,"继续还原","已还原 "+pendingRun.saved+" 张，失败 "+pendingRun.failed
+                +" 张。继续从当前磁盘读取剩余 "+left+" 张，不会重复处理已完成项。"
+                +"\n\n未找到 XMP 且原图通过核对时，会清空对应标签、评分和收藏。暂停后有新改动的项目保留原标注。",()->{
+            MetadataWriteService.start(this,pendingRun.id,true);
+            reload();
+        });
+    }
+
     private void confirmEndBatch(long id){
         Ui.confirm(this,"结束当前批次","已处理的结果保留，其他项目可稍后重新处理。",()->TaskUi.load(this,"结束当前批次",()->{
-            synchronized(SidecarManager.LOCK){new MetadataWriteBatch(this).finish(id,"CANCELLED",null);}
+            new MetadataWriteBatch(this).cancel(id);
             return true;
         },ignored->reload()));
     }
@@ -301,15 +318,15 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         PopupMenu menu=new PopupMenu(this,overflow!=null?overflow:more);
         android.view.Menu items=menu.getMenu();
         items.setGroupDividerEnabled(true);
-        boolean active=run!=null&&run.active(),running=MetadataWriteService.running;
+        boolean active=run!=null&&run.active(),running=MetadataWriteService.busy();
         if(active){
             if(running)items.add(1,2,1,"安全暂停");
-            else{items.add(1,1,1,"继续保存");items.add(1,3,2,"结束当前批次");}
+            else{items.add(1,1,1,run.restoring()?"继续还原":"继续保存");items.add(1,3,2,"结束当前批次");}
         }
         items.add(2,20,10,"清理空 XMP").setEnabled(!running);
         items.add(2,30,20,"说明");
         menu.setOnMenuItemClickListener(item->{switch(item.getItemId()){
-            case 1:if(run!=null){MetadataWriteService.start(this,run.id);reload();}break;
+            case 1:resumeBatch();break;
             case 2:MetadataWriteService.pause(this);reload();break;
             case 3:if(run!=null)confirmEndBatch(run.id);break;
             case 20:startCleanEmptyXmp();break;
@@ -349,17 +366,15 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
             return;
         }
         batchActionRow.setVisibility(View.VISIBLE);
-        if(MetadataWriteService.running){
+        if(MetadataWriteService.busy()){
             batchActionRow.addView(SettingsUi.actionPill(this,"暂停",SettingsUi.skippedColor(this),false,()->{
                 MetadataWriteService.pause(this);
                 reload();
             }));
         }else{
             long id=run.id;
-            batchActionRow.addView(SettingsUi.actionPill(this,"继续",SettingsUi.runningColor(this),true,()->{
-                MetadataWriteService.start(this,id);
-                reload();
-            }));
+            batchActionRow.addView(SettingsUi.actionPill(this,run.restoring()?"继续还原":"继续",
+                    SettingsUi.runningColor(this),true,this::resumeBatch));
             batchActionRow.addView(SettingsUi.actionPill(this,"结束批次",SettingsUi.dangerColor(this),false,()->confirmEndBatch(id)));
         }
     }
@@ -368,7 +383,7 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         summary.setText(pending==0?"没有待保存的改动":"待保存 "+pending+" 张");
         summary.setTextColor(pending==0?SettingsUi.doneColor(this):getColor(R.color.text));
 
-        boolean canConflictBatch=conflicts>0&&!MetadataWriteService.running&&(run==null||!run.active());
+        boolean canConflictBatch=conflicts>0&&!MetadataWriteService.busy()&&(run==null||!run.active());
         quickScroller.setVisibility(conflicts>0?View.VISIBLE:View.GONE);
         batchConflicts.setVisibility(conflicts>0?View.VISIBLE:View.GONE);
         batchConflicts.setEnabled(canConflictBatch);
@@ -387,9 +402,15 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         if(run!=null){
             String action=run.conflictsOnly()?"冲突处理":"保存";
             String modeLabel=run.merge()?" · 无损合并":run.external()?" · 采用外部 XMP":run.force?" · 采用图库数据":"";
-            if(run.active()){
-                text=(MetadataWriteService.running?"正在"+action:action+"已暂停或中断")+" · "+run.processed+" / "+run.total+(run.failed==0?"":" · "+run.failed+" 张未完成")+modeLabel;
-                noteColor=MetadataWriteService.running?SettingsUi.runningColor(this):SettingsUi.skippedColor(this);
+            if(run.restoring()){
+                text=MetadataWriteService.busy()?"正在还原 · "+run.processed+" / "+run.total+" 张 · 失败 "+run.failed+" 张"
+                        :MetadataWriteService.restoreOutcome(run);
+                noteColor=run.failed>0||"INVALIDATED".equals(run.status)?SettingsUi.dangerColor(this)
+                        :MetadataWriteService.busy()?SettingsUi.runningColor(this)
+                        :"COMPLETED".equals(run.status)?SettingsUi.doneColor(this):SettingsUi.skippedColor(this);
+            }else if(run.active()){
+                text=(MetadataWriteService.busy()?"正在"+action:action+"已暂停或中断")+" · "+run.processed+" / "+run.total+(run.failed==0?"":" · "+run.failed+" 张未完成")+modeLabel;
+                noteColor=MetadataWriteService.busy()?SettingsUi.runningColor(this):SettingsUi.skippedColor(this);
             }else if("COMPLETED".equals(run.status)){
                 text="上次"+action+" · "+run.saved+" 张成功"+(run.failed==0?"":"，"+run.failed+" 张未完成")+" · "+Ui.operationTime(run.updated);
                 noteColor=run.failed==0?SettingsUi.doneColor(this):SettingsUi.dangerColor(this);
@@ -432,7 +453,7 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         loadingProgress=true;
         int token=++progressGeneration;
         handler.removeCallbacks(poll);
-        TaskUi.worker.execute(()->{try{
+        (MetadataRestore.running()?TaskUi.interactionWorker:TaskUi.worker).execute(()->{try{
             ProgressData data=new ProgressData();
             data.run=new MetadataWriteBatch(this).latest();
             try(Cursor q=AppDatabase.get(this).getReadableDatabase().rawQuery(
@@ -455,7 +476,7 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
                 boolean changed=!nextKey.equals(progressKey);
                 progressKey=nextKey;
                 if(forceRows||!rowsLoaded||changed)loadRows(forceRows);
-                if(MetadataWriteService.running)handler.postDelayed(poll,POLL_INTERVAL_MS);
+                if(MetadataWriteService.busy())handler.postDelayed(poll,POLL_INTERVAL_MS);
             });
         }catch(Exception error){runOnUiThread(()->{
             if(!visible||token!=progressGeneration)return;

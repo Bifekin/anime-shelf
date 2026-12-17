@@ -641,7 +641,12 @@ public final class ThumbnailLoader {
     }
 
     private void enqueue(String uri,boolean video,ImageView view,int size,String version){
-        if(uri==null||view==null)return;
+        if(view==null)return;
+        if(uri==null||uri.isEmpty()||size<=0){
+            cancel(view);
+            view.setImageDrawable(placeholderDrawable(view.getContext()));
+            return;
+        }
         boolean versionless=version==null||version.isEmpty();
         String key=key(uri,size,version,video);
         synchronized(requests){
@@ -673,26 +678,29 @@ public final class ThumbnailLoader {
                     boolean removedVideo=!removedProbe&&!removedWork&&videoWorkers.remove(r);
                     r.prefetch=false;
                     r.seq=TASK_SEQ.incrementAndGet();
-                    if(removedProbe&&!diskWorkers.isShutdown())diskWorkers.execute(probe);
-                    else if(removedWork&&!workers.isShutdown())workers.execute(r);
-                    else if(removedVideo&&!videoWorkers.isShutdown())videoWorkers.execute(r);
+                    if(removedProbe)submitOrRelease(diskWorkers,probe,r);
+                    else if(removedWork)submitOrRelease(workers,r,r);
+                    else if(removedVideo)submitOrRelease(videoWorkers,r,r);
                 }
             }
         }
     }
 
     private void dispatch(Request r){
+        if(!diskWorkers.isShutdown()){
+            DiskProbe probe=new DiskProbe(r);
+            r.probe=probe;
+            submitOrRelease(diskWorkers,probe,r);
+        }else submitOrRelease(workers,r,r);
+    }
+
+    // A queued prefetch can be promoted while its executor is stopping. Never leave a
+    // request registered after its last runnable has been removed from the queue.
+    private void submitOrRelease(ThreadPoolExecutor pool,Runnable work,Request request){
         try{
-            if(!diskWorkers.isShutdown()){
-                DiskProbe probe=new DiskProbe(r);
-                r.probe=probe;
-                diskWorkers.execute(probe);
-            }else if(!workers.isShutdown()){
-                workers.execute(r);
-            }
-        }catch(RejectedExecutionException ignored){
-            synchronized(requests){if(requests.get(r.key)==r)requests.remove(r.key);}
-        }
+            if(!pool.isShutdown()){pool.execute(work);return;}
+        }catch(RejectedExecutionException stopped){ /* release below */ }
+        request.deliver(null);
     }
 
     private File findBestPrefixCacheFile(String uri,String[] matchedName){
@@ -763,13 +771,8 @@ public final class ThumbnailLoader {
                 return;
             }
             if(request.cancel.isCanceled()){request.deliver(null);return;}
-            try{
-                ThreadPoolExecutor target=request.video&&!videoWorkers.isShutdown()?videoWorkers:workers;
-                if(!target.isShutdown())target.execute(request);
-                else request.deliver(null);
-            }catch(RejectedExecutionException ignored){
-                request.deliver(null);
-            }
+            ThreadPoolExecutor target=request.video&&!videoWorkers.isShutdown()?videoWorkers:workers;
+            submitOrRelease(target,request,request);
         }
     }
 
@@ -823,6 +826,7 @@ public final class ThumbnailLoader {
         Request(String k,String u,int s,boolean v,boolean p){this(k,u,s,v,p,false);}
         Request(String k,String u,int s,boolean v,boolean p,boolean vl){key=k;uri=u;size=s;video=v;prefetch=p;versionless=vl;}
         @Override public void run(){
+            if(cancel.isCanceled()){deliver(null);return;}
             Bitmap bitmap=null;
             boolean needsDiskWrite=false;
             String name=null;
@@ -959,6 +963,7 @@ public final class ThumbnailLoader {
     }
 
     Bitmap decode(String value,int size,CancellationSignal cancel,boolean video,long frameMs)throws Exception{
+        cancel.throwIfCanceled();
         Uri uri=Uri.parse(value);
         if(video)return videoFrame(uri,size,frameMs,cancel);
         try{
@@ -975,6 +980,7 @@ public final class ThumbnailLoader {
         ImageDecoder.Source source="file".equals(uri.getScheme())
                 ?ImageDecoder.createSource(new File(uri.getPath())):ImageDecoder.createSource(context.getContentResolver(),uri);
         return ImageDecoder.decodeBitmap(source,(decoder,info,ignored)->{
+            cancel.throwIfCanceled();
             int w=info.getSize().getWidth(),h=info.getSize().getHeight();
             float ratio=Math.min(1f,(float)size/Math.max(w,h));
             decoder.setTargetSize(Math.max(1,Math.round(w*ratio)),Math.max(1,Math.round(h*ratio)));

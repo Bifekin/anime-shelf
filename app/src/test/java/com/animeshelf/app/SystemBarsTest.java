@@ -18,7 +18,12 @@ public class SystemBarsTest {
     @Test public void statusInsetMustAlsoPaintTheWindowBehindRestoredContent(){
         try(ActivityController<Activity> activity=Robolectric.buildActivity(Activity.class).setup()){
             Activity a=activity.get();FrameLayout content=new FrameLayout(a);a.setContentView(content);Ui.blueChrome(a,content);content.dispatchApplyWindowInsets(insets(32));
-            Drawable background=a.getWindow().getDecorView().getBackground();assertTrue("Restored content can start below the status bar; the window must paint that area too",background instanceof Ui.SystemBarBackground);assertEquals(a.getColor(R.color.toolbar),((Ui.SystemBarBackground)background).top);assertEquals(32,((Ui.SystemBarBackground)background).height);
+            Drawable background=a.getWindow().getDecorView().getBackground();
+            assertTrue("The window must paint the area behind restored content",background instanceof Ui.SystemBarBackground);
+            int top=((Ui.SystemBarBackground)background).top;
+            assertEquals(GalleryPalette.toolbar(a),top);
+            assertTrue(androidx.core.graphics.ColorUtils.calculateContrast(android.graphics.Color.WHITE,top)>=4.5);
+            assertEquals(32,((Ui.SystemBarBackground)background).height);
         }
     }
     @Test public void redispatchingConsumedInsetsMustNotEraseTheStatusStrip(){

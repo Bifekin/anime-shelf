@@ -33,6 +33,7 @@ final class AlbumBrowser extends LinearLayout {
 
     private List<Models.Album> catalog = Collections.emptyList();
     private Map<Long, Models.Album> definitionMap = Collections.emptyMap();
+    private AlbumRepository.Aggregates aggregates = new AlbumRepository.Aggregates();
     private int catalogGeneration;
     private final Set<Long> requestedCovers = new HashSet<>();
     private final Set<Long> requestedStats = new HashSet<>();
@@ -162,6 +163,7 @@ final class AlbumBrowser extends LinearLayout {
         resortScheduled = false;
         requestedCovers.clear();
         requestedStats.clear();
+        aggregates = new AlbumRepository.Aggregates();
         int mode = CategoryView.ALBUMS.configure(grid);
         adapter.presentation(mode, columnCount());
 
@@ -255,11 +257,12 @@ final class AlbumBrowser extends LinearLayout {
             return;
         }
         Map<Long, Models.Album> sharedDefs = definitionMap;
+        AlbumRepository.Aggregates sharedAggregates = aggregates;
         TaskUi.albumReadWorker.execute(() -> {
             if (!current(token)) return;
             try {
                 AppDatabase db = AppDatabase.get(activity);
-                AlbumRepository.RefreshResult res = AlbumRepository.refreshSmartAlbum(db, album, sharedDefs);
+                AlbumRepository.RefreshResult res = AlbumRepository.refreshSmartAlbum(db, album, sharedDefs, sharedAggregates);
                 activity.runOnUiThread(() -> {
                     if (!current(token)) return;
                     boolean statsChanged = album.count != res.count || album.modified != res.modified;

@@ -85,6 +85,7 @@ public class FileConflictUxTest {
         assertEquals("COMPLETE", moveSum.status);
         assertEquals(1, moveSum.skipped);
         assertEquals(0, moveSum.failed);
+        assertEquals("已在目标目录，无需移动 · 全部跳过 1 项", FileJobService.resultMessage(jobs, moveSum, null));
 
         // Re-running must keep SKIPPED terminal state untouched.
         jobs.run(moveTask, s -> {});
@@ -103,9 +104,135 @@ public class FileConflictUxTest {
         assertEquals("COMPLETE", copySum.status);
         assertEquals(1, copySum.skipped);
         assertEquals(0, copySum.failed);
+        assertEquals("目标已有相同文件，无需复制 · 全部跳过 1 项", FileJobService.resultMessage(jobs, copySum, null));
         List<FileJobs.Item> skippedItems = jobs.itemsByFilter(copyTask, "skipped", 0, 10);
         assertEquals(1, skippedItems.size());
         assertEquals("SKIPPED", skippedItems.get(0).status);
+    }
+
+    private void failedTask(String id, int count) {
+        var sql = jobs.getWritableDatabase();
+        sql.execSQL("INSERT INTO tasks(id,operation,status,epoch,created,updated) VALUES(?,'MOVE','PARTIAL',?,1,1)",
+                new Object[]{id, FileJobs.epoch(context)});
+        sql.execSQL("WITH RECURSIVE s(i) AS(SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<?) "
+                + "INSERT INTO items(id,task_id,position,media_id,status,error) "
+                + "SELECT ?||i,?,i-1,i,'FAILED','目标已有同名文件' FROM s", new Object[]{count,id,id});
+    }
+
+    @Test public void upgradingVersionFivePreservesAndClassifiesExistingTaskItems() {
+        try(var legacy=android.database.sqlite.SQLiteDatabase.create(null)){
+            legacy.execSQL("CREATE TABLE items(id TEXT PRIMARY KEY,task_id TEXT,position INTEGER,"
+                    +"status TEXT,error TEXT NOT NULL DEFAULT '')");
+            legacy.execSQL("INSERT INTO items VALUES ('a','x',0,'FAILED','目标已有同名文件'),"
+                    +"('b','x',1,'FAILED','没有读取权限'),('c','x',2,'PENDING',''),('d','x',3,'DONE','')");
+            legacy.beginTransaction();
+            try{
+                jobs.onUpgrade(legacy,5,6);
+                legacy.setTransactionSuccessful();
+            }finally{legacy.endTransaction();}
+            try(var rows=legacy.rawQuery("SELECT id,status,error,other_failure FROM items ORDER BY position",null)){
+                assertEquals(4,rows.getCount());
+                assertTrue(rows.moveToFirst());assertEquals("a",rows.getString(0));assertEquals(0,rows.getInt(3));
+                assertTrue(rows.moveToNext());assertEquals("b",rows.getString(0));assertEquals(1,rows.getInt(3));
+                assertEquals("没有读取权限",rows.getString(2));
+                assertTrue(rows.moveToNext());assertEquals("PENDING",rows.getString(1));assertEquals(0,rows.getInt(3));
+                assertTrue(rows.moveToNext());assertEquals("DONE",rows.getString(1));
+            }
+            String other="SELECT count(*) FROM items INDEXED BY other_failures"
+                    +" WHERE task_id='x' AND status='FAILED' AND other_failure=1";
+            assertEquals(1,android.database.DatabaseUtils.longForQuery(legacy,other,null));
+            legacy.execSQL("UPDATE items SET error='目标位置已有其他图片' WHERE id='b'");
+            assertEquals(0,android.database.DatabaseUtils.longForQuery(legacy,other,null));
+            legacy.execSQL("UPDATE items SET status='FAILED',error='磁盘空间不足' WHERE id='c'");
+            assertEquals(1,android.database.DatabaseUtils.longForQuery(legacy,other,null));
+        }
+    }
+
+    @Test public void resultNotificationsDistinguishSkippedFailedMixedAndCompleted() {
+        org.robolectric.Shadows.shadowOf(RuntimeEnvironment.getApplication())
+                .grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
+        failedTask("notice",2);
+        assertNotice("移动失败（0/2）");
+        jobs.itemState("notice1","DONE","");
+        assertNotice("移动部分完成（1/2）");
+        jobs.itemState("notice2","DONE","");
+        jobs.state("notice","COMPLETE");
+        assertNotice("移动成功（2/2）");
+        jobs.itemState("notice1","SKIPPED","已在目标目录");
+        assertNotice("移动 · 完成 1 / 2 · 已跳过 1");
+        jobs.itemState("notice2","SKIPPED","已在目标目录");
+        assertNotice("已在目标目录，无需移动 · 全部跳过 2 项");
+        jobs.itemState("notice2","SKIPPED","用户选择跳过");
+        assertNotice("移动 · 全部跳过 2 项");
+    }
+
+    private void assertNotice(String expected) {
+        FileJobService.resultNotice(context,"notice","notice",null);
+        var manager=context.getSystemService(android.app.NotificationManager.class);
+        var entries=Arrays.stream(manager.getActiveNotifications())
+                .filter(entry->"notice".equals(entry.getTag())).collect(java.util.stream.Collectors.toList());
+        assertEquals(1,entries.size());
+        var note=entries.get(0).getNotification();
+        assertEquals(expected,note.extras.getCharSequence(android.app.Notification.EXTRA_TEXT));
+        assertNotNull(note.contentIntent);
+    }
+
+    @Test public void indexedPagesKeepPriorityAndOnlySubmittedFailuresCanBeSkipped() throws Exception {
+        failedTask("x", 1001);
+        failedTask("y", 1);
+        assertTrue(jobs.onlyConflicts(jobs.summary("x")));
+        jobs.itemState("x1001", "FAILED", "没有读取权限");
+        assertFalse(jobs.onlyConflicts(jobs.summary("x")));
+        jobs.itemState("x1001", "FAILED", "目标位置已有其他图片");
+        assertTrue(jobs.onlyConflicts(jobs.summary("x")));
+        jobs.itemState("x1", "PENDING", "");
+        jobs.itemState("x2", "RUNNING", "");
+        jobs.itemState("x3", "SKIPPED", "用户选择跳过");
+        jobs.itemState("x4", "DONE", "");
+        assertFalse(jobs.onlyConflicts(jobs.summary("x")));
+        assertEquals(List.of("x1001","x2","x1","x3","x4"), jobs.itemsByFilter("x","all",996,10)
+                .stream().map(row -> row.id).collect(java.util.stream.Collectors.toList()));
+        assertEquals(3, jobs.itemsByFilter("x","failed",996,10).size());
+        List<String> ids = new java.util.ArrayList<>(List.of("x2","x3","x4","x5","y1","unknown"));
+        for (int i=5;i<=905;i++) ids.add("x"+i);
+        List<String> failed = new java.util.ArrayList<>();
+        jobs.eachFailed("x", ids, item -> failed.add(item.id));
+        assertEquals(901, failed.size());
+        assertEquals(901, new java.util.HashSet<>(failed).size());
+        assertFalse(failed.contains("y1"));
+        assertFalse(failed.contains("x4"));
+        jobs.eachFailed("x", List.of(), item -> fail("empty preview"));
+        assertEquals(901, TransferConflictResolver.skipConflicts(context, "x", ids).skipped);
+        var remaining = jobs.summary("x");
+        assertEquals(96, remaining.failed);
+        assertEquals(902, remaining.skipped);
+        assertEquals(1, remaining.done);
+        assertEquals("PARTIAL", remaining.status);
+        assertEquals("移动 · 完成 1 / 1001 · 已跳过 902 · 失败 96", FileJobService.resultMessage(jobs, remaining, null));
+        assertEquals(1,jobs.summary("y").failed);
+        assertEquals(0,TransferConflictResolver.skipConflicts(context,"x",ids).skipped);
+        jobs.itemState("x1","FAILED","重名");
+        jobs.itemState("x2","FAILED","目标共享");
+        assertTrue(jobs.onlyConflicts(jobs.summary("x")));
+        assertEquals(98,TransferConflictResolver.skipConflicts(context,"x",null).skipped);
+        var completed = jobs.summary("x");
+        assertEquals("COMPLETE",completed.status);
+        assertEquals("移动 · 完成 1 / 1001 · 已跳过 1000", FileJobService.resultMessage(jobs, completed, null));
+        assertEquals(1000,jobs.itemsByFilter("x","skipped",0,1100).size());
+    }
+
+    @Test public void wholePreviewReadsFailuresInBoundedPagesAndAnEmptyListApprovesNothing() {
+        failedTask("a", 1001);
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        jobs.eachFailed("a", null, item -> assertTrue(seen.add(item.id)));
+        assertEquals(1001, seen.size());
+        var empty = TransferConflictResolver.previewSafeOverwrite(context, "a", List.of());
+        assertEquals(0,empty.overwriteable);
+        assertEquals(0,empty.protectedCount);
+        var selected = TransferConflictResolver.previewSafeOverwrite(context, "a", List.of("a890"));
+        assertEquals(0,selected.overwriteable);
+        assertEquals(1,selected.protectedCount);
+        assertEquals(1001,jobs.summary("a").failed);
     }
 
     @Test

@@ -140,7 +140,7 @@ public final class AutoTagScanService extends Service {
         return stats;
     }
     public static boolean waitForIdle(Context c,BooleanSupplier stopped)throws InterruptedException{
-        while(!stopped.getAsBoolean()&&(FileJobs.get(c).isWorking()||ScanService.libraryRunning()||MetadataWriteService.running))Thread.sleep(200);
+        while(!stopped.getAsBoolean()&&(FileJobs.get(c).isWorking()||ScanService.libraryRunning()||MetadataWriteService.busy()))Thread.sleep(200);
         return !stopped.getAsBoolean();
     }
     private static void process(Context c,AutoTagStore store,Models.MediaItem item,String token,BooleanSupplier stopped,Encode encoder,byte[] buffer,Stats stats)throws Exception{

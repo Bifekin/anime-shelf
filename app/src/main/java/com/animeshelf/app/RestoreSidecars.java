@@ -19,9 +19,9 @@ final class RestoreSidecars {
     };
 
     record Stamp(FileTime modified,long size,String key) {}
-    private record Directory(Stamp stamp,long time,SidecarManager.IndexedSidecars files) {}
+    private record Directory(Stamp stamp,long time,SidecarManager.IndexedSidecars files,Map<String,String> owners) {}
     record Match(StorageAccess.Ref dir,StorageAccess.Ref ref,Stamp directory,Stamp file,boolean dual,
-                 StorageAccess.Ref original,Stamp source) {}
+                 StorageAccess.Ref original,Stamp source,boolean exclusive) {}
 
     RestoreSidecars(SidecarManager manager){this(manager,()->System.nanoTime()/1_000_000L);}
     RestoreSidecars(SidecarManager manager,LongSupplier clock){
@@ -32,13 +32,35 @@ final class RestoreSidecars {
     void clear(){recent.clear();}
     void forget(StorageAccess.Ref dir){recent.remove(dir.token());}
 
-    private static Stamp stamp(File path,boolean directory)throws IOException{
+    static Stamp stamp(File path,boolean directory)throws IOException{
         var attrs=Files.readAttributes(path.toPath(),BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
         if(directory?!attrs.isDirectory():!attrs.isRegularFile())throw new IOException("原文件或目录已变化");
         return new Stamp(attrs.lastModifiedTime(),attrs.size(),Objects.toString(attrs.fileKey(),attrs.creationTime().toString()));
     }
 
     Match find(StorageAccess.Ref dir,Models.MediaItem media,boolean reuse)throws Exception{
+        return find(dir,media,reuse,false);
+    }
+
+    // Index both possible spellings. For "a.jpg.xmp", "a.jpg" is a legacy owner and
+    // "a.jpg.png" a canonical owner. Even an unindexed sibling rules out a grouped restore.
+    private static Map<String,String> owners(Map<String,StorageAccess.Ref> entries){
+        Map<String,String> result=new HashMap<>();
+        for(String name:entries.keySet()){
+            String lower=name.toLowerCase(Locale.ROOT);
+            if(lower.endsWith(".xmp")||lower.endsWith(".asxmp")||StorageAccess.isPartFileName(lower))continue;
+            String stem=SidecarManager.baseName(lower);
+            recordOwner(result,stem,name);
+            if(!lower.equals(stem))recordOwner(result,lower,name);
+        }
+        return result;
+    }
+
+    private static void recordOwner(Map<String,String> owners,String stem,String name){
+        if(owners.putIfAbsent(stem,name)!=null)owners.put(stem,"");
+    }
+
+    Match find(StorageAccess.Ref dir,Models.MediaItem media,boolean reuse,boolean checkOwner)throws Exception{
         String key=dir.token();
         try{
             Stamp current=dir.file==null?null:stamp(dir.file,true);
@@ -46,7 +68,9 @@ final class RestoreSidecars {
             long now=clock.getAsLong();
             String canonical=SidecarManager.canonicalName(media),legacy=SidecarManager.legacyName(media);
             StorageAccess.Ref a=null,b=null,original=null;
-            if(cached!=null&&cached.stamp.equals(current)&&now>=cached.time&&now-cached.time<TTL_MS){
+            Map<String,String> owners=null;
+            if(cached!=null&&(!checkOwner||cached.owners!=null)&&cached.stamp.equals(current)&&now>=cached.time&&now-cached.time<TTL_MS){
+                owners=cached.owners;
                 a=cached.files.named(canonical);
                 b=SidecarManager.named(cached.files,legacy);
                 // Detect disappearance and a freshly created alternative even on coarse directory clocks.
@@ -63,12 +87,15 @@ final class RestoreSidecars {
                 a=files.named(canonical);
                 b=SidecarManager.named(files,legacy);
                 if(a==null&&b==null)original=entries.get(sourceName);
-                if(reuse&&current!=null)recent.put(key,new Directory(current,now,files));
+                owners=checkOwner&&current!=null?owners(entries):null;
+                if(reuse&&current!=null)recent.put(key,new Directory(current,now,files,owners));
             }
             var ref=SidecarManager.paired(access,a,b);
             Stamp file=ref!=null&&ref.file!=null?stamp(ref.file,false):null;
             Stamp source=original==null||original.file==null?null:stamp(original.file,false);
-            return new Match(dir,ref,current,file,a!=null&&b!=null,original,source);
+            boolean exclusive=owners!=null&&a!=null&&b==null&&a.file!=null&&a.file.getName().equals(canonical)
+                    &&media.name.equals(owners.get(SidecarManager.baseName(media.name).toLowerCase(Locale.ROOT)));
+            return new Match(dir,ref,current,file,a!=null&&b!=null,original,source,exclusive);
         }catch(Exception e){recent.remove(key);throw e;}
     }
 

@@ -326,6 +326,15 @@
     <string name="viewer_tag_group_selector_desc">Select tag group</string>
     <string name="viewer_tag_sheet_title">Quick Tag</string>
     <string name="tag_editor_pending_gallery_title">Images to Tag</string>
+    <string name="tag_editor_draft_preview">Draft %1$d · Available to preview %2$d · Unavailable %3$d</string>
+    <string name="tag_editor_scope_hint">%1$s. Touch and hold to open the gallery.</string>
+    <string name="tag_editor_scope_save">%1$s. Saving applies to the whole draft.</string>
+    <string name="tag_editor_no_preview">Preview unavailable</string>
+    <string name="tag_editor_keep_offline">This image is unavailable to preview. It remains in the draft.</string>
+    <string name="tag_editor_none_available">No selected images are available to preview. The draft is unchanged.</string>
+    <string name="tag_editor_visible_only">Previewing %1$d of %2$d. All selected images remain in the draft.</string>
+    <string name="tag_editor_add_name">＋  Add “%1$s”</string>
+    <string name="tag_editor_add_accessible">Add tag %1$s</string>
     <string name="details_filename_copied">Filename copied</string>
     <string name="details_chips_folder_label">Folder</string>
     <string name="details_chips_tags_label">Tags</string>

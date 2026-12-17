@@ -17,6 +17,9 @@ public final class TagEditorActivity extends BaseGalleryActivity {
     static final int REQUEST=7293, ASSIST=7294;
     private static final int ASYNC_SEARCH_THRESHOLD=250;
     private static final long SEARCH_DEBOUNCE_MS=100L;
+    private int previewCount, previewGeneration;
+    private record PreviewRows(List<Models.MediaItem> items,int visible) {}
+    private record GalleryPreview(LibraryQuery query,int visible,PreviewRows refreshed) {}
     private record RankedTag(long id,int rank) {}
     TagDraft draft;List<Long> ids;ListView list;TagChipAdapter adapter;EditText search;ImageButton save,clear;TextView addTag;RecyclerView strip;PreviewAdapter previewAdapter;
     TextView status;long group,previous;boolean removeOnly,saving,hasGroups;String restored,activeGroupName="";final List<Long> shortcutIds=new ArrayList<>();int groupGeneration;
@@ -187,22 +190,73 @@ public final class TagEditorActivity extends BaseGalleryActivity {
     boolean alive(){return !isFinishing()&&!isDestroyed();}
     void load(){TaskUi.interactionWorker.execute(()->{try{
         AppDatabase db=AppDatabase.get(this);TagDraft loaded=TagDraft.load(db,ids);loaded.restore(restored);
-        List<Models.MediaItem> images=new ArrayList<>(ids.size());
-        Map<Long,Models.MediaItem> byId=new HashMap<>(ids.size()*2);
-        for(int offset=0;offset<ids.size();offset+=BulkMetadataEdit.PAGE){
-            List<Long> page=ids.subList(offset,Math.min(offset+BulkMetadataEdit.PAGE,ids.size()));
-            String[] args=new String[page.size()];
-            for(int i=0;i<page.size();i++)args[i]=Long.toString(page.get(i));
-            for(Models.MediaItem item:db.rawMedia("SELECT * FROM media WHERE deleted IN(0,1) AND id IN("+BulkMetadataEdit.marks(page.size())+")",args,false))
-                byId.put(item.id,item);
-        }
-        for(long id:ids){Models.MediaItem image=byId.get(id);if(image!=null)images.add(image);}
-        runOnUiThread(()->{if(!alive())return;draft=loaded;restored=null;previewAdapter.setItems(images);refreshGroups(group);});
+        PreviewRows rows=previewRows(db);
+        runOnUiThread(()->{if(!alive())return;draft=loaded;restored=null;setPreviews(rows);refreshGroups(group);});
     }catch(Exception error){runOnUiThread(()->{if(alive()){status.setText(SidecarManager.message(error));save.setEnabled(false);}});}});}
+
+    private PreviewRows previewRows(AppDatabase db){
+        // Match the normal gallery, including hidden and pending checks. Keep one placeholder
+        // per unavailable ID so that the order and the draft's write scope do not change.
+        SmartRule.Sql scope=new LibraryQuery().whereForIds(db);
+        Map<Long,Models.MediaItem> visible=new HashMap<>(ids.size()*2);
+        String unavailable=getString(R.string.tag_editor_no_preview);
+        for(int offset=0;offset<ids.size();offset+=BulkMetadataEdit.PAGE){
+            if(!alive())throw new OperationCanceledException();
+            List<Long> page=ids.subList(offset,Math.min(offset+BulkMetadataEdit.PAGE,ids.size()));
+            String[] args=page.stream().map(String::valueOf).toArray(String[]::new);
+            // Resolve only this ID page by rowid. Keep all gallery and pending-hide predicates.
+            String query="SELECT m.* FROM media m NOT INDEXED WHERE "+scope.where
+                    +" AND m.id IN("+BulkMetadataEdit.marks(page.size())+")";
+            for(Models.MediaItem item:db.rawMedia(query,args,false))visible.put(item.id,item);
+        }
+        List<Models.MediaItem> images=new ArrayList<>(ids.size());
+        for(long id:ids){
+            Models.MediaItem image=visible.get(id);
+            if(image==null){
+                image=new Models.MediaItem();
+                image.id=id;
+                image.offline=true;
+                image.name=unavailable;
+            }
+            images.add(image);
+        }
+        return new PreviewRows(images,visible.size());
+    }
+
+    private void setPreviews(PreviewRows rows){
+        ++previewGeneration;
+        previewCount=rows.visible;
+        previewAdapter.setItems(rows.items);
+        updatePreviewScope();
+    }
+
+    private void updatePreviewScope(){
+        if(draft==null)return;
+        int total=draft.media.size();
+        String scope=getString(R.string.tag_editor_draft_preview,total,previewCount,total-previewCount);
+        strip.setContentDescription(getString(R.string.tag_editor_scope_hint,scope));
+        status.setVisibility(previewCount<total?View.VISIBLE:View.GONE);
+        if(previewCount<total)status.setText(getString(R.string.tag_editor_scope_save,scope));
+    }
+
+    @Override protected void onRestart(){super.onRestart();onFilesChanged();}
+    @Override protected void onFilesChanged(){
+        if(draft==null||saving)return;
+        int token=++previewGeneration;
+        TaskUi.interactionWorker.execute(()->{
+            try{
+                PreviewRows rows=previewRows(AppDatabase.get(this));
+                runOnUiThread(()->{if(alive()&&token==previewGeneration&&draft!=null&&!saving)setPreviews(rows);});
+            }catch(Exception error){
+                runOnUiThread(()->{if(alive()&&token==previewGeneration)Ui.toast(this,SidecarManager.message(error));});
+            }
+        });
+    }
 
     void openPreviewViewer(int position){
         if(saving||previewAdapter==null||position<0||position>=previewAdapter.items.size())return;
         Models.MediaItem clicked=previewAdapter.items.get(position);
+        if(clicked.offline){Ui.toast(this,getString(R.string.tag_editor_keep_offline));return;}
         String token=getIntent().getStringExtra("selection");
         if(token==null||token.isEmpty())token=SelectionStore.save(this,ids);
         int index=ids.indexOf(clicked.id);
@@ -214,12 +268,31 @@ public final class TagEditorActivity extends BaseGalleryActivity {
     }
 
     void openPendingGallery(){
-        if(saving||ids==null||ids.isEmpty())return;
+        if(saving||draft==null||ids==null||ids.isEmpty())return;
         String title=getString(R.string.tag_editor_pending_gallery_title);
-        TaskUi.load(this,title,()->LibraryQuery.forMediaIds(AppDatabase.get(this),ids),snapshot->{
-            if(!alive())return;
+        int previousCount=previewCount;
+        TaskUi.load(this,title,()->{
+            AppDatabase db=AppDatabase.get(this);
+            LibraryQuery query=LibraryQuery.forMediaIds(db,ids);
+            boolean keep=false;
+            try{
+                int visible=query.count(db);
+                PreviewRows refreshed=visible==previousCount?null:previewRows(db);
+                keep=visible>0&&alive();
+                return new GalleryPreview(query,visible,refreshed);
+            }finally{
+                if(!keep)GlobalSearch.discardSnapshot(db,query.rule);
+            }
+        },preview->{
+            if(draft==null||saving)return;
+            if(preview.refreshed!=null)setPreviews(preview.refreshed);
+            if(preview.visible==0){
+                Ui.toast(this,getString(R.string.tag_editor_none_available));
+                return;
+            }
+            if(preview.visible<draft.media.size())Ui.toast(this,getString(R.string.tag_editor_visible_only,preview.visible,draft.media.size()));
             startActivity(new Intent(this,GalleryActivity.class)
-                    .putExtra("query",snapshot.json())
+                    .putExtra("query",preview.query.json())
                     .putExtra("title",title));
         });
     }
@@ -250,7 +323,6 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         }
         @Override public void onBindViewHolder(PreviewHolder holder,int position){
             Models.MediaItem image=items.get(position);
-            holder.image.setTag(image.id);
             holder.image.setContentDescription(image.name);
             holder.image.setOnClickListener(v->{
                 if(strip!=null&&strip.getScrollState()!=RecyclerView.SCROLL_STATE_IDLE)return;
@@ -261,7 +333,23 @@ public final class TagEditorActivity extends BaseGalleryActivity {
                 openPendingGallery();
                 return true;
             });
-            ThumbnailLoader.get(TagEditorActivity.this).load(image,holder.image,240);
+            ThumbnailLoader loader=ThumbnailLoader.get(TagEditorActivity.this);
+            if(image.offline){
+                loader.cancel(holder.image);
+                int padding=Ui.dp(TagEditorActivity.this,26);
+                holder.image.setPadding(padding,padding,padding,padding);
+                holder.image.setScaleType(ImageView.ScaleType.CENTER);
+                holder.image.setImageDrawable(new ToolbarIcons.Icon("offline",0xffb0b0b0));
+            }else{
+                holder.image.setPadding(0,0,0,0);
+                holder.image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                loader.load(image,holder.image,240);
+            }
+        }
+        @Override public void onViewRecycled(PreviewHolder holder){
+            ThumbnailLoader.get(TagEditorActivity.this).cancel(holder.image);
+            holder.image.setImageDrawable(null);
+            super.onViewRecycled(holder);
         }
     }
     void rebuild(){
@@ -334,7 +422,7 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         renderedGroupLayout=groupLayout;
         renderedAllLayout=allLayout;
         adapter.items(rows);
-        status.setVisibility(View.GONE);
+        updatePreviewScope();
         updateSaveUi();
     }
     private void updateSaveUi(){
@@ -361,7 +449,18 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         if("current".equals(section))return "tagEditorCurrentLayout";
         return "tagEditorAllLayout";
     }
-    void updateSearchUi(){String text=search.getText().toString().trim();clear.setVisibility(search.length()>0?View.VISIBLE:View.GONE);boolean searching=!text.isEmpty();strip.setVisibility(searching?View.GONE:View.VISIBLE);boolean canAdd=draft!=null&&!saving&&!removeOnly&&searching&&!draft.names.containsKey(text);addTag.setVisibility(canAdd?View.VISIBLE:View.GONE);addTag.setText("＋  添加“"+text+"”");addTag.setContentDescription("添加标签："+text);}
+    void updateSearchUi(){
+        String text=search.getText().toString().trim();
+        clear.setVisibility(search.length()>0?View.VISIBLE:View.GONE);
+        boolean searching=!text.isEmpty();
+        strip.setVisibility(searching?View.GONE:View.VISIBLE);
+        boolean canAdd=draft!=null&&!saving&&!removeOnly&&searching&&!draft.names.containsKey(text);
+        addTag.setVisibility(canAdd?View.VISIBLE:View.GONE);
+        if(canAdd){
+            addTag.setText(getString(R.string.tag_editor_add_name,text));
+            addTag.setContentDescription(getString(R.string.tag_editor_add_accessible,text));
+        }
+    }
     void chooseGroup(View anchor){if(draft==null||saving)return;TagGroupUi.chooseAnnotationGroup(this,anchor,annotationGroups,selected->refreshGroups(selected.id));}
     void refreshGroups(long preferred){
         int token=++groupGeneration;TaskUi.interactionWorker.execute(()->{try{

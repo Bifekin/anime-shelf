@@ -43,12 +43,29 @@ public class Workflow43Test {
   long id=f.db.createAlbum("智能",null,true,rule.toJson());
   Intent intent=new Intent(f.context,SmartAlbumActivity.class).putExtra("albumId",id);
   try(ActivityController<SmartAlbumActivity> h=Robolectric.buildActivity(SmartAlbumActivity.class,intent).setup()){
-   SmartAlbumActivity a=h.get();assertFalse(a.name.isFocusable());
+   SmartAlbumActivity a=h.get();assertTrue(a.name.isFocusable());
    f.db.renameAlbum(id,"新的名称");
    a.editor.add(new SmartRule.Condition("favorite","eq","1"));a.save();
    a.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);ActivitySmokeTest.drain();
-   assertTrue(a.isFinishing());
+   assertFalse(a.isFinishing());
    Models.Album album=f.db.getAlbum(id);assertEquals("新的名称",album.name);
+   assertEquals(1,SmartRule.fromJson(album.ruleJson).conditions.size());
+   assertEquals(2,a.collect().conditions.size());
+   assertEquals("智能",a.name.getText().toString());
+   assertTrue(a.name.isEnabled());
+   assertTrue(String.valueOf(org.robolectric.shadows.ShadowToast.getTextOfLatestToast()).contains("重新打开"));
+  }
+ }
+ @Test public void explicitNameAndRuleEditsSaveTogetherWhenTheAlbumIsUnchanged()throws Exception{
+  SmartRule rule=new SmartRule();rule.conditions.add(new SmartRule.Condition("rating","gte","3"));
+  long id=f.db.createAlbum("原名称",null,true,rule.toJson());
+  Intent intent=new Intent(f.context,SmartAlbumActivity.class).putExtra("albumId",id);
+  try(var h=Robolectric.buildActivity(SmartAlbumActivity.class,intent).setup()){
+   var a=h.get();a.name.setText("星级收藏");
+   a.editor.add(new SmartRule.Condition("favorite","eq","1"));a.save();
+   a.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);ActivitySmokeTest.drain();
+   assertTrue(a.isFinishing());
+   Models.Album album=f.db.getAlbum(id);assertEquals("星级收藏",album.name);
    assertEquals(2,SmartRule.fromJson(album.ruleJson).conditions.size());
   }
  }

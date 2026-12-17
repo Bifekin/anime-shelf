@@ -29,8 +29,16 @@ public class AlbumBrowserUiTest {
             a.findViewById(R.id.btnSearch).performClick();b.header.input.setText("角色");assertEquals(1,b.adapter.getCount());assertEquals(child,b.adapter.getItem(0).id);ViewGroup bar=(ViewGroup)b.header.input.getParent();GalleryInteractionTest.layout(bar,320,56);assertTrue(b.header.input.getWidth()>=48);b.header.input.setText("不存在");assertEquals(0,b.adapter.getCount());assertFalse(a.isFinishing());host.saveInstanceState(state);
         }
         try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class).create(state).start().resume().visible()){
-            MainActivity a=host.get();settle(a);AlbumBrowser b=browser(a);assertTrue(b.header.expanded());assertEquals("不存在",b.header.input.getText().toString());a.onBackPressed();settle(a);assertEquals(2,b.adapter.getCount());assertFalse(a.isFinishing());EditText old=b.header.input;a.showSection(3);assertNull(old.getParent());assertEquals("排序",a.findViewById(R.id.btnSort).getContentDescription());
+            MainActivity a=host.get();settle(a);AlbumBrowser b=browser(a);assertTrue(b.header.expanded());assertEquals("不存在",b.header.input.getText().toString());a.onBackPressed();settle(a);assertEquals(2,b.adapter.getCount());assertFalse(a.isFinishing());EditText old=b.header.input;a.showSection(3);assertNull(old.getParent());assertEquals(a.getString(R.string.action_sort),a.findViewById(R.id.btnSort).getContentDescription());
         }
+    }
+    @Test @Config(qualifiers="zh-rCN-w320dp-h800dp-mdpi")
+    public void chineseAlbumSearchRestoresItsToolbar()throws Exception{
+        inlineSearchFindsNestedAlbumsAndRecoversWithoutLosingHierarchy();
+    }
+    @Test @Config(qualifiers="ja-rJP-w320dp-h800dp-mdpi")
+    public void japaneseAlbumSearchRestoresItsToolbar()throws Exception{
+        inlineSearchFindsNestedAlbumsAndRecoversWithoutLosingHierarchy();
     }
     @Test public void aNestedAlbumLoadsItsCoverAfterItsCardIsShown()throws Exception{
         Models.MediaItem item=new Models.MediaItem();

@@ -18,7 +18,7 @@ import java.util.concurrent.Future;
 final class FolderStatsCache {
     // An older app may have cached a pending URI at the current revision. Rebuild once
     // and salvage only sticky IDs that pass the current visibility and folder checks.
-    static final String SETTING_REV = "folder_stats_rev_visible_v2";
+    static final String SETTING_REV = "folder_stats_rev_scoped_v3";
     static final String MANUAL_SORT_KEY = "*";
     static final String STICKY_SORT_KEY = "sticky_max_id";
 
@@ -103,7 +103,7 @@ final class FolderStatsCache {
 
     /** Read only a current in-memory snapshot. Never wake a storage provider for a suggestion. */
     static Map<String, Long> folderModifiedMap(AppDatabase db) {
-        long revision = LibrarySchema.readLibraryRevision(db.getReadableDatabase());
+        long revision = CatalogRevision.folders(db.getReadableDatabase());
         List<DirectRow> snapshot;
         synchronized (MEMORY_LOCK) {
             if (revision < 0 || cachedRev != revision || cachedDbId != System.identityHashCode(db)
@@ -164,7 +164,7 @@ final class FolderStatsCache {
 
     static TreeResult readTree(Context context, AppDatabase db, boolean imagesOnly, boolean inheritPureParentCovers) {
         SQLiteDatabase sql = db.getReadableDatabase();
-        long currentRev = LibrarySchema.readLibraryRevision(sql);
+        long currentRev = CatalogRevision.folders(sql);
         String sortKey = STICKY_SORT_KEY;
 
         if (imagesOnly) {
@@ -272,7 +272,7 @@ final class FolderStatsCache {
         if (separator < 1) return new ArrayList<>();
 
         SQLiteDatabase sql = db.getReadableDatabase();
-        long currentRev = LibrarySchema.readLibraryRevision(sql);
+        long currentRev = CatalogRevision.folders(sql);
         int dbId = System.identityHashCode(db);
 
         List<DirectRow> memRows = null;
@@ -735,10 +735,10 @@ final class FolderStatsCache {
         synchronized (WRITE_LOCK) {
             try {
                 SQLiteDatabase wdb = db.getWritableDatabase();
-                if (LibrarySchema.readLibraryRevision(wdb) != expectedRev) return;
+                if (CatalogRevision.folders(wdb) != expectedRev) return;
                 wdb.beginTransactionNonExclusive();
                 try {
-                    if (LibrarySchema.readLibraryRevision(wdb) != expectedRev) return;
+                    if (CatalogRevision.folders(wdb) != expectedRev) return;
                     wdb.delete("folder_stats_cache", null, null);
                     try (SQLiteStatement ins = wdb.compileStatement(
                             "INSERT OR REPLACE INTO folder_stats_cache"
@@ -775,10 +775,10 @@ final class FolderStatsCache {
         synchronized (WRITE_LOCK) {
             try {
                 SQLiteDatabase wdb = db.getWritableDatabase();
-                if (LibrarySchema.readLibraryRevision(wdb) != expectedRev) return;
+                if (CatalogRevision.folders(wdb) != expectedRev) return;
                 wdb.beginTransactionNonExclusive();
                 try {
-                    if (LibrarySchema.readLibraryRevision(wdb) != expectedRev) return;
+                    if (CatalogRevision.folders(wdb) != expectedRev) return;
                     for (Map.Entry<String, String> entry : coversByPath.entrySet()) {
                         if (entry.getKey() == null || entry.getValue() == null) continue;
                         Long cidObj = coverIdsByPath != null ? coverIdsByPath.get(entry.getKey()) : null;

@@ -140,8 +140,10 @@ public class VaultTaskRegressionTest {
             android.view.ViewGroup heading=(android.view.ViewGroup)header.getChildAt(0);
             assertEquals("A",((android.widget.TextView)heading.getChildAt(0)).getText().toString());
             assertEquals("2",((android.widget.TextView)heading.getChildAt(1)).getText().toString());
-            assertEquals(activity.getColor(R.color.toolbar),
-                    ((android.graphics.drawable.ColorDrawable)header.getBackground()).getColor());
+            int color=((android.graphics.drawable.ColorDrawable)header.getBackground()).getColor();
+            assertEquals(GalleryPalette.toolbar(activity),color);
+            assertTrue(androidx.core.graphics.ColorUtils.calculateContrast(
+                    ((android.widget.TextView)heading.getChildAt(0)).getCurrentTextColor(),color)>=4.5);
 
             assertEquals(8,java.util.Objects.requireNonNull(grid.getAdapter()).getItemCount());
             View first=vaultTile(grid,1);

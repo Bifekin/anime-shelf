@@ -142,6 +142,14 @@ public class StackQueryTest {
         LibraryQuery album=new LibraryQuery();
         album.mode="album";
         album.id=albumId;
+        if(BuildConfig.AUTO_TAG){
+            // Once media has a digest, neither missing nor mismatched evidence can light the model badge.
+            assertFalse(stacks.expandedGroups(List.of(group),album).get(group).get(0).modelRead);
+            String update="UPDATE "+AssistEngine.HARUKA.table+" SET digest=? WHERE media_id=?";
+            sql.execSQL(update,new Object[]{"different",tagged.id});
+            assertFalse(stacks.expandedGroups(List.of(group),album).get(group).get(0).modelRead);
+            sql.execSQL(update,new Object[]{"sample",tagged.id});
+        }
         var rows=stacks.expandedGroups(List.of(group),album).get(group);
         assertEquals(2,rows.size());
         assertEquals(tagged.id,rows.get(0).id);

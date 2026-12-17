@@ -117,26 +117,19 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         boolean requestedUnfinished=unfinished;
         TaskUi.worker.execute(()->{try{
             FileJobs store=FileJobs.get(this);
-            List<FileJobs.Summary> latest=store.list(false,0,1);
-            String latestKey=latest.isEmpty()?"":latest.get(0).id+":"+latest.get(0).updated;
+            String latestKey=requested==null?store.newestKey():"";
             FileJobs.Summary task=requested==null?null:store.summary(requested);
             int totalPages=requested==null?Math.max(1,(store.countLogs(requestedUnfinished)+requestedSize-1)/requestedSize):1;
             List<FileJobs.Summary> tasks=requested==null?store.list(requestedUnfinished,requestedListPage*requestedSize,requestedSize+1):Collections.emptyList();
+            int currentPage=task==null?0:Math.min(requestedPage,detailPages(task,requestedFilter)-1);
             List<FileJobs.Item> details=task==null||VaultMoveJobs.OPERATION.equals(task.operation)
                     ?Collections.emptyList()
-                    :store.itemsByFilter(requested,requestedFilter,requestedPage*DETAIL_PAGE_SIZE,DETAIL_PAGE_SIZE+1);
-            boolean allRemainingConflicts=false;
-            if(task!=null&&!VaultMoveJobs.OPERATION.equals(task.operation)&&task.failed>0){
-                List<FileJobs.Item> incomplete=store.items(requested,true,0,Integer.MAX_VALUE);
-                allRemainingConflicts=!incomplete.isEmpty();
-                for(FileJobs.Item inc:incomplete){
-                    if(!TransferConflictResolver.isConflictItem(inc)){allRemainingConflicts=false;break;}
-                }
-            }
+                    :store.itemsByFilter(requested,requestedFilter,currentPage*DETAIL_PAGE_SIZE,DETAIL_PAGE_SIZE+1);
+            boolean allRemainingConflicts=task!=null&&TransferConflictResolver.supportsConflictBatch(task.operation)
+                    &&"PARTIAL".equals(task.status)&&store.onlyConflicts(task);
             Map<Long,Models.MediaItem> liveMedia=resolveLiveMedia(details.subList(0,Math.min(DETAIL_PAGE_SIZE,details.size())));
             boolean running=requested!=null&&(store.running(requested)||VaultMoveJobs.session(requested)!=null);
             int recoverable=requested==null?FileOperations.recoverableCount(this):0;
-            boolean finalAllRemainingConflicts=allRemainingConflicts;
             runOnUiThread(()->{
                 if(token!=generation||isFinishing()||isDestroyed())return;
                 loading=false;
@@ -145,9 +138,10 @@ public final class FileJobsActivity extends BaseGalleryActivity {
                     render();return;
                 }
                 boolean updated=newest!=null&&!newest.equals(latestKey);
-                newest=latestKey;
+                if(requested==null)newest=latestKey;
+                else page=currentPage;
                 if(selected==null&&listPage>0&&(updated||tasks.isEmpty())){listPage=0;render();return;}
-                display(tasks,task,details,liveMedia,running,totalPages,recoverable,finalAllRemainingConflicts);
+                display(tasks,task,details,liveMedia,running,totalPages,recoverable,allRemainingConflicts);
             });
         }catch(Exception e){
             runOnUiThread(()->{if(token==generation){loading=false;Ui.toast(this,"无法读取文件任务："+SidecarManager.message(e));}});
@@ -223,7 +217,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
 
         title.setText(task.postPending||task.postResult!=null?StackConvergeCoordinator.TITLE:FileJobs.label(task.operation));
         body.addView(SettingsUi.section(this,"任务状态"));
-        String summaryLine=status(task.status)+" · 完成 "+task.done+" / "+task.total
+        String summaryLine=task.allSkipped()?task.skippedMessage():status(task.status)+" · 完成 "+task.done+" / "+task.total
                 +(task.skipped>0?" · 已跳过 "+task.skipped:"")
                 +(task.failed>0?" · 冲突/失败 "+task.failed:"");
         TextView statusNote=SettingsUi.note(this,summaryLine);
@@ -304,14 +298,20 @@ public final class FileJobsActivity extends BaseGalleryActivity {
 
         body.addView(SettingsUi.note(this,"任务编号："+task.id));
         body.addView(SettingsUi.spacer(this));
-        int filteredCount="failed".equals(itemFilter)?Math.max(task.failed,task.total-task.done-task.skipped)
-                :"skipped".equals(itemFilter)?task.skipped
-                :"done".equals(itemFilter)?task.done
-                :task.total;
-        int detailTotalPages=Math.max(1,(filteredCount+DETAIL_PAGE_SIZE-1)/DETAIL_PAGE_SIZE);
+        int detailTotalPages=detailPages(task,itemFilter);
         if(page>0||details.size()>DETAIL_PAGE_SIZE||detailTotalPages>1){
             detailPagination(Math.max(detailTotalPages,page+(details.size()>DETAIL_PAGE_SIZE?2:1)));
         }
+    }
+
+    private static int detailPages(FileJobs.Summary task,String filter){
+        int count=switch(filter){
+            case "failed" -> task.total-task.done-task.skipped;
+            case "skipped" -> task.skipped;
+            case "done" -> task.done;
+            default -> task.total;
+        };
+        return Math.max(1,(count+DETAIL_PAGE_SIZE-1)/DETAIL_PAGE_SIZE);
     }
 
     private void addBatchConflictBar(FileJobs.Summary task,List<FileJobs.Item> visibleDetails){
@@ -562,7 +562,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         for(FileJobs.Summary task:tasks.subList(0,Math.min(pageSize,tasks.size()))){
             Runnable open=()->{selected=task.id;selectedItemIds.clear();page=0;itemFilter=task.failed>0?"failed":"all";render();};
             LinearLayout line=new LinearLayout(this);line.setGravity(Gravity.CENTER_VERTICAL);
-            String hint=status(task.status)+" · 完成 "+task.done+" / "+task.total
+            String hint=task.allSkipped()?task.skippedMessage():status(task.status)+" · 完成 "+task.done+" / "+task.total
                     +(task.skipped>0?" · 跳过 "+task.skipped:"")
                     +(task.failed>0?" · 冲突/失败 "+task.failed:"");
             int subColor=summaryColor(task,"RUNNING".equals(task.status));

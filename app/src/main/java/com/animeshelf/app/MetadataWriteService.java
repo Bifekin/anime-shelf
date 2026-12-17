@@ -15,46 +15,66 @@ public final class MetadataWriteService extends Service {
     private long runId;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Handler main=new Handler(Looper.getMainLooper());
-    static void start(Activity activity,long run){
+    static boolean busy(){return running||MetadataRestore.running();}
+    static void start(Activity activity,long run){start(activity,run,false);}
+    static void start(Activity activity,long run,boolean restore){
         try{
-            activity.startForegroundService(new Intent(activity,MetadataWriteService.class).putExtra("run",run));
+            activity.startForegroundService(new Intent(activity,MetadataWriteService.class).putExtra("run",run).putExtra("restore",restore));
         }catch(IllegalStateException|SecurityException error){
-            showResult(activity,Long.toString(run),"元数据保存未启动",SidecarManager.message(error));
+            showResult(activity,Long.toString(run),restore?"元数据还原未启动":"元数据保存未启动",SidecarManager.message(error));
             return;
         }
     }
-    static void pause(Context context){context.startService(new Intent(context,MetadataWriteService.class).setAction("pause"));}
+    static void pause(Context context){
+        if(!MetadataRestore.pause())context.startService(new Intent(context,MetadataWriteService.class).setAction("pause"));
+    }
     @Override public IBinder onBind(Intent intent){return null;}
     @Override public int onStartCommand(Intent intent,int flags,int startId){
         if(intent!=null&&"pause".equals(intent.getAction())){paused=true;if(!running)stopSelf(startId);return START_NOT_STICKY;}
         if(running)return START_NOT_STICKY;
         runId=intent==null?0:intent.getLongExtra("run",0);if(runId==0){stopSelf(startId);return START_NOT_STICKY;}
+        if(MetadataRestore.running()){stopSelf(startId);return START_NOT_STICKY;}
+        boolean restore=intent.getBooleanExtra("restore",false);
+        String starting=restore?"正在还原元数据":"正在保存元数据";
         paused=false;running=true;
         createChannel(this);
-        startForeground(PROGRESS,notification("正在保存元数据"),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        TaskFeedback.started(this,Long.toString(runId),"正在保存元数据");
+        startForeground(PROGRESS,notification(starting),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        TaskFeedback.started(this,Long.toString(runId),starting);
         worker.execute(()->{
             String message,details;
             try{
-                MetadataWriteBatch.Run completed=new MetadataWriteBatch(this).run(runId,new MetadataWriteBatch.Progress(){
+                MetadataWriteBatch batch=new MetadataWriteBatch(this);
+                MetadataWriteBatch.Run requested=batch.get(runId);
+                if(requested==null||requested.restoring()!=restore)throw new IllegalStateException("元数据批次已变化，请重新核对");
+                MetadataWriteBatch.Run completed=batch.run(runId,new MetadataWriteBatch.Progress(){
                     public boolean stopped(){return paused;}
                     public void update(MetadataWriteBatch.Run run){
                         if(run!=null)TaskFeedback.post(MetadataWriteService.this,null,PROGRESS,
                                 notification("已处理 "+run.processed+"/"+run.total+" 张 · 成功 "+run.saved+" 张，失败 "+run.failed+" 张"));
                     }
                 });
-                message=outcome(completed);
-                details=completed==null?message:message+"（"+completed.saved+"/"+completed.total+" 张）";
-                if(completed!=null&&"COMPLETED".equals(completed.status)&&completed.saved<completed.total)details=message;
+                message=restore?restoreOutcome(completed):outcome(completed);
+                details=restore||completed==null||"COMPLETED".equals(completed.status)&&completed.saved<completed.total
+                        ?message:message+"（"+completed.saved+"/"+completed.total+" 张）";
             }catch(Exception error){
-                message="元数据保存失败";
+                message=restore?"元数据还原已停止":"元数据保存失败";
                 details=message+" · "+SidecarManager.message(error);
             }
             showResult(this,Long.toString(runId),message,details);
             main.post(()->{running=false;sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();});
         });return START_NOT_STICKY;
     }
+    static String restoreOutcome(MetadataWriteBatch.Run run){
+        if(run==null||"INVALIDATED".equals(run.status))return "图库已更换，还原已停止";
+        if("COMPLETED".equals(run.status)&&run.saved==run.total&&run.total>0)
+            return "元数据已还原（"+run.saved+"/"+run.total+" 张）";
+        String label=run.active()?"元数据还原已暂停":"CANCELLED".equals(run.status)?"元数据还原已结束"
+                :run.saved==0?"元数据还原失败":"元数据部分还原";
+        return label+" · 已还原 "+run.saved+" 张，失败 "+run.failed+" 张，未处理 "+(run.total-run.processed)+" 张";
+    }
+
     static String outcome(MetadataWriteBatch.Run run){
+        if(run!=null&&run.restoring())return restoreOutcome(run);
         if(run==null)return "元数据保存失败";
         if("INVALIDATED".equals(run.status))return "图库已更换，保存已停止";
         if(!"COMPLETED".equals(run.status))return run.active()?"元数据保存已暂停":"元数据保存已停止";

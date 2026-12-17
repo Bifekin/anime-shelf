@@ -70,7 +70,12 @@ public class FoldedCardRulesTest {
         sql.execSQL("INSERT INTO stack_reconcile(stack_id) VALUES(9)");
         LibraryQuery search = LibraryQuery.forMediaIds(db, List.of(1L, 2L, 3L, 4L, 5L, 6L));
         search.foldStacks = true;
-        assertPages(search, List.of(6L, 5L, 3L, 2L, 1L), 1, 1, 2, 1, 1);
+        assertPages(search, List.of(6L, 5L, 3L, 1L), 1, 1, 2, 1);
+        LibraryQuery offline = new LibraryQuery();
+        offline.filter = "offline";
+        assertEquals(List.of(2L), offline.ids(db));
+        sql.execSQL("UPDATE media SET offline=0 WHERE id=2");
+        assertPages(search, List.of(6L, 5L, 2L, 1L), 1, 1, 3, 1);
     }
 
     @Test public void albumOrdersAndOffsetsUseOnlyTheFilteredRepresentative() {

@@ -144,29 +144,45 @@ public final class SidecarManager {
             if(media==null||media.offline||db.mediaState(id)!=0||fileTaskPending(id))
                 throw new java.io.IOException("媒体暂不可读取，请先检查目录和未完成的文件任务");
             Job previous=job(id);
-            StorageAccess.Ref dir=access.directory(media);
-            if(access.hasPendingWrite(dir,canonicalName(media))||access.hasPendingWrite(dir,legacyName(media)))
-                throw new java.io.IOException("此图片上次写入尚未恢复，请先处理写入恢复");
-            var reader=restoreReader();
-            var match=reader.find(dir,media,!verifyComparison);
-            StorageAccess.Ref ref=match.ref();
-            byte[] raw;
-            try{raw=ref==null?null:access.read(ref,16*1024*1024);}
-            catch(Exception e){reader.forget(dir);throw e;}
-            String hash=raw==null?null:StorageAccess.hash(raw);
-            if(verifyComparison&&!Objects.equals(hash,comparedHash))throw new Conflict("外部 XMP 在比较后发生变化，请重新比较");
-            if(raw==null&&skipIfDeleted)return false;
-            XmpCodec.Data data;
-            if(raw==null){
-                data=new XmpCodec.Data();
-                data.tagsPresent=true;
-                data.rating=0;
-                data.favorite=false;
-            }else data=XmpCodec.read(raw);
-            reader.verify(match,media,raw==null?0:raw.length);
-            applyExternal(id,previous,data,hash,ref,false);
-            return raw!=null;
+            External input=readExternal(media,comparedHash,verifyComparison,skipIfDeleted,false);
+            if(input==null)return false;
+            applyExternal(id,previous,input.data,input.hash,input.match.ref(),false);
+            return input.hash!=null;
         }
+    }
+
+    record External(Models.MediaItem media,RestoreSidecars.Match match,XmpCodec.Data data,
+                    String hash,long modified,long size) {}
+
+    void requireRecovered(StorageAccess.Ref dir,Models.MediaItem media)throws Exception{
+        if(access.hasPendingWrite(dir,canonicalName(media))||access.hasPendingWrite(dir,legacyName(media)))
+            throw new java.io.IOException("此图片上次写入尚未恢复，请先处理写入恢复");
+    }
+
+    External readExternal(Models.MediaItem media,String comparedHash,boolean verifyComparison,
+                          boolean skipIfDeleted,boolean checkOwner)throws Exception{
+        StorageAccess.Ref dir=access.directory(media);
+        requireRecovered(dir,media);
+        var reader=restoreReader();
+        var match=reader.find(dir,media,!verifyComparison,checkOwner);
+        StorageAccess.Ref ref=match.ref();
+        byte[] raw;
+        try{raw=ref==null?null:access.read(ref,16*1024*1024);}
+        catch(Exception e){reader.forget(dir);throw e;}
+        String hash=raw==null?null:StorageAccess.hash(raw);
+        if(verifyComparison&&!Objects.equals(hash,comparedHash))throw new Conflict("外部 XMP 在比较后发生变化，请重新比较");
+        if(raw==null&&skipIfDeleted)return null;
+        XmpCodec.Data data;
+        if(raw==null){
+            data=new XmpCodec.Data();
+            data.tagsPresent=true;
+            data.rating=0;
+            data.favorite=false;
+        }else data=XmpCodec.read(raw);
+        long modified=ref==null?0:ref.modified();
+        long size=ref==null?0:ref.size();
+        reader.verify(match,media,raw==null?0:raw.length);
+        return new External(media,match,data,hash,modified,size);
     }
 
     static String dualComparisonHash(String canonicalHash,String legacyHash){
@@ -629,7 +645,7 @@ public final class SidecarManager {
                 if(hasImports){
                     sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");
                     if(anyTagsChanged)TagSearchIndex.bumpRevision(sql);
-                    LibrarySchema.bumpLibraryRevision(sql);
+                    CatalogRevision.imported(sql);
                 }
                 sql.setTransactionSuccessful();
                 sidecarJobWriteTransactions++;
@@ -697,7 +713,7 @@ public final class SidecarManager {
     }
     private void applyExternal(long id,Job previous,XmpCodec.Data data,String hash,StorageAccess.Ref ref,boolean requireClean)throws Conflict{
         SQLiteDatabase sql=db.getWritableDatabase();
-        String[] args={Long.toString(id)};
+        long modified=ref==null?0:ref.modified(),size=ref==null?0:ref.size();
         boolean[] tagCatalogMutated={false};
         sql.beginTransaction();
         try{
@@ -705,28 +721,46 @@ public final class SidecarManager {
             if(latest.revision!=previous.revision||(requireClean&&!"SAVED".equals(latest.status)))
                 throw new Conflict("读取期间发生本地修改，已保留两边数据");
             sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
-            // Missing fields are a partial update. A present empty collection or our clear marker is explicit.
-            if(data.updatesTags())sql.delete("media_tags","media_id=?",args);
-            for(String tag:data.tags){
-                long tagId=db.createMetadataTagInTransaction(sql,tag,null,tagCatalogMutated);
-                if(tagId>0)db.addTagToMedia(id,tagId,"IMPORT",1);
-            }
-            if(data.rating!=null)db.setRating(id,data.rating);
-            if(data.favorite!=null)db.setFavorite(id,data.favorite);
-            sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");
-            if(data.updatesTags())TagSearchIndex.bumpRevision(sql);
-            LibrarySchema.bumpLibraryRevision(sql);
-            saved(id,previous.revision,hash);
-            sql.execSQL("UPDATE sidecar_jobs SET file_modified=?,file_size=? WHERE media_id=?",
-                    new Object[]{ref==null?0:ref.modified(),ref==null?0:ref.size(),id});
-            sql.delete("sidecar_receipts","media_id=?",args);
+            applyImportedRow(sql,id,previous.revision,data,hash,modified,size,null,tagCatalogMutated);
+            endImport(sql,data.updatesTags());
             sql.setTransactionSuccessful();
             sidecarJobWriteTransactions++;
         }finally{sql.endTransaction();}
-        if(tagCatalogMutated[0]){
-            TagSearchIndex.invalidate();
-            TagCatalogCache.invalidate();
+        if(tagCatalogMutated[0])invalidateImportedTags();
+    }
+
+    // Only database work is allowed here. The caller owns the transaction and validates
+    // the media identity, revision and disk state before applying this exact packet.
+    void applyImportedRow(SQLiteDatabase sql,long id,int revision,XmpCodec.Data data,String hash,
+                          long modified,long size,Map<String,Long> tagIds,boolean[] tagCatalogMutated){
+        String[] args={Long.toString(id)};
+        // Missing fields are partial updates. An empty collection or our clear marker is explicit.
+        if(data.updatesTags())sql.delete("media_tags","media_id=?",args);
+        for(String tag:data.tags){
+            long tagId=db.createMetadataTagInTransaction(sql,tag,tagIds,tagCatalogMutated);
+            if(tagId>0)db.addTagToMedia(id,tagId,"IMPORT",1);
         }
+        if(data.rating!=null&&data.favorite!=null){
+            sql.execSQL("UPDATE media SET rating=?,favorite=? WHERE id=? AND deleted IN(0,1)",
+                    new Object[]{Math.max(0,Math.min(5,data.rating)),data.favorite?1:0,id});
+        }else if(data.rating!=null)db.setRating(id,data.rating);
+        else if(data.favorite!=null)db.setFavorite(id,data.favorite);
+        sql.execSQL("INSERT OR IGNORE INTO sidecar_jobs(media_id) VALUES(?)",new Object[]{id});
+        sql.execSQL("UPDATE sidecar_jobs SET status=CASE WHEN revision=? THEN 'SAVED' ELSE 'PENDING' END,"
+                        +"baseline_hash=?,error=NULL,saved_at=MAX(saved_at+1,?),file_modified=?,file_size=? WHERE media_id=?",
+                new Object[]{revision,hash,System.currentTimeMillis(),modified,size,id});
+        sql.delete("sidecar_receipts","media_id=?",args);
+    }
+
+    static void endImport(SQLiteDatabase sql,boolean tagsChanged){
+        sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");
+        if(tagsChanged)TagSearchIndex.bumpRevision(sql);
+        CatalogRevision.imported(sql);
+    }
+
+    static void invalidateImportedTags(){
+        TagSearchIndex.invalidate();
+        TagCatalogCache.invalidate();
     }
 
     /** Prefetched data for a single item in a bulk MetadataWriteBatch page. */

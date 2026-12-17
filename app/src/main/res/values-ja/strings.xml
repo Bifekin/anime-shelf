@@ -319,6 +319,15 @@
     <string name="viewer_tag_group_selector_desc">タググループを選択</string>
     <string name="viewer_tag_sheet_title">クイックタグ</string>
     <string name="tag_editor_pending_gallery_title">タグ付け対象</string>
+    <string name="tag_editor_draft_preview">下書き %1$d 枚 · 表示可能 %2$d 枚 · 表示不可 %3$d 枚</string>
+    <string name="tag_editor_scope_hint">%1$s。長押しでギャラリーを表示</string>
+    <string name="tag_editor_scope_save">%1$s。下書き全体が保存対象です</string>
+    <string name="tag_editor_no_preview">プレビューできません</string>
+    <string name="tag_editor_keep_offline">画像はオフラインまたは表示できません。下書きには残ります</string>
+    <string name="tag_editor_none_available">選択した画像を表示できません。下書きはそのままです</string>
+    <string name="tag_editor_visible_only">プレビュー可能な %1$d 枚を表示します。下書きは全 %2$d 枚のままです</string>
+    <string name="tag_editor_add_name">＋  「%1$s」を追加</string>
+    <string name="tag_editor_add_accessible">タグ「%1$s」を追加</string>
     <string name="details_filename_copied">ファイル名をコピーしました</string>
     <string name="details_chips_folder_label">フォルダ</string>
     <string name="details_chips_tags_label">タグ</string>

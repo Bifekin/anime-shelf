@@ -210,47 +210,41 @@ final class SelectionActions {
 
     static void metadata(Activity a,List<Long> ids,boolean restore,Runnable done){
         if(!restore){Ui.confirm(a,"保存元数据","将所选图片的图库标注写入 XMP。外部冲突保留供核对。",()->MetadataSave.start(a,ids,false));return;}
-        Ui.confirmDanger(a,"还原磁盘上的元数据","将按磁盘 XMP 还原所选 "+ids.size()+" 项的标签、评分和收藏。"
-                +"\n\n没有外部 XMP 的项目会清空这三项，未保存的修改将丢失。读取失败的项目保留原标注。",()->{
+        List<Long> approved=List.copyOf(new LinkedHashSet<>(ids));
+        long epoch=AppDatabase.get(a).fileEpoch();
+        Ui.confirmDanger(a,"还原磁盘上的元数据","将按磁盘 XMP 还原所选 "+approved.size()+" 项的标签、评分和收藏。"
+                +"\n\n没有外部 XMP 的项目会清空这三项，未保存的修改将丢失。读取失败的项目保留原标注。暂停后可在「元数据任务」继续还原。",()->{
             android.content.Context context=a.getApplicationContext();
             String task=UUID.randomUUID().toString();
             TaskFeedback.started(a,task,"正在还原元数据");
             TaskUi.result(a,"还原元数据",p->{
-                int saved=0,processed=0,total=ids.size();
-                long lastReport=0;
-                List<String> errors=new ArrayList<>();
                 MetadataWriteService.report(context,task,"正在还原元数据",true);
+                MetadataWriteBatch batch=new MetadataWriteBatch(context);
+                MetadataWriteBatch.Run run=null;
                 try{
-                    AppDatabase db=AppDatabase.get(context);
-                    SidecarManager sidecar=new SidecarManager(context,db);
-                    for(long id:ids){
-                        p.check();
-                        try{
-                            // An explicitly accepted deletion is a successful restore, too.
-                            sidecar.acceptCurrentExternal(id);
-                            saved++;
-                        }catch(Exception failure){
-                            if(errors.size()<10){
-                                Models.MediaItem media=db.getMedia(id);
-                                errors.add((media==null?"图片 "+id:media.name)+"："+SidecarManager.message(failure));
-                            }
-                        }
-                        processed++;
-                        long now=android.os.SystemClock.elapsedRealtime();
-                        if(now-lastReport>=750){
-                            lastReport=now;
-                            String progress="正在还原元数据 · "+processed+"/"+total+" 张";
-                            p.set(progress);
-                            MetadataWriteService.report(context,task,progress,true);
-                        }
+                    synchronized(SidecarManager.LOCK){
+                        if(batch.db.fileEpoch()!=epoch)throw new IllegalStateException("图库已更换，请重新选择图片");
+                        run=batch.createRestore(approved);
                     }
-                }catch(Exception error){errors.add(SidecarManager.message(error));}
-                String message=p.cancelled?"元数据还原已暂停":saved==total?"元数据已还原":saved>0?"元数据部分还原":"元数据还原失败";
-                String details=message+"（"+saved+"/"+total+" 张）";
-                if(!errors.isEmpty())details+="\n"+String.join("\n",errors);
-                MetadataWriteService.showResult(context,task,message,details);
-                return saved;
-            },saved->done.run());
+                    run=batch.run(run.id,new MetadataWriteBatch.Progress(){
+                        @Override public boolean stopped(){return p.cancelled||a.isDestroyed();}
+                        @Override public void update(MetadataWriteBatch.Run current){
+                            String text="正在还原元数据 · "+current.processed+"/"+current.total+" 张"
+                                    +(current.failed>0?" · 失败 "+current.failed+" 张":"");
+                            p.set(text);
+                            MetadataWriteService.report(context,task,text,true);
+                        }
+                    });
+                    String result=MetadataWriteService.restoreOutcome(run);
+                    MetadataWriteService.showResult(context,task,result,result);
+                }catch(Exception error){
+                    String reason=SidecarManager.message(error);
+                    String result=run==null?"还原未启动 · "+reason:MetadataWriteService.restoreOutcome(batch.get(run.id));
+                    MetadataWriteService.showResult(context,task,result,result+(run==null?"":" · "+reason));
+                }
+                context.sendBroadcast(new Intent(context.getPackageName()+".FILES_CHANGED").setPackage(context.getPackageName()));
+                return true;
+            },ignored->done.run());
         });
     }
     static void details(Activity a,List<Long> ids){if(ids.size()==1){MediaDetails.show(a,ids.get(0));return;}TaskUi.load(a,"详情",()->{AppDatabase db=AppDatabase.get(a);List<Models.MediaItem> rows=new ArrayList<>();for(long id:ids){Models.MediaItem m=db.getMedia(id);if(m!=null)rows.add(m);}return rows;},rows->{

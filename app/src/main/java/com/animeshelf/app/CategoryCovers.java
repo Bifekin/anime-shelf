@@ -162,7 +162,7 @@ final class CategoryCovers {
         if(targets==null||targets.isEmpty())return Collections.emptyMap();
 
         SQLiteDatabase sql=db.getReadableDatabase();
-        long revBefore=LibrarySchema.readLibraryRevision(sql);
+        long revBefore=CatalogRevision.folders(sql);
         String effectiveSortKey=FolderStatsCache.STICKY_SORT_KEY;
 
         recheckExistingCovers(sql,targets,inheritPureParents);

@@ -173,13 +173,52 @@ public final class SelectionUi {
             if(!current.getAsBoolean())return false;
             List<Long> page=ids.subList(start,Math.min(start+BulkMetadataEdit.PAGE,ids.size()));
             try(android.database.Cursor rows=db.getReadableDatabase().rawQuery(
-                    "SELECT COUNT(*),SUM(favorite=1) FROM media WHERE deleted=0 AND id IN("
+                    // The favorite index can otherwise visit every live item for each 128-ID page.
+                    "SELECT COUNT(*),SUM(favorite=1) FROM media NOT INDEXED WHERE deleted=0 AND id IN("
                             +BulkMetadataEdit.marks(page.size())+")",page.stream().map(String::valueOf).toArray(String[]::new))){
                 rows.moveToFirst();
                 if(rows.getInt(0)!=page.size()||rows.getInt(1)!=page.size())return false;
             }
         }
         return true;
+    }
+
+    // Only for the selection bar. A tap resolves its own exact IDs again via allFavorite
+    // and writes by ID; ranges are never returned or passed to a mutation.
+    static boolean favoritePreview(AppDatabase db,List<Long> ids,java.util.function.BooleanSupplier current){
+        if(ids.size()<1024||ids.size()>100_000)return allFavorite(db,ids,current);
+        if(!current.getAsBoolean())return false;
+        long[] sorted=new long[ids.size()];
+        int i=0;
+        boolean ordered=true;
+        for(Long id:ids){
+            if(i>0&&i%BulkMetadataEdit.PAGE==0&&!current.getAsBoolean())return false;
+            if(id==null||id<=0)return false;
+            if(i>0&&sorted[i-1]>id)ordered=false;
+            sorted[i++]=id;
+        }
+        if(!ordered)Arrays.sort(sorted);
+        // Construct the entire plan before the first query. Missing IDs between segments
+        // never participate. Count exact unique members, even with repeated input IDs.
+        long[] first=new long[8],last=new long[8];
+        int n=0;
+        for(long id:sorted){
+            if(n>0&&id==last[n-1])continue;
+            if(n>0&&id-last[n-1]==1){last[n-1]=id;continue;}
+            if(n==first.length)return allFavorite(db,ids,current);
+            first[n]=last[n]=id;
+            n++;
+        }
+        for(i=0;i<n;i++){
+            if(!current.getAsBoolean())return false;
+            long expected=last[i]-first[i]+1;
+            try(var rows=db.getReadableDatabase().rawQuery(
+                    "SELECT COUNT(*),SUM(favorite=1) FROM media NOT INDEXED WHERE deleted=0 AND id BETWEEN ? AND ?",
+                    new String[]{Long.toString(first[i]),Long.toString(last[i])})){
+                if(!rows.moveToFirst()||rows.getLong(0)!=expected||rows.getLong(1)!=expected)return false;
+            }
+        }
+        return n>0;
     }
 
     static void favorite(Activity a,List<Long> ids,Runnable changed){
@@ -368,7 +407,7 @@ public final class SelectionUi {
                 AppDatabase db=AppDatabase.get(app);
                 List<Long> targets=scope==null?chosen:new StackRepository(db).expand(
                         chosen,cards.stacks,LibraryQuery.parse(scope),current);
-                boolean all=allFavorite(db,targets,current);
+                boolean all=favoritePreview(db,targets,current);
                 if(current.getAsBoolean())heart.post(()->{
                     if(current.getAsBoolean())bindFavorite(heart,all);
                 });

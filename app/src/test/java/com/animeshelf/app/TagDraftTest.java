@@ -20,7 +20,7 @@ public class TagDraftTest {
         context=RuntimeEnvironment.getApplication();java.lang.reflect.Field field=AppDatabase.class.getDeclaredField("INSTANCE");field.setAccessible(true);AppDatabase old=(AppDatabase)field.get(null);if(old!=null)old.close();field.set(null,null);context.deleteDatabase("anime_shelf.db");db=AppDatabase.get(context);
         first=media("first.png");second=media("second.png");all=db.createTag("作品");some=db.createTag("角色");unrelated=db.createTag("未选");db.addTagToMedia(first,all,"MANUAL",1);db.addTagToMedia(second,all,"MANUAL",1);db.addTagToMedia(first,some,"MANUAL",1);db.setRating(first,4);db.setFavorite(first,true);
     }
-    long media(String name){Models.MediaItem item=new Models.MediaItem();item.name=name;item.uri="content://test-tag-draft/"+name;item.relativePath="Test/";return db.upsertMedia(item);}
+    long media(String name){Models.MediaItem item=new Models.MediaItem();item.name=name;item.uri="content://test-tag-draft/"+name;ThumbnailInputs.register(context,item.uri);item.relativePath="Test/";return db.upsertMedia(item);}
     TagDraft draft(){return TagDraft.load(db,Arrays.asList(first,second,first));}
     int scalar(String sql){try(Cursor q=db.getReadableDatabase().rawQuery(sql,null)){q.moveToFirst();return q.getInt(0);}}
     Set<Long> tags(long image){Set<Long> result=new HashSet<>();for(Models.Tag tag:db.getTagsForMedia(image))result.add(tag.id);return result;}
@@ -128,6 +128,7 @@ public class TagDraftTest {
         for(int i=0;i<8;i++){
             Models.MediaItem m=new Models.MediaItem();
             m.uri="content://media/external/images/media/"+(200+i);
+            ThumbnailInputs.register(context,m.uri);
             m.name="batch-"+i+".jpg";
             m.relativePath="Pictures/Batch/";
             m.mime="image/jpeg";
@@ -158,6 +159,59 @@ public class TagDraftTest {
             assertEquals(GalleryActivity.class.getName(),galleryIntent.getComponent().getClassName());
             LibraryQuery q=LibraryQuery.parse(galleryIntent.getStringExtra("query"));
             assertEquals(10,q.ids(db).size());
+        }
+    }
+    @Test public void offlineItemsStayInTheDraftButNotThePreviewGallery() throws Exception {
+        db.getWritableDatabase().execSQL("UPDATE media SET offline=1 WHERE id="+second);
+        try(var host=Robolectric.buildActivity(TagEditorActivity.class,intent()).setup()){
+            drain();
+            TagEditorActivity a=host.get();
+            String hint=a.getString(R.string.tag_editor_draft_preview,2,1,1);
+            assertEquals(a.getString(R.string.tag_editor_scope_save,hint),a.status.getText().toString());
+            assertEquals(a.getString(R.string.tag_editor_scope_hint,hint),a.strip.getContentDescription());
+            assertEquals(View.VISIBLE,a.status.getVisibility());
+            assertEquals(2,a.previewAdapter.getItemCount());
+            a.draft.toggle(unrelated,false);
+            var holder=a.previewAdapter.onCreateViewHolder(a.strip,0);
+            a.previewAdapter.onBindViewHolder(holder,1);
+            assertTrue(holder.image.performClick());
+            assertNull(Shadows.shadowOf(a).getNextStartedActivity());
+            assertTrue(holder.image.performLongClick());
+            drain();
+            var next=Shadows.shadowOf(a).getNextStartedActivity();
+            assertNotNull(next);
+            LibraryQuery q=LibraryQuery.parse(next.getStringExtra("query"));
+            assertEquals(List.of(first),q.ids(db));
+            assertEquals(2,a.draft.commit(context,null));
+            assertTrue(tags(first).contains(unrelated));
+            assertTrue(tags(second).contains(unrelated));
+            db.getWritableDatabase().execSQL("UPDATE media SET offline=0 WHERE id="+second);
+            assertEquals(2,q.count(db));
+            a.onFilesChanged();drain();
+            assertEquals(View.GONE,a.status.getVisibility());
+            assertEquals(2,a.draft.media.size());
+        }
+    }
+
+    @Test public void allOfflineStaysInDraftAndLongPressRechecksFreshAvailability() {
+        db.getWritableDatabase().execSQL("UPDATE media SET offline=1");
+        var open=new Intent(context,TagEditorActivity.class).putExtra("selection",SelectionStore.save(context,List.of(second)));
+        try(var host=Robolectric.buildActivity(TagEditorActivity.class,open).setup()){
+            drain();TagEditorActivity a=host.get();
+            a.draft.toggle(unrelated,false);
+            a.openPendingGallery();drain();
+            assertNull(Shadows.shadowOf(a).getNextStartedActivity());
+            assertTrue(a.draft.dirty());assertFalse(a.isFinishing());
+            assertEquals(a.getString(R.string.tag_editor_scope_save,a.getString(R.string.tag_editor_draft_preview,1,0,1)),
+                    a.status.getText().toString());
+            assertEquals(0,scalar("SELECT COUNT(*) FROM global_search_media"));
+            db.getWritableDatabase().execSQL("UPDATE media SET offline=0 WHERE id="+second);
+            a.openPendingGallery();drain();
+            var next=Shadows.shadowOf(a).getNextStartedActivity();
+            assertNotNull(next);
+            assertEquals(List.of(second),LibraryQuery.parse(next.getStringExtra("query")).ids(db));
+            assertTrue(a.draft.dirty());
+            assertEquals(View.GONE,a.status.getVisibility());
         }
     }
     @After public void close(){ActivitySmokeTest.drain();if(db!=null)db.close();}

@@ -46,7 +46,7 @@ final class BulkMetadataEdit {
                 sql.execSQL("UPDATE sidecar_jobs SET revision=revision+1,status='PENDING',error=NULL WHERE media_id IN(SELECT id FROM bulk_metadata_changed)");
             }
             sql.execSQL("DELETE FROM bulk_metadata_changed");sql.execSQL("UPDATE library_settings SET value=? WHERE key='sync_import'",new Object[]{previous});
-            if(changed)LibrarySchema.bumpLibraryRevision(sql);
+            if(changed)sql.execSQL(CatalogRevision.TAG);
             if(refreshRecommendations)AssistRecommendationCache.endBulkTags(sql,changed);
             if(progress!=null)progress.check();sql.setTransactionSuccessful();return ids.size();
         }finally{sql.endTransaction();}
@@ -95,18 +95,22 @@ final class BulkMetadataEdit {
                     SQLiteDatabase sql=db.getWritableDatabase();
                     sql.beginTransactionNonExclusive();
                     try{
+                        // For bounded, explicit ID pages use the integer primary key. With no
+                        // ANALYZE stats the rating/favorite indexes can scan every live row per page.
                         String clause="deleted=0 AND id IN("+marks(part.size())+")";
                         String[] args=part.stream().map(String::valueOf).toArray(String[]::new);
-                        try(Cursor rows=sql.rawQuery("SELECT id,"+column+" FROM media WHERE "+clause,args)){
+                        try(Cursor rows=sql.rawQuery("SELECT id,"+column+" FROM media NOT INDEXED WHERE "+clause,args)){
                             while(rows.moveToNext())before.put(rows.getLong(0),rows.isNull(1)?-1:rows.getInt(1));
                         }
                         int expected=0;
                         for(int old:before.values())if(old!=value)expected++;
                         if(expected>0){
-                            android.content.ContentValues update=new android.content.ContentValues(1);
-                            update.put(column,value);
-                            int count=sql.update("media",update,clause+" AND "+column+" IS NOT "+value,args);
-                            if(count!=expected)throw new IllegalStateException("部分图片未能更新");
+                            try(var update=sql.compileStatement("UPDATE media NOT INDEXED SET "+column+"=?1"
+                                    +" WHERE "+column+" IS NOT ?1 AND "+clause)){
+                                update.bindLong(1,value);
+                                for(int i=0;i<part.size();i++)update.bindLong(i+2,part.get(i));
+                                if(update.executeUpdateDelete()!=expected)throw new IllegalStateException("部分图片未能更新");
+                            }
                         }
                         if(progress!=null&&progress.cancelled){stopped=true;break;}
                         sql.setTransactionSuccessful();

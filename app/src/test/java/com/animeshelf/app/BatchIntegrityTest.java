@@ -181,6 +181,73 @@ public class BatchIntegrityTest {
         }
     }
 
+    @Test public void denseFavoritesPreviewVerifiesCountsAndNeverFillsGapsOnWrite()throws Exception{
+        var f=new LibraryDatabaseTest();
+        var ids=new ArrayList<>(seed(f,2048));
+        var sql=f.db.getWritableDatabase();
+        sql.execSQL("UPDATE media SET favorite=1");
+        assertTrue(SelectionUi.favoritePreview(f.db,ids,()->true));
+        List<Long> holes=List.of(170L,330L,500L,700L,970L,1150L,1520L);
+        for(long id:holes)f.db.setFavorite(id,false);
+        assertFalse(SelectionUi.favoritePreview(f.db,ids,()->true));
+        ids.removeAll(holes);
+        Collections.shuffle(ids,new Random(41));
+        var before=new ArrayList<>(ids);
+        assertTrue(SelectionUi.favoritePreview(f.db,ids,()->true));
+        assertEquals(before,ids);
+        ids.add(ids.get(0));
+        assertTrue(SelectionUi.favoritePreview(f.db,ids,()->true));
+        ids.remove(ids.size()-1);
+        sql.execSQL("UPDATE media SET deleted=1 WHERE id=2047");
+        assertFalse(SelectionUi.favoritePreview(f.db,ids,()->true));
+        sql.execSQL("UPDATE media SET deleted=0 WHERE id=2047");
+        ids.remove(2047L); // Nine segments must use the existing exact page reader.
+        assertTrue(SelectionUi.favoritePreview(f.db,ids,()->true));
+        f.db.setFavorite(2048L,false);
+        assertFalse(SelectionUi.favoritePreview(f.db,ids,()->true));
+        AtomicInteger checks=new AtomicInteger();
+        assertFalse(SelectionUi.favoritePreview(f.db,before,()->checks.incrementAndGet()==1));
+        assertEquals(2,checks.get());
+        try(var host=Robolectric.buildActivity(Activity.class).setup()){
+            var a=host.get();
+            var bar=SelectionUi.bar(a,()->ids,LibraryQuery::new,()->{});
+            a.setContentView(bar);SelectionUi.enabled(bar,true);ActionBarsTest.settle();
+            assertEquals("收藏所选图片",bar.findViewById(R.id.btnFav).getContentDescription());
+            assertTrue(bar.findViewById(R.id.btnFav).performClick());ActionBarsTest.settle();
+        }
+        for(long id:holes)assertFalse(f.db.getMedia(id).favorite);
+        assertTrue(f.db.getMedia(2048L).favorite);
+        assertFalse(SelectionUi.favoritePreview(f.db,List.of(),()->true));
+    }
+
+    @Test public void explicitIdsRemainExactAcrossLongRangeAndPageBoundaries() throws Exception {
+        var f=new LibraryDatabaseTest();
+        f.setup();
+        var sql=f.db.getWritableDatabase();
+        long base=Long.MAX_VALUE-1025;
+        sql.execSQL("WITH RECURSIVE s(i) AS(SELECT 0 UNION ALL SELECT i+1 FROM s WHERE i<1025)"
+                +" INSERT INTO media(id,uri,name) SELECT ?+i,'content://big/'||i,'img-'||i||'.png' FROM s",
+                new Object[]{base});
+        List<Long> selected=new ArrayList<>();
+        for(int i=0;i<=1025;i++)if(i!=127&&i!=128)selected.add(base+i);
+        Collections.shuffle(selected,new Random(71));
+        assertFalse(SelectionUi.favoritePreview(f.db,selected,()->true));
+        var favorites=BulkMetadataEdit.value(f.db,selected,null,true,null);
+        assertEquals(selected,favorites.changed());
+        assertTrue(SelectionUi.favoritePreview(f.db,selected,()->true));
+        assertTrue(SelectionUi.allFavorite(f.db,selected));
+        assertEquals(selected,BulkMetadataEdit.value(f.db,selected,4,null,null).changed());
+        assertEquals(1024,f.scalar("SELECT COUNT(*) FROM media WHERE rating=4 AND favorite=1"));
+        assertEquals(1024,f.scalar("SELECT COUNT(*) FROM sidecar_jobs WHERE status='PENDING' AND revision=2"));
+        for(long hole:List.of(base+127,base+128)){
+            assertFalse(f.db.getMedia(hole).favorite);
+            assertEquals(0,f.db.getMedia(hole).rating);
+        }
+        sql.execSQL("UPDATE media SET deleted=1 WHERE id=?",new Object[]{Long.MAX_VALUE});
+        assertFalse(SelectionUi.favoritePreview(f.db,selected,()->true));
+        assertEquals(List.of(Long.MAX_VALUE),BulkMetadataEdit.value(f.db,selected,4,null,null).failed());
+    }
+
     @Test public void staleFavoriteReadsStopAtPageBoundariesAndNeverDropAQueuedWrite()throws Exception{
         var f=new LibraryDatabaseTest();var ids=seed(f,1024);
         assertTrue(BulkMetadataEdit.value(f.db,ids,null,true,null).complete());

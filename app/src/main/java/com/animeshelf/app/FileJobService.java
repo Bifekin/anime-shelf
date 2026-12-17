@@ -141,24 +141,39 @@ public final class FileJobService extends Service {
             notice.setProgress(summary.total,summary.done+summary.failed,false);
         return notice.build();
     }
+    static String resultMessage(FileJobs jobs, FileJobs.Summary result, String startError) {
+        String label=FileJobs.action(result.operation);
+        if(startError!=null)return label+"未启动";
+        if("LIBRARY_CHANGED".equals(result.status))return "图库已更换，任务已停用";
+        if(result.allSkipped()){
+            String reason=jobs.skipReason(result.id);
+            if("已在目标目录".equals(reason)||"目标已有相同文件".equals(reason))
+                return reason+"，无需"+label+" · "+result.skippedMessage();
+            return label+" · "+result.skippedMessage();
+        }
+        if(result.skipped>0){
+            return label+("PAUSED".equals(result.status)?"已暂停":"")+" · "+result.skippedMessage();
+        }
+        return switch(result.status){
+            case "COMPLETE" -> result.total>0&&result.done==result.total?label+"成功":"没有待"+label+"的项目";
+            case "PAUSED" -> label+"已暂停";
+            default -> result.done>0?label+"部分完成":label+"失败";
+        };
+    }
+
     static void resultNotice(Context context,String task,String feedback,String startError){
         FileJobs jobs=FileJobs.get(context);
         FileJobs.Summary result=jobs.summary(task);
         if(result==null)return;
-        String label=FileJobs.action(result.operation);
-        String count="（"+result.done+"/"+result.total+"）";
-        String message=startError!=null?label+"未启动":switch(result.status){
-            case "COMPLETE" -> label+"成功";
-            case "PAUSED" -> label+"已暂停";
-            case "LIBRARY_CHANGED" -> "图库已更换，任务已停用";
-            default -> result.done>0?label+"部分完成":label+"失败";
-        };
-        String convergence=jobs.convergeResult(task);
-        if(startError==null&&"COMPLETE".equals(result.status)&&convergence!=null)message=convergence;
+        String message=resultMessage(jobs,result,startError);
+        String count=result.skipped>0||result.total==0?"":"（"+result.done+"/"+result.total+"）";
+        if(startError==null&&"COMPLETE".equals(result.status)&&result.postResult!=null){
+            message=result.postResult+(result.skipped>0?" · 已跳过 "+result.skipped+" 项":"");
+        }
         TaskFeedback.finished(context,feedback,message+(startError==null&&"PARTIAL".equals(result.status)&&result.done>0?count:""));
         // A partial cleanup needs a durable link to the failed items, even for TRASH.
         if(("TRASH".equals(result.operation)||"PURGE".equals(result.operation))
-                &&"COMPLETE".equals(result.status)&&startError==null)return;
+                &&"COMPLETE".equals(result.status)&&result.skipped==0&&startError==null)return;
         createChannel(context.getSystemService(NotificationManager.class));
         String details=message+count+(startError==null?"":" · "+startError);
         TaskFeedback.post(context,task,RESULT_NOTIFICATION,taskNotice(context,task,RESULT_NOTIFICATION,details)

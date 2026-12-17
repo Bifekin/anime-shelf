@@ -12,11 +12,13 @@ final class MetadataWriteBatch {
     static final int BULK_THRESHOLD=16;
     static final int COMMIT_CHUNK=24;
     static final int CONFLICT_LIBRARY=2, CONFLICT_EXTERNAL=3, CONFLICT_MERGE=4, CONFLICT_EXTERNAL_SKIP_DELETED=5;
+    private static final int RESTORE_DISK=6;
     static final class Run {
         long id,epoch,updated;String status,error;int total,processed,saved,failed,policy;boolean force;
         boolean conflictsOnly(){return policy==CONFLICT_LIBRARY||policy==CONFLICT_EXTERNAL||policy==CONFLICT_MERGE||policy==CONFLICT_EXTERNAL_SKIP_DELETED;}
         boolean external(){return policy==CONFLICT_EXTERNAL||policy==CONFLICT_EXTERNAL_SKIP_DELETED;}
         boolean merge(){return policy==CONFLICT_MERGE;}
+        boolean restoring(){return policy==RESTORE_DISK;}
         boolean active(){return "READY".equals(status)||"RUNNING".equals(status)||"PAUSED".equals(status);}
     }
     static final class MergePreview {
@@ -25,17 +27,25 @@ final class MetadataWriteBatch {
     interface Progress {boolean stopped();void update(Run run);}
     final Context context;final AppDatabase db;final SQLiteDatabase sql;
     long directoryListings;Runnable afterItem=()->{};SidecarManager writer;
+    Runnable beforeRestoreCommit=()->{};
+    int largestRestoreGroup,groupedRestores,restoreCommits;
+    long restoreWriteNanos,maxRestoreWriteNanos;
     MetadataWriteBatch(Context c){context=c.getApplicationContext();db=AppDatabase.get(c);sql=db.getWritableDatabase();}
     Run latest(){try(Cursor q=sql.rawQuery("SELECT * FROM metadata_save_runs ORDER BY id DESC LIMIT 1",null)){return q.moveToFirst()?read(q):null;}}
     Run get(long id){try(Cursor q=sql.rawQuery("SELECT * FROM metadata_save_runs WHERE id=?",new String[]{""+id})){return q.moveToFirst()?read(q):null;}}
     private Run read(Cursor c){Run r=new Run();r.id=c.getLong(c.getColumnIndexOrThrow("id"));r.epoch=c.getLong(c.getColumnIndexOrThrow("epoch"));r.updated=c.getLong(c.getColumnIndexOrThrow("updated_at"));r.status=c.getString(c.getColumnIndexOrThrow("status"));r.error=c.getString(c.getColumnIndexOrThrow("error"));r.total=c.getInt(c.getColumnIndexOrThrow("total"));r.processed=c.getInt(c.getColumnIndexOrThrow("processed"));r.saved=c.getInt(c.getColumnIndexOrThrow("saved"));r.failed=c.getInt(c.getColumnIndexOrThrow("failed"));r.policy=c.getInt(c.getColumnIndexOrThrow("force_write"));r.force=r.policy==1||r.policy==CONFLICT_LIBRARY;return r;}
     Run create(List<Long> selection,boolean force){return create(selection,force?1:0);}
+    Run createRestore(List<Long> selection){
+        if(selection==null||selection.isEmpty())throw new IllegalArgumentException("请选择要还原的图片");
+        return create(new ArrayList<>(new LinkedHashSet<>(selection)),RESTORE_DISK);
+    }
     Run createConflicts(boolean external){return createConflicts(null,external?CONFLICT_EXTERNAL:CONFLICT_LIBRARY);}
     Run createConflicts(List<Long> selection,int policy){return create(selection,policy);}
     private Run create(List<Long> selection,int policy){
         boolean conflictsOnly=policy==CONFLICT_LIBRARY||policy==CONFLICT_EXTERNAL||policy==CONFLICT_MERGE||policy==CONFLICT_EXTERNAL_SKIP_DELETED;
         synchronized(SidecarManager.LOCK){sql.beginTransaction();try{
             Run previous=latest();if(previous!=null&&previous.active()){
+                if(previous.restoring())throw new IllegalStateException("请在元数据任务中继续还原或结束当前还原批次");
                 if(selection==null&&!conflictsOnly){sql.setTransactionSuccessful();return previous;}
                 throw new IllegalStateException("已有未结束的保存批次，请在保存状态页继续或结束该批次");
             }
@@ -44,13 +54,15 @@ final class MetadataWriteBatch {
             android.content.ContentValues values=new android.content.ContentValues();values.put("status","READY");values.put("force_write",policy);values.put("epoch",FileJobs.epoch(context));values.put("updated_at",System.currentTimeMillis());
             long id=sql.insertOrThrow("metadata_save_runs",null,values);
             String base="INSERT OR IGNORE INTO metadata_save_items(run_id,media_id,volume,folder,saved_before) SELECT ?,m.id,COALESCE(m.volume,''),COALESCE(m.folder_key,''),COALESCE(j.saved_at,0) FROM media m ";
-            if(selection==null)sql.execSQL(base+"JOIN sidecar_jobs j ON j.media_id=m.id WHERE m.deleted=0"
+            if(policy==RESTORE_DISK)RestoreSelection.capture(sql,id,selection);
+            else if(selection==null)sql.execSQL(base+"JOIN sidecar_jobs j ON j.media_id=m.id WHERE m.deleted=0"
                     +com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")
                     +com.animeshelf.app.hidden.HiddenSql.notPending("m")+" AND j.status"+(conflictsOnly?"='CONFLICT'":"<>'SAVED'"),new Object[]{id});
             else for(int start=0;start<selection.size();start+=PAGE){List<Long> part=selection.subList(start,Math.min(start+PAGE,selection.size()));List<String> marks=new ArrayList<>();List<Object> args=new ArrayList<>();args.add(id);for(long media:part){marks.add("?");args.add(media);}sql.execSQL(base+(conflictsOnly?"JOIN":"LEFT JOIN")+" sidecar_jobs j ON j.media_id=m.id WHERE m.deleted=0 "+(conflictsOnly?"AND j.status='CONFLICT' ":"")+"AND m.id IN("+String.join(",",marks)+")",args.toArray());}
             sql.execSQL("UPDATE metadata_save_runs SET total=(SELECT COUNT(*) FROM metadata_save_items WHERE run_id=?) WHERE id=?",new Object[]{id,id});
             Run run=get(id);
             if(conflictsOnly&&run.total==0)throw new IllegalStateException("没有需要批量处理的元数据冲突");
+            if(run.restoring()&&run.total!=selection.size())throw new IllegalStateException("未能完整记录还原选区");
             sql.setTransactionSuccessful();return run;
         }finally{sql.endTransaction();}}
     }
@@ -111,8 +123,24 @@ final class MetadataWriteBatch {
         return preview;
     }
     void finish(long id,String status,String error){sql.execSQL("UPDATE metadata_save_runs SET status=?,error=?,updated_at=? WHERE id=?",new Object[]{status,error,System.currentTimeMillis(),id});}
+    void cancel(long id){
+        synchronized(SidecarManager.LOCK){
+            Run current=get(id);
+            if(current==null||!current.active())return;
+            if(current.restoring())MetadataRestore.end(this,id,"CANCELLED",null);
+            else finish(id,"CANCELLED",null);
+        }
+    }
     Run run(long id,Progress progress)throws Exception{
         Run initial=get(id);if(initial==null||!initial.active())return initial;
+        if(initial.restoring()){
+            if(writer==null)writer=new SidecarManager(context,db);
+            try{return new MetadataRestore(this,initial,progress).run();}
+            finally{
+                directoryListings=writer.directoryListings;
+                if(writer.restoreReader!=null)writer.restoreReader.clear();
+            }
+        }
         writer=writer==null?new SidecarManager(context,db,true):writer;
         finish(id,"RUNNING",null);long[] lastUpdate={0};
         try{

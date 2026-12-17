@@ -17,7 +17,7 @@ import java.util.concurrent.Future;
 /**
  * Album catalog repository backed by persistent stats cache (album_stats_cache),
  * 3-tier sticky default covers (manual > surviving sticky > MAX(media_id)),
- * and monotonic library_rev invalidation for sub-50ms album screen startup.
+ * and dependency-specific revisions for annotation, membership and file changes.
  */
 final class AlbumRepository {
     static final String STICKY_COVER_ORDER = "sticky_max_id";
@@ -41,7 +41,7 @@ final class AlbumRepository {
 
     private static final String INSERT_STATS = "INSERT OR REPLACE INTO album_stats_cache("
             + "album_id,media_count,latest_modified,cover_media_id,cover_uri,cover_order,"
-            + "library_rev,rule_hash,computed_day,time_sensitive,updated_at) ";
+            + "library_rev,rule_hash,computed_day,time_sensitive,updated_at,dependencies) ";
     private static final ExecutorService CACHE_WRITER = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "AlbumStatsCacheWriter");
         t.setDaemon(true);
@@ -74,13 +74,13 @@ final class AlbumRepository {
     // even when the cached count is usable. Hidden-inclusive results must stay out of this cache.
     private static List<Models.Album> definitions(AppDatabase db, String where, String[] args) {
         SQLiteDatabase sql = db.getReadableDatabase();
-        long revision = LibrarySchema.readLibraryRevision(sql);
+        CatalogRevision revisions = CatalogRevision.read(sql);
         String stackKey=stackKey(sql);
         long today = LocalDate.now().toEpochDay();
         boolean showHidden = HiddenPrefs.showHiddenInApp();
         String query = "SELECT a.*,COALESCE(c.media_count,0) AS cnt,COALESCE(c.latest_modified,0) AS modified,"
                 + "(SELECT COUNT(*) FROM albums b WHERE b.parent_id=a.id) AS child_cnt,"
-                + "c.library_rev,c.rule_hash,c.computed_day,c.time_sensitive,c.cover_order,"
+                + "c.library_rev,c.dependencies,c.rule_hash,c.computed_day,c.time_sensitive,c.cover_order,"
                 + "p.uri AS pinned_cover,ms.uri AS cached_cover FROM albums a"
                 + " LEFT JOIN album_stats_cache c ON c.album_id=a.id"
                 + " LEFT JOIN media p ON p.id=a.cover_media_id AND p.deleted=0 AND p.excluded=0 AND p.offline=0"
@@ -92,6 +92,7 @@ final class AlbumRepository {
         Map<Long, Models.Album> missing = new HashMap<>();
         try (Cursor c = sql.rawQuery(query, args)) {
             int rev = c.getColumnIndexOrThrow("library_rev");
+            int dependencies = c.getColumnIndexOrThrow("dependencies");
             int hash = c.getColumnIndexOrThrow("rule_hash");
             int day = c.getColumnIndexOrThrow("computed_day");
             int timeSensitive = c.getColumnIndexOrThrow("time_sensitive");
@@ -111,6 +112,7 @@ final class AlbumRepository {
                 }
                 boolean compatible = !showHidden && STICKY_COVER_ORDER.equals(c.getString(order))
                         && (expectedHash.equals(c.getString(hash)) || a.smart&&(expectedHash+"|origin").equals(c.getString(hash)));
+                long revision = revisions.forMask(a.smart ? c.getInt(dependencies) : CatalogRevision.MEMBERS);
                 boolean fresh = compatible && revision >= 0 && c.getLong(rev) == revision
                         && (c.getInt(timeSensitive)==0||inWindow&&c.getLong(day)==today);
                 String pin = c.getString(pinned);
@@ -132,7 +134,7 @@ final class AlbumRepository {
                 }
             }
         }
-        if (!missing.isEmpty()) refreshOrdinary(db, missing, showHidden, revision, today);
+        if (!missing.isEmpty()) refreshOrdinary(db, missing, showHidden, revisions.forMask(CatalogRevision.MEMBERS), today);
         return out;
     }
 
@@ -175,9 +177,64 @@ final class AlbumRepository {
         schedulePersistOrdinaryCovers(sql, writes, revision, today);
     }
 
+    // Share an exact aggregate only during a single catalog load. Keep pinned and sticky
+    // covers separate, and never reuse a result after an intervening library mutation.
+    private record Filter(String where, List<String> args, long revision, long sticky) {}
+    private record Stats(int count, long modified, long cover, String uri) {}
+    static final class Aggregates {
+        private final Map<Filter, Stats> values = new java.util.concurrent.ConcurrentHashMap<>();
+    }
+
+    private record PendingStats(long originRevision, Object[] values) {}
+    private static final class ReadPass {
+        final java.time.ZonedDateTime at = QueryDefinition.now();
+        final Map<Filter, Stats> repeated;
+        final Map<Filter, String> windows = new HashMap<>();
+        private final SQLiteDatabase sql;
+        private final List<PendingStats> pending = new ArrayList<>();
+
+        ReadPass(AppDatabase db) { this(db, new Aggregates()); }
+        ReadPass(AppDatabase db, Aggregates aggregates) {
+            sql = db.getReadableDatabase();
+            repeated = aggregates.values;
+        }
+
+        void store(long originRevision, Object[] values) {
+            pending.add(new PendingStats(originRevision, values));
+            if (pending.size() == 64) flush();
+        }
+
+        // All rule evaluation happens before taking the write lock. Only reproducible stats
+        // are batched here. Every row still checks both global and applicable origin revisions.
+        void flush() {
+            if (pending.isEmpty()) return;
+            try {
+                if (!sql.isOpen() || sql.isReadOnly() || HiddenPrefs.showHiddenInApp()) return;
+                boolean batch = pending.size() > 1 && !sql.inTransaction();
+                if (batch) sql.beginTransactionNonExclusive();
+                try {
+                    for (PendingStats row : pending) {
+                        sql.execSQL(INSERT_STATS + "SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE ?="
+                                + "(SELECT CAST(value AS INTEGER) FROM library_settings WHERE key='library_rev')"
+                                + (row.originRevision < 0 ? "" : " AND " + OriginStore.REV + "=" + row.originRevision),
+                                row.values);
+                    }
+                    if (batch) sql.setTransactionSuccessful();
+                } finally {
+                    if (batch) sql.endTransaction();
+                }
+            } catch (android.database.SQLException | IllegalStateException ignored) {
+                // A closed or restored database will recompute these optional rows on demand.
+            } finally {
+                pending.clear();
+            }
+        }
+    }
+
     static List<Models.Album> getAlbums(AppDatabase db) {
         List<Models.Album> rows = getAlbumDefinitions(db, true);
         Map<Long, Models.Album> sharedDefs = null;
+        ReadPass pass = new ReadPass(db);
         for (int i = 0; i < rows.size(); i++) {
             Models.Album a = rows.get(i);
             if (!a.smart || !a.statsStale) continue;
@@ -188,12 +245,13 @@ final class AlbumRepository {
                     sharedDefs.put(item.id, item);
                 }
             }
-            RefreshResult res = refreshSmartAlbum(db, a, sharedDefs);
+            RefreshResult res = refreshSmartAlbum(db, a, sharedDefs, pass);
             a.count = res.count;
             a.modified = res.modified;
             if (res.coverComputed) a.coverUri = res.coverUri;
             a.statsStale = false;
         }
+        pass.flush();
         return rows;
     }
 
@@ -219,15 +277,17 @@ final class AlbumRepository {
         }
         if (staleCount == 0) return children;
         Map<Long, Models.Album> sharedDefs = staleCount > 1 ? buildDefinitionMap(db) : null;
+        ReadPass pass = new ReadPass(db);
         for (int i = 0; i < children.size(); i++) {
             Models.Album child = children.get(i);
             if (!child.smart || !child.statsStale) continue;
-            RefreshResult res = refreshSmartAlbum(db, child, sharedDefs);
+            RefreshResult res = refreshSmartAlbum(db, child, sharedDefs, pass);
             child.count = res.count;
             child.modified = res.modified;
             if (res.coverComputed) child.coverUri = res.coverUri;
             child.statsStale = false;
         }
+        pass.flush();
         return children;
     }
 
@@ -242,57 +302,79 @@ final class AlbumRepository {
     }
 
     static RefreshResult refreshSmartAlbum(AppDatabase db, Models.Album album, Map<Long, Models.Album> sharedDefs) {
-        SQLiteDatabase sql = db.getReadableDatabase();
-        long revBefore = LibrarySchema.readLibraryRevision(sql);
+        return refreshSmartAlbum(db, album, sharedDefs, new Aggregates());
+    }
+
+    static RefreshResult refreshSmartAlbum(AppDatabase db, Models.Album album,
+                                            Map<Long, Models.Album> sharedDefs, Aggregates aggregates) {
+        ReadPass pass = new ReadPass(db, aggregates);
+        RefreshResult result = refreshSmartAlbum(db, album, sharedDefs, pass);
+        pass.flush();
+        return result;
+    }
+
+    private static RefreshResult refreshSmartAlbum(AppDatabase db, Models.Album album,
+                                                    Map<Long, Models.Album> sharedDefs, ReadPass pass) {
+        SQLiteDatabase sql = pass.sql;
+        CatalogRevision revisions = CatalogRevision.read(sql);
         String stackKey=stackKey(sql);
-        long today = LocalDate.now().toEpochDay();
+        long today = pass.at.toLocalDate().toEpochDay();
         boolean showHidden = HiddenPrefs.showHiddenInApp();
         String mediaVisibility = visible("m", showHidden);
-        AlbumRules.CompiledRule compiled = AlbumRules.compile(db, album.id, sharedDefs);
+        AlbumRules.CompiledRule compiled = AlbumRules.compile(db, album.id, sharedDefs, pass.at);
+        long revBefore = revisions.forMask(compiled.dependencies);
         long originRevision=compiled.valid&&compiled.sql.where.contains("media_origin")?OriginStore.revision(sql):-1L;
 
         String pinnedCover = album.coverMediaId > 0 ? queryPinnedCover(sql, album.coverMediaId, showHidden) : null;
         long prevStickyId = pinnedCover == null ? readCachedCoverMediaId(sql, album.id) : 0L;
-        int count = 0;
-        long modified = 0L;
-        long resolvedCoverId = pinnedCover != null ? album.coverMediaId : 0L;
-        String coverUri = pinnedCover;
-        boolean coverComputed = true;
-
-        if (compiled.valid) {
-            // Resolve the sticky member inside the same filtered aggregate. A second evaluation of
-            // the rule can otherwise rebuild an entire tag/album subquery just to check one cover.
-            String sticky = prevStickyId > 0
-                    ? "MAX(CASE WHEN m.id=? AND m.deleted=0 AND m.excluded=0 AND m.offline=0 THEN m.id END),"
-                    : "";
-            List<String> args = new ArrayList<>(compiled.sql.args.size() + 1);
-            if (prevStickyId > 0) args.add(Long.toString(prevStickyId));
-            args.addAll(compiled.sql.args);
-            String query = "SELECT s.cnt,s.modified,c.id,c.uri FROM ("
-                    + "SELECT COUNT(*) AS cnt,COALESCE(MAX(m.date_modified),0) AS modified,"
-                    + "COALESCE(" + sticky + "MAX(m.id),0) AS cover_id FROM media m WHERE ("
-                    + compiled.sql.where + ")" + mediaVisibility
-                    + ") s LEFT JOIN media c ON c.id=s.cover_id";
-            try (Cursor rows = sql.rawQuery(query, args.toArray(new String[0]))) {
-                if (rows.moveToFirst()) {
-                    count = rows.getInt(0);
-                    modified = rows.getLong(1);
-                    if (pinnedCover == null && count > 0) {
-                        resolvedCoverId = rows.getLong(2);
-                        coverUri = rows.getString(3);
-                    }
-                }
-            }
+        String where = compiled.sql.where;
+        boolean volatileRule = !compiled.valid || where.contains("sidecar_jobs")
+                || where.contains("tag_group_items") || where.contains("model_");
+        boolean share = !volatileRule && !showHidden && revBefore >= 0 && originRevision < 0
+                && !where.contains("media_stacks") && compiled.dependencies != CatalogRevision.ALL
+                && compiled.sql.args.size() <= 32 && where.length() <= 8192;
+        Filter key = share ? new Filter(where, compiled.sql.args, revisions.library(), prevStickyId) : null;
+        Stats stats;
+        if (share && (pass.repeated.size() < 64 || pass.repeated.containsKey(key))) {
+            stats = pass.repeated.computeIfAbsent(key, ignored ->
+                    aggregate(sql, compiled.sql, prevStickyId, mediaVisibility));
+        } else {
+            stats = compiled.valid ? aggregate(sql, compiled.sql, prevStickyId, mediaVisibility)
+                    : new Stats(0, 0, 0, null);
         }
-
-        if (count == 0) coverUri = null;
+        long coverId = pinnedCover != null ? album.coverMediaId : stats.cover;
+        String coverUri = stats.count == 0 ? null : pinnedCover != null ? pinnedCover : stats.uri;
         if (!showHidden && revBefore >= 0) {
-            persistSmartStats(sql, album, count, modified, resolvedCoverId, coverUri,
-                    revBefore, today, compiled.timeSensitive||!compiled.valid||compiled.sql.where.contains("sidecar_jobs")
-                            ||compiled.sql.where.contains("tag_group_items")||compiled.sql.where.contains("model_"), originRevision,
-                    (compiled.sql.where.contains("media_stacks")?stackKey:"")+windowKey(sql,album,compiled));
+            String deadline = "";
+            if (compiled.timeSensitive) {
+                if (share && (pass.windows.size() < 64 || pass.windows.containsKey(key))) {
+                    deadline = pass.windows.computeIfAbsent(key, unused -> windowKey(sql, album, compiled, pass.at));
+                } else deadline = windowKey(sql, album, compiled, pass.at);
+            }
+            String hash = ruleHash(album, false) + (where.contains("media_stacks") ? stackKey : "")
+                    + deadline + (originRevision < 0 ? "" : "|origin");
+            pass.store(originRevision, new Object[]{album.id, stats.count, stats.modified,
+                    coverUri == null ? 0L : coverId, coverUri, STICKY_COVER_ORDER, revBefore, hash, today,
+                    compiled.timeSensitive || volatileRule ? 1 : 0, System.currentTimeMillis(),
+                    compiled.dependencies, revisions.library()});
         }
-        return new RefreshResult(count, modified, coverUri, coverComputed);
+        return new RefreshResult(stats.count, stats.modified, coverUri, true);
+    }
+
+    private static Stats aggregate(SQLiteDatabase sql, SmartRule.Sql rule, long previous, String visibility) {
+        String sticky = previous > 0
+                ? "MAX(CASE WHEN m.id=? AND m.deleted=0 AND m.excluded=0 AND m.offline=0 THEN m.id END)," : "";
+        List<String> args = new ArrayList<>(rule.args.size() + 1);
+        if (previous > 0) args.add(Long.toString(previous));
+        args.addAll(rule.args);
+        String query = "SELECT s.cnt,s.modified,c.id,c.uri FROM ("
+                + "SELECT COUNT(*) AS cnt,COALESCE(MAX(m.date_modified),0) AS modified,"
+                + "COALESCE(" + sticky + "MAX(m.id),0) AS cover_id FROM media m WHERE ("
+                + rule.where + ")" + visibility + ") s LEFT JOIN media c ON c.id=s.cover_id";
+        try (Cursor rows = sql.rawQuery(query, args.toArray(new String[0]))) {
+            if (!rows.moveToFirst()) return new Stats(0, 0, 0, null);
+            return new Stats(rows.getInt(0), rows.getLong(1), rows.getLong(2), rows.getString(3));
+        }
     }
 
     private static void schedulePersistOrdinaryCovers(SQLiteDatabase sql, List<PendingOrdinaryCover> batch,
@@ -303,15 +385,16 @@ final class AlbumRepository {
             // never let an old worker open a new database and populate its cache.
             if (!sql.isOpen() || HiddenPrefs.showHiddenInApp()) return;
             try {
-                if (LibrarySchema.readLibraryRevision(sql) != revision) return;
+                if (CatalogRevision.read(sql).forMask(CatalogRevision.MEMBERS) != revision) return;
                 sql.beginTransactionNonExclusive();
-                try (SQLiteStatement write = sql.compileStatement(INSERT_STATS + "VALUES(?,?,?,?,?,?,?,?,?,?,?)")) {
-                    if (LibrarySchema.readLibraryRevision(sql) != revision) return;
+                try (SQLiteStatement write = sql.compileStatement(INSERT_STATS + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                    if (CatalogRevision.read(sql).forMask(CatalogRevision.MEMBERS) != revision) return;
                     write.bindString(6, STICKY_COVER_ORDER);
                     write.bindLong(7, revision);
                     write.bindLong(9, today);
                     write.bindLong(10, 0);
                     write.bindLong(11, System.currentTimeMillis());
+                    write.bindLong(12, CatalogRevision.MEMBERS);
                     for (PendingOrdinaryCover item : batch) {
                         write.bindLong(1, item.albumId);
                         write.bindLong(2, item.count);
@@ -345,22 +428,24 @@ final class AlbumRepository {
     }
 
     private static long earliest(SQLiteDatabase sql,String field,long threshold){
-        try(Cursor c=sql.rawQuery("SELECT MIN("+field+") FROM media m WHERE "+field+">0 AND "+field+">=?",
-                new String[]{Long.toString(threshold)})){
+        // Keep the live-media index prefix. Pending and hidden rows cannot move this deadline.
+        try(Cursor c=sql.rawQuery("SELECT "+field+" FROM media m WHERE "+LibraryQuery.visibleMedia("all")
+                +visible("m",false)+" AND "+field+">=? ORDER BY "+field+" ASC LIMIT 1",
+                new String[]{Long.toString(Math.max(1, threshold))})){
             return c.moveToFirst()&&!c.isNull(0)?c.getLong(0):Long.MAX_VALUE;
         }
     }
 
-    private static String windowKey(SQLiteDatabase sql,Models.Album album,AlbumRules.CompiledRule compiled){
+    private static String windowKey(SQLiteDatabase sql,Models.Album album,AlbumRules.CompiledRule compiled,java.time.ZonedDateTime atTime){
         if(!compiled.timeSensitive||!compiled.valid)return "";
         // Composite rolling windows may enter/leave through multiple branches. Do not guess their expiry.
         SmartRule tree=SmartRule.fromJson(album.ruleJson);
         if(tree.parentOnly||!tree.groups.isEmpty()||tree.conditions.size()!=1)return "";
         SmartRule.Condition condition=tree.conditions.get(0);
         if(!condition.field.startsWith("date"))return "";
-        java.time.ZoneId zone=java.time.ZoneId.systemDefault();
-        long now=System.currentTimeMillis();
-        long expires=java.time.LocalDate.now(zone).plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
+        java.time.ZoneId zone=atTime.getZone();
+        long now=atTime.toInstant().toEpochMilli();
+        long expires=atTime.toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
         if(QueryDefinition.relative(condition.op)&&!"calendarDays".equals(condition.op)){
             if(!java.util.Set.of("lastDays","rollingDays").contains(condition.op)||compiled.sql.args.size()!=2)return "";
             String field=SmartRule.NUM.get(condition.field);
@@ -389,24 +474,6 @@ final class AlbumRepository {
     private static String stackKey(SQLiteDatabase sql){
         return "|stack="+android.database.DatabaseUtils.stringForQuery(sql,
                 "SELECT COALESCE((SELECT value FROM library_settings WHERE key='stack_rev'),'0')",null);
-    }
-
-    private static void persistSmartStats(SQLiteDatabase sql, Models.Album album, int count, long modified,
-                                          long coverId, String coverUri, long revision, long today,
-                                          boolean timeSensitive,long originRevision,String stackKey) {
-        if (HiddenPrefs.showHiddenInApp() || sql.isReadOnly()) return;
-        try {
-            // Check the revision atomically with the write so a late worker cannot overwrite
-            // newer stats. SQLite serializes writers, including the ordinary cache transaction.
-            sql.execSQL(INSERT_STATS + "SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE ?="
-                            + "(SELECT CAST(\"value\" AS INTEGER) FROM library_settings WHERE \"key\"='library_rev')"
-                            + (originRevision<0?"":" AND "+OriginStore.REV+"="+originRevision),
-                    new Object[]{album.id, count, modified, coverUri == null ? 0L : coverId, coverUri,
-                            STICKY_COVER_ORDER, revision, ruleHash(album, false)+stackKey+(originRevision<0?"":"|origin"), today,
-                            timeSensitive ? 1 : 0, System.currentTimeMillis(), revision});
-        } catch (android.database.SQLException | IllegalStateException ignored) {
-            // Cache persistence is optional when the database is being closed or restored.
-        }
     }
 
     private static long readCachedCoverMediaId(SQLiteDatabase sql, long albumId) {

@@ -21,6 +21,7 @@ public class MediaBrowseTest {
     Context c;AppDatabase db;long first,second,tag,album;
     @Before public void setup()throws Exception{
         new ActivitySmokeTest().setup();c=RuntimeEnvironment.getApplication();c.getSharedPreferences("display",0).edit().clear().commit();db=AppDatabase.get(c);
+        ThumbnailInputs.register(c,"content://browse/a","content://browse/b");
         Models.MediaItem m=new Models.MediaItem();m.name="abc_100%.jpg";m.uri="content://browse/a";m.relativePath="Pictures/Test/";first=db.upsertMedia(m);
         m=new Models.MediaItem();m.name="other.jpg";m.uri="content://browse/b";m.relativePath="Pictures/abc/";second=db.upsertMedia(m);
         tag=db.createTag("abc");db.addTagToMedia(first,tag,"MANUAL",1);db.addTagToMedia(second,tag,"MANUAL",1);

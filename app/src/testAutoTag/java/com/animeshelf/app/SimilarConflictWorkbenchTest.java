@@ -665,11 +665,24 @@ public class SimilarConflictWorkbenchTest {
         SimilarReview review=new SimilarReview(context);
         var groups=review.forLeaders(List.of(a),SimilarImageClusters.gridQuery());
         db.getFolderTreeDefinitions();
-        var candidates=review.candidates(groups,review.folderTimes());
+        var snapshot=review.folderTimes();
+        var candidates=review.candidates(groups,snapshot);
         assertEquals(db.getMedia(newest).dateModified,candidates.get(a).folderModified());
         assertEquals(db.getMedia(b).dateModified,candidates.get(b).folderModified());
+        assertFalse(snapshot.isEmpty());
         db.setRating(newest,5);
+        assertEquals("Changing a rating does not change folder times",snapshot,review.folderTimes());
+        long later=db.getMedia(newest).dateModified+60_000;
+        sql.execSQL("UPDATE media SET date_modified=? WHERE id=?",new Object[]{later,newest});
         assertTrue(review.folderTimes().isEmpty());
+        db.getFolderTreeDefinitions();
+        var refreshed=review.candidates(groups,review.folderTimes());
+        assertEquals(later,refreshed.get(a).folderModified());
+        assertEquals(candidates.get(b).folderModified(),refreshed.get(b).folderModified());
+        sql.execSQL("UPDATE media SET offline=1 WHERE id=?",new Object[]{newest});
+        assertTrue(review.folderTimes().isEmpty());
+        db.getFolderTreeDefinitions();
+        assertEquals(db.getMedia(a).dateModified,review.candidates(groups,review.folderTimes()).get(a).folderModified());
     }
 
     @Test public void crossFilterUsesWholeGroupAndOnlyLightsUpRealStackMembers()throws Exception{

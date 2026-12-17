@@ -91,6 +91,7 @@ final class LibrarySchema {
         db.execSQL("CREATE TABLE IF NOT EXISTS metadata_save_runs(id INTEGER PRIMARY KEY AUTOINCREMENT,status TEXT NOT NULL,total INTEGER DEFAULT 0,processed INTEGER DEFAULT 0,saved INTEGER DEFAULT 0,failed INTEGER DEFAULT 0,force_write INTEGER DEFAULT 0,epoch INTEGER NOT NULL,updated_at INTEGER NOT NULL,error TEXT)");
         db.execSQL("CREATE TABLE IF NOT EXISTS metadata_save_items(run_id INTEGER REFERENCES metadata_save_runs(id) ON DELETE CASCADE,media_id INTEGER NOT NULL,volume TEXT NOT NULL,folder TEXT NOT NULL,saved_before INTEGER DEFAULT 0,status TEXT NOT NULL DEFAULT 'PENDING',error TEXT,PRIMARY KEY(run_id,media_id))");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_save_work ON metadata_save_items(run_id,status,volume,folder,media_id)");
+        installRestoreGuards(db);
         db.execSQL("CREATE TABLE IF NOT EXISTS tag_aliases(alias TEXT PRIMARY KEY,tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_tag_aliases_tag ON tag_aliases(tag_id,alias)");
         db.execSQL("CREATE TABLE IF NOT EXISTS tag_groups(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE)");
@@ -142,6 +143,19 @@ final class LibrarySchema {
             db.execSQL("UPDATE media SET volume=?,folder_key=?,sidecar_key=?,sort_name=?,extension=? WHERE id=?",new Object[]{volume,FolderUtils.normalize((String)r[2]),key(volume,(String)r[2],(String)r[1]),NaturalNames.key((String)r[1]),NaturalNames.extension((String)r[1]),r[0]});
         }
     }
+    static void installRestoreGuards(SQLiteDatabase db){
+        // Only the current explicit disk-restore selection has guards. They are not library data
+        // and must not be backed up or paired with a subsequent library generation.
+        db.execSQL("CREATE TABLE IF NOT EXISTS metadata_restore_guards("
+                +"run_id INTEGER NOT NULL,media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,"
+                +"uri TEXT,path TEXT,name TEXT,relative_path TEXT,document_parent TEXT,sidecar_key TEXT,"
+                +"file_size INTEGER,modified INTEGER,digest TEXT,hidden INTEGER,excluded INTEGER,"
+                +"revision INTEGER,job_status TEXT,baseline TEXT,xmp_modified INTEGER,xmp_size INTEGER,"
+                +"PRIMARY KEY(run_id,media_id),FOREIGN KEY(run_id,media_id) "
+                +"REFERENCES metadata_save_items(run_id,media_id) ON DELETE CASCADE)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_restore_guard_media ON metadata_restore_guards(media_id)");
+    }
+
     static void ensureCacheCoverColumns(SQLiteDatabase db){
         for(String table:new String[]{"tag_stats_cache","folder_stats_cache","album_stats_cache"}){
             Set<String> cols=new HashSet<>();
@@ -156,7 +170,8 @@ final class LibrarySchema {
     static void reconcileTagCounts(SQLiteDatabase db){
         db.execSQL("UPDATE media SET tag_count=(SELECT COUNT(*) FROM media_tags mt WHERE mt.media_id=media.id)");
     }
-    private static void installRevisionTriggers(SQLiteDatabase db){
+    static void installRevisionTriggers(SQLiteDatabase db){
+        CatalogRevision.install(db);
         String guard="COALESCE((SELECT value FROM library_settings WHERE key='sync_import'),'0')='0'";
         // Avoid INSERT OR IGNORE in triggers: SQLite overrides OR IGNORE under outer REPLACE or FK cascade/SET NULL.
         String bumpLib="INSERT INTO library_settings(key,value) SELECT 'library_rev','1' WHERE NOT EXISTS(SELECT 1 FROM library_settings WHERE key='library_rev');"
@@ -165,6 +180,7 @@ final class LibrarySchema {
                 +"UPDATE library_settings SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT) WHERE key='album_def_rev';";
         for(String name:new String[]{
                 "lib_rev_media_ai","lib_rev_media_au","lib_rev_media_ad",
+                "lib_rev_rating","lib_rev_favorite",
                 "lib_rev_mt_ai","lib_rev_mt_ad",
                 "lib_rev_ai_ai","lib_rev_ai_ad","lib_rev_ai_au",
                 "lib_rev_albums_ai","lib_rev_albums_au","lib_rev_albums_ad",
@@ -174,22 +190,24 @@ final class LibrarySchema {
             db.execSQL("DROP TRIGGER IF EXISTS "+name);
         }
         db.execSQL("CREATE TRIGGER lib_rev_media_ai AFTER INSERT ON media WHEN "+guard+" BEGIN "+bumpLib+" END");
-        db.execSQL("CREATE TRIGGER lib_rev_media_au AFTER UPDATE OF deleted,excluded,offline,rating,favorite,date_modified,date_taken,date_added,folder_key,relative_path,volume,name,path,mime,extension,width,height,size,duration,is_video,gps_present,camera_make,camera_model,lens,iso,aperture,exposure,focal_length ON media WHEN "+guard+" BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_media_au AFTER UPDATE OF deleted,excluded,offline,date_modified,date_taken,date_added,folder_key,relative_path,volume,name,path,mime,extension,width,height,size,duration,is_video,gps_present,camera_make,camera_model,lens,iso,aperture,exposure,focal_length ON media WHEN "+guard+" BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_rating AFTER UPDATE OF rating ON media WHEN OLD.rating IS NOT NEW.rating AND "+guard+" BEGIN "+CatalogRevision.RATE+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_favorite AFTER UPDATE OF favorite ON media WHEN OLD.favorite IS NOT NEW.favorite AND "+guard+" BEGIN "+CatalogRevision.STAR+" END");
         db.execSQL("CREATE TRIGGER lib_rev_media_ad AFTER DELETE ON media WHEN "+guard+" BEGIN "+bumpLib+" END");
-        db.execSQL("CREATE TRIGGER lib_rev_mt_ai AFTER INSERT ON media_tags WHEN "+guard+" BEGIN "+bumpLib+" END");
-        db.execSQL("CREATE TRIGGER lib_rev_mt_ad AFTER DELETE ON media_tags WHEN "+guard+" BEGIN "+bumpLib+" END");
-        db.execSQL("CREATE TRIGGER lib_rev_ai_ai AFTER INSERT ON album_items WHEN "+guard+" BEGIN "+bumpLib+" END");
-        db.execSQL("CREATE TRIGGER lib_rev_ai_ad AFTER DELETE ON album_items WHEN "+guard+" BEGIN "+bumpLib+" END");
-        db.execSQL("CREATE TRIGGER lib_rev_ai_au AFTER UPDATE ON album_items WHEN "+guard+" BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_mt_ai AFTER INSERT ON media_tags WHEN "+guard+" BEGIN "+CatalogRevision.TAG+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_mt_ad AFTER DELETE ON media_tags WHEN "+guard+" BEGIN "+CatalogRevision.TAG+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_ai_ai AFTER INSERT ON album_items WHEN "+guard+" BEGIN "+CatalogRevision.MEMBER+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_ai_ad AFTER DELETE ON album_items WHEN "+guard+" BEGIN "+CatalogRevision.MEMBER+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_ai_au AFTER UPDATE ON album_items WHEN "+guard+" BEGIN "+CatalogRevision.MEMBER+" END");
         db.execSQL("CREATE TRIGGER lib_rev_albums_ai AFTER INSERT ON albums WHEN "+guard+" BEGIN "+bumpLib+bumpDef+" END");
         db.execSQL("CREATE TRIGGER lib_rev_albums_au AFTER UPDATE OF parent_id,is_smart,rule_json,cover_media_id ON albums WHEN "+guard+" BEGIN "+bumpLib+bumpDef+" END");
         db.execSQL("CREATE TRIGGER lib_rev_albums_ad AFTER DELETE ON albums WHEN "+guard+" BEGIN "+bumpLib+bumpDef+" END");
-        db.execSQL("CREATE TRIGGER lib_rev_tags_ai AFTER INSERT ON tags WHEN "+guard+" BEGIN "+bumpLib+" END");
-        db.execSQL("CREATE TRIGGER lib_rev_tags_au AFTER UPDATE OF name,cover_media_id ON tags WHEN "+guard+" AND (OLD.name<>NEW.name OR COALESCE(OLD.cover_media_id,0)<>COALESCE(NEW.cover_media_id,0)) BEGIN "+bumpLib+" END");
-        db.execSQL("CREATE TRIGGER lib_rev_tags_ad AFTER DELETE ON tags WHEN "+guard+" BEGIN "+bumpLib+" END");
-        db.execSQL("CREATE TRIGGER lib_rev_alias_ai AFTER INSERT ON tag_aliases WHEN "+guard+" BEGIN "+bumpLib+" END");
-        db.execSQL("CREATE TRIGGER lib_rev_alias_au AFTER UPDATE ON tag_aliases WHEN "+guard+" BEGIN "+bumpLib+" END");
-        db.execSQL("CREATE TRIGGER lib_rev_alias_ad AFTER DELETE ON tag_aliases WHEN "+guard+" BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_tags_ai AFTER INSERT ON tags WHEN "+guard+" BEGIN "+CatalogRevision.TAG+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_tags_au AFTER UPDATE OF name,cover_media_id ON tags WHEN "+guard+" AND (OLD.name<>NEW.name OR COALESCE(OLD.cover_media_id,0)<>COALESCE(NEW.cover_media_id,0)) BEGIN "+CatalogRevision.TAG+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_tags_ad AFTER DELETE ON tags WHEN "+guard+" BEGIN "+CatalogRevision.TAG+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_alias_ai AFTER INSERT ON tag_aliases WHEN "+guard+" BEGIN "+CatalogRevision.TAG+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_alias_au AFTER UPDATE ON tag_aliases WHEN "+guard+" BEGIN "+CatalogRevision.TAG+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_alias_ad AFTER DELETE ON tag_aliases WHEN "+guard+" BEGIN "+CatalogRevision.TAG+" END");
         db.execSQL("CREATE TRIGGER lib_rev_fc_ai AFTER INSERT ON folder_covers WHEN "+guard+" BEGIN "+bumpLib+" END");
         db.execSQL("CREATE TRIGGER lib_rev_fc_au AFTER UPDATE ON folder_covers WHEN "+guard+" BEGIN "+bumpLib+" END");
         db.execSQL("CREATE TRIGGER lib_rev_fc_ad AFTER DELETE ON folder_covers WHEN "+guard+" BEGIN "+bumpLib+" END");

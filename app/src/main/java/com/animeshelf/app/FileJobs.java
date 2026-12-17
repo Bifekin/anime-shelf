@@ -19,18 +19,22 @@ public final class FileJobs extends SQLiteOpenHelper {
     private static final int WORK_PAGE=64;
     private static final int VAULT_PAGE=VaultBatch.SIZE;
     private static final String OPERATIONS="('COPY','MOVE','RENAME','TRASH','RESTORE','PURGE','VAULT_MOVE')";
+    private static final List<String> UNFINISHED = List.of("FAILED", "RUNNING", "PENDING");
+    private static final List<String> ALL_STATES = List.of("FAILED", "RUNNING", "PENDING", "SKIPPED", "DONE");
+    private static final int SCOPE_CHUNK = 320;
     private static FileJobs instance;
     boolean interruptionNoticeShown;
     final Context context;final Map<String,TaskUi.Progress> active=new HashMap<>();
     private final Map<String,Boolean> scheduled=new java.util.concurrent.ConcurrentHashMap<>();
     public static synchronized FileJobs get(Context c){if(instance==null)instance=new FileJobs(c.getApplicationContext());return instance;}
-    FileJobs(Context c){super(c,"file_tasks.db",null,5);context=c.getApplicationContext();setWriteAheadLoggingEnabled(true);}
+    FileJobs(Context c){super(c,"file_tasks.db",null,6);context=c.getApplicationContext();setWriteAheadLoggingEnabled(true);}
     @Override public void onConfigure(SQLiteDatabase db){db.setForeignKeyConstraintsEnabled(true);}
     @Override public void onCreate(SQLiteDatabase db){
         db.execSQL("CREATE TABLE tasks(id TEXT PRIMARY KEY,operation TEXT NOT NULL,status TEXT NOT NULL,epoch INTEGER NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL,cancelled INTEGER NOT NULL DEFAULT 0,post_action TEXT,post_result TEXT)");
         db.execSQL("CREATE TABLE items(id TEXT PRIMARY KEY,task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,position INTEGER NOT NULL,media_id INTEGER NOT NULL,source_uri TEXT,source_name TEXT,source_path TEXT,source_proof TEXT,target_dir TEXT,target_name TEXT,status TEXT NOT NULL,error TEXT NOT NULL DEFAULT '')");
         db.execSQL("CREATE INDEX task_items ON items(task_id,position)");
         installBindings(db);
+        installPages(db);
     }
     @Override public void onUpgrade(SQLiteDatabase db,int old,int next){
         if(old==1)db.execSQL("ALTER TABLE items ADD COLUMN source_path TEXT");
@@ -46,6 +50,23 @@ public final class FileJobs extends SQLiteOpenHelper {
                 catch(Exception stale){android.util.Log.w("FileJobs","Invalid legacy move plan",stale);}
             }
         }
+        if(old<6&&next>=6)installPages(db);
+    }
+
+    private static void installPages(SQLiteDatabase db){
+        db.execSQL("CREATE INDEX IF NOT EXISTS task_pages ON items(task_id,status,position)");
+        // Most writes are pending, successful or naming conflicts. Materialize only the exception
+        // so that checking a mixed task never has to read 50,000 error strings during a poll.
+        db.execSQL("ALTER TABLE items ADD COLUMN other_failure INTEGER NOT NULL DEFAULT 0");
+        db.execSQL("UPDATE items SET other_failure=1 WHERE status='FAILED' AND "
+                +TransferConflictResolver.nonConflictSql("error"));
+        String other=TransferConflictResolver.nonConflictSql("NEW.error");
+        for(String event:List.of("INSERT","UPDATE OF status,error")){
+            db.execSQL("CREATE TRIGGER file_failure_"+(event.equals("INSERT")?"insert":"update")
+                    +" AFTER "+event+" ON items WHEN NEW.status='FAILED' AND NEW.other_failure<>("+other+")"
+                    +" BEGIN UPDATE items SET other_failure=("+other+") WHERE rowid=NEW.rowid; END");
+        }
+        db.execSQL("CREATE INDEX IF NOT EXISTS other_failures ON items(task_id) WHERE status='FAILED' AND other_failure=1");
     }
     private static void installBindings(SQLiteDatabase sql){
         sql.execSQL("CREATE INDEX IF NOT EXISTS file_item_media ON items(media_id,status,task_id)");
@@ -142,6 +163,12 @@ public final class FileJobs extends SQLiteOpenHelper {
         int total,done,failed,skipped;
         long updated,epoch;
         boolean postPending;
+        boolean allSkipped(){return "COMPLETE".equals(status)&&total>0&&skipped==total;}
+
+        String skippedMessage(){
+            if(allSkipped())return "全部跳过 "+skipped+" 项";
+            return "完成 "+done+" / "+total+" · 已跳过 "+skipped+(failed>0?" · 失败 "+failed:"");
+        }
     }
     static final class BannerState {
         int runningTaskCount;
@@ -279,7 +306,8 @@ public final class FileJobs extends SQLiteOpenHelper {
     List<Item> items(String task,boolean incomplete,int offset,int limit){
         return readItems(task,incomplete,offset,limit,-1);
     }
-    private static final String ITEM_SELECT = "SELECT id,media_id,source_uri,source_name,target_dir,target_name,status,error,source_path,source_proof,position FROM items WHERE task_id=?";
+    private static final String ITEM_COLUMNS = "id,media_id,source_uri,source_name,target_dir,target_name,status,error,source_path,source_proof,position";
+    private static final String ITEM_SELECT = "SELECT "+ITEM_COLUMNS+" FROM items WHERE task_id=?";
 
     private static Item readItem(Cursor c){
         Item item=new Item();
@@ -296,46 +324,135 @@ public final class FileJobs extends SQLiteOpenHelper {
     }
 
     private List<Item> readItems(String task,boolean incomplete,int offset,int limit,int after){
+        return readItems(task, incomplete, offset, limit, after, null);
+    }
+
+    private List<Item> readItems(String task, boolean incomplete, int offset, int limit, int after, Set<String> selected){
         List<Item> result=new ArrayList<>();
-        String where=ITEM_SELECT
-                +(incomplete?" AND status NOT IN('DONE','SKIPPED')":"")+(after>=0?" AND position>?":"")+" ORDER BY position";
-        String[] args=after>=0?new String[]{task,""+after,""+limit,"0"}:new String[]{task,""+limit,""+Math.max(0,offset)};
-        try(Cursor c=getReadableDatabase().rawQuery(where+" LIMIT ? OFFSET ?",args)){
+        ArrayList<String> args=new ArrayList<>();
+        args.add(task);
+        String where=ITEM_SELECT+(incomplete?" AND status NOT IN('DONE','SKIPPED')":"");
+        if (selected != null && !selected.isEmpty() && selected.size() <= SCOPE_CHUNK) {
+            where += " AND id IN(" + BulkMetadataEdit.marks(selected.size()) + ")";
+            args.addAll(selected);
+        }
+        if(after>=0){where+=" AND position>?";args.add(""+after);}
+        args.add(""+limit);
+        args.add(""+Math.max(0,offset));
+        try(Cursor c=getReadableDatabase().rawQuery(where+" ORDER BY position LIMIT ? OFFSET ?",args.toArray(new String[0]))){
             while(c.moveToNext())result.add(readItem(c));
         }
         return result;
     }
     List<Item> visibleItems(String task,boolean incomplete,int offset,int limit){return items(task,incomplete,offset,limit);}
-    List<Item> itemsByFilter(String task,String filter,int offset,int limit){
-        String clause;
-        String order;
-        if("failed".equals(filter)){
-            clause=" AND status NOT IN('DONE','SKIPPED')";
-            order=" ORDER BY CASE WHEN status='FAILED' THEN 0 WHEN status='RUNNING' THEN 1 ELSE 2 END, position";
-        }else if("skipped".equals(filter)){
-            clause=" AND status='SKIPPED'";
-            order=" ORDER BY position";
-        }else if("done".equals(filter)){
-            clause=" AND status='DONE'";
-            order=" ORDER BY position";
-        }else{
-            clause="";
-            order=" ORDER BY CASE WHEN status='FAILED' THEN 0 WHEN status='RUNNING' THEN 1 WHEN status='PENDING' THEN 2 WHEN status='SKIPPED' THEN 3 ELSE 4 END, position";
-        }
-        List<Item> result=new ArrayList<>();
-        String sql="SELECT id,media_id,source_uri,source_name,target_dir,target_name,status,error,source_path,source_proof,position FROM items WHERE task_id=?"
-                +clause+order+" LIMIT ? OFFSET ?";
-        try(Cursor c=getReadableDatabase().rawQuery(sql,new String[]{task,""+limit,""+Math.max(0,offset)})){
-            while(c.moveToNext()){
-                Item item=new Item();
-                item.id=c.getString(0);item.media=c.getLong(1);item.uri=c.getString(2);item.name=c.getString(3);
-                item.dir=c.getString(4);item.target=c.getString(5);item.status=c.getString(6);item.error=c.getString(7);
-                item.sourcePath=c.getString(8);item.sourceProof=c.getString(9);item.position=c.getInt(10);
-                result.add(item);
+    List<Item> itemsByFilter(String task, String filter, int offset, int limit) {
+        List<String> states = switch (filter == null ? "" : filter) {
+            case "failed" -> UNFINISHED;
+            case "skipped" -> List.of("SKIPPED");
+            case "done" -> List.of("DONE");
+            default -> ALL_STATES;
+        };
+        // One SQLite snapshot even if the worker is publishing results during a page turn.
+        // Seek each state by its index and sort only bounded row IDs, never all source proofs.
+        List<String> args = new ArrayList<>();
+        StringJoiner parts = new StringJoiner(" UNION ALL ");
+        for (int i = 0; i < states.size(); i++) {
+            String skip = "?";
+            args.add(task);
+            args.add(Integer.toString(limit));
+            args.add(Integer.toString(Math.max(0, offset)));
+            if (offset > 0 && i > 0) {
+                String earlier = String.join("','", states.subList(0, i));
+                skip = "MAX(0,?-(SELECT COUNT(*) FROM items WHERE task_id=? AND status IN('" + earlier + "')))";
+                args.add(task);
             }
+            parts.add("SELECT * FROM (SELECT rowid AS rid,position AS seq," + i + " AS priority FROM items"
+                    + " WHERE task_id=? AND status='" + states.get(i) + "' ORDER BY position LIMIT ? OFFSET " + skip + ")");
+        }
+        args.add(Integer.toString(limit));
+        args.add(task);
+        String query = "SELECT " + ITEM_COLUMNS + " FROM (SELECT rid,seq,priority FROM (" + parts
+                + ") ORDER BY priority,seq LIMIT ?) page CROSS JOIN items i ON i.rowid=page.rid AND i.task_id=?"
+                + " ORDER BY page.priority,page.seq";
+        List<Item> result = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery(query, args.toArray(new String[0]))) {
+            while (c.moveToNext()) result.add(readItem(c));
         }
         return result;
     }
+
+    String newestKey(){
+        try(Cursor c=getReadableDatabase().rawQuery("SELECT id,updated FROM tasks WHERE operation IN"+OPERATIONS
+                +" ORDER BY updated DESC,created DESC,id DESC LIMIT 1",null)){
+            return c.moveToFirst()?c.getString(0)+":"+c.getLong(1):"";
+        }
+    }
+
+    boolean onlyConflicts(Summary task){
+        if (task == null || task.failed == 0 || task.done + task.skipped + task.failed != task.total) return false;
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT 1 FROM items INDEXED BY other_failures WHERE task_id=? AND status='FAILED' AND other_failure=1 LIMIT 1", new String[]{task.id})) {
+            return !c.moveToFirst();
+        }
+    }
+
+    // All selected IDs must also be failed rows of this task. A null scope means all failures.
+    // Close each cursor before resolving file identities or contacting a storage provider.
+    void eachFailed(String task, Collection<String> scope, java.util.function.Consumer<Item> visit) {
+        List<String> ids = scope == null ? null : new ArrayList<>(new LinkedHashSet<>(scope));
+        int after = -1, start = 0;
+        while (ids == null || start < ids.size()) {
+            List<String> args = new ArrayList<>();
+            args.add(task);
+            String query = ITEM_SELECT + " AND status='FAILED'";
+            if (ids == null) {
+                query += " AND position>? ORDER BY position LIMIT " + SCOPE_CHUNK;
+                args.add(Integer.toString(after));
+            } else {
+                int end = Math.min(start + SCOPE_CHUNK, ids.size());
+                query += " AND id IN(" + BulkMetadataEdit.marks(end - start) + ") ORDER BY position";
+                args.addAll(ids.subList(start, end));
+                start = end;
+            }
+            List<Item> page = new ArrayList<>();
+            try (Cursor c = getReadableDatabase().rawQuery(query, args.toArray(new String[0]))) {
+                while (c.moveToNext()) page.add(readItem(c));
+            }
+            for (Item item : page) visit.accept(item);
+            if (ids == null) {
+                if (page.size() < SCOPE_CHUNK) break;
+                after = page.get(page.size() - 1).position;
+            }
+        }
+    }
+
+    int skipFailed(String task, Collection<String> selected) {
+        // No selection in the conflict bar explicitly means all failed items.
+        List<String> scope = selected == null || selected.isEmpty() ? null : new ArrayList<>(new LinkedHashSet<>(selected));
+        ContentValues values = new ContentValues();
+        values.put("status", "SKIPPED");
+        values.put("error", "用户选择跳过");
+        SQLiteDatabase sql=getWritableDatabase();
+        int changed=0;
+        sql.beginTransactionNonExclusive();
+        try {
+            String where="task_id=? AND status='FAILED'";
+            if(scope==null) changed=sql.update("items",values,where,new String[]{task});
+            else for(int start=0;start<scope.size();start+=SCOPE_CHUNK){
+                int end=Math.min(scope.size(),start+SCOPE_CHUNK);
+                List<String> args=new ArrayList<>();
+                args.add(task);
+                args.addAll(scope.subList(start,end));
+                changed+=sql.update("items",values,where+" AND id IN("+BulkMetadataEdit.marks(end-start)+")",
+                        args.toArray(new String[0]));
+            }
+            if(changed>0)sql.execSQL("UPDATE tasks SET updated=?,status=CASE WHEN EXISTS("
+                    +"SELECT 1 FROM items WHERE task_id=? AND status NOT IN('DONE','SKIPPED')) THEN status ELSE 'COMPLETE' END"
+                    +" WHERE id=?",new Object[]{System.currentTimeMillis(),task,task});
+            sql.setTransactionSuccessful();
+            return changed;
+        } finally {sql.endTransaction();}
+    }
+
     List<Summary> list(){return list(false,0,100);}
     synchronized int interruptedCount(){
         int count=0;
@@ -390,12 +507,17 @@ public final class FileJobs extends SQLiteOpenHelper {
         List<Summary> rows=summaries("WHERE t.operation IN"+OPERATIONS+" AND t.id=?",new String[]{task,"1","0"});
         return rows.isEmpty()?null:rows.get(0);
     }
+    private static String itemCount(String status){
+        return "(SELECT COUNT(*) FROM items WHERE task_id=t.id"
+                +(status.isEmpty()?"":" AND status='"+status+"'")+")";
+    }
+
     private List<Summary> summaries(String filter,String[] args){
         List<Summary> result=new ArrayList<>();
         String order=" ORDER BY t.updated DESC,t.created DESC,t.id DESC";
-        String sql="WITH visible_tasks AS (SELECT t.* FROM tasks t "+filter+order+" LIMIT ? OFFSET ?) "
-                +"SELECT t.id,t.operation,t.status,COUNT(i.id),COALESCE(SUM(i.status='DONE'),0),COALESCE(SUM(i.status='FAILED'),0),COALESCE(SUM(i.status='SKIPPED'),0),t.updated,t.epoch,t.post_result,t.post_action IS NOT NULL "
-                +"FROM visible_tasks t LEFT JOIN items i ON i.task_id=t.id GROUP BY t.id"+order;
+        String sql="SELECT t.id,t.operation,t.status,"+itemCount("")+","+itemCount("DONE")+","
+                +itemCount("FAILED")+","+itemCount("SKIPPED")+",t.updated,t.epoch,t.post_result,t.post_action IS NOT NULL"
+                +" FROM tasks t "+filter+order+" LIMIT ? OFFSET ?";
         try(Cursor c=getReadableDatabase().rawQuery(sql,args)){
             while(c.moveToNext()){
                 Summary summary=new Summary();
@@ -480,6 +602,20 @@ public final class FileJobs extends SQLiteOpenHelper {
     }
     void itemState(String id,String state,String error){getWritableDatabase().execSQL("UPDATE items SET status=?,error=? WHERE id=?",new Object[]{state,error,id});}
     void state(String id,String state){getWritableDatabase().execSQL("UPDATE tasks SET status=?,updated=? WHERE id=?",new Object[]{state,System.currentTimeMillis(),id});}
+    String skipReason(String task){
+        // Only report a common, non-sensitive reason. Mixed causes stay in the item list.
+        try(Cursor c=getReadableDatabase().rawQuery("SELECT MIN(error),MAX(error) FROM items "
+                +"WHERE task_id=? AND status='SKIPPED'",new String[]{task})){
+            if(c.moveToFirst()&&!c.isNull(0)&&c.getString(0).equals(c.getString(1))){
+                return switch(c.getString(0)){
+                    case "已在目标目录" -> "已在目标目录";
+                    case "目标已有相同文件" -> "目标已有相同文件";
+                    default -> "";
+                };
+            }
+        }
+        return "";
+    }
     String convergeResult(String id){
         try(Cursor row=getReadableDatabase().rawQuery("SELECT post_result FROM tasks WHERE id=?",new String[]{id})){
             return row.moveToFirst()?row.getString(0):null;
@@ -627,9 +763,13 @@ public final class FileJobs extends SQLiteOpenHelper {
             boolean bulk=total>=BULK_THRESHOLD,failed=false;
             files.bulk=bulk;
             for(int after=-1;!p.cancelled&&!stopRequested(task)&&taskEpoch==epoch(context);){
-                List<Item> page=readItems(task,true,0,WORK_PAGE,after);
+                List<Item> page=readItems(task,true,0,WORK_PAGE,after,onlyItemIds);
                 if(page.isEmpty())break;
                 after=page.get(page.size()-1).position;
+                if(selective){
+                    page.removeIf(item -> !onlyItemIds.contains(item.id));
+                    if(page.isEmpty())continue;
+                }
                 List<Item> outcomes=new ArrayList<>();
                 Map<Item,TrashPurger.Removed> removed=new LinkedHashMap<>();
                 if(bulk&&purger!=null){
@@ -638,7 +778,7 @@ public final class FileJobs extends SQLiteOpenHelper {
                     synchronized(SidecarManager.LOCK){
                         if(taskEpoch!=epoch(context))break;
                         Set<Long> media=new HashSet<>();
-                        for(Item item:page)if(!isTerminal(item.status)&&(!selective||onlyItemIds.contains(item.id)))media.add(item.media);
+                        for(Item item:page)if(!isTerminal(item.status))media.add(item.media);
                         boolean historyChecked=purger.validateBatchHistory(media);
                         prepared=purger.prepareBatch(page,historyChecked,p);
                     }
@@ -646,7 +786,7 @@ public final class FileJobs extends SQLiteOpenHelper {
                     for(int i=0;i<page.size();i++){
                         Item item=page.get(i);
                         if(p.cancelled||stopRequested(task)||taskEpoch!=epoch(context)){stoppedAt=i;break;}
-                        if(isTerminal(item.status)||(selective&&!onlyItemIds.contains(item.id)))continue;
+                        if(isTerminal(item.status))continue;
                         changed.accept((item.position+1)+" / "+total+" · "+item.name);
                         try{
                             TrashPurger.Prepared prep=prepared.get(item);
@@ -675,7 +815,7 @@ public final class FileJobs extends SQLiteOpenHelper {
                 }else{
                     for(Item item:page){
                         if(p.cancelled||stopRequested(task)||taskEpoch!=epoch(context))break;
-                        if(isTerminal(item.status)||(selective&&!onlyItemIds.contains(item.id)))continue;
+                        if(isTerminal(item.status))continue;
                         changed.accept((item.position+1)+" / "+total+" · "+item.name);
                         if(!bulk)itemState(item.id,"RUNNING","");
                         try{

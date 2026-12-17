@@ -3,15 +3,12 @@ package com.animeshelf.app;
 import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
-import android.database.sqlite.SQLiteDatabase;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 
 /**
  * Batch conflict resolution helpers for file tasks (COPY / MOVE / RESTORE):
@@ -36,51 +33,37 @@ final class TransferConflictResolver {
         }
     }
 
+    // File tasks already on disk use these messages. Keep the partial index and the row action in sync.
+    private static final String[] CONFLICT_TEXT = {"目标已有", "目标共享", "目标位置已有", "重名"};
+    static String nonConflictSql(String column) {
+        String probe = "instr(" + column + ",'";
+        return "NOT (" + probe + String.join("')>0 OR " + probe, CONFLICT_TEXT) + "')>0)";
+    }
+
     static boolean isConflictItem(FileJobs.Item item) {
-        if (item == null || !"FAILED".equals(item.status)) return false;
-        String err = item.error == null ? "" : item.error;
-        return err.contains("目标已有") || err.contains("目标共享") || err.contains("目标位置已有") || err.contains("重名");
+        if (item == null || !"FAILED".equals(item.status) || item.error == null) return false;
+        for (String text : CONFLICT_TEXT) if (item.error.contains(text)) return true;
+        return false;
     }
 
     static Outcome skipConflicts(Context context, String taskId, Collection<String> selectedItemIds) throws IOException {
         FileJobs jobs = FileJobs.get(context);
-        if (jobs.running(taskId)) throw new IOException("任务正在处理中，请先停止");
-        FileJobs.Summary summary = jobs.summary(taskId);
-        if (summary == null) throw new IOException("任务不存在");
-        Set<String> filter = selectedItemIds == null || selectedItemIds.isEmpty() ? null : new HashSet<>(selectedItemIds);
-        List<FileJobs.Item> items = jobs.items(taskId, true, 0, Integer.MAX_VALUE);
-        List<String> targetIds = new ArrayList<>();
-        for (FileJobs.Item item : items) {
-            if (!"FAILED".equals(item.status)) continue;
-            if (filter != null && !filter.contains(item.id)) continue;
-            targetIds.add(item.id);
-        }
-        if (targetIds.isEmpty()) return new Outcome(0, 0, 0, new ArrayList<>());
-
-        SQLiteDatabase sql = jobs.getWritableDatabase();
-        sql.beginTransaction();
+        if (jobs.running(taskId) || !jobs.schedule(taskId)) throw new IOException("任务正在处理中，请先停止");
+        int skipped;
         try {
-            for (String itemId : targetIds) {
-                sql.execSQL("UPDATE items SET status='SKIPPED',error=? WHERE id=? AND status='FAILED'",
-                        new Object[]{"用户选择跳过", itemId});
+            synchronized (SidecarManager.LOCK) {
+                FileJobs.Summary summary = jobs.summary(taskId);
+                if (summary == null) throw new IOException("任务不存在");
+                if (!supportsConflictBatch(summary.operation) || summary.epoch != FileJobs.epoch(context))
+                    throw new IOException("任务状态已变化，请刷新后重试");
+                skipped = jobs.skipFailed(taskId, selectedItemIds);
+                if (skipped > 0) jobs.finishConverge(taskId);
             }
-            boolean stillIncomplete;
-            try (Cursor c = sql.rawQuery(
-                    "SELECT 1 FROM items WHERE task_id=? AND status NOT IN('DONE','SKIPPED') LIMIT 1",
-                    new String[]{taskId})) {
-                stillIncomplete = c.moveToFirst();
-            }
-            if (!stillIncomplete) {
-                sql.execSQL("UPDATE tasks SET status='COMPLETE',updated=? WHERE id=?",
-                        new Object[]{System.currentTimeMillis(), taskId});
-            }
-            sql.setTransactionSuccessful();
         } finally {
-            sql.endTransaction();
+            jobs.unschedule(taskId);
         }
-        jobs.finishConverge(taskId);
-        broadcastChanged(context, taskId);
-        return new Outcome(0, targetIds.size(), 0, new ArrayList<>());
+        if (skipped > 0) broadcastChanged(context, taskId);
+        return new Outcome(0, skipped, 0, new ArrayList<>());
     }
 
     private record ApprovedTarget(String item, long media, String sourceProof, String destination, String name,
@@ -132,28 +115,24 @@ final class TransferConflictResolver {
         FileJobs.Summary summary = jobs.summary(taskId);
         if (summary == null || !supportsConflictBatch(summary.operation) || summary.epoch != FileJobs.epoch(context))
             return new OverwritePreview(taskId, summary, List.of(), 0);
-        Set<String> filter = selectedItemIds == null ? null : new HashSet<>(selectedItemIds);
-        List<FileJobs.Item> items = jobs.items(taskId, true, 0, Integer.MAX_VALUE);
         FileOperations files = new FileOperations(context);
         AppDatabase db = AppDatabase.get(context);
         List<ApprovedTarget> approved = new ArrayList<>();
-        int protectedCount = 0;
-        for (FileJobs.Item item : items) {
-            if (!"FAILED".equals(item.status)) continue;
-            if (filter != null && !filter.contains(item.id)) continue;
-            if (!isConflictItem(item)) continue;
+        int[] protectedCount = {0};
+        jobs.eachFailed(taskId, selectedItemIds, item -> {
+            if (!isConflictItem(item)) return;
             try {
                 Models.MediaItem sourceMedia = db.getMedia(item.media);
                 if (sourceMedia == null) {
-                    protectedCount++;
-                    continue;
+                    protectedCount[0]++;
+                    return;
                 }
                 StorageAccess.Ref destDir = "RESTORE".equals(summary.operation)
                         ? files.resolveRestoreDirectory(sourceMedia)
                         : files.storage.resolved(files.storage.fromToken(item.dir));
                 if (destDir == null || destDir.file == null) {
-                    protectedCount++;
-                    continue;
+                    protectedCount[0]++;
+                    return;
                 }
                 String targetName = item.target != null && !item.target.isEmpty() ? item.target : item.name;
                 File targetFile = resolveExistingTargetFile(files, destDir, targetName);
@@ -161,10 +140,10 @@ final class TransferConflictResolver {
                 files.requireSourceSnapshot(sourceMedia, item.sourceProof);
                 approved.add(identify(files,item,destDir,targetName,existingTarget));
             } catch (Exception ignored) {
-                protectedCount++;
+                protectedCount[0]++;
             }
-        }
-        return new OverwritePreview(taskId, summary, approved, protectedCount);
+        });
+        return new OverwritePreview(taskId, summary, approved, protectedCount[0]);
     }
 
     static int countSafeOverwriteTargets(Context context, String taskId, Collection<String> selectedItemIds) {

@@ -252,6 +252,7 @@ public class ImageSearchFlowTest {
     public void similaritySettingChangesResultsAndSurvivesRecreation() throws Exception {
         Models.MediaItem query=readableImage("threshold-query");
         Models.MediaItem loose=image("loose","Pictures/B/"),balanced=image("balanced","Pictures/B/");
+        ThumbnailInputs.register(context,loose.uri,balanced.uri);
         assertTrue(index.save(query,features("source-sha",0)));
         assertTrue(index.save(loose,features("loose-sha",0xffaabbcc,90,85)));
         assertTrue(index.save(balanced,features("balanced-sha",0xffaabbcc,105,65)));

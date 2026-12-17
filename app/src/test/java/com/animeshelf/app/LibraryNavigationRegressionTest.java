@@ -104,6 +104,10 @@ public class LibraryNavigationRegressionTest {
         assertEquals(Integer.valueOf(1),found.get(GlobalSearch.Category.SMART_ALBUMS));
         assertEquals(Integer.valueOf(1),found.get(GlobalSearch.Category.METADATA));
         LibraryQuery results=GlobalSearch.snapshot(db,"folio",found.keySet());
+        // Offline metadata is searchable but the ordinary preview omits unavailable originals.
+        assertEquals(Set.of(first,second),new HashSet<>(results.ids(db)));
+        assertEquals(2,results.count(db));
+        db.getWritableDatabase().execSQL("UPDATE media SET offline=0 WHERE id=?",new Object[]{offline});
         assertEquals(new HashSet<>(Arrays.asList(first,second,offline)),new HashSet<>(results.ids(db)));
         assertEquals(3,results.count(db));
         assertEquals(Collections.singletonList(first),GlobalSearch.snapshot(db,"_100%",
@@ -123,6 +127,9 @@ public class LibraryNavigationRegressionTest {
 
         assertEquals(Integer.valueOf(1),GlobalSearch.summaries(db,"Archive match").get(GlobalSearch.Category.SMART_ALBUMS));
         LibraryQuery results=GlobalSearch.snapshot(db,"Archive match",EnumSet.of(GlobalSearch.Category.SMART_ALBUMS));
+        assertTrue(results.ids(db).isEmpty());
+        assertEquals(Collections.singletonList(wanted),scoped.ids(db));
+        db.getWritableDatabase().execSQL("UPDATE media SET offline=0");
         assertEquals(Collections.singletonList(wanted),results.ids(db));
     }
 
