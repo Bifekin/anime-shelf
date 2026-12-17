@@ -38,11 +38,13 @@ final class AutoTagModel implements AutoCloseable {
         return install(c,file(c),SIZE,SHA,DOWNLOAD,importUri,mirror,stopped,progress);
     }
     static boolean install(Context c,File target,int size,String sha,String download,Uri importUri,boolean mirror,BooleanSupplier stopped,IntConsumer progress)throws Exception{
-        if(target.length()==size)return true;
-        URL next=new URL(mirror?download.replace("https://huggingface.co/","https://hf-mirror.com/"):download);HttpURLConnection connection=null;
+        if(importUri==null&&target.isFile()&&target.length()==size)return true;
+        if(stopped.getAsBoolean())return false;
+        HttpURLConnection connection=null;
         try{
             InputStream stream=null;
-            if(importUri!=null)stream=c.getContentResolver().openInputStream(importUri);
+            URL next=importUri!=null?null:new URL(mirror?download.replace("https://huggingface.co/","https://hf-mirror.com/"):download);
+            if(importUri!=null)stream=read(c,importUri);
             else for(int redirects=0;redirects<8;redirects++){
                 if(stopped.getAsBoolean())return false;
                 if(!"https".equals(next.getProtocol()))throw new IOException("模型下载地址必须使用 HTTPS");
@@ -55,20 +57,30 @@ final class AutoTagModel implements AutoCloseable {
                 next=new URL(next,location);
             }
             if(stream==null)throw new IOException("无法读取模型文件");
-            File partial=new File(c.getFilesDir(),target.getName()+".partial");
-            try(InputStream in=stream;FileOutputStream out=new FileOutputStream(partial)){
-                MessageDigest digest=MessageDigest.getInstance("SHA-256");byte[] buf=new byte[128*1024];int length,total=0,last=-1;
-                while((length=in.read(buf))!=-1){
-                    if(stopped.getAsBoolean())return false;
-                    total+=length;if(total>size)throw new IOException("模型文件大小不符");
-                    digest.update(buf,0,length);out.write(buf,0,length);
-                    int percent=(int)(100L*total/size);if(percent!=last){last=percent;progress.accept(percent);}
+            File partial=null;
+            try{
+                try(InputStream in=stream){
+                    partial=File.createTempFile("model-", ".partial",target.getAbsoluteFile().getParentFile());
+                    try(FileOutputStream out=new FileOutputStream(partial)){
+                        MessageDigest digest=MessageDigest.getInstance("SHA-256");
+                        byte[] buf=new byte[128*1024];int length,last=-1;long total=0;
+                        while((length=in.read(buf))!=-1){
+                            if(stopped.getAsBoolean())return false;
+                            total+=length;
+                            if(total>size)throw new IOException("模型文件大小不符");
+                            digest.update(buf,0,length);out.write(buf,0,length);
+                            int percent=(int)(100L*total/size);
+                            if(percent!=last){last=percent;progress.accept(percent);}
+                        }
+                        if(total!=size||!sha.equals(hex(digest.digest())))throw new IOException("模型校验失败，请重新获取指定版本");
+                        out.getFD().sync();
+                    }
                 }
-                if(total!=size||!sha.equals(hex(digest.digest())))throw new IOException("模型校验失败，请重新获取指定版本");
-                out.getFD().sync();
-                if(!partial.renameTo(target))throw new IOException("无法保存模型，请检查剩余空间");
+                if(stopped.getAsBoolean())return false;
+                java.nio.file.Files.move(partial.toPath(),target.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                 return true;
-            }finally{partial.delete();}
+            }finally{if(partial!=null)partial.delete();}
         }finally{if(connection!=null)connection.disconnect();}
     }
     static InputStream read(Context c,Uri uri)throws IOException{

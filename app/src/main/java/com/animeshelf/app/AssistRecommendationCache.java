@@ -75,7 +75,7 @@ final class AssistRecommendationCache {
         }
         for(String op:List.of("INSERT","UPDATE","DELETE"))removeOldWatch(db,"media",op);
         db.execSQL("DROP TRIGGER IF EXISTS assist_rank_scope_media_update");
-        List<String> columns=List.of("uri","size","date_modified","width","height","deleted","excluded","offline","is_video");
+        List<String> columns=List.of("uri","hash","size","date_modified","width","height","deleted","excluded","offline","hidden","is_video");
         String changed=String.join(" OR ",columns.stream().map(c->"OLD."+c+" IS NOT NEW."+c).toArray(String[]::new));
         db.execSQL("CREATE TRIGGER IF NOT EXISTS assist_rank_scope_media_update AFTER UPDATE OF "
                 +String.join(",",columns)+" ON media WHEN "+changed+" BEGIN "+touchMedia("NEW.id","")+" END");
@@ -172,6 +172,37 @@ final class AssistRecommendationCache {
         return revisionState(db).mediaStampRev();
     }
 
+    record ReviewRevision(SQLiteDatabase db,AssistEngine engine,long library,long epoch,long hidden,
+                          RevisionState rank) {
+        boolean sameVisibility(AssistStore store){
+            return engine==store.engine&&epoch==store.library.fileEpoch()
+                    &&hidden==com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision();
+        }
+    }
+
+    static ReviewRevision reviewRevision(AssistStore store){
+        SQLiteDatabase db=store.db();
+        return new ReviewRevision(db,store.engine,LibrarySchema.readLibraryRevision(db),store.library.fileEpoch(),
+                com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision(),revisionState(db));
+    }
+
+    /** Lives only for the active screen. A missing or repeated ID always forces a full read. */
+    record Foreground(List<Long> ids,ReviewRevision revision,Snapshot snapshot){
+        static Foreground capture(AssistStore store,List<Long> ids,ReviewRevision before,Snapshot snapshot,String key){
+            if(ids.isEmpty()||snapshot==null||ids.size()!=snapshot.ordered().size()
+                    ||!snapshot.key().equals(key)||!before.equals(reviewRevision(store)))return null;
+            var remaining=new java.util.HashSet<>(ids);
+            if(remaining.size()!=ids.size())return null;
+            for(var image:snapshot.ordered())if(!remaining.remove(image.id))return null;
+            return new Foreground(List.copyOf(ids),before,snapshot);
+        }
+        boolean current(AssistStore store,List<Long> selected,BooleanSupplier active){
+            return active.getAsBoolean()&&ids.equals(selected)&&revision.equals(reviewRevision(store))
+                    &&store.index.allVisible(ids,active)&&snapshot.current(store)
+                    &&revision.equals(reviewRevision(store))&&active.getAsBoolean();
+        }
+    }
+
     record Snapshot(List<Models.MediaItem> ordered,String stamp,String ids,long mediaStampRev) {
         String key(){return stamp+"|"+ids;}
         boolean current(AssistStore store){return unchanged(store,ordered,stamp,ids,mediaStampRev);}
@@ -240,6 +271,7 @@ final class AssistRecommendationCache {
     private static String selectionKey(SQLiteDatabase db,List<Models.MediaItem> media){
         try{
             MessageDigest digest=MessageDigest.getInstance("SHA-256");
+            digest.update((byte)(com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp()?1:0));
             byte[] word=new byte[Long.BYTES];
             for(int start=0;start<media.size();start+=AssistStore.READ_PAGE){
                 List<Models.MediaItem> part=media.subList(start,Math.min(start+AssistStore.READ_PAGE,media.size()));

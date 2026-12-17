@@ -109,8 +109,21 @@ public final class FileJobs extends SQLiteOpenHelper {
     void acknowledged(String task){
         getWritableDatabase().execSQL("UPDATE task_bindings SET protected=0 WHERE task=?",new Object[]{task});
     }
-    public static long epoch(Context c){return c.getSharedPreferences("fileTasks",0).getLong("epoch",0);}
-    static void invalidateLibrary(Context c){if(!c.getSharedPreferences("fileTasks",0).edit().putLong("epoch",epoch(c)+1).commit())throw new IllegalStateException("无法保存任务隔离状态，尚未替换图库");}
+    public static long epoch(Context c){return AppDatabase.get(c).fileEpoch();}
+    static void invalidateLibrary(Context c){
+        synchronized(SidecarManager.LOCK){
+            var library=AppDatabase.get(c);
+            var db=library.getWritableDatabase();
+            if(db.inTransaction())throw new IllegalStateException("请在图库事务完成后更新任务世代");
+            long next;
+            db.beginTransaction();
+            try{
+                next=library.stageFileEpoch(db);
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+            library.publishFileEpoch(next);
+        }
+    }
     static String label(String operation){switch(operation){case "COPY":return "复制文件";case "MOVE":return "移动文件";case "RENAME":return "批量重命名";case "TRASH":return "移入回收站";case "RESTORE":return "恢复文件";case "PURGE":return "永久删除";case VaultMoveJobs.OPERATION:return "移入保险箱";default:return operation;}}
     static String action(String operation){
         return switch(operation){

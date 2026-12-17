@@ -85,7 +85,7 @@ public final class AssistScanService extends Service {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
         AssistEngine engine=AssistEngine.ofRequest(spec);AssistStore store=new AssistStore(AppDatabase.get(this),engine);
         String state="PAUSED",message="已暂停；已识别的图片会保留";
-        boolean[] newScores={false};
+        Coverage coverage=new Coverage();
         ModelTasks tasks=new ModelTasks(store.library);
         java.util.concurrent.atomic.AtomicLong checked=new java.util.concurrent.atomic.AtomicLong(-500L);
         java.util.concurrent.atomic.AtomicBoolean invalid=new java.util.concurrent.atomic.AtomicBoolean();
@@ -108,14 +108,18 @@ public final class AssistScanService extends Service {
             if(!AssistModel.install(this,engine,uri,mirror,stopped,p->{if(p%5==0){
                 tasks.preparing(token,p);report((uri==null?"正在下载":"正在导入")+"识别模型 · "+p+"%");
             }})||stopped.getAsBoolean())return;
-            int[] result=process(store,spec,token,stopped,newScores,wakeLock);
+            process(store,spec,token,stopped,coverage,wakeLock);
             if(!stopped.getAsBoolean()){
-                state=result[1]==0?"DONE":"PARTIAL";message="本次新增识别 "+result[0]+" 张"+(result[1]==0?"":" · "+result[1]+" 张未能处理，可重试");
+                state=coverage.state();
+                message=coverage.summary();
             }
-        }catch(Exception e){if(!pausing){state="ERROR";message=SidecarManager.message(e);}}
+        }catch(InterruptedException e){Thread.currentThread().interrupt();}
+        catch(Exception e){if(!pausing){state="ERROR";message=SidecarManager.message(e);}}
         catch(OutOfMemoryError|LinkageError e){state="ERROR";message="此设备未能运行此模型，请释放内存或切换到 Haruka Base 448";}
         finally{
             wakeLock.release();
+            if(coverage.started&&("ERROR".equals(state)||"PAUSED".equals(state)))
+                message+="\n"+coverage.summary();
             if(!inferenceSummary.isEmpty())message+="\n"+inferenceSummary;
             try{store.finish(token,state,message);}finally{
                 String summary=message,feedback=TaskFeedback.modelOutcome("识别",state);
@@ -124,7 +128,7 @@ public final class AssistScanService extends Service {
                     TaskFeedback.finished(this,token,feedback);
                     TaskFeedback.post(this,token,NOTICE+1,notice(feedback+" · "+summary,false));
                     AutoTagScanService.changed(this,ModelTasks.ASSIST);
-                    if(newScores[0])sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));
+                    if(coverage.committed>0)sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));
                     stopSelf();
                 });
             }
@@ -186,27 +190,55 @@ public final class AssistScanService extends Service {
         }
     }
 
-    private int[] flushBatch(AssistStore store,List<AssistStore.CacheEntry> batch,String token,
-                             BooleanSupplier stop,boolean[] newScores){
-        if(batch.isEmpty())return new int[]{0,0};
-        boolean[] saved=store.cacheBatch(batch,token);
-        batch.clear();
-        int ok=0,fail=0;
-        for(boolean s:saved){
-            if(s){ok++;newScores[0]=true;}
-            else if(!stop.getAsBoolean())fail++;
+    static final class Coverage {
+        final java.util.concurrent.atomic.AtomicInteger enqueued=new java.util.concurrent.atomic.AtomicInteger();
+        int total,cached,taken,committed,failed,verified=-1,available=-1;
+        boolean started;
+        String issue;
+        int interrupted(){return Math.max(0,total-cached-committed-failed);}
+        int completed(){return verified<0?cached+committed:Math.min(total,verified);}
+        String state(){
+            if(issue!=null)return "ERROR";
+            int needed=total-cached;
+            return failed==0&&committed==needed&&taken==needed&&enqueued.get()==needed
+                    &&verified==total&&available==total?"DONE":"PARTIAL";
         }
-        return new int[]{ok,fail};
+        String summary(){
+            String text="本次新增识别 "+committed+" 张 · 已有 "+cached+" 张 · 失败 "+failed+" 张";
+            if(!"DONE".equals(state()))text+=" · 中断或未处理 "+interrupted()+" 张，可重试";
+            if(verified>=0&&(verified!=total||available!=total))
+                text+="\n当前可用范围已识别 "+verified+" / "+available+" 张";
+            if(issue!=null)text+="\n"+issue;
+            return text+"\n入队 "+enqueued.get()+" · 取出 "+taken+" · 提交 "+committed;
+        }
     }
 
-    private int[] process(AssistStore store,String spec,String token,BooleanSupplier stop,
-                          boolean[] newScores,ScanWakeLock wakeLock)throws Exception{
+    private static void flushBatch(AssistStore store,List<AssistStore.CacheEntry> batch,String token,
+                                   BooleanSupplier stop,Coverage coverage){
+        if(batch.isEmpty()||stop.getAsBoolean())return;
+        try{
+            boolean[] saved=store.cacheBatch(batch,token);
+            if(saved.length!=batch.size())throw new IllegalStateException("识别提交结果不完整");
+            int committed=0;
+            for(boolean ok:saved)if(ok)committed++;
+            coverage.committed+=committed;
+            if(committed<saved.length&&!stop.getAsBoolean())coverage.failed+=saved.length-committed;
+        }catch(RuntimeException failure){
+            coverage.failed+=batch.size();
+            coverage.issue="识别结果提交失败";
+            throw failure;
+        }finally{batch.clear();}
+    }
+
+    void process(AssistStore store,String spec,String token,BooleanSupplier stop,
+                 Coverage coverage,ScanWakeLock wakeLock)throws Exception{
         String payload=AssistEngine.payload(spec);
         List<Long> ids=payload.startsWith("selection:")?SelectionStore.read(this,payload.substring(10)):null;
         LibraryQuery query=ids==null?LibraryQuery.parse(new JSONObject(payload).getString("query")):null;
         if(ids!=null)ids=new ArrayList<>(new LinkedHashSet<>(ids));
         int[] known=ids==null?store.counts(query):store.counts(ids);
-        int total=known[0],cached=known[1],done=0,failed=0;
+        int total=coverage.total=known[0],cached=coverage.cached=known[1];
+        coverage.started=true;
         android.os.PowerManager power=getSystemService(android.os.PowerManager.class);
         android.app.ActivityManager memory=getSystemService(android.app.ActivityManager.class);
         android.app.ActivityManager.MemoryInfo available=new android.app.ActivityManager.MemoryInfo();
@@ -237,47 +269,49 @@ public final class AssistScanService extends Service {
                 ArrayBlockingQueue<PreparedAssist> queue=new ArrayBlockingQueue<>(queueCap);
                 java.util.concurrent.atomic.AtomicInteger nextIdx=new java.util.concurrent.atomic.AtomicInteger(0);
                 java.util.concurrent.atomic.AtomicInteger activeProducers=new java.util.concurrent.atomic.AtomicInteger(producerCount);
+                int offeredBefore=coverage.enqueued.get();
                 List<Future<?>> futures=new ArrayList<>(producerCount);
                 for(int w=0;w<producerCount;w++){
                     futures.add(producers.submit(()->{
-                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
-                        byte[] buf=new byte[128*1024];
-                        try(AssistModel.PixaiScratch scratch=store.engine==AssistEngine.PIXAI?new AssistModel.PixaiScratch():null){
-                            while(!stop.getAsBoolean()&&!Thread.currentThread().isInterrupted()){
-                                int idx=nextIdx.getAndIncrement();
-                                if(idx>=page.size())break;
-                                PreparedAssist prep=prepareItem(store,page.get(idx),buf,scratch,prefetchPixels.get(),stop);
-                                if(prep==null||stop.getAsBoolean())break;
-                                while(!stop.getAsBoolean()){
-                                    if(queue.offer(prep,200,TimeUnit.MILLISECONDS))break;
+                        try{
+                            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                            byte[] buf=new byte[128*1024];
+                            try(AssistModel.PixaiScratch scratch=store.engine==AssistEngine.PIXAI?new AssistModel.PixaiScratch():null){
+                                while(!stop.getAsBoolean()&&!Thread.currentThread().isInterrupted()){
+                                    int idx=nextIdx.getAndIncrement();
+                                    if(idx>=page.size())break;
+                                    PreparedAssist prep=prepareItem(store,page.get(idx),buf,scratch,prefetchPixels.get(),stop);
+                                    if(prep==null||stop.getAsBoolean())break;
+                                    while(!stop.getAsBoolean()){
+                                        if(queue.offer(prep,200,TimeUnit.MILLISECONDS)){
+                                            coverage.enqueued.incrementAndGet();
+                                            break;
+                                        }
+                                    }
                                 }
                             }
-                        }catch(InterruptedException ignored){
-                            Thread.currentThread().interrupt();
                         }finally{
-                            if(activeProducers.decrementAndGet()==0){
-                                try{
-                                    while(!stop.getAsBoolean()&&!queue.offer(PreparedAssist.POISON,200,TimeUnit.MILLISECONDS)){
-                                        // A full queue already holds work for the consumer.
-                                    }
-                                }catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
-                            }
+                            // Never block a failing producer trying to add an end marker to a full queue.
+                            if(activeProducers.decrementAndGet()==0)queue.offer(PreparedAssist.POISON);
                         }
+                        return null;
                     }));
                 }
                 try{
                     while(!stop.getAsBoolean()){
+                        if(activeProducers.get()==0&&queue.isEmpty())break;
                         PreparedAssist prep=queue.poll(200,TimeUnit.MILLISECONDS);
                         if(prep==null){
                             if(activeProducers.get()==0&&queue.isEmpty())break;
                             continue;
                         }
                         if(prep.poison)break;
+                        coverage.taken++;
                         if(!AutoTagScanService.waitForIdle(this,stop))break;
                         if(prep.error!=null){
                             if(stop.getAsBoolean())break;
-                            failed++;
-                            store.progress(token,cached+done,failed,total);
+                            coverage.failed++;
+                            store.progress(token,cached+coverage.committed,coverage.failed,total);
                             continue;
                         }
                         byte[] scores;
@@ -301,11 +335,15 @@ public final class AssistScanService extends Service {
                                 prefetchPixels.set(model.prefersPrefetchedPixels());
                             }catch(Exception e){
                                 if(stop.getAsBoolean())break;
-                                failed++;
-                                store.progress(token,cached+done,failed,total);
+                                coverage.failed++;
+                                store.progress(token,cached+coverage.committed,coverage.failed,total);
                                 continue;
                             }
-                            if(inferred==null||inferred.scores()==null)break;
+                            if(inferred==null||inferred.scores()==null){
+                                if(stop.getAsBoolean())break;
+                                coverage.failed++;
+                                continue;
+                            }
                             scores=inferred.scores();
                             candidate=inferred.candidate();
                         }
@@ -313,8 +351,7 @@ public final class AssistScanService extends Service {
                             pendingBatch.add(new AssistStore.CacheEntry(prep.item,prep.digest,scores,candidate));
                             long now=SystemClock.elapsedRealtime();
                             if(pendingBatch.size()>=BATCH_COMMIT||now-lastFlushAt>=1000L){
-                                int[] flushed=flushBatch(store,pendingBatch,token,stop,newScores);
-                                done+=flushed[0];failed+=flushed[1];
+                                flushBatch(store,pendingBatch,token,stop,coverage);
                                 lastFlushAt=now;
                                 batchesCommitted++;
                                 if(batchesCommitted%10==0){
@@ -325,34 +362,55 @@ public final class AssistScanService extends Service {
                             }
                             if(now-reportAt>1250){
                                 reportAt=now;
-                                store.progress(token,cached+done,failed,total);
-                                report("已识别 "+(cached+done)+" / "+total+" 张");
+                                store.progress(token,cached+coverage.committed,coverage.failed,total);
+                                report("已识别 "+(cached+coverage.committed)+" / "+total+" 张");
                             }
                         }
                     }
+                    if(!stop.getAsBoolean()){
+                        for(Future<?> future:futures){
+                            try{future.get();}
+                            catch(ExecutionException failure){
+                                Throwable cause=failure.getCause();
+                                coverage.issue=cause instanceof OutOfMemoryError?"预处理内存不足，请释放内存后重试":
+                                        "预处理未完成："+cause.getClass().getSimpleName();
+                            }
+                        }
+                        int offered=coverage.enqueued.get()-offeredBefore;
+                        if(offered!=page.size()){
+                            coverage.failed+=Math.max(0,Math.min(page.size(),nextIdx.get())-offered);
+                            if(coverage.issue==null)coverage.issue="预处理提前结束";
+                        }
+                    }
                 }finally{
-                    for(Future<?> f:futures)f.cancel(true);
+                    for(Future<?> f:futures)if(!f.isDone())f.cancel(true);
                     queue.clear();
                 }
                 if(!pendingBatch.isEmpty()){
-                    int[] flushed=flushBatch(store,pendingBatch,token,stop,newScores);
-                    done+=flushed[0];failed+=flushed[1];
+                    flushBatch(store,pendingBatch,token,stop,coverage);
                     lastFlushAt=SystemClock.elapsedRealtime();
                 }
+                if(coverage.issue!=null)break;
+            }
+            if(!stop.getAsBoolean()){
+                int[] finalScope=ids==null?store.counts(query):store.counts(ids);
+                coverage.available=finalScope[0];
+                coverage.verified=finalScope[1];
+                if(model==null&&"DONE".equals(coverage.state())&&total>0)
+                    tasksMessage(store,token,"已读取本地识别缓存，无需重新推理");
             }
         }finally{
-            if(!pendingBatch.isEmpty()){
-                try{
-                    int[] flushed=flushBatch(store,pendingBatch,token,stop,newScores);
-                    done+=flushed[0];failed+=flushed[1];
-                }catch(Exception ignored){}
-            }
             producers.shutdownNow();
             activeModel=null;
-            if(model!=null)model.close();
+            try{
+                if(!producers.awaitTermination(2,TimeUnit.SECONDS))coverage.issue="预处理已停止接收新任务";
+            }catch(InterruptedException stopped){Thread.currentThread().interrupt();}
+            try{
+                if(model!=null)model.close();
+            }finally{
+                store.progress(token,coverage.completed(),coverage.failed,total);
+            }
         }
-        if(model==null&&failed==0&&cached+done>0&&!stop.getAsBoolean())tasksMessage(store,token,"已读取本地识别缓存，无需重新推理");
-        store.progress(token,cached+done,failed,total);return new int[]{done,failed};
     }
     static int cpuThreads(int remaining,int cores,boolean conserve){
         if(conserve||remaining<4||cores<4)return 1;

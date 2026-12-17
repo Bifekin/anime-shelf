@@ -183,7 +183,10 @@ final class MetadataWriteBatch {
                 }
             }
         }catch(Exception e){finish(id,"PAUSED",SidecarManager.message(e));throw e;}
-        finally{directoryListings=writer.directoryListings;}
+        finally{
+            directoryListings=writer.directoryListings;
+            if(writer.restoreReader!=null)writer.restoreReader.clear();
+        }
     }
 
     /**

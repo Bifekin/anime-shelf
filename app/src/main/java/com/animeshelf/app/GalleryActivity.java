@@ -715,8 +715,12 @@ public class GalleryActivity extends BaseGalleryActivity {
                 titleCount.setVisibility(View.VISIBLE);
             }
         }
-        SelectionUi.updateScope(selectionTop,adapter.selected);
-        selectionTop.setVisibility(mode?View.VISIBLE:View.GONE);SelectionUi.buttonsEnabled(selectionTop,!adapter.getSelected().isEmpty());SelectionUi.buttonsEnabled((LinearLayout)selectionBar.getChildAt(0),!adapter.getSelected().isEmpty());
+        LinearLayout actions=(LinearLayout)selectionBar.getChildAt(0);
+        boolean active=mode&&!adapter.getSelected().isEmpty();
+        SelectionUi.updateScope(selectionTop,adapter.selected,actions);
+        selectionTop.setVisibility(mode?View.VISIBLE:View.GONE);
+        SelectionUi.buttonsEnabled(selectionTop,active);
+        SelectionUi.enabled(actions,active&&!"trash".equals(filter));
         findViewById(R.id.btnSort).setVisibility((mode&&!managing())||duplicateResults()?View.GONE:View.VISIBLE);selectBtn.setVisibility(mode?View.GONE:View.VISIBLE);MediaBrowseUi.saveAction(this,!mode&&"pending".equals(filter));
         Button back=findViewById(R.id.btnBack);Ui.setVectorIcon(back,mode?R.drawable.ic_nav_close:R.drawable.ic_nav_back);
         back.setContentDescription(mode?"取消选择":"返回");back.setTooltipText(back.getContentDescription());selectBtn.setTooltipText(selectBtn.getContentDescription());

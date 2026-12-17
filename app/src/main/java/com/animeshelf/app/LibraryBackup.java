@@ -1187,7 +1187,7 @@ public final class LibraryBackup {
                     }
                 }
                 validateHiddenRestore(db,restoresHidden);
-                FileJobs.invalidateLibrary(c);
+                long nextEpoch;
                 db.beginTransaction();
                 try{
                     db.execSQL("PRAGMA defer_foreign_keys=ON");
@@ -1298,8 +1298,11 @@ public final class LibraryBackup {
                     TagCatalogCache.invalidate();
                     FolderStatsCache.invalidate();
                     AlbumRules.invalidateCache();
+                    nextEpoch=library.stageFileEpoch(db);
                     db.setTransactionSuccessful();
                 }finally{db.endTransaction();}
+                // Still under SidecarManager.LOCK. Rollbacks never publish an uncommitted generation.
+                library.publishFileEpoch(nextEpoch);
             }finally{db.execSQL("DETACH DATABASE restored");}
 
             SearchHistory.restore(c,backup);

@@ -23,7 +23,7 @@ import java.util.zip.GZIPOutputStream;
 
 /** Private scratch data for restoring the same review after Android recreates its activity. */
 final class AssistReviewDraft {
-    private static final int FORMAT=1, MAX_GROUPS=100_000, MAX_IMAGES=3_000_000;
+    private static final int FORMAT=2, MAX_GROUPS=100_000, MAX_IMAGES=3_000_000;
     private static final long MAX_AGE=7L*24*60*60*1000;
     private static long lastCleanup;
 
@@ -67,6 +67,8 @@ final class AssistReviewDraft {
                         out.writeLong(image.dateModified);
                         out.writeInt(image.width);
                         out.writeInt(image.height);
+                        out.writeBoolean(image.hash!=null);
+                        if(image.hash!=null)out.writeUTF(image.hash);
                     }
                 }
             }
@@ -102,8 +104,9 @@ final class AssistReviewDraft {
                     String uri=in.readUTF();
                     long bytes=in.readLong(),modified=in.readLong();
                     int width=in.readInt(),height=in.readInt();
+                    String hash=in.readBoolean()?in.readUTF():null;
                     if(image!=null&&Objects.equals(uri,image.uri)&&bytes==image.size&&modified==image.dateModified
-                            &&width==image.width&&height==image.height)valid.add(image);
+                            &&width==image.width&&height==image.height&&Objects.equals(hash,image.hash))valid.add(image);
                 }
                 Models.Tag current=tag>0?store.library.getTag(tag):null;
                 if(!valid.isEmpty()&&(tag==0||(current!=null&&name.equals(current.name))))

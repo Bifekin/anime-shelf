@@ -68,8 +68,15 @@ public final class SelectionUi {
     /** Sized from the parent's content width, including in split windows and floating panels. */
     private static final class SelectionBar extends LinearLayout {
         private final int cell,edge;
-        SelectionBar(Activity a){
+        final java.util.function.Supplier<List<Long>> ids;
+        final java.util.function.Supplier<LibraryQuery> query;
+        volatile long readGeneration;
+        StackSelection selection;
+        SelectionBar(Activity a,java.util.function.Supplier<List<Long>> ids,
+                     java.util.function.Supplier<LibraryQuery> query){
             super(a);
+            this.ids=ids;
+            this.query=query;
             cell=Ui.dp(a,48);
             edge=Ui.dp(a,4);
             setOrientation(HORIZONTAL);
@@ -82,6 +89,10 @@ public final class SelectionUi {
             setBackground(background);
             setElevation(Ui.dp(a,4));
             setClipToOutline(true);
+        }
+        @Override protected void onDetachedFromWindow(){
+            ++readGeneration;
+            super.onDetachedFromWindow();
         }
         @Override protected void onMeasure(int widthSpec,int heightSpec){
             int available=MeasureSpec.getMode(widthSpec)==MeasureSpec.UNSPECIFIED?Integer.MAX_VALUE:
@@ -106,8 +117,7 @@ public final class SelectionUi {
     }
 
     public static LinearLayout bar(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query,Runnable changed){
-        LinearLayout row=new SelectionBar(a);
-        row.setTag(ids);
+        LinearLayout row=new SelectionBar(a,ids,query);
         int[] keys={R.id.btnFileTools,R.id.btnViewerSave,R.id.btnTag,R.id.btnFav,R.id.btnAddAlbum,R.id.btnMoreViewer};
         String[] icons={"rename","metadataUpdate","tag","favoriteAction","album","more"};
         String[] labels={"重命名","保存元数据","编辑标签","收藏所选图片","添加到普通相册","更多操作"};
@@ -154,20 +164,26 @@ public final class SelectionUi {
         }return row;
     }
     static boolean allFavorite(AppDatabase db,List<Long> ids){
-        if(ids.isEmpty())return false;
-        for(int start=0;start<ids.size();start+=BulkMetadataEdit.PAGE){List<Long> page=ids.subList(start,Math.min(start+BulkMetadataEdit.PAGE,ids.size()));
-            try(android.database.Cursor rows=db.getReadableDatabase().rawQuery("SELECT COUNT(*),COALESCE(MIN(favorite),0) FROM media WHERE id IN("+BulkMetadataEdit.marks(page.size())+")",page.stream().map(String::valueOf).toArray(String[]::new))){rows.moveToFirst();if(rows.getInt(0)!=page.size()||rows.getInt(1)!=1)return false;}
-        }return true;
+        return allFavorite(db,ids,()->true);
     }
+
+    static boolean allFavorite(AppDatabase db,List<Long> ids,java.util.function.BooleanSupplier current){
+        if(ids.isEmpty())return false;
+        for(int start=0;start<ids.size();start+=BulkMetadataEdit.PAGE){
+            if(!current.getAsBoolean())return false;
+            List<Long> page=ids.subList(start,Math.min(start+BulkMetadataEdit.PAGE,ids.size()));
+            try(android.database.Cursor rows=db.getReadableDatabase().rawQuery(
+                    "SELECT COUNT(*),SUM(favorite=1) FROM media WHERE deleted=0 AND id IN("
+                            +BulkMetadataEdit.marks(page.size())+")",page.stream().map(String::valueOf).toArray(String[]::new))){
+                rows.moveToFirst();
+                if(rows.getInt(0)!=page.size()||rows.getInt(1)!=page.size())return false;
+            }
+        }
+        return true;
+    }
+
     static void favorite(Activity a,List<Long> ids,Runnable changed){
-        List<Long> chosen=new ArrayList<>(new LinkedHashSet<>(ids));
-        TaskUi.notice(a,"设置收藏",progress->{
-            AppDatabase db=AppDatabase.get(a);
-            boolean remove=allFavorite(db,chosen);
-            int count=BulkMetadataEdit.value(db,chosen,null,!remove,progress);
-            MetadataQueue.changed(a);
-            return (remove?"已取消收藏 ":"已收藏 ")+count+" 张；元数据尚未写入磁盘。";
-        },changed);
+        BatchMenu.toggleFavorite(a,ids,changed);
     }
     static ViewerButton button(Activity a,String icon,String label){ViewerButton b=new ViewerButton(a);b.glyph(icon,false);b.setContentDescription(label);b.setTooltipText(label);return b;}
     private static void markDelete(ViewerButton button){
@@ -224,13 +240,22 @@ public final class SelectionUi {
         return row;
     }
 
-    static void updateScope(LinearLayout row, StackSelection selection) {
-        if (row.getChildAt(0) instanceof StackScopePill pill) pill.bind(selection);
+    static void updateScope(LinearLayout row,StackSelection selection){
+        updateScope(row,selection,null);
+    }
+
+    static void updateScope(LinearLayout row, StackSelection selection, LinearLayout actions) {
+        if(actions instanceof SelectionBar bar)bar.selection=selection;
+        if(row.getChildAt(0) instanceof StackScopePill pill){
+            pill.actions=actions;
+            pill.bind(selection);
+        }
     }
 
     private static final class StackScopePill extends FrameLayout {
         private final TextView label;
         private StackSelection selection;
+        private LinearLayout actions;
         private Boolean boundWhole;
         private int boundCount=-1;
         private int digits;
@@ -273,6 +298,7 @@ public final class SelectionUi {
                 if(selection==null||selection.stacks()==0)return;
                 StackUi.setWholeGroupEnabled(activity,!StackUi.wholeGroupEnabled(activity));
                 bind(selection);
+                if(actions!=null)enabled(actions,!selection.isEmpty());
             });
         }
 
@@ -310,23 +336,47 @@ public final class SelectionUi {
         }
     }
 
-    private static void bindFavorite(ViewerButton button,boolean selected){
-        button.glyph("favoriteAction",selected);
-        String action=selected?"取消收藏所选图片":"收藏所选图片";
+    private static void bindFavorite(ViewerButton button,Boolean selected){
+        boolean remove=Boolean.TRUE.equals(selected);
+        button.glyph("favoriteAction",remove);
+        button.caption(remove?"取消收藏":"收藏");
+        String action=selected==null?"切换所选图片的收藏状态":remove?"取消收藏所选图片":"收藏所选图片";
         button.setContentDescription(action);
         button.setTooltipText(action);
+        button.requestLayout();
     }
 
     public static void enabled(LinearLayout row,boolean enabled){
-        if(row.getTag() instanceof java.util.function.Supplier){
-            @SuppressWarnings("unchecked") java.util.function.Supplier<List<Long>> source=(java.util.function.Supplier<List<Long>>)row.getTag();List<Long> chosen=new ArrayList<>(source.get());
-            Models.MediaItem single=chosen.size()==1?AppDatabase.get(row.getContext()).getMedia(chosen.get(0)):null;
-            ViewerButton favorite=row.findViewById(R.id.btnFav);if(favorite!=null){
-                Object token=new Object();favorite.setTag(token);bindFavorite(favorite,single!=null&&single.favorite);
-                if(chosen.size()>1)TaskUi.worker.execute(()->{boolean all=allFavorite(AppDatabase.get(row.getContext()),chosen);favorite.post(()->{if(favorite.getTag()==token){bindFavorite(favorite,all);}});});
-            }
-        }
         buttonsEnabled(row,enabled);
+        if(!(row instanceof SelectionBar bar))return;
+        long token=++bar.readGeneration;
+        ViewerButton heart=bar.findViewById(R.id.btnFav);
+        if(!enabled){bindFavorite(heart,false);return;}
+        // All-favorite reads do not need to sort the selection in visual order.
+        List<Long> chosen=bar.selection==null?snapshot(bar.ids.get()):
+                bar.selection.snapshot(new ArrayList<>(bar.selection));
+        if(chosen.isEmpty()){bindFavorite(heart,false);return;}
+        StackSelection.Targets cards=StackUi.targets(chosen);
+        String scope=cards!=null&&StackUi.wholeGroupEnabled(row.getContext())?bar.query.get().json():null;
+        bindFavorite(heart,null);
+        Context app=bar.getContext().getApplicationContext();
+        TaskUi.worker.execute(()->{
+            // Only UI reads share this generation. Never cancel or discard a write.
+            if(token!=bar.readGeneration)return;
+            java.util.function.BooleanSupplier current=()->token==bar.readGeneration;
+            try{
+                AppDatabase db=AppDatabase.get(app);
+                List<Long> targets=scope==null?chosen:new StackRepository(db).expand(
+                        chosen,cards.stacks,LibraryQuery.parse(scope),current);
+                boolean all=allFavorite(db,targets,current);
+                if(current.getAsBoolean())heart.post(()->{
+                    if(current.getAsBoolean())bindFavorite(heart,all);
+                });
+            }catch(RuntimeException unavailable){
+                // Keep the neutral action. A tap still rechecks the current selection on the worker.
+                android.util.Log.w("SelectionUi","Unable to resolve favorite state",unavailable);
+            }
+        });
     }
     static void buttonsEnabled(LinearLayout row,boolean enabled){
         for(int i=0;i<row.getChildCount();i++)row.getChildAt(i).setEnabled(enabled);

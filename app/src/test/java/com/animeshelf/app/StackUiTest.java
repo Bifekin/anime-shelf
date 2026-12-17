@@ -50,7 +50,7 @@ public class StackUiTest {
             SelectionUi.updateScope(bar,selection);
             assertEquals("7",label.getText().toString());
             assertEquals(activity.getString(R.string.stack_scope_whole,7),button.getContentDescription());
-            verifyLabel(activity,button,label,0xebffffff,activity.getColor(R.color.toolbar));
+            verifyLabel(activity,button,label,0xebffffff,GalleryPalette.toolbar(activity));
             Drawable wholeShape=label.getBackground();
             Drawable wholeIcon=label.getCompoundDrawablesRelative()[0];
             selection.add(2L);
@@ -82,6 +82,8 @@ public class StackUiTest {
         assertNotNull(fill);
         assertEquals(background,fill.getDefaultColor());
         assertEquals(color,label.getCurrentTextColor());
+        int backing=androidx.core.graphics.ColorUtils.compositeColors(background,GalleryPalette.toolbar(activity));
+        assertTrue(androidx.core.graphics.ColorUtils.calculateContrast(label.getCurrentTextColor(),backing)>=4.5);
         assertTrue(button.getMinimumWidth()>=Ui.dp(activity,44));
         button.forceLayout();
         label.forceLayout();

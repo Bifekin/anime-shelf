@@ -739,8 +739,13 @@ public class MainActivity extends BaseGalleryActivity {
             SlideChrome.vertical(selectionBar,false,1);
             if(modeChanged&&!hideHomeShortcuts())setBottomNavAutoHidden(true,false);
         }
-        if(photoSelectionTop!=null){SelectionUi.updateScope(photoSelectionTop,photosAdapter.selected);photoSelectionTop.setVisibility(mode?View.VISIBLE:View.GONE);SelectionUi.buttonsEnabled(photoSelectionTop,!photosAdapter.getSelected().isEmpty());}
-        SelectionUi.buttonsEnabled(selectionBar,!photosAdapter.getSelected().isEmpty());
+        boolean active=mode&&!photosAdapter.getSelected().isEmpty();
+        if(photoSelectionTop!=null){
+            SelectionUi.updateScope(photoSelectionTop,photosAdapter.selected,selectionBar);
+            photoSelectionTop.setVisibility(mode?View.VISIBLE:View.GONE);
+            SelectionUi.buttonsEnabled(photoSelectionTop,active);
+        }
+        SelectionUi.enabled(selectionBar,active&&!"trash".equals(filter));
         for(int key:new int[]{R.id.btnSearch,R.id.btnSort,R.id.topBadge})findViewById(key).setVisibility(mode?View.GONE:View.VISIBLE);findViewById(R.id.btnView).setVisibility(View.GONE);MediaBrowseUi.saveAction(this,!mode&&"pending".equals(filter));
         String label=getString(switch(filter==null?"all":filter){
             case "favorites"->R.string.nav_dest_favorites;

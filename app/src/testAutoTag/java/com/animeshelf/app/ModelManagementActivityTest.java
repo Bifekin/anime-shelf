@@ -232,6 +232,10 @@ public class ModelManagementActivityTest {
             assertTrue(allText(harukaRow).contains("已就绪 [当前默认]"));
             assertTrue(allText(pixaiRow).contains("未安装"));
             assertFalse(allText(pixaiRow).contains("[当前默认]"));
+            harukaRow.performClick();
+            AlertDialog importAgain = ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(dialogItems(importAgain).contains("重新导入并校验模型"));
+            importAgain.dismiss();
 
             // Switch default recommendation model to PixAI
             pixaiRow.performClick();
@@ -258,6 +262,7 @@ public class ModelManagementActivityTest {
             activity.body.findViewWithTag("model_clip").performClick();
             AlertDialog clipDialog = ShadowAlertDialog.getLatestAlertDialog();
             assertNotNull(clipDialog);
+            assertTrue(dialogItems(clipDialog).contains("重新导入并校验模型"));
             clickDialogItem(clipDialog, "删除本地模型");
             AlertDialog confirm = ShadowAlertDialog.getLatestAlertDialog();
             assertNotNull(confirm);

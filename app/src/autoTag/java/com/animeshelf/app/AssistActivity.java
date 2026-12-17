@@ -53,7 +53,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     private MediaBrowseUi search;
 
     private boolean readFailed;
-    private String displayedRecommendationKey;
+    private volatile AssistRecommendationCache.Foreground foreground;
     private boolean busy, registered, refreshing, refreshQueued;
     private TextView refreshStatus;
     private ProgressBar refreshProgress;
@@ -111,7 +111,7 @@ public final class AssistActivity extends BaseGalleryActivity {
 
         selection = getIntent().getStringExtra("selection");
         try {
-            ids = SelectionStore.read(this, selection);
+            ids = List.copyOf(SelectionStore.read(this, selection));
             String requested = getIntent().getStringExtra("taskModel");
             loadEngine(requested == null ? AssistEngine.selected(this) : AssistEngine.ofRequest(requested));
         } catch (Exception e) {
@@ -242,6 +242,14 @@ public final class AssistActivity extends BaseGalleryActivity {
 
     void resumeQueuedRefresh() {
         if (refreshQueued) refresh();
+        else afterPublished();
+    }
+
+    void afterPublished() {
+        if (!alive() || !registered || refreshQueued || afterRefresh == null || !recommendationsReady()) return;
+        Runnable next = afterRefresh;
+        afterRefresh = null;
+        next.run();
     }
     AssistStore currentStore() { return store; }
     AssistEngine currentEngine() { return engine; }
@@ -252,7 +260,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     AssistStateHolder stateHolder() { return state; }
 
     private void loadEngine(AssistEngine selected) {
-        displayedRecommendationKey = null;
+        foreground = null;
         engine = selected;
         store = new AssistStore(AppDatabase.get(this), engine);
         spec = engine.request(AssistScanService.selection(selection));
@@ -286,6 +294,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(changes, filter, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(changes, filter);
         registered = true;
+        foreground = null;
         rows.postDelayed(tick, 1800);
         refresh();
         presenter.loadTranslations();
@@ -293,6 +302,10 @@ public final class AssistActivity extends BaseGalleryActivity {
 
     @Override
     protected void onStop() {
+        ++generation;
+        foreground = null;
+        refreshing = false;
+        refreshQueued = false;
         if (registered) {
             registered = false;
             unregisterReceiver(changes);
@@ -304,6 +317,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     @Override
     protected void onDestroy() {
         generation++;
+        foreground = null;
         if (presenter != null) presenter.cancelSearch();
         super.onDestroy();
     }
@@ -324,6 +338,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
 
     void reportChange() {
+        foreground = null;
         state.libraryChanged = true;
         setResult(RESULT_OK);
     }
@@ -338,6 +353,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
 
     void changed() {
+        foreground = null;
         MetadataQueue.changed(this);
         sendBroadcast(new Intent(getPackageName() + ".FILES_CHANGED").setPackage(getPackageName()));
     }
@@ -347,7 +363,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
 
     void refresh() {
-        if (!alive()) return;
+        if (!alive() || !registered) return;
         if (refreshing || mutationRunning()) {
             refreshQueued = true;
             return;
@@ -363,28 +379,31 @@ public final class AssistActivity extends BaseGalleryActivity {
         presenter.updateScanAction(readFailed);
         int request = ++generation, sorting = state.recommendationSort;
         AssistStore currentStore = store;
-        String displayed = displayedRecommendationKey;
+        var prior = foreground;
         boolean restoreDraft = restoreReviewDraft;
         TaskUi.recommendationWorker.execute(() -> {
             if (request != generation) return;
             try {
                 long started = SystemClock.elapsedRealtime();
-                List<AssistRank.Feature> currentFeatures = AssistRank.load(this, currentStore.engine);
-                List<Models.MediaItem> current = currentStore.index.reviewMedia(ids);
-                if (request != generation) return;
-                long loaded = SystemClock.elapsedRealtime();
-                AssistRecommendationCache.Snapshot snapshot = AssistRecommendationCache.sessionSnapshot(currentStore, current);
-                if (!retrying && snapshot != null && snapshot.key().equals(displayed) && snapshot.current(currentStore)) {
+                if (!retrying && !restoreDraft && prior != null &&
+                        prior.current(currentStore, ids, () -> request == generation && prior == foreground)) {
                     AutoTagStore.Scan job = currentStore.scan(currentStore.engine.request(AssistScanService.selection(selection)));
                     runOnUiThread(() -> {
                         if (alive() && request == generation) {
-                            images = current;
-                            presenter.showProgress(job, readFailed);
+                            if (prior != foreground || !prior.revision().sameVisibility(currentStore)) refreshQueued = true;
+                            else presenter.showProgress(job, readFailed);
                             finishRefresh();
                         }
                     });
                     return;
                 }
+                if (request != generation) return;
+                var before = AssistRecommendationCache.reviewRevision(currentStore);
+                List<AssistRank.Feature> currentFeatures = AssistRank.load(this, currentStore.engine);
+                List<Models.MediaItem> current = currentStore.index.reviewMedia(ids);
+                if (request != generation) return;
+                long loaded = SystemClock.elapsedRealtime();
+                var snapshot = AssistRecommendationCache.sessionSnapshot(currentStore, current);
                 AssistRecommendationCache.Loaded recommendations = AssistRecommendationCache.load(
                         this, currentStore, currentFeatures, current, snapshot, () -> request != generation,
                         scoreMemo, done -> showRankProgress(request, done, current.size()));
@@ -410,8 +429,15 @@ public final class AssistActivity extends BaseGalleryActivity {
                             + " (media " + (loaded - started) + " ms, rankings " + (ranked - loaded) + " ms, details "
                             + (SystemClock.elapsedRealtime() - ranked) + " ms)");
                 }
+                var displayed = AssistRecommendationCache.Foreground.capture(
+                        currentStore, ids, before, snapshot, recommendations.key());
                 runOnUiThread(() -> {
                     if (alive() && request == generation) {
+                        if (!before.sameVisibility(currentStore)) {
+                            refreshQueued = true;
+                            finishRefresh();
+                            return;
+                        }
                         readFailed = false;
                         retry.setVisibility(View.GONE);
                         if (sorting != state.recommendationSort) AssistRank.order(found, state.recommendationSort);
@@ -423,7 +449,7 @@ public final class AssistActivity extends BaseGalleryActivity {
                             state.staged.putAll(draft);
                         }
                         review.syncGlobalIgnores(global, found.links);
-                        displayedRecommendationKey = recommendations.key();
+                        foreground = displayed;
                         render();
                         presenter.showProgress(job, readFailed);
                         finishRefresh();
@@ -433,7 +459,7 @@ public final class AssistActivity extends BaseGalleryActivity {
                 runOnUiThread(() -> {
                     if (alive() && request == generation) {
                         readFailed = true;
-                        displayedRecommendationKey = null;
+                        foreground = null;
                         presenter.showStatus("读取推荐失败 · " + SidecarManager.message(e));
                         retry.setEnabled(true);
                         retry.setVisibility(View.VISIBLE);
@@ -488,13 +514,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         refreshing = false;
         refreshBar.setVisibility(View.GONE);
         presenter.updateBatchActions();
-        if (refreshQueued) {
-            refresh();
-        } else if (!readFailed && afterRefresh != null) {
-            Runnable next = afterRefresh;
-            afterRefresh = null;
-            next.run();
-        }
+        resumeQueuedRefresh();
     }
 
     void progress() {
@@ -547,7 +567,10 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
 
     <T> void work(Callable<T> action, Consumer<T> done) {
-        if (requireRecommendations()) submitWork(TaskUi.worker, action, done);
+        if (requireRecommendations()) {
+            foreground = null;
+            submitWork(TaskUi.worker, action, done);
+        }
     }
 
     <T> void read(Callable<T> action, Consumer<T> done) {

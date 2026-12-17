@@ -246,10 +246,11 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         boolean supportsBatchConflict=!running&&!vaultMove&&"PARTIAL".equals(task.status)
                 &&task.failed>0&&TransferConflictResolver.supportsConflictBatch(task.operation);
 
-        // Keep selectedItemIds pruned to currently failed items.
+        // The extra row is a pagination sentinel, never a selectable task item.
+        List<FileJobs.Item> pageItems=details.subList(0,Math.min(DETAIL_PAGE_SIZE,details.size()));
         if(supportsBatchConflict){
             Set<String> validFailed=new HashSet<>();
-            for(FileJobs.Item item:details)if("FAILED".equals(item.status))validFailed.add(item.id);
+            for(FileJobs.Item item:pageItems)if("FAILED".equals(item.status))validFailed.add(item.id);
             selectedItemIds.retainAll(validFailed);
         }else{
             selectedItemIds.clear();
@@ -279,7 +280,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         if(vaultMove){body.addView(SettingsUi.note(this,"任务编号："+task.id));return;}
 
         if(supportsBatchConflict){
-            addBatchConflictBar(task,details);
+            addBatchConflictBar(task,pageItems);
         }
 
         addFilterChips(task);
@@ -292,7 +293,6 @@ public final class FileJobsActivity extends BaseGalleryActivity {
             body.addView(SettingsUi.note(this,emptyHint));
         }
 
-        List<FileJobs.Item> pageItems=details.subList(0,Math.min(DETAIL_PAGE_SIZE,details.size()));
         List<Long> viewableIds=new ArrayList<>();
         Set<Long> seenViewable=new HashSet<>();
         for(FileJobs.Item item:pageItems){

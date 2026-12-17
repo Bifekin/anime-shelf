@@ -550,6 +550,11 @@ final class StackRepository {
     }
 
     List<Long> expand(Collection<Long> chosen, Collection<Long> stacks, LibraryQuery query) {
+        return expand(chosen,stacks,query,()->true);
+    }
+
+    List<Long> expand(Collection<Long> chosen,Collection<Long> stacks,LibraryQuery query,
+                      java.util.function.BooleanSupplier current) {
         List<Long> stackIds = new ArrayList<>(stacks);
         LinkedHashSet<Long> result = new LinkedHashSet<>();
         SmartRule.Sql scope = scope(query);
@@ -561,6 +566,7 @@ final class StackRepository {
         Map<Long,Integer> counts=expected.isEmpty()?null:new HashMap<>();
         int cardPage = Math.min(PAGE, Math.max(1, 999 - cards.args.size()));
         for (int offset = 0; offset < wanted.size(); offset += cardPage) {
+            if(!current.getAsBoolean())return List.of();
             List<Long> part = wanted.subList(offset, Math.min(offset + cardPage, wanted.size()));
             List<String> args = new ArrayList<>(cards.args);
             args.addAll(List.of(args(part)));
@@ -579,6 +585,7 @@ final class StackRepository {
         for (long id : wanted) if (eligible.contains(id)) result.add(id);
         int page = Math.min(PAGE, Math.max(1, 999 - scope.args.size()));
         for (int offset = 0; offset < stackIds.size(); offset += page) {
+            if(!current.getAsBoolean())return List.of();
             List<Long> part = stackIds.subList(offset, Math.min(stackIds.size(), offset + page));
             List<String> args = new ArrayList<>(scope.args);
             args.addAll(List.of(args(part)));

@@ -386,7 +386,7 @@ final class AssistRank {
         String relation=negative?"autotag_excluded":"media_tags";
         String query="SELECT m.id,c.payload,"+AssistStore.MISSING_CANDIDATE_SCORE+" FROM "+relation
                 +" r JOIN media m ON m.id=r.media_id"+store.join()+store.candidateJoin()
-                +" WHERE r.tag_id=? AND "+AutoTagStore.LIVE+" AND w.media_id IS NOT NULL"+(negative?"":" AND r.confirmed=1")
+                +" WHERE r.tag_id=? AND "+AutoTagStore.visible()+" AND w.media_id IS NOT NULL"+(negative?"":" AND r.confirmed=1")
                 +" ORDER BY ((m.id*73856093)&2147483647) LIMIT 24";
         try(Cursor c=store.db().rawQuery(query,new String[]{""+tag})){
             while(c.moveToNext()&&target.size()<12){
@@ -523,7 +523,7 @@ final class AssistRank {
         Set<Long> mapped=new HashSet<>(links.values());Map<Long,Samples> samples=new LinkedHashMap<>();
         Set<Long> indexedTags=new LinkedHashSet<>();
         try(Cursor c=store.db().rawQuery("SELECT t.tag_id,COUNT(*) n FROM media_tags t JOIN media m ON m.id=t.media_id"
-                +store.join()+" WHERE w.media_id IS NOT NULL AND t.confirmed=1 AND "+AutoTagStore.LIVE+" GROUP BY t.tag_id ORDER BY n DESC LIMIT 100",null)){
+                +store.join()+" WHERE w.media_id IS NOT NULL AND t.confirmed=1 AND "+AutoTagStore.visible()+" GROUP BY t.tag_id ORDER BY n DESC LIMIT 100",null)){
             while(c.moveToNext())indexedTags.add(c.getLong(0));
         }
         Feature[] byId=features.toArray(new Feature[0]);

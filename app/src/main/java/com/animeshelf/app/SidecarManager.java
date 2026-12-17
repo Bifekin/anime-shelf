@@ -12,7 +12,7 @@ import java.util.function.BooleanSupplier;
 public final class SidecarManager {
     public static final Object LOCK=new Object();
     static long locationGeneration;private long knownLocationGeneration=-1;
-    void refreshLocations(){if(knownLocationGeneration!=locationGeneration){listing.clear();listedAt.clear();scanDirectories.clear();tokenDirectory=null;directoryToken=null;knownLocationGeneration=locationGeneration;}}
+    void refreshLocations(){if(knownLocationGeneration!=locationGeneration){if(restoreReader!=null)restoreReader.clear();listing.clear();listedAt.clear();scanDirectories.clear();tokenDirectory=null;directoryToken=null;knownLocationGeneration=locationGeneration;}}
 
     final AppDatabase db; final StorageAccess access;
     Runnable afterWrite=()->{};
@@ -21,13 +21,14 @@ public final class SidecarManager {
 
     static final class IndexedSidecars extends TreeMap<String,StorageAccess.Ref>{
         final Set<String> ambiguous=new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-        IndexedSidecars(Map<String,StorageAccess.Ref> source){
+        IndexedSidecars(Map<String,StorageAccess.Ref> source){this(source,true);}
+        IndexedSidecars(Map<String,StorageAccess.Ref> source,boolean cleanParts){
             super(String.CASE_INSENSITIVE_ORDER);
             for(Map.Entry<String,StorageAccess.Ref> entry:source.entrySet()){
                 String key=entry.getKey();
                 if(StorageAccess.isPartFileName(key)){
                     StorageAccess.Ref ref=entry.getValue();
-                    if(ref!=null&&ref.file!=null&&ref.file.delete()){/* cleaned stale .xmp.part */}
+                    if(cleanParts&&ref!=null&&ref.file!=null&&ref.file.delete()){/* cleaned stale .xmp.part */}
                     continue;
                 }
                 if(key.toLowerCase(Locale.ROOT).endsWith(".xmp")||key.toLowerCase(Locale.ROOT).endsWith(".asxmp")){
@@ -58,8 +59,11 @@ public final class SidecarManager {
         return canonical == null ? fullName : canonical;
     }
     StorageAccess.Ref tokenDirectory;String directoryToken;
-    private String externalDirectoryToken;
-    private java.nio.file.attribute.FileTime externalDirectoryModified;
+    RestoreSidecars restoreReader;
+    RestoreSidecars restoreReader(){
+        if(restoreReader==null)restoreReader=new RestoreSidecars(this);
+        return restoreReader;
+    }
     final boolean scanSnapshot;
     long directoryListings,sidecarReads,sidecarJobWriteTransactions;
     private final Map<String,Map<String,StorageAccess.Ref>> listing=new LinkedHashMap<String,Map<String,StorageAccess.Ref>>(16,.75f,true){protected boolean removeEldestEntry(Map.Entry<String,Map<String,StorageAccess.Ref>> entry){return size()>8;}};
@@ -111,12 +115,9 @@ public final class SidecarManager {
     }
     private void checkOwnership(Models.MediaItem m){} // Same stem formats intentionally share one XMP.
     private StorageAccess.Ref existing(StorageAccess.Ref dir,Models.MediaItem m)throws Exception{
-        return existing(dir,m,false);
-    }
-    private StorageAccess.Ref existing(StorageAccess.Ref dir,Models.MediaItem m,boolean restoring)throws Exception{
         String token;if(scanSnapshot&&tokenDirectory==dir)token=directoryToken;else{token=dir.token();if(scanSnapshot){tokenDirectory=dir;directoryToken=token;}}Map<String,StorageAccess.Ref> files=listing.get(token);
         if(files==null||!scanSnapshot&&System.currentTimeMillis()-listedAt.getOrDefault(token,0L)>3000){
-            files=new IndexedSidecars(restoring&&dir.file==null?access.listForRestore(dir,m.name):access.list(dir));
+            files=new IndexedSidecars(access.list(dir));
             directoryListings++;
             listing.put(token,files);
             listedAt.put(token,System.currentTimeMillis());
@@ -143,45 +144,26 @@ public final class SidecarManager {
             if(media==null||media.offline||db.mediaState(id)!=0||fileTaskPending(id))
                 throw new java.io.IOException("媒体暂不可读取，请先检查目录和未完成的文件任务");
             Job previous=job(id);
-            StorageAccess.Ref dir=directory(media);
+            StorageAccess.Ref dir=access.directory(media);
             if(access.hasPendingWrite(dir,canonicalName(media))||access.hasPendingWrite(dir,legacyName(media)))
                 throw new java.io.IOException("此图片上次写入尚未恢复，请先处理写入恢复");
-            String token=dir.token();
-            java.nio.file.Path localDirectory=!verifyComparison&&dir.file!=null?dir.file.toPath():null;
-            java.nio.file.attribute.FileTime directoryModified=localDirectory==null?null
-                    :java.nio.file.Files.getLastModifiedTime(localDirectory);
-            if(localDirectory==null||!token.equals(externalDirectoryToken)||!directoryModified.equals(externalDirectoryModified))
-                listing.remove(token);
-            StorageAccess.Ref ref=existing(dir,media,true);
-            java.nio.file.Path localSidecar=ref==null||ref.file==null?null:ref.file.toPath();
-            java.nio.file.attribute.FileTime before=localSidecar==null?null:java.nio.file.Files.getLastModifiedTime(localSidecar);
-            byte[] raw=ref==null?null:access.read(ref,16*1024*1024);
+            var reader=restoreReader();
+            var match=reader.find(dir,media,!verifyComparison);
+            StorageAccess.Ref ref=match.ref();
+            byte[] raw;
+            try{raw=ref==null?null:access.read(ref,16*1024*1024);}
+            catch(Exception e){reader.forget(dir);throw e;}
             String hash=raw==null?null:StorageAccess.hash(raw);
             if(verifyComparison&&!Objects.equals(hash,comparedHash))throw new Conflict("外部 XMP 在比较后发生变化，请重新比较");
             if(raw==null&&skipIfDeleted)return false;
             XmpCodec.Data data;
             if(raw==null){
-                // A mounted parent directory can outlive the original media file.
-                if(dir.file!=null){
-                    String name=media.hidden?new java.io.File(media.path).getName():media.name;
-                    java.io.File source=new java.io.File(dir.file,name);
-                    if(!source.isFile()||!source.canRead())
-                        throw new java.io.IOException("原文件不可读取，请检查文件位置或重新扫描");
-                }
                 data=new XmpCodec.Data();
                 data.tagsPresent=true;
                 data.rating=0;
                 data.favorite=false;
             }else data=XmpCodec.read(raw);
-            if(localDirectory!=null&&!directoryModified.equals(java.nio.file.Files.getLastModifiedTime(localDirectory))){
-                listing.remove(token);
-                throw new Conflict("读取期间目录发生变化，请重新核对外部 XMP");
-            }
-            if(localSidecar!=null&&(!before.equals(java.nio.file.Files.getLastModifiedTime(localSidecar))
-                    ||raw.length!=java.nio.file.Files.size(localSidecar)))
-                throw new Conflict("读取期间外部 XMP 发生变化，请重新核对");
-            externalDirectoryToken=token;
-            externalDirectoryModified=directoryModified;
+            reader.verify(match,media,raw==null?0:raw.length);
             applyExternal(id,previous,data,hash,ref,false);
             return raw!=null;
         }

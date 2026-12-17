@@ -13,7 +13,7 @@ public final class AutoTagStore {
     static String visible() { return LIVE+com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")
             +com.animeshelf.app.hidden.HiddenSql.notPending("m"); }
     private static final String REV="m.uri=e.uri AND COALESCE(m.size,0)=e.bytes AND COALESCE(m.date_modified,0)=e.modified"
-            +" AND COALESCE(m.width,0)=e.width AND COALESCE(m.height,0)=e.height";
+            +" AND COALESCE(m.width,0)=e.width AND COALESCE(m.height,0)=e.height AND (m.hash IS NULL OR e.digest=m.hash)";
     private static final String JOIN=" LEFT JOIN autotag_embedding e ON e.media_id=m.id AND e.model='"+MODEL+"' AND "+REV;
     private static final String EXCLUDED=" AND NOT EXISTS(SELECT 1 FROM autotag_excluded x WHERE x.media_id=m.id AND x.tag_id=?)";
     private static final String UNTAGGED=" AND NOT EXISTS(SELECT 1 FROM media_tags t WHERE t.media_id=m.id AND t.tag_id=?)";
@@ -35,13 +35,14 @@ public final class AutoTagStore {
                 +"media_id INTEGER NOT NULL,tag_id INTEGER NOT NULL,PRIMARY KEY(batch_id,media_id),"
                 +"FOREIGN KEY(media_id,tag_id) REFERENCES media_tags(media_id,tag_id) ON DELETE CASCADE)");
         db.execSQL("CREATE INDEX IF NOT EXISTS autotag_added_relation ON autotag_added(media_id,tag_id)");
+        ModelUndo.EXAMPLE.install(db);
         ModelTasks.install(db);
         AssistStore.install(db);
     }
     SQLiteDatabase db(){return library.getWritableDatabase();}
     SmartRule.Sql scope(LibraryQuery query){
         SmartRule.Sql base=query.where(library);
-        return new SmartRule.Sql("("+base.where+") AND "+LIVE,new ArrayList<>(base.args));
+        return new SmartRule.Sql("("+base.where+") AND "+visible(),new ArrayList<>(base.args));
     }
     static String[] args(SmartRule.Sql scope,Object... extra){
         List<String> values=new ArrayList<>(scope.args);
@@ -100,6 +101,18 @@ public final class AutoTagStore {
     }
     List<Models.MediaItem> media(List<Long> ids){return media(ids,true);}
 
+    boolean allVisible(List<Long> ids,java.util.function.BooleanSupplier current){
+        String clause=visible();
+        for(int start=0;start<ids.size();start+=AssistStore.READ_PAGE){
+            if(!current.getAsBoolean())return false;
+            List<Long> page=ids.subList(start,Math.min(start+AssistStore.READ_PAGE,ids.size()));
+            String[] args=page.stream().map(String::valueOf).toArray(String[]::new);
+            long count=android.database.DatabaseUtils.longForQuery(db(),
+                    "SELECT COUNT(*) FROM media m WHERE "+clause+" AND m.id IN("+BulkMetadataEdit.marks(args.length)+")",args);
+            if(count!=page.size())return false;
+        }
+        return current.getAsBoolean();
+    }
     List<Models.MediaItem> reviewMedia(List<Long> ids){return media(ids,false);}
 
     private List<Models.MediaItem> media(List<Long> ids,boolean withThumbnailStates){
@@ -116,29 +129,56 @@ public final class AutoTagStore {
         return library.rawMedia("SELECT m.* FROM media m JOIN autotag_excluded x ON x.media_id=m.id WHERE x.tag_id=? AND "+visible()+
                 " AND m.id>? ORDER BY m.id LIMIT 120",new String[]{""+tag,""+after});
     }
+    static final String VERSION_COLUMNS="m.id,m.uri,COALESCE(m.size,0),COALESCE(m.date_modified,0),"
+            +"COALESCE(m.width,0),COALESCE(m.height,0),m.hash";
+    record Version(String uri,long bytes,long modified,int width,int height,String hash){
+        static Version read(Cursor row){
+            return new Version(row.getString(1),row.getLong(2),row.getLong(3),row.getInt(4),row.getInt(5),row.getString(6));
+        }
+        private boolean sameFile(Models.MediaItem item){
+            return Objects.equals(item.uri,uri)&&item.size==bytes&&item.dateModified==modified
+                    &&item.width==width&&item.height==height;
+        }
+        boolean matches(Models.MediaItem item){
+            return sameFile(item)&&Objects.equals(item.hash,hash);
+        }
+        boolean canCache(Models.MediaItem item,String digest){
+            return sameFile(item)&&(hash==null?item.hash==null:
+                    digest!=null?hash.equals(digest):hash.equals(item.hash));
+        }
+    }
+
+    // Use the caller's transaction. Ordinary 12-item inference batches need just one version read.
+    Map<Long,Version> versions(List<Long> ids){
+        Map<Long,Version> result=new HashMap<>();
+        String where=visible();
+        for(int offset=0;offset<ids.size();offset+=AssistStore.READ_PAGE){
+            List<Long> part=ids.subList(offset,Math.min(ids.size(),offset+AssistStore.READ_PAGE));
+            String[] args=part.stream().map(String::valueOf).toArray(String[]::new);
+            try(Cursor rows=db().rawQuery("SELECT "+VERSION_COLUMNS+" FROM media m WHERE "+where+
+                    " AND m.id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
+                while(rows.moveToNext())result.put(rows.getLong(0),Version.read(rows));
+            }
+        }
+        return result;
+    }
+
     boolean current(Models.MediaItem item){
-        return current(item,null,false);
+        Version current=versions(List.of(item.id)).get(item.id);
+        return current!=null&&current.matches(item);
     }
 
     boolean currentForWrite(Models.MediaItem item,String digest){
-        return current(item,digest,true);
-    }
-
-    private boolean current(Models.MediaItem item,String digest,boolean verifyHash){
-        try(Cursor c=db().rawQuery("SELECT m.uri,COALESCE(m.size,0),COALESCE(m.date_modified,0),COALESCE(m.width,0),COALESCE(m.height,0),m.hash "+
-                "FROM media m WHERE m.id=? AND "+LIVE,new String[]{""+item.id})){
-            if(!c.moveToFirst()||!item.uri.equals(c.getString(0))||item.size!=c.getLong(1)||item.dateModified!=c.getLong(2)
-                    ||item.width!=c.getInt(3)||item.height!=c.getInt(4))return false;
-            String hash=c.getString(5);
-            return !verifyHash||hash==null||Objects.equals(hash,item.hash)||Objects.equals(hash,digest);
-        }
+        Version current=versions(List.of(item.id)).get(item.id);
+        return current!=null&&current.canCache(item,digest);
     }
     int exclude(long tag,List<Models.MediaItem> chosen,boolean undo){
         SQLiteDatabase sql=db();int changed=0;sql.beginTransactionNonExclusive();
         try{
             for(Models.MediaItem item:chosen){
+                if(!current(item))continue;
                 if(undo)changed+=sql.delete("autotag_excluded","tag_id=? AND media_id=?",new String[]{""+tag,""+item.id});
-                else if(current(item)){
+                else{
                     ContentValues row=new ContentValues();row.put("tag_id",tag);row.put("media_id",item.id);
                     if(sql.insertWithOnConflict("autotag_excluded",null,row,SQLiteDatabase.CONFLICT_IGNORE)!=-1)changed++;
                 }
@@ -165,12 +205,14 @@ public final class AutoTagStore {
                 ContentValues value=new ContentValues();value.put("tag_id",tag);long batch=sql.insertOrThrow("autotag_batch",null,value);
                 BulkMetadataEdit.tags(library,new ArrayList<>(fresh),Collections.singletonList(tag),Collections.emptyList(),null);
                 for(long id:fresh)sql.execSQL("INSERT INTO autotag_added(batch_id,media_id,tag_id) VALUES(?,?,?)",new Object[]{batch,id,tag});
+                ModelUndo.EXAMPLE.capture(sql,batch);
                 sql.setTransactionSuccessful();return fresh.size();
             }finally{sql.endTransaction();}
         }
     }
     long lastBatch(long tag){
-        try(Cursor c=db().rawQuery("SELECT COALESCE(MAX(id),0) FROM autotag_batch WHERE tag_id=?",new String[]{""+tag})){
+        try(Cursor c=db().rawQuery("SELECT COALESCE(MAX(b.id),0) FROM autotag_batch b WHERE b.tag_id=?"
+                +" AND EXISTS(SELECT 1"+ModelUndo.EXAMPLE.eligible()+" AND a.batch_id=b.id AND a.tag_id=b.tag_id)",new String[]{""+tag})){
             c.moveToFirst();return c.getLong(0);
         }
     }
@@ -178,9 +220,9 @@ public final class AutoTagStore {
         synchronized(SidecarManager.LOCK){
             SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();
             try{
+                if(batch!=lastBatch(tag))throw new IllegalStateException("上批补标已变化，请刷新后再试");
                 List<Long> ids=new ArrayList<>();
-                try(Cursor c=sql.rawQuery("SELECT a.media_id FROM autotag_added a JOIN media m ON m.id=a.media_id "+
-                        "WHERE a.batch_id=? AND a.tag_id=? AND m.deleted=0",new String[]{""+batch,""+tag})){while(c.moveToNext())ids.add(c.getLong(0));}
+                for(var group:ModelUndo.EXAMPLE.groups(sql,batch))if(group.tag()==tag)ids.addAll(group.ids());
                 // Remove the original relations only. A manual remove/re-add has already lost its receipt.
                 if(!ids.isEmpty())BulkMetadataEdit.tags(library,ids,Collections.emptyList(),Collections.singletonList(tag),null);
                 int pending;

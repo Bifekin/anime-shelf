@@ -27,6 +27,30 @@ public class AppDatabase extends SQLiteOpenHelper {
     private int preUpgradeSnapshotVersion = -1;
     private static AppDatabase INSTANCE;
     private final Context context;
+    // This key is local to the live database. It is never imported from a portable backup.
+    private volatile Long fileEpoch;
+
+    long fileEpoch() {
+        Long value=fileEpoch;
+        if(value==null){
+            getReadableDatabase();
+            value=fileEpoch;
+        }
+        if(value==null)throw new IllegalStateException("图库当前不可用");
+        return value;
+    }
+
+    long stageFileEpoch(SQLiteDatabase db) {
+        if(!db.inTransaction())throw new IllegalStateException("必须与图库替换一起提交");
+        long next=Math.incrementExact(fileEpoch());
+        db.execSQL("INSERT OR REPLACE INTO library_settings(key,value) VALUES('file_epoch',?)",
+                new Object[]{Long.toString(next)});
+        return next;
+    }
+
+    void publishFileEpoch(long committed) {
+        fileEpoch=committed;
+    }
 
     public static synchronized AppDatabase get(Context context) {
         if (INSTANCE == null) {
@@ -172,6 +196,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             FolderStatsCache.invalidate();
             AlbumRules.invalidateCache();
             super.close();
+            fileEpoch=null;
         }
     }
 
@@ -199,6 +224,10 @@ public class AppDatabase extends SQLiteOpenHelper {
                 ImageSearchIndex.install(db);
                 ImageSearchIndex.installSimilarGroups(db);
             }
+        }
+        try(Cursor row=db.rawQuery("SELECT value FROM library_settings WHERE key='file_epoch'",null)){
+            fileEpoch=row.moveToFirst()?Long.parseLong(row.getString(0)):
+                    context.getSharedPreferences("fileTasks",0).getLong("epoch",0);
         }
     }
 

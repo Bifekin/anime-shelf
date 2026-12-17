@@ -313,6 +313,7 @@ final class AssistBatchPresenter {
             publishing=false;
             updateBatchActions();
             rows.post(this::updatePinnedGroup);
+            activity.afterPublished();
         });
         updateBatchActions();
     }
@@ -545,7 +546,8 @@ final class AssistBatchPresenter {
         List<AssistStore.Confirmation> pending = new ArrayList<>(selected.values());
         Set<Long> created = new HashSet<>(state.createdTags);
         AssistStore current = activity.currentStore();
-        batchWork("正在核对本批标签…", () -> current.summarize(pending, created), summary -> {
+        batchWork("正在核对本批标签…", () -> current.preview(pending, created), approved -> {
+            List<AssistStore.BatchTag> summary=approved.tags();
             if (summary.isEmpty()) { Ui.toast(activity, "没有可新增的标注"); activity.refresh(); return; }
             TagUi.confirm(activity, "应用 " + summary.size() + " 项标签",
                     "将已确认标签保存到图库数据库，元数据未写入磁盘\n\n" + batchText(summary),
@@ -557,7 +559,7 @@ final class AssistBatchPresenter {
                             last[0] = now;
                             activity.runOnUiThread(() -> { if (activity.alive() && applying) batchStatus.setText(message); });
                         });
-                        int n = current.apply(pending, state.reviewSession, progress);
+                        int n = current.apply(approved, state.reviewSession, progress);
                         if (n > 0) activity.changed();
                         return n;
                     }, n -> {
@@ -583,7 +585,7 @@ final class AssistBatchPresenter {
             sheet.details("本次进入推荐页的第 " + summary.ordinal() + " 批 · " + summary.images().size()
                     + " 张图片\n只移除本批新增标注，保留原有标签\n" + batchText(summary.tags()));
             sheet.action("撤销本批标注", () -> activity.work(() -> {
-                int n = currentStore.undo(summary.id(), state.reviewSession);
+                int n = currentStore.undo(summary, state.reviewSession);
                 if (n > 0) activity.changed();
                 return n;
             }, n -> {

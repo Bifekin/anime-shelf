@@ -705,7 +705,16 @@ public class AssistReviewTest {
             View root=host.get().findViewById(android.R.id.content);Rows rows=recommendationRows(root);
             row(rows,"蓝天 · ");settle();action("加入本批");
             row(rows,"发现新特征");row(rows,"sky · ");action("新建标签");
-            child(dialog().getWindow().getDecorView(),EditText.class).setText("蓝天");dialog().getButton(-1).performClick();settle();action("加入本批");
+            child(dialog().getWindow().getDecorView(),EditText.class).setText("蓝天");
+            dialog().getButton(-1).performClick();
+            // Creating the alias, publishing recommendations and loading the sheet are separate jobs.
+            for(int attempt=0;attempt<12;attempt++){
+                ActivitySmokeTest.drain();
+                AlertDialog sheet=dialog();
+                if(sheet!=null&&sheet.isShowing()&&ActivitySmokeTest.text(sheet.getWindow().getDecorView(),"加入本批")!=null)break;
+            }
+            assertTrue(dialog().isShowing());
+            action("加入本批");
             assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 1 项"));description(root,"应用已确认标签").performClick();settle();
             assertEquals("应用 1 项标签",Shadows.shadowOf(dialog()).getTitle());assertTrue(message().contains("蓝天 · 1 张"));assertFalse(message().contains("新增"));dialog().getButton(-2).performClick();
         }

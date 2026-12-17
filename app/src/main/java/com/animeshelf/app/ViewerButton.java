@@ -23,7 +23,11 @@ public final class ViewerButton extends Button {
         setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         captionWidth=(int)Math.ceil(getPaint().measureText(label));
     }
-    int labelledWidth(){return Math.max(Ui.dp(getContext(),48),Ui.dp(getContext(),44)+captionWidth);}
+    int labelledWidth(){
+        // Keep neighbouring actions fixed when the selection changes the favorite verb.
+        int width="favoriteAction".equals(kind)?(int)Math.ceil(getPaint().measureText("取消收藏")):captionWidth;
+        return Math.max(Ui.dp(getContext(),48),Ui.dp(getContext(),44)+width);
+    }
     void labelVisible(boolean visible){
         if(showCaption!=visible){showCaption=visible;invalidate();}
     }
