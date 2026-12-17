@@ -95,14 +95,18 @@ public abstract class BaseGalleryActivity extends Activity {
         if(MediaScanner.canRead(this,false)||MediaScanner.canRead(this,true))requestPullScan();
         else Ui.toast(this,"没有读取权限，无法扫描");
     }
+    static int galleryNightMode(Context context,String mode){
+        if("dark".equals(mode))return Configuration.UI_MODE_NIGHT_YES;
+        if("light".equals(mode))return Configuration.UI_MODE_NIGHT_NO;
+        return context.getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK;
+    }
     @Override protected void attachBaseContext(Context base){
         Configuration configuration=new Configuration(base.getResources().getConfiguration());
         String mode=base.getSharedPreferences("display",0).getString("theme","dark");
         appliedTheme=mode;appliedAccent=GalleryPalette.stored(base);appliedTone=GalleryTone.stored(base);
         appliedLanguage=LocaleFormat.selectedLanguage(base);
-        int night=configuration.uiMode&Configuration.UI_MODE_NIGHT_MASK;
-        if(this instanceof ViewerActivity||"dark".equals(mode))night=Configuration.UI_MODE_NIGHT_YES;
-        else if("light".equals(mode))night=Configuration.UI_MODE_NIGHT_NO;
+        // The image canvas and its overlays stay dark. The viewer resolves its bars independently.
+        int night=this instanceof ViewerActivity?Configuration.UI_MODE_NIGHT_YES:galleryNightMode(base,mode);
         configuration.uiMode=(configuration.uiMode&~Configuration.UI_MODE_NIGHT_MASK)|night;
         LocaleFormat.applyLanguage(base,configuration);
         super.attachBaseContext(base.createConfigurationContext(configuration));
@@ -114,7 +118,7 @@ public abstract class BaseGalleryActivity extends Activity {
         if(allowsAutoScan()&&(this instanceof MainActivity||this instanceof GalleryActivity||this instanceof ViewerActivity))AutoScan.resume(this);
         String mode=getSharedPreferences("display",0).getString("theme","dark");
         String lang=LocaleFormat.selectedLanguage(this);
-        boolean themeChanged=!(this instanceof ViewerActivity)&&!java.util.Objects.equals(appliedTheme,mode);
+        boolean themeChanged=!java.util.Objects.equals(appliedTheme,mode);
         boolean languageChanged=!java.util.Objects.equals(appliedLanguage,lang);
         boolean accentChanged=!java.util.Objects.equals(appliedAccent,GalleryPalette.stored(this));
         boolean toneChanged=!java.util.Objects.equals(appliedTone,GalleryTone.stored(this));

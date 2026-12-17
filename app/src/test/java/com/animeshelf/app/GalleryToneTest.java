@@ -46,10 +46,16 @@ public class GalleryToneTest {
                 assertEquals(tone.drawer, ((ColorDrawable) parent.getBackground()).getColor());
                 assertNotEquals(a.getColor(R.color.drawer_tile), tone.tile);
                 menu.dismiss();
-                for (String input : List.of("original", "charcoal", "black", "pine", "warm",
+                for (String input : List.of("original", "fstop", "charcoal", "black", "pine", "warm",
                         "#FFAA22", "#FFFFFF", "#000000", "#00F0FF", "#101010")) {
                     GalleryTone candidate = new GalleryTone(a, input);
                     var colors = GalleryPalette.of(a);
+                    if ("fstop".equals(input)) {
+                        assertEquals(0xff303f79, candidate.viewerBar());
+                        assertEquals("dark".equals(mode) ? 0xff303f79 : 0xffeef1fb, candidate.page);
+                    } else assertEquals(candidate.page, candidate.viewerBar());
+                    assertTrue(input, ColorUtils.calculateContrast(GalleryTone.barInk(candidate.viewerBar()),
+                            candidate.viewerBar()) >= 4.5);
                     assertTrue(input, ColorUtils.calculateContrast(a.getColor(R.color.text), candidate.card) >= 4.5);
                     assertTrue(input, ColorUtils.calculateContrast(colors.menuAccent(a, candidate),
                             colors.menuFill(a, candidate, true)) >= 4.5);
@@ -66,6 +72,12 @@ public class GalleryToneTest {
             GalleryTone.choose(a);
             AlertDialog dialog = (AlertDialog) ShadowDialog.getLatestDialog();
             View root = dialog.findViewById(android.R.id.content);
+            root.findViewWithTag("fstop").performClick();
+            android.widget.TextView preview = root.findViewWithTag("toneViewerPreview");
+            assertEquals(android.graphics.Color.WHITE, preview.getCurrentTextColor());
+            assertEquals(GalleryTone.FSTOP_BLUE,
+                    ((android.graphics.drawable.GradientDrawable) preview.getBackground()).getColor().getDefaultColor());
+            assertEquals(GalleryTone.DEFAULT, GalleryTone.stored(a));
             root.findViewWithTag("charcoal").performClick();
             assertTrue(root.findViewWithTag("charcoal").isSelected());
             dialog.cancel();

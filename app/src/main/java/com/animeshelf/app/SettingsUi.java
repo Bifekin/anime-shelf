@@ -86,7 +86,8 @@ public final class SettingsUi {
         if(!TextUtils.isEmpty(subtitle)){
             TextView detail=Ui.muted(c,subtitle);
             detail.setTextSize(13);
-            detail.setTextColor(subtitleColor!=0?subtitleColor:c.getColor(R.color.settings_secondary));
+            int color=subtitleColor!=0?subtitleColor:c.getColor(R.color.settings_secondary);
+            detail.setTextColor(secondary(c,color));
             if(boldSubtitle)detail.setTypeface(Typeface.DEFAULT_BOLD);
             detail.setIncludeFontPadding(false);
             detail.setPadding(0,Ui.dp(c,2),0,0);
@@ -149,5 +150,9 @@ public final class SettingsUi {
     }
 
     public static void divider(LinearLayout parent){Context c=parent.getContext();View line=new View(c);line.setBackgroundColor(GalleryTone.of(c).edge);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,Ui.dp(c,1));parent.addView(line,lp);}
-    public static TextView note(Context c,String text){TextView note=Ui.muted(c,text);note.setTextSize(13);note.setTextColor(c.getColor(R.color.settings_secondary));note.setLineSpacing(Ui.dp(c,3),1);note.setPadding(Ui.dp(c,20),Ui.dp(c,14),Ui.dp(c,20),Ui.dp(c,14));return note;}
+    private static int secondary(Context c,int color){
+        int surface=GalleryTone.of(c).settings;
+        return surface==GalleryTone.FSTOP_BLUE?GalleryPalette.readable(color,surface,false):color;
+    }
+    public static TextView note(Context c,String text){TextView note=Ui.muted(c,text);note.setTextSize(13);note.setTextColor(secondary(c,c.getColor(R.color.settings_secondary)));note.setLineSpacing(Ui.dp(c,3),1);note.setPadding(Ui.dp(c,20),Ui.dp(c,14),Ui.dp(c,20),Ui.dp(c,14));return note;}
 }

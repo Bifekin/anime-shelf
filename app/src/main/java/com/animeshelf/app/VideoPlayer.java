@@ -285,17 +285,30 @@ final class VideoPlayer {
         }
     }
 
+    // Photos, posters and playback must share exactly the same viewport. Only the
+    // transport and seek bubble avoid the independently varying information panels.
     void insets() {
         if (stage.getVisibility() != View.VISIBLE) return;
-        View top = owner.findViewById(R.id.viewerToolbar), bottom = owner.findViewById(R.id.viewerBottom);
-        FrameLayout.LayoutParams size = (FrameLayout.LayoutParams) stage.getLayoutParams();
-        int topMargin = SlideChrome.visible(top) ? top.getHeight() : 0;
-        int bottomMargin = SlideChrome.visible(bottom) ? bottom.getHeight() : 0;
-        if (size.topMargin != topMargin || size.bottomMargin != bottomMargin) {
-            size.topMargin = topMargin;
-            size.bottomMargin = bottomMargin;
-            stage.setLayoutParams(size);
+        View top = owner.findViewById(R.id.viewerToolbar);
+        LinearLayout bottom = owner.findViewById(R.id.viewerBottom);
+        ViewerInformation info = owner.findViewById(R.id.viewerInformation);
+        int above = SlideChrome.visible(top) ? top.getHeight() : 0;
+        int below = SlideChrome.visible(bottom) ? bottom.getHeight() : 0;
+        int reserved = 0;
+        if (controlsVisible()) {
+            // The stage may still be GONE in the preceding frame. Only reserve the
+            // fixed rows, never a height derived from the previous photo's metadata.
+            reserved = Math.max(controls.getMeasuredHeight(), toggle.getLayoutParams().height);
+            if (SlideChrome.visible(top)) reserved += top.getLayoutParams().height;
+            for (int i = 0; i < bottom.getChildCount(); i++) {
+                View row = bottom.getChildAt(i);
+                if (row != info && row.getVisibility() != View.GONE)
+                    reserved += Math.max(0, row.getLayoutParams().height);
+            }
         }
+        info.videoInsets(reserved, center.getLayoutParams().height);
+        stage.panelInsets(above, below);
+        seekPreview.reposition();
     }
 
     void bind(Models.MediaItem item, int position, boolean play, Drawable poster) {
@@ -452,6 +465,7 @@ final class VideoPlayer {
         controls.setVisibility(show && source != null ? View.VISIBLE : View.GONE);
         updateButtons();
         refreshTimers();
+        insets();
     }
 
     private void refreshTimers() {
@@ -661,6 +675,7 @@ final class VideoPlayer {
         if (!"videoPlay".equals(center.kind)) center.glyph("videoPlay", false);
         center.setContentDescription(description);
         center.setVisibility(source != null && !wantsPlayback && loading.getVisibility() != View.VISIBLE ? View.VISIBLE : View.GONE);
+        stage.placeControls();
         seek.setEnabled(prepared && length > 0);
         updateTimeline();
     }
@@ -776,6 +791,8 @@ final class VideoPlayer {
         stage.neighbors(null, null);
         releaseDecoder();
         stage.setVisibility(View.GONE);
+        ViewerInformation info = owner.findViewById(R.id.viewerInformation);
+        info.videoInsets(0, 0);
         video.setVisibility(View.GONE);
     }
 

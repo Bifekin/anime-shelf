@@ -198,12 +198,15 @@ public final class ActionStyle {
 
     /** Icon-only controls keep their original glyphs, sizing and accessible names. */
     public static void icon(View v){
+        icon(v,v.getContext().getColor(R.color.muted));
+    }
+
+    static void icon(View v,int stroke){
         int left=v.getPaddingLeft(),top=v.getPaddingTop(),right=v.getPaddingRight(),bottom=v.getPaddingBottom();
         v.setBackgroundTintList(null);
         v.setStateListAnimator(null);
         v.setElevation(0);
         int radius=Ui.dp(v.getContext(),4);
-        int stroke=v.getContext().getColor(R.color.muted);
         GradientDrawable face=Ui.roundRect(Color.TRANSPARENT,radius);
         face.setStroke(Math.max(1,Ui.dp(v.getContext(),1)),colors(Color.TRANSPARENT,stroke));
         v.setBackground(feedback(face,Color.TRANSPARENT,stroke,radius));

@@ -240,29 +240,45 @@ public class ZoomImageView extends ImageView {
 
     public void resetMatrix() {
         cancelZoomAnimation();
-        ready = false;
-        Drawable d = getDrawable();
-        if (d == null || getWidth() == 0 || getHeight() == 0) return;
-        float iw = d.getIntrinsicWidth();
-        float ih = d.getIntrinsicHeight();
-        if (iw <= 0 || ih <= 0) return;
-        baseScale = Math.min(getWidth() / iw, getHeight() / ih);
-        minScale = baseScale;
-        maxScale = Math.max(baseScale * 6f,3f);
-        matrix.reset();
-        matrix.postScale(baseScale, baseScale);
-        matrix.postTranslate((getWidth() - iw * baseScale) / 2f,
-                (getHeight() - ih * baseScale) / 2f);
-        setImageMatrix(matrix);
-        ready = true;
-        if(memoryKey!=null){
-            android.content.SharedPreferences p=getContext().getSharedPreferences("viewPositions",0);float z=p.getFloat(memoryKey+"z",1);
-            if(z>1&&Float.isFinite(z)){
-                float factor=Math.min(z,maxScale/baseScale);matrix.postScale(factor,factor,getWidth()/2f,getHeight()/2f);
-                float[] center={p.getFloat(memoryKey+"x",0.5f)*iw,p.getFloat(memoryKey+"y",0.5f)*ih};matrix.mapPoints(center);
-                matrix.postTranslate(getWidth()/2f-center[0],getHeight()/2f-center[1]);setImageMatrix(matrix);constrain();
+        float fit = initialViewport(this, matrix, memoryKey);
+        ready = fit > 0;
+        if (!ready) return;
+        minScale = baseScale = fit;
+        maxScale = maxZoomScale(fit);
+    }
+
+    private static float maxZoomScale(float fit) {
+        return Math.max(fit * 6f, 3f);
+    }
+
+    // Incoming pages and the zoomable image must agree before the first displayed frame.
+    static float initialViewport(ImageView view, Matrix matrix, String memoryKey) {
+        Drawable d = view.getDrawable();
+        int w = view.getWidth(), h = view.getHeight();
+        if (d == null || w <= 0 || h <= 0) return 0;
+        float iw = d.getIntrinsicWidth(), ih = d.getIntrinsicHeight();
+        if (iw <= 0 || ih <= 0) return 0;
+        float fit = Math.min(w / iw, h / ih);
+        float scale = fit, x = .5f, y = .5f;
+        if (memoryKey != null) {
+            var prefs = view.getContext().getSharedPreferences("viewPositions", 0);
+            float zoom = prefs.getFloat(memoryKey + "z", 1);
+            if (zoom > 1 && Float.isFinite(zoom)) {
+                scale = Math.min(fit * zoom, maxZoomScale(fit));
+                x = prefs.getFloat(memoryKey + "x", .5f);
+                y = prefs.getFloat(memoryKey + "y", .5f);
             }
         }
+        matrix.setScale(scale, scale);
+        matrix.postTranslate(clampOffset(w, iw * scale, w / 2f - x * iw * scale),
+                clampOffset(h, ih * scale, h / 2f - y * ih * scale));
+        view.setImageMatrix(matrix);
+        return fit;
+    }
+
+    private static float clampOffset(int frame, float length, float position) {
+        if (length <= frame || !Float.isFinite(position)) return (frame - length) / 2f;
+        return Math.min(0, Math.max(frame - length, position));
     }
 
     private float getScale() {
@@ -282,18 +298,7 @@ public class ZoomImageView extends ImageView {
         float dh = ih * scale;
         float tx = values[Matrix.MTRANS_X];
         float ty = values[Matrix.MTRANS_Y];
-        if (dw <= getWidth()) {
-            tx = (getWidth() - dw) / 2f;
-        } else {
-            tx = Math.min(0, Math.max(getWidth() - dw, tx));
-        }
-        if (dh <= getHeight()) {
-            ty = (getHeight() - dh) / 2f;
-        } else {
-            ty = Math.min(0, Math.max(getHeight() - dh, ty));
-        }
-        matrix.getValues(values);
-        matrix.postTranslate(tx - values[Matrix.MTRANS_X], ty - values[Matrix.MTRANS_Y]);
+        matrix.postTranslate(clampOffset(getWidth(), dw, tx) - tx, clampOffset(getHeight(), dh, ty) - ty);
         setImageMatrix(matrix);
     }
 

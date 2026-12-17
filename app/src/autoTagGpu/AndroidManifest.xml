@@ -1,7 +1,10 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <application>
+        <!-- Keep native model loading at explicit inference entry points, outside gallery startup. -->
+        <provider android:name="ai.onnxruntime.TelemetryInitializer" tools:node="remove" />
         <activity android:name=".HarukaDictionaryActivity" android:exported="false" />
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />
         <uses-native-library android:name="libOpenCL.so" android:required="false" />

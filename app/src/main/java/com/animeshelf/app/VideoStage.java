@@ -30,9 +30,12 @@ public final class VideoStage extends FrameLayout {
     private final int slop,minVelocity,maxVelocity;
     private final Rect bounds=new Rect();
     private final Handler main=new Handler(Looper.getMainLooper());
-    record Page(Drawable artwork,boolean playable) {}
+    record Page(Drawable artwork,boolean playable,String positionKey) {
+        Page(Drawable artwork,boolean playable){this(artwork,playable,null);}
+    }
 
-    private final ImageView previous,current,next;
+    private final PagePreviewView previous,next;
+    private final ImageView current;
     private SurfaceView surface;
     private VideoSurfaceView videoSurface;
     private View controls,center,loading;
@@ -43,6 +46,7 @@ public final class VideoStage extends FrameLayout {
     private Page leftPage,rightPage;
     private float startX,startY,offset;
     private boolean claimed,horizontal,posterVisible=true,moving,overlayReady;
+    private int topInset,bottomInset;
     private int frameRequest;
     ValueAnimator animation;
 
@@ -50,20 +54,17 @@ public final class VideoStage extends FrameLayout {
         super(context,attributes);
         ViewConfiguration config=ViewConfiguration.get(context);
         slop=config.getScaledTouchSlop();
-        minVelocity=Math.max(config.getScaledMinimumFlingVelocity(),Ui.dp(context,400));
+        minVelocity=Math.max(config.getScaledMinimumFlingVelocity(),Ui.dp(context,450));
         maxVelocity=config.getScaledMaximumFlingVelocity();
-        previous=previewView(context);
-        current=previewView(context);
-        next=previewView(context);
-    }
-
-    private static ImageView previewView(Context context){
-        ImageView view=new ImageView(context);
-        view.setBackgroundColor(Color.BLACK);
-        view.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        view.setVisibility(View.INVISIBLE);
-        return view;
+        previous=new PagePreviewView(context);
+        current=new ImageView(context);
+        current.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        next=new PagePreviewView(context);
+        for(ImageView view:new ImageView[]{previous,current,next}){
+            view.setBackgroundColor(Color.BLACK);
+            view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            view.setVisibility(View.INVISIBLE);
+        }
     }
 
     void mountPreviews(SurfaceView surface){
@@ -108,6 +109,50 @@ public final class VideoStage extends FrameLayout {
         this.controls=controls;
     }
 
+    void panelInsets(int top,int bottom){
+        topInset=top;
+        bottomInset=bottom;
+        placeControls();
+    }
+
+    int topInset(){return topInset;}
+
+    @Override protected void onLayout(boolean changed,int left,int top,int right,int bottom){
+        super.onLayout(changed,left,top,right,bottom);
+        placeControls();
+    }
+
+    // Keep the hardware surface and every preview full-size, even during panel changes.
+    // Move actual control bounds so touch dispatch and seek previews use the same space.
+    void placeControls(){
+        int h=getHeight();
+        if(h<=0)return;
+        int end=h-bottomInset;
+        boolean timeline=controls!=null&&controls.getVisibility()==VISIBLE;
+        if(timeline){
+            end=Math.max(topInset,end-controls.getHeight());
+            controls.offsetTopAndBottom(end-controls.getTop());
+        }
+        if(center==null)return;
+        int room=Math.max(0,end-topInset);
+        int playSize=center.getLayoutParams().height;
+        // In a very short split window the timeline has its own accessible play button.
+        if(center.getVisibility()!=GONE)
+            center.setVisibility(timeline&&room<playSize?INVISIBLE:VISIBLE);
+        int gap=Math.min(Ui.dp(getContext(),8),Math.max(0,room-playSize)/2);
+        int y=Math.max(topInset+gap+playSize/2,Math.min(h/2,end-gap-playSize/2));
+        if(room<playSize)y=topInset+room/2;
+        placeAt(center,y);
+        placeAt(loading,y);
+        placeAt(previousPlay,y);
+        placeAt(nextPlay,y);
+    }
+
+    private static void placeAt(View view,int y){
+        if(view!=null&&view.getVisibility()!=GONE)
+            view.offsetTopAndBottom(y-view.getHeight()/2-view.getTop());
+    }
+
     void bindPoster(Drawable drawable){
         cancelPaging();
         showPoster(drawable);
@@ -121,7 +166,8 @@ public final class VideoStage extends FrameLayout {
     void fillPoster(Drawable drawable){
         if(poster!=null||drawable==null)return;
         poster=drawable;
-        if(!moving&&posterVisible)current.setImageDrawable(poster);
+        if((!moving&&posterVisible)||(moving&&overlayReady&&current.getDrawable()==null))
+            current.setImageDrawable(poster);
     }
 
     void coverVideo(){
@@ -135,8 +181,19 @@ public final class VideoStage extends FrameLayout {
     }
 
     void neighbors(Page left,Page right){
+        // Fill a cold page if its preview arrives while dragging. Keep pixels already
+        // on screen stable until hand-off, even if a sharper decode has just finished.
+        if(moving){
+            if(previous.getDrawable()==null&&left!=null)bind(previous,left);
+            if(next.getDrawable()==null&&right!=null)bind(next,right);
+        }
         leftPage=left;
         rightPage=right;
+    }
+
+    private static void bind(PagePreviewView view,Page page){
+        if(page==null)view.bind(null,null);
+        else view.bind(page.artwork(),page.positionKey());
     }
 
     Drawable arrivingPreview(){return arriving;}
@@ -212,8 +269,8 @@ public final class VideoStage extends FrameLayout {
 
     private void beginMotion(){
         moving=true;
-        previous.setImageDrawable(leftPage==null?null:leftPage.artwork());
-        next.setImageDrawable(rightPage==null?null:rightPage.artwork());
+        bind(previous,leftPage);
+        bind(next,rightPage);
         TextureView texture=videoSurface==null?null:videoSurface.activeTextureView();
         if(!posterVisible&&texture!=null&&texture.isAvailable()&&texture.getWidth()>0&&texture.getHeight()>0){
             float scale=Math.min(1f,(float)FRAME_EDGE/Math.max(texture.getWidth(),texture.getHeight()));
@@ -222,13 +279,14 @@ public final class VideoStage extends FrameLayout {
                         Math.max(1,Math.round(texture.getHeight()*scale)));
                 showOverlay(frame!=null?new BitmapDrawable(getResources(),frame):poster);
                 return;
-            }catch(IllegalArgumentException|OutOfMemoryError unavailable){
+            }catch(IllegalArgumentException|IllegalStateException|OutOfMemoryError unavailable){
                 showOverlay(poster);
                 return;
             }
         }
         SurfaceView targetSurface=videoSurface!=null?videoSurface.activeSurfaceView():surface;
-        if(posterVisible||targetSurface==null||!targetSurface.getHolder().getSurface().isValid()
+        android.view.Surface buffer=targetSurface==null?null:targetSurface.getHolder().getSurface();
+        if(posterVisible||targetSurface==null||buffer==null||!buffer.isValid()
                 ||targetSurface.getWidth()<=0||targetSurface.getHeight()<=0){
             showOverlay(poster);
             return;
@@ -252,7 +310,7 @@ public final class VideoStage extends FrameLayout {
                     frameRequest++;
                 }
             },FRAME_WAIT_MS);
-        }catch(IllegalArgumentException|OutOfMemoryError unavailable){
+        }catch(IllegalArgumentException|IllegalStateException|OutOfMemoryError unavailable){
             showOverlay(poster);
         }
     }
@@ -276,6 +334,7 @@ public final class VideoStage extends FrameLayout {
         current.setTranslationX(value);
         previous.setTranslationX(value-getWidth());
         next.setTranslationX(value+getWidth());
+        if(controls!=null)controls.setTranslationX(value);
         if(center!=null){
             center.setTranslationX(value);
             loading.setTranslationX(value);
@@ -289,7 +348,8 @@ public final class VideoStage extends FrameLayout {
         float target=-direction*getWidth();
         animation=ValueAnimator.ofFloat(offset,target);
         animation.setInterpolator(new PathInterpolator(.2f,0,0,1));
-        animation.setDuration(Math.max(130,Math.round(220*Math.abs(target-offset)/Math.max(1,getWidth()))));
+        animation.setDuration(ValueAnimator.areAnimatorsEnabled()
+                ?Math.max(130,Math.round(220*Math.abs(target-offset)/Math.max(1,getWidth()))):0);
         animation.addUpdateListener(value->position((float)value.getAnimatedValue()));
         animation.addListener(new AnimatorListenerAdapter(){
             private boolean cancelled;
@@ -311,6 +371,7 @@ public final class VideoStage extends FrameLayout {
         moving=overlayReady=false;
         offset=0;
         current.setTranslationX(0);
+        if(controls!=null)controls.setTranslationX(0);
         if(center!=null){
             center.setTranslationX(0);
             loading.setTranslationX(0);
@@ -321,8 +382,8 @@ public final class VideoStage extends FrameLayout {
         current.setVisibility(posterVisible?View.VISIBLE:View.INVISIBLE);
         previous.setVisibility(View.INVISIBLE);
         next.setVisibility(View.INVISIBLE);
-        previous.setImageDrawable(null);
-        next.setImageDrawable(null);
+        previous.bind(null,null);
+        next.bind(null,null);
     }
 
     void cancelPaging(){
@@ -343,7 +404,7 @@ public final class VideoStage extends FrameLayout {
 
     @Override protected void onSizeChanged(int width,int height,int oldWidth,int oldHeight){
         super.onSizeChanged(width,height,oldWidth,oldHeight);
-        if(width!=oldWidth&&moving)cancelPaging();
+        if((width!=oldWidth||height!=oldHeight)&&moving)cancelPaging();
     }
 
     @Override protected void onDetachedFromWindow(){

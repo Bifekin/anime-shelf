@@ -9,7 +9,8 @@ import android.widget.Button;
 public final class ViewerButton extends Button {
     Drawable icon;String kind="more";
     public ViewerButton(Context c){this(c,null);}public ViewerButton(Context c,AttributeSet attrs){super(c,attrs);setMinWidth(0);setMinimumWidth(0);setMinHeight(0);setMinimumHeight(0);setPadding(0,0,0,0);ActionStyle.icon(this);}
-    void glyph(String type,boolean selected){kind=type;icon=new Glyph(type,selected);invalidate();}
+    void glyph(String type,boolean selected){glyph(type,selected,Color.WHITE);}
+    void glyph(String type,boolean selected,int ink){kind=type;icon=new Glyph(type,selected,ink);invalidate();}
     private String caption;
     private int captionWidth;
     private boolean showCaption;
@@ -50,8 +51,23 @@ public final class ViewerButton extends Button {
     }
     static final class Glyph extends Drawable {
         final String type;final boolean selected;final Paint p=new Paint(3);int alpha=255;final Drawable delegate;final MediaSymbols symbol;
-        Glyph(String type,boolean selected){this.type=type;this.selected=selected;symbol=type.startsWith("quick")?new MediaSymbols(type.equals("quickHeart")?"heart":"star",selected,false):null;delegate=new ToolbarIcons.Icon(type,Color.WHITE);p.setStrokeWidth(1.8f);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);}
-        public void draw(Canvas c){if(symbol!=null){symbol.setBounds(getBounds());symbol.setAlpha(alpha);symbol.draw(c);return;}int save=c.save();c.translate(getBounds().left,getBounds().top);c.scale(getBounds().width()/24f,getBounds().height()/24f);p.setColor(("favoriteAction".equals(type)||"ratingAction".equals(type))?Color.WHITE:("quickHeart".equals(type)&&selected?0xff963e49:(selected?0xffffd166:(type.startsWith("quick")?0xff686868:Color.WHITE))));p.setAlpha(alpha);p.setStyle(Paint.Style.STROKE);
+        final int ink;
+        Glyph(String type,boolean selected){this(type,selected,Color.WHITE);}
+        Glyph(String type,boolean selected,int ink){this.ink=ink;this.type=type;this.selected=selected;symbol=type.startsWith("quick")?new MediaSymbols(type.equals("quickHeart")?"heart":"star",selected,false):null;delegate=new ToolbarIcons.Icon(type,ink);p.setStrokeWidth(1.8f);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);}
+        public void draw(Canvas c){
+            if(symbol!=null){
+                symbol.setBounds(getBounds());
+                symbol.setAlpha(alpha);
+                symbol.draw(c);
+                return;
+            }
+            int save=c.save();
+            c.translate(getBounds().left,getBounds().top);
+            c.scale(getBounds().width()/24f,getBounds().height()/24f);
+            boolean action="favoriteAction".equals(type)||"ratingAction".equals(type);
+            p.setColor(selected&&!action?0xffffd166:ink);
+            p.setAlpha(alpha);
+            p.setStyle(Paint.Style.STROKE);
             switch(type){
                 case "rename":
                     p.setStyle(Paint.Style.FILL);

@@ -3,6 +3,7 @@ package com.animeshelf.app;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -21,10 +22,12 @@ import java.util.Locale;
 final class GalleryTone {
     static final String PREF = "galleryBackground";
     static final String DEFAULT = "original";
+    static final int FSTOP_BLUE = 0xff303f79;
     record Preset(String key, String title, int dark, int light) {}
     static final List<Preset> OPTIONS = List.of(
             new Preset(DEFAULT, "原始色调", 0, 0),
-            new Preset("charcoal", "中性深灰 · F-Stop 风格", 0xff191919, 0xffefefef),
+            new Preset("fstop", "F-Stop 默认蓝", FSTOP_BLUE, 0xffeef1fb),
+            new Preset("charcoal", "中性深灰", 0xff191919, 0xffefefef),
             new Preset("black", "纯黑 / 纯白", Color.BLACK, Color.WHITE),
             new Preset("warm", "暖砂灰", 0xff201b17, 0xfff7f1e8),
             new Preset("pine", "雾松绿", 0xff101e1c, 0xffeaf4ef));
@@ -38,6 +41,26 @@ final class GalleryTone {
     }
 
     static GalleryTone of(Context c) { return GalleryPalette.of(c).tone; }
+
+    // Use the gallery preference for the bars, even when the viewer's own configuration
+    // is dark for photo/video overlays. Resolve once per Activity, never on each swipe.
+    static int viewerBar(ViewerActivity a) {
+        GalleryTone active = of(a);
+        String mode = a.getSharedPreferences("display", 0).getString("theme", "dark");
+        int night = BaseGalleryActivity.galleryNightMode(a.getApplicationContext(), mode);
+        if (night != Configuration.UI_MODE_NIGHT_NO) return active.viewerBar();
+        Configuration light = new Configuration(a.getResources().getConfiguration());
+        light.uiMode = (light.uiMode & ~Configuration.UI_MODE_NIGHT_MASK) | night;
+        return new GalleryTone(a.createConfigurationContext(light), active.key).viewerBar();
+    }
+
+    int viewerBar() {
+        return "fstop".equals(key) ? FSTOP_BLUE : page;
+    }
+
+    static int barInk(int surface) {
+        return GalleryPalette.foreground(surface) == Color.WHITE ? Color.WHITE : 0xff172131;
+    }
 
     GalleryTone(Context c, String selection) {
         boolean light = Ui.isLight(c);
@@ -64,6 +87,14 @@ final class GalleryTone {
         }
         int seed = light ? preset.light : preset.dark;
         int base = seed;
+        if (seed == FSTOP_BLUE && !light) {
+            // This preset preserves the exact blue used by the original full-screen viewer.
+            page = drawer = settings = seed;
+            card = tile = opaqueBlend(base, Color.BLACK, .20f);
+            raised = opaqueBlend(base, Color.BLACK, .15f);
+            edge = tileBorder = divider = opaqueBlend(base, Color.WHITE, .22f);
+            return;
+        }
         // Limit brightness to preserve the current mode and contrast of secondary labels.
         for (int n = 1; n <= 40 && (light ? Color.luminance(base) < .84 : Color.luminance(base) > .016); n++)
             base = opaqueBlend(seed, light ? Color.WHITE : Color.BLACK, n / 40f);
@@ -80,7 +111,8 @@ final class GalleryTone {
         body.setPadding(ui.side, ui.dp(8), ui.side, 0);
         var preview = TagUi.column(a);
         preview.setTag("tonePreview");
-        preview.addView(ui.text("主菜单", 13, ui.muted, true));
+        TextView menuTitle = ui.text("主菜单", 13, ui.muted, true);
+        preview.addView(menuTitle);
         var tiles = ui.row();
         tiles.setBaselineAligned(false);
         tiles.setPadding(0, ui.dp(8), 0, 0);
@@ -99,7 +131,17 @@ final class GalleryTone {
             tiles.addView(tile, lp);
         }
         preview.addView(tiles);
-        body.addView(preview);
+        var viewer = ui.text("大图工具栏", 13, ui.ink, true);
+        viewer.setTag("toneViewerPreview");
+        viewer.setGravity(Gravity.CENTER_VERTICAL);
+        viewer.setCompoundDrawablePadding(ui.dp(8));
+        viewer.setMinimumHeight(ui.dp(36));
+        var lpBar = new LinearLayout.LayoutParams(-1, -2);
+        lpBar.topMargin = ui.dp(8);
+        preview.addView(viewer, lpBar);
+        var previewParams = new LinearLayout.LayoutParams(-1, -2);
+        previewParams.bottomMargin = ui.dp(8);
+        body.addView(preview, previewParams);
         var list = TagUi.column(a);
         body.addView(list);
         EditText input = new EditText(a);
@@ -109,12 +151,14 @@ final class GalleryTone {
         input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         body.addView(input);
         var note = ui.text("", 12, ui.muted, false);
+        note.setTextColor(GalleryPalette.readable(ui.muted, colors.tone.page, Ui.isLight(a)));
         note.setPadding(0, ui.dp(8), 0, 0);
         body.addView(note);
         GalleryTone[] chosen = {colors.tone};
         Runnable refresh = () -> {
             GalleryTone tone = chosen[0];
             preview.setBackground(ui.shape(tone.drawer, 8, tone.tileBorder));
+            menuTitle.setTextColor(GalleryPalette.readable(ui.muted, tone.drawer, Ui.isLight(a)));
             preview.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(12));
             for (int i = 0; i < tiles.getChildCount(); i++) {
                 var tile = (TextView) tiles.getChildAt(i);
@@ -124,16 +168,26 @@ final class GalleryTone {
                 tile.setTextColor(active ? colors.menuAccent(a, tone) : a.getColor(R.color.drawer_text));
                 tile.getCompoundDrawables()[1].setTint(active ? colors.menuAccent(a, tone) : a.getColor(R.color.drawer_icon));
             }
+            int ink = barInk(tone.viewerBar());
+            viewer.setTextColor(ink);
+            viewer.setBackground(ui.shape(tone.viewerBar(), 4, tone.tileBorder));
+            viewer.setPaddingRelative(ui.dp(10), 0, ui.dp(10), 0);
+            var back = ui.drawable("back", ink);
+            var more = ui.drawable("more", ink);
+            back.setBounds(0, 0, ui.dp(17), ui.dp(17));
+            more.setBounds(0, 0, ui.dp(17), ui.dp(17));
+            viewer.setCompoundDrawablesRelative(back, null, more, null);
             for (int i = 0; i < list.getChildCount(); i++) {
                 var row = (TextView) list.getChildAt(i);
                 boolean active = tone.key.equals(row.getTag());
                 row.setSelected(active);
-                row.setTextColor(active ? colors.accent : ui.ink);
+                row.setTextColor(active ? colors.onSoft : ui.ink);
                 ui.surface(row, active ? colors.soft : ui.bg, 4, active ? colors.outline : 0);
                 row.setPadding(ui.dp(10), 0, ui.dp(10), 0);
             }
-            String actual = String.format(Locale.ROOT, "#%06X", tone.page & 0xffffff);
-            note.setText((Ui.isLight(a) ? "浅色" : "深色") + "背景 " + actual + "。亮度随明暗模式调整，按键颜色保持不变。");
+            String pageHex = String.format(Locale.ROOT, "#%06X", tone.page & 0xffffff);
+            String barHex = String.format(Locale.ROOT, "#%06X", tone.viewerBar() & 0xffffff);
+            note.setText("图库 " + pageHex + "  ·  大图栏 " + barHex + "\n背景亮度随明暗模式调整，按键主题色保持不变。");
         };
         for (var option : OPTIONS) {
             GalleryTone sample = new GalleryTone(a, option.key);
@@ -141,7 +195,7 @@ final class GalleryTone {
             row.setTag(option.key);
             row.setFocusable(true);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setMinimumHeight(ui.dp(48));
+            row.setMinimumHeight(ui.dp(42));
             var swatch = ui.shape(sample.drawer, 4, ui.outline);
             swatch.setBounds(0, 0, ui.dp(24), ui.dp(24));
             row.setCompoundDrawablesRelative(swatch, null, null, null);

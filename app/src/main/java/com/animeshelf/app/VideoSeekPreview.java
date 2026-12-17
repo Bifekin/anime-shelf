@@ -105,14 +105,21 @@ final class VideoSeekPreview implements AutoCloseable {
         if(active!=null)place();
     }
 
+    void reposition(){if(active!=null)place();}
+
     private void place(){
         if(stage.getWidth()<=0||seek.getWidth()<=0||controls.getTop()<=0)return;
         FrameLayout.LayoutParams layout=(FrameLayout.LayoutParams)bubble.getLayoutParams();
         int maxWidth=Math.min(Ui.dp(context,148),stage.getWidth());
-        int availableHeight=Math.max(1,controls.getTop()-Ui.dp(context,8)-time.getLayoutParams().height);
+        int availableHeight=controls.getTop()-stage.topInset()-Ui.dp(context,8)-time.getLayoutParams().height;
+        // In very short windows the live time already appears on the seek row.
+        boolean fits=availableHeight>=Ui.dp(context,24);
+        bubble.setVisibility(fits?View.VISIBLE:View.INVISIBLE);
+        if(!fits)return;
         int maxHeight=Math.min(Ui.dp(context,frameHeight>frameWidth?146:86),availableHeight);
         float scale=Math.min((float)maxWidth/frameWidth,(float)maxHeight/frameHeight);
-        int width=Math.max(1,Math.round(frameWidth*scale)),height=Math.max(1,Math.round(frameHeight*scale));
+        int width=Math.min(maxWidth,Math.max(Ui.dp(context,52),Math.round(frameWidth*scale)));
+        int height=Math.max(1,Math.round(frameHeight*scale));
         if(image.getLayoutParams().height!=height){
             image.getLayoutParams().height=height;
             image.requestLayout();
@@ -136,6 +143,7 @@ final class VideoSeekPreview implements AutoCloseable {
             if(pendingStill!=null)decodeStill(pendingStill);
             return;
         }
+        if(bubble.getVisibility()!=View.VISIBLE)return;
         if(session.wanted==session.dispatched||frames.get(session.wanted)!=null)return;
         int sample=session.dispatched=session.wanted;
         session.used=true;

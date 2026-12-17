@@ -42,7 +42,7 @@ public class Feedback38Test {
  assertTrue(a.readOnly());
  assertEquals(View.GONE,a.findViewById(R.id.btnViewerPanel).getVisibility());
  assertEquals(View.GONE,a.findViewById(R.id.btnMoreViewer).getVisibility());
- assertEquals(View.GONE,((View)a.findViewById(R.id.viewerActions).getParent()).getVisibility());
+ assertEquals(View.GONE,a.findViewById(R.id.viewerActionBar).getVisibility());
  assertEquals(View.GONE,a.findViewById(R.id.viewerQuickRating).getVisibility());
  assertEquals(View.VISIBLE,a.findViewById(R.id.viewerFilename).getVisibility());a.quickRating(1);a.fileAction("rename");a.more();
  assertEquals(4,f.db.getMedia(f.first).rating);

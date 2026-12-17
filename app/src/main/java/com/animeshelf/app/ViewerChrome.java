@@ -12,12 +12,31 @@ import java.util.*;
 /** Compact viewer panels and independently persisted information rows. */
 final class ViewerChrome {
     final ViewerActivity owner;final SharedPreferences prefs;final List<ViewerButton> stars=new ArrayList<>();final ViewerButton quickFavorite;
+    private final int ink;
     private static final int FILMSTRIP=7, STACK_STRIP=8, ARROWS=9;
     final String[] keys={"filename","path","resolution","size","megapixels","tags","quickRating","filmstrip","stackStrip","arrows"};
     final String[] labels={"文件名","显示完整路径","分辨率","文件大小","百万像素","标签","快捷评分与收藏","缩略图条","堆叠缩略图条","左右翻页按钮"};
     final boolean[] defaults={true,true,true,true,true,true,true,false,true,false};
     Models.MediaItem media;long[] ids;int index;
-    ViewerChrome(ViewerActivity a){owner=a;prefs=a.getSharedPreferences("viewer",0);int[] buttons={R.id.btnBack,R.id.btnViewerPanel,R.id.btnMoreViewer,R.id.btnDelete,R.id.btnInfo,R.id.btnTag,R.id.btnRating,R.id.btnFav,R.id.btnPrev,R.id.btnNext};String[] icons={"back","panel","more","trash","info","tag","ratingAction","favoriteAction","previous","next"};for(int n=0;n<buttons.length;n++)((ViewerButton)a.findViewById(buttons[n])).glyph(icons[n],false);
+    ViewerChrome(ViewerActivity a,int surface){
+        owner=a;
+        prefs=a.getSharedPreferences("viewer",0);
+        ink=GalleryTone.barInk(surface);
+        a.findViewById(R.id.viewerToolbar).setBackgroundColor(surface);
+        LinearLayout actions=a.findViewById(R.id.viewerActionBar);
+        actions.setBackgroundColor(surface);
+        ((TextView)a.findViewById(R.id.title)).setTextColor(ink);
+        ((TextView)a.findViewById(R.id.counter)).setTextColor(Ui.alpha(ink,208));
+        int[] buttons={R.id.btnBack,R.id.btnViewerPanel,R.id.btnMoreViewer,R.id.btnDelete,
+                R.id.btnInfo,R.id.btnTag,R.id.btnRating,R.id.btnFav};
+        String[] icons={"back","panel","more","trash","info","tag","ratingAction","favoriteAction"};
+        for(int n=0;n<buttons.length;n++){
+            ViewerButton button=a.findViewById(buttons[n]);
+            ActionStyle.icon(button,ink);
+            button.glyph(icons[n],false,ink);
+        }
+        ((ViewerButton)a.findViewById(R.id.btnPrev)).glyph("previous",false);
+        ((ViewerButton)a.findViewById(R.id.btnNext)).glyph("next",false);
         LinearLayout quick=a.findViewById(R.id.viewerQuickRating);
         for(int n=1;n<=5;n++){
             final int value=n;
@@ -31,8 +50,6 @@ final class ViewerChrome {
         }
         quickFavorite=new ViewerButton(a);quickFavorite.glyph("quickHeart",false);quickFavorite.setContentDescription("收藏");quickFavorite.setOnClickListener(v->a.findViewById(R.id.btnFav).performClick());LinearLayout.LayoutParams heart=new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48));heart.leftMargin=Ui.dp(a,12);quick.addView(quickFavorite,heart);
         a.findViewById(R.id.btnViewerPanel).setOnClickListener(v->settings());a.findViewById(R.id.viewerTags).setOnClickListener(v->a.findViewById(R.id.btnTag).performClick());int width=a.getResources().getConfiguration().screenWidthDp;
-        LinearLayout actions=a.findViewById(R.id.viewerActions);actions.setLayoutParams(new android.widget.FrameLayout.LayoutParams(-1,Ui.dp(a,52),Gravity.END));
-        actions.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
         for(int n=0;n<actions.getChildCount();n++)actions.getChildAt(n).setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(a,Math.min(52,width/actions.getChildCount())),Ui.dp(a,48)));
 
 
@@ -89,7 +106,14 @@ final class ViewerChrome {
     void update(Models.MediaItem m,long[] all,int at){media=m;ids=all;index=at;
         TextView filename=owner.findViewById(R.id.viewerFilename),specs=owner.findViewById(R.id.viewerSpecs),tags=owner.findViewById(R.id.viewerTags);filename.setText(on(1)&&m.path!=null&&!m.path.isEmpty()?m.path:m.name);visibility(R.id.viewerFilename,on(0));
         List<String> details=new ArrayList<>();if(on(2))details.add(m.width+" × "+m.height);if(on(3))details.add(Ui.size(m.size));if(on(4)&&m.width>0&&m.height>0)details.add(String.format(Locale.ROOT,"%.1f MP",(double)m.width*m.height/1000000));specs.setText(String.join(", ",details));visibility(R.id.viewerSpecs,!details.isEmpty());
-        List<String> names=owner.viewerTags(m.id);tags.setText(String.join(", ",names));visibility(R.id.viewerTagScroll,on(5)&&!names.isEmpty());visibility(R.id.viewerQuickRating,on(6)&&!owner.readOnly());showStars(m.rating);quickFavorite.glyph("quickHeart",m.favorite);quickFavorite.setContentDescription(m.favorite?"取消收藏":"收藏");((ViewerButton)owner.findViewById(R.id.btnFav)).glyph("favoriteAction",m.favorite);((ViewerButton)owner.findViewById(R.id.btnRating)).glyph("ratingAction",m.rating>0);owner.findViewById(R.id.btnRating).setContentDescription("评分："+m.rating+" 星");owner.findViewById(R.id.btnFav).setContentDescription(m.favorite?"取消收藏":"收藏");visibility(R.id.btnPrev,on(ARROWS));visibility(R.id.btnNext,on(ARROWS));owner.findViewById(R.id.btnPrev).setEnabled(at>0);owner.findViewById(R.id.btnNext).setEnabled(at+1<all.length);
+        List<String> names=owner.viewerTags(m.id);tags.setText(String.join(", ",names));visibility(R.id.viewerTagScroll,on(5)&&!names.isEmpty());visibility(R.id.viewerQuickRating,on(6)&&!owner.readOnly());showStars(m.rating);quickFavorite.glyph("quickHeart",m.favorite);quickFavorite.setContentDescription(m.favorite?"取消收藏":"收藏");
+        ((ViewerButton)owner.findViewById(R.id.btnFav)).glyph("favoriteAction",m.favorite,ink);
+        ((ViewerButton)owner.findViewById(R.id.btnRating)).glyph("ratingAction",m.rating>0,ink);
+        owner.findViewById(R.id.btnRating).setContentDescription("评分："+m.rating+" 星");
+        owner.findViewById(R.id.btnFav).setContentDescription(m.favorite?"取消收藏":"收藏");
+        visibility(R.id.btnPrev,on(ARROWS));visibility(R.id.btnNext,on(ARROWS));
+        owner.findViewById(R.id.btnPrev).setEnabled(at>0);
+        owner.findViewById(R.id.btnNext).setEnabled(at+1<all.length);
         if(on(FILMSTRIP)&&!owner.readOnly()){
             ViewerFilmstrip strip=owner.findViewById(R.id.viewerFilmstrip);
             strip.showImage(owner,m,all,at);

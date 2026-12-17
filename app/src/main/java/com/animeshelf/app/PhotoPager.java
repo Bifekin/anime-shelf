@@ -11,7 +11,7 @@ import java.util.function.IntConsumer;
 
 /** Only the current photo zooms; neighboring previews follow the finger without decoding on UI. */
 public final class PhotoPager extends FrameLayout {
-    final ZoomImageView image;final ImageView previous,next;final int slop;float downX,downY,offset;boolean dragging,multiTouch,canPrevious,canNext;
+    final ZoomImageView image;final PagePreviewView previous,next;final int slop;float downX,downY,offset;boolean dragging,multiTouch,canPrevious,canNext;
     ValueAnimator animator;int settling;boolean fingerDown;VelocityTracker velocity;long eventTime=-1;IntConsumer selected;private Drawable arriving;
     boolean comparison;
     void interruptPage(){
@@ -19,7 +19,9 @@ public final class PhotoPager extends FrameLayout {
     }
     public PhotoPager(Context c){this(c,null);}public PhotoPager(Context c,AttributeSet attrs){
         super(c,attrs);setClipChildren(true);slop=ViewConfiguration.get(c).getScaledTouchSlop();
-        previous=new ImageView(c);next=new ImageView(c);previous.setScaleType(ImageView.ScaleType.FIT_CENTER);next.setScaleType(ImageView.ScaleType.FIT_CENTER);image=new ZoomImageView(c);image.setId(R.id.image);image.setContentDescription("图片，轻点切换上下工具栏，长按切换全部信息");
+        previous=new PagePreviewView(c);
+        next=new PagePreviewView(c);
+        image=new ZoomImageView(c);image.setId(R.id.image);image.setContentDescription("图片，轻点切换上下工具栏，长按切换全部信息");
         addView(previous,new LayoutParams(-1,-1));addView(next,new LayoutParams(-1,-1));addView(image,new LayoutParams(-1,-1));
     }
     public void setOnPageSelected(IntConsumer listener){selected=listener;}
@@ -30,7 +32,16 @@ public final class PhotoPager extends FrameLayout {
         return super.dispatchTouchEvent(event);
     }
     Drawable arrivingPreview(){return arriving;}
-    public void neighbors(boolean hasPrevious,boolean hasNext,Drawable before,Drawable after){canPrevious=hasPrevious;canNext=hasNext;previous.setImageDrawable(before);next.setImageDrawable(after);position(offset);}
+    public void neighbors(boolean hasPrevious,boolean hasNext,Drawable before,Drawable after){
+        neighbors(hasPrevious,hasNext,before,after,null,null);
+    }
+    void neighbors(boolean hasPrevious,boolean hasNext,Drawable before,Drawable after,String leftKey,String rightKey){
+        canPrevious=hasPrevious;
+        canNext=hasNext;
+        previous.bind(before,leftKey);
+        next.bind(after,rightKey);
+        position(offset);
+    }
     void position(float value){offset=value;image.setTranslationX(value);previous.setTranslationX(value-getWidth());next.setTranslationX(value+getWidth());previous.setVisibility(canPrevious?VISIBLE:INVISIBLE);next.setVisibility(canNext?VISIBLE:INVISIBLE);}
     void track(MotionEvent e){if(velocity==null)velocity=VelocityTracker.obtain();if(e.getEventTime()!=eventTime){velocity.addMovement(e);eventTime=e.getEventTime();}}
     @Override public boolean onInterceptTouchEvent(MotionEvent e){
@@ -41,7 +52,13 @@ public final class PhotoPager extends FrameLayout {
                 if(destination!=0){
                     // A released fling already chose its destination. Commit it
                     // before accepting the next gesture instead of swallowing it.
-                    animator.end();retained+=destination*getWidth();
+                    animator.end();
+                    if(getVisibility()!=VISIBLE){
+                        // The fling landed on a video. No later UP will reach the hidden pager.
+                        fingerDown=dragging=false;
+                        return false;
+                    }
+                    retained+=destination*getWidth();
                 }else{animator.cancel();animator=null;}
                 position(retained);
             }
@@ -53,10 +70,17 @@ public final class PhotoPager extends FrameLayout {
         if(e.getActionMasked()==MotionEvent.ACTION_MOVE){
             track(e);float dx=e.getX()-downX,dy=e.getY()-downY;
             if(image.canPage()&&Math.abs(dx)>slop&&Math.abs(dx)>Math.abs(dy)*1.2f){
-                dragging=true;getParent().requestDisallowInterceptTouchEvent(true);return true;
+                dragging=true;
+                getParent().requestDisallowInterceptTouchEvent(true);
+                dragTo(dx);
+                return true;
             }
         }
         return dragging;
+    }
+    private void dragTo(float dx){
+        if((dx>0&&!canPrevious)||(dx<0&&!canNext))dx*=.25f;
+        position(Math.max(-getWidth(),Math.min(getWidth(),dx)));
     }
     @Override public boolean onTouchEvent(MotionEvent e){
         if(animator!=null)return true;track(e);
@@ -67,7 +91,7 @@ public final class PhotoPager extends FrameLayout {
             return true;
         }
         if(multiTouch||!dragging)return true;
-        if(e.getActionMasked()==MotionEvent.ACTION_MOVE&&e.getPointerCount()==1){float dx=e.getX()-downX;if((dx>0&&!canPrevious)||(dx<0&&!canNext))dx*=.25f;position(Math.max(-getWidth(),Math.min(getWidth(),dx)));return true;}
+        if(e.getActionMasked()==MotionEvent.ACTION_MOVE&&e.getPointerCount()==1){dragTo(e.getX()-downX);return true;}
         if(e.getActionMasked()==MotionEvent.ACTION_UP||e.getActionMasked()==MotionEvent.ACTION_CANCEL){velocity.computeCurrentVelocity(1000);int delta=e.getActionMasked()==MotionEvent.ACTION_CANCEL?0:PageSwipe.destination(offset,velocity.getXVelocity(),getWidth(),canPrevious,canNext,Ui.dp(getContext(),450));settle(delta);dragging=false;getParent().requestDisallowInterceptTouchEvent(false);return true;}return true;
     }
     public void go(int delta){if(animator!=null||dragging||delta==0||delta<0&&!canPrevious||delta>0&&!canNext)return;settle(delta<0?-1:1);}

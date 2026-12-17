@@ -21,6 +21,7 @@ final class ViewerStackStrip {
 
     private final Activity activity;
     private final LinearLayout shell;
+    private final int ink;
     private final RecyclerView tiles;
     private final Versions versions = new Versions();
     private final LibraryQuery query;
@@ -45,7 +46,9 @@ final class ViewerStackStrip {
         this.query = query;
         this.switchVersion = switchVersion;
         shell = new LinearLayout(activity);
-        shell.setBackgroundColor(0xbf172035);
+        int surface=activity instanceof ViewerActivity viewer?viewer.barColor():GalleryTone.of(activity).viewerBar();
+        ink=GalleryTone.barInk(surface);
+        shell.setBackgroundColor(Ui.alpha(surface,232));
         tiles = new RecyclerView(activity){
             @Override protected void onSizeChanged(int w,int h,int oldWidth,int oldHeight){
                 super.onSizeChanged(w,h,oldWidth,oldHeight);
@@ -76,7 +79,7 @@ final class ViewerStackStrip {
                 canvas.drawRect(getWidth()-line,0,getWidth(),getHeight(),vertical);
                 canvas.drawRect(0,getHeight()/2f,getWidth()-line,getHeight()/2f+line,horizontal);
             }
-            final android.graphics.Paint vertical=divider(0x26ffffff),horizontal=divider(0x1affffff);
+            final android.graphics.Paint vertical=divider(Ui.alpha(ink,38)),horizontal=divider(Ui.alpha(ink,26));
             private android.graphics.Paint divider(int color){
                 var paint=new android.graphics.Paint();
                 paint.setColor(color);
@@ -84,17 +87,18 @@ final class ViewerStackStrip {
             }
         };
         dock.setOrientation(LinearLayout.VERTICAL);
-        dock.setBackgroundColor(0x730c1220);
+        dock.setBackgroundColor(Ui.alpha(ink,14));
         var grid=ToolbarIcons.button(activity,"grid","打开版本组网格",()->{
             if(current!=null)StackUi.openStackGrid(activity,current.id(),query);
         });
-        grid.setImageDrawable(new ToolbarIcons.Icon("grid",0xffffffff));
+        grid.setImageDrawable(new ToolbarIcons.Icon("grid",ink));
         cover=ToolbarIcons.button(activity,"starOutline","设为当前主图",()->{
             if(current==null||selected<0||requested!=selected)return;
             long id=current.images().get(selected).id;
             if(id!=current.cover())StackUi.cover(activity,current.id(),id,query,coverChanged);
         });
         for(var button:List.of(grid,cover)){
+            ActionStyle.icon(button,ink);
             int x=Ui.dp(activity,11),y=Ui.dp(activity,8);
             button.setPadding(x,y,x,y);
             button.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -115,7 +119,7 @@ final class ViewerStackStrip {
 
     private android.widget.Button arrow(String text,int description,int delta){
         var button=Ui.dialogActionButton(activity,text);
-        button.setTextColor(android.graphics.Color.WHITE);
+        button.setTextColor(ink);
         button.setTextSize(20);
         button.setPadding(0,0,0,0);
         button.setMinWidth(0);
@@ -139,7 +143,8 @@ final class ViewerStackStrip {
         if(primaryState==null||primaryState!=primary){
             primaryState=primary;
             cover.setSelected(primary);
-            cover.setImageDrawable(new ToolbarIcons.Icon(primary?"star":"starOutline",primary?0xffffe08c:0xffffffff));
+            int gold=ink==android.graphics.Color.WHITE?0xffffe08c:0xff8b5700;
+            cover.setImageDrawable(new ToolbarIcons.Icon(primary?"star":"starOutline",primary?gold:ink));
             String hint=primary?"当前已是主图":"设为当前主图";
             cover.setContentDescription(hint);
             cover.setTooltipText(hint);
@@ -297,7 +302,7 @@ final class ViewerStackStrip {
             star.setTextColor(0xffffe08c);
             tile.addView(star);
             border.setColor(0);
-            border.setStroke(Ui.dp(activity, 2), 0xffffffff);
+            border.setStroke(Ui.dp(activity, 2), ink);
         }
     }
 }

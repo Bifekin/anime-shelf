@@ -62,7 +62,7 @@ public class ActionBarsTest {
             for(int n=0;n<menu.getMenu().size();n++)assertFalse(List.of("重命名","保存元数据","编辑标签","添加到普通相册","收藏所选图片").contains(menu.getMenu().getItem(n).getTitle().toString()));
         }
         try(var host=Robolectric.buildActivity(ViewerActivity.class,new Intent(f.c,ViewerActivity.class).putExtra("ids",new long[]{f.first})).setup()){
-            settle();ViewerActivity viewer=host.get();GalleryInteractionTest.layout(viewer.findViewById(android.R.id.content),800,1000);check(viewer.findViewById(R.id.viewerActions),800,new int[]{R.id.btnDelete,R.id.btnInfo,R.id.btnTag,R.id.btnRating,R.id.btnFav});
+            settle();ViewerActivity viewer=host.get();GalleryInteractionTest.layout(viewer.findViewById(android.R.id.content),800,1000);check(viewer.findViewById(R.id.viewerActionBar),800,new int[]{R.id.btnDelete,R.id.btnInfo,R.id.btnTag,R.id.btnRating,R.id.btnFav});
             assertNull(viewer.findViewById(R.id.btnFileTools));assertNull(viewer.findViewById(R.id.btnViewerSave));assertSame(viewer.findViewById(R.id.viewerToolbar),viewer.findViewById(R.id.btnMoreViewer).getParent());
             viewer.findViewById(R.id.btnMoreViewer).performClick();PopupMenu menu=ShadowPopupMenu.getLatestPopupMenu();assertNull(menu.getMenu().findItem(8));assertNull(menu.getMenu().findItem(11));assertNotNull(menu.getMenu().findItem(2));assertNotNull(menu.getMenu().findItem(5));
         }

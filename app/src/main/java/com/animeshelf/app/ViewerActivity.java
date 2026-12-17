@@ -40,6 +40,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     private PhotoPager pager;private ViewerPreviews previews;private Models.MediaItem before,after,before2,after2;
     private String displayedVersion="";private boolean fullLoaded,previewUpgraded;
     private VideoPlayer videoPlayer;
+    private int barColor;
     private int restoredVideoPosition;
     private long restoredVideoId;
     private ProgressBar progress;
@@ -94,6 +95,7 @@ public class ViewerActivity extends BaseGalleryActivity {
             TaskUi.interactionWorker.execute(() -> TagCatalogCache.warmUp(db));
         }
         setContentView(R.layout.activity_viewer);
+        barColor=GalleryTone.viewerBar(this);
         ids = getIntent().getLongArrayExtra("ids");
         LibraryQuery stackScope = LibraryQuery.parse(getIntent().getStringExtra("query"));
         compareGroup="similarImages".equals(stackScope.mode);
@@ -141,7 +143,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         fav = findViewById(R.id.btnFav);
         rating = findViewById(R.id.btnRating);
         actionsEnabled(false);
-        chrome=new ViewerChrome(this);showControls(controlsVisible);
+        chrome=new ViewerChrome(this,barColor);showControls(controlsVisible);
         Ui.setFullscreen(getWindow(),true);
 
         findViewById(R.id.btnBack).setOnClickListener(v -> onBackPressed());
@@ -219,7 +221,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     private void attachReviewCheck(){
         reviewCheck=new android.widget.CheckBox(this);
         reviewCheck.setSaveEnabled(false);
-        reviewCheck.setButtonTintList(android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE));
+        reviewCheck.setButtonTintList(android.content.res.ColorStateList.valueOf(GalleryTone.barInk(barColor)));
         reviewCheck.setPaddingRelative(Ui.dp(this,12),0,0,0);
         reviewCheck.setVisibility(View.GONE);
         String label=getIntent().getStringExtra(REVIEW_LABEL);
@@ -413,12 +415,34 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
 
     boolean hasCurrentMedia(){return media!=null;}
+    int barColor(){return barColor;}
     void refreshChrome(){showControls(controlsVisible);}
     void toggleAllInformation(){boolean show=!(controlsVisible||informationVisible);informationVisible=show;showControls(show);rememberChrome();}
     private void rememberChrome(){
         getSharedPreferences("viewer",0).edit().putBoolean("controlsVisible",controlsVisible).putBoolean("informationVisible",informationVisible).apply();
     }
-    void showControls(boolean visible){controlsVisible=visible;if(stackStrip!=null)stackStrip.controls(visible,chrome.stackStripEnabled());if(chrome!=null)chrome.controls(visible);else{findViewById(R.id.viewerToolbar).setVisibility(visible?View.VISIBLE:View.GONE);findViewById(R.id.viewerBottom).setVisibility(visible?View.VISIBLE:View.GONE);}getWindow().setNavigationBarColor(visible?0xff303f79:android.graphics.Color.BLACK);if(videoPlayer!=null)videoPlayer.insets();if(ids!=null&&ids.length==0){SlideChrome.vertical(findViewById(R.id.viewerBottom),false,1);findViewById(R.id.btnPrev).setVisibility(View.GONE);findViewById(R.id.btnNext).setVisibility(View.GONE);}}
+    void showControls(boolean visible){
+        controlsVisible=visible;
+        if(stackStrip!=null)stackStrip.controls(visible,chrome.stackStripEnabled());
+        if(chrome!=null)chrome.controls(visible);
+        else{
+            findViewById(R.id.viewerToolbar).setVisibility(visible?View.VISIBLE:View.GONE);
+            findViewById(R.id.viewerBottom).setVisibility(visible?View.VISIBLE:View.GONE);
+        }
+        int background=visible?barColor:android.graphics.Color.BLACK;
+        // Also paint the root padding behind transparent system bars on edge-to-edge windows.
+        ((View)pager.getParent()).setBackgroundColor(background);
+        getWindow().setNavigationBarColor(background);
+        getWindow().setStatusBarColor(background);
+        boolean light=GalleryTone.barInk(background)!=android.graphics.Color.WHITE;
+        Ui.applySystemBarContrast(getWindow(),light,light);
+        if(videoPlayer!=null)videoPlayer.insets();
+        if(ids!=null&&ids.length==0){
+            SlideChrome.vertical(findViewById(R.id.viewerBottom),false,1);
+            findViewById(R.id.btnPrev).setVisibility(View.GONE);
+            findViewById(R.id.btnNext).setVisibility(View.GONE);
+        }
+    }
 
     static List<Models.MediaItem> buildPreviewWindow(Models.MediaItem current,Models.MediaItem prev1,
             Models.MediaItem next1,Models.MediaItem prev2,Models.MediaItem next2,ViewerStackStrip strip,int direction){
@@ -592,8 +616,12 @@ public class ViewerActivity extends BaseGalleryActivity {
         return bitmap==null?null:new android.graphics.drawable.BitmapDrawable(getResources(),bitmap);
     }
 
-    private static VideoStage.Page videoPage(Models.MediaItem item,android.graphics.drawable.Drawable artwork){
-        return item==null?null:new VideoStage.Page(artwork,item.video&&!item.offline);
+    private String positionKey(Models.MediaItem item){
+        return item==null||compareGroup||item.video||item.offline?null:ViewerPreviews.key(item);
+    }
+
+    private VideoStage.Page videoPage(Models.MediaItem item,android.graphics.drawable.Drawable artwork){
+        return item==null?null:new VideoStage.Page(artwork,item.video&&!item.offline,positionKey(item));
     }
 
     void updatePreviews(){
@@ -608,7 +636,7 @@ public class ViewerActivity extends BaseGalleryActivity {
             videoPlayer.stage.neighbors(videoPage(before,left),videoPage(after,right));
             videoPlayer.stage.fillPoster(previewOf(media));
         }else{
-            pager.neighbors(index>0,index+1<ids.length,left,right);
+            pager.neighbors(index>0,index+1<ids.length,left,right,positionKey(before),positionKey(after));
             if(image.getDrawable()==null){
                 android.graphics.drawable.Drawable current=previewOf(media);
                 if(current!=null){
