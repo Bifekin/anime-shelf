@@ -372,7 +372,10 @@ public class Plan24FeatureTest {
                 assertTrue("rotate available for multi", m.findItem(14).isEnabled());
                 assertEquals(1, m.findItem(7).getGroupId());
                 assertEquals(2, m.findItem(1).getGroupId());
-                assertEquals(3, m.findItem(5).getGroupId());
+                assertNull(m.findItem(3)); // Album is always in the selection bar.
+                assertEquals(3, m.findItem(R.id.btnRating).getGroupId());
+                assertEquals(6, m.findItem(R.id.btnRating).getSubMenu().size());
+                assertEquals(6, m.findItem(5).getGroupId()); // Restore from disk is destructive.
                 assertEquals(4, m.findItem(10).getGroupId());
                 popup.dismiss();
             }

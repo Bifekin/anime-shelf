@@ -86,10 +86,9 @@ public final class SelectionUi {
             int available=MeasureSpec.getMode(widthSpec)==MeasureSpec.UNSPECIFIED?Integer.MAX_VALUE:
                     Math.max(0,MeasureSpec.getSize(widthSpec)-2*edge);
             int count=getChildCount();
-            boolean album=available>=count*cell;
-            int iconWidth=Math.min(cell,available/(album?count:count-1));
+            int iconWidth=Math.min(cell,available/count);
             int needed=0;
-            boolean labels=album;
+            boolean labels=true;
             for(int i=0;i<count;i++){
                 ViewerButton item=(ViewerButton)getChildAt(i);
                 needed+=item.labelledWidth();
@@ -98,7 +97,6 @@ public final class SelectionUi {
             labels&=available>=Math.max(Ui.dp(getContext(),480),needed);
             for(int i=0;i<count;i++){
                 ViewerButton item=(ViewerButton)getChildAt(i);
-                if(item.getId()==R.id.btnAddAlbum)item.setVisibility(album?VISIBLE:GONE);
                 item.labelVisible(labels);
                 item.getLayoutParams().width=labels?item.labelledWidth():iconWidth;
             }
@@ -109,16 +107,15 @@ public final class SelectionUi {
     public static LinearLayout bar(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query,Runnable changed){
         LinearLayout row=new SelectionBar(a);
         row.setTag(ids);
-        int[] keys={R.id.btnFileTools,R.id.btnViewerSave,R.id.btnTag,R.id.btnRating,R.id.btnFav,R.id.btnAddAlbum,R.id.btnMoreViewer};
-        String[] icons={"rename","metadataUpdate","tag","ratingAction","favoriteAction","album","more"};
-        String[] labels={"重命名","保存元数据","编辑标签","设置评分","收藏所选图片","添加到普通相册","更多操作"};
-        String[] shortLabels={"重命名","保存标注","标签","评分","收藏","加入相册","更多"};
+        int[] keys={R.id.btnFileTools,R.id.btnViewerSave,R.id.btnTag,R.id.btnFav,R.id.btnAddAlbum,R.id.btnMoreViewer};
+        String[] icons={"rename","metadataUpdate","tag","favoriteAction","album","more"};
+        String[] labels={"重命名","保存元数据","编辑标签","收藏所选图片","添加到普通相册","更多操作"};
+        String[] shortLabels={"重命名","保存标注","标签","收藏","加入相册","更多"};
         for(int i=0;i<keys.length;i++){
             final int n=i;
             ViewerButton button=button(a,icons[i],labels[i]);
             button.setId(keys[i]);
             button.caption(shortLabels[i]);
-            if(keys[i]==R.id.btnAddAlbum)button.setVisibility(View.GONE);
             row.addView(button,new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));
             button.setOnClickListener(v->{
                 if(!button.isEnabled()||button.getVisibility()!=View.VISIBLE)return;
@@ -136,14 +133,13 @@ public final class SelectionUi {
                         case 0:FileActionUi.perform(a,resolved,"rename");break;
                         case 1:SelectionActions.metadata(a,resolved,false,changed);break;
                         case 2:TagEditorActivity.open(a,resolved);break;
-                        case 3:if(button.isAttachedToWindow())rating(a,button,resolved,changed);break;
-                        case 4:favorite(a,resolved,()->{
+                        case 3:favorite(a,resolved,()->{
                             // The user can switch sections while the write is in progress.
                             if(!row.isAttachedToWindow())return;
                             enabled(row,!ids.get().isEmpty());
                             changed.run();
                         });break;
-                        case 5:AsyncBatch.album(a,resolved,changed);break;
+                        case 4:AsyncBatch.album(a,resolved,changed);break;
                     }
                 });
                 if("smart".equals(scope.mode)){
@@ -324,7 +320,6 @@ public final class SelectionUi {
         if(row.getTag() instanceof java.util.function.Supplier){
             @SuppressWarnings("unchecked") java.util.function.Supplier<List<Long>> source=(java.util.function.Supplier<List<Long>>)row.getTag();List<Long> chosen=new ArrayList<>(source.get());
             Models.MediaItem single=chosen.size()==1?AppDatabase.get(row.getContext()).getMedia(chosen.get(0)):null;
-            View rating=row.findViewById(R.id.btnRating);if(rating instanceof ViewerButton)((ViewerButton)rating).glyph("ratingAction",single!=null&&single.rating>0);
             ViewerButton favorite=row.findViewById(R.id.btnFav);if(favorite!=null){
                 Object token=new Object();favorite.setTag(token);bindFavorite(favorite,single!=null&&single.favorite);
                 if(chosen.size()>1)TaskUi.worker.execute(()->{boolean all=allFavorite(AppDatabase.get(row.getContext()),chosen);favorite.post(()->{if(favorite.getTag()==token){bindFavorite(favorite,all);}});});
@@ -334,14 +329,6 @@ public final class SelectionUi {
     }
     static void buttonsEnabled(LinearLayout row,boolean enabled){
         for(int i=0;i<row.getChildCount();i++)row.getChildAt(i).setEnabled(enabled);
-    }
-    static PopupMenu rating(Activity a,View anchor,List<Long> ids,Runnable done){
-        PopupMenu menu=new PopupMenu(a,anchor);
-        String[] labels={"清除评级","1","2","3","4","5"};
-        for(int n=0;n<labels.length;n++)menu.getMenu().add(0,n,n,labels[n]);
-        menu.setOnMenuItemClickListener(item->{BatchMenu.value(a,ids,item.getItemId(),null,done);return true;});
-        menu.show();
-        return menu;
     }
     static void share(Activity a,List<Long> ids){
         if(ids.isEmpty())return;

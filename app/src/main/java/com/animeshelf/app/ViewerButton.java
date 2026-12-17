@@ -46,9 +46,16 @@ public final class ViewerButton extends Button {
     }
     static final class Glyph extends Drawable {
         final String type;final boolean selected;final Paint p=new Paint(3);int alpha=255;final Drawable delegate;final MediaSymbols symbol;
-        Glyph(String type,boolean selected){this.type=type;this.selected=selected;symbol=type.startsWith("quick")?new MediaSymbols(type.equals("quickHeart")?"heart":"star",selected,false):null;delegate=new ToolbarIcons.Icon("rename".equals(type)?"edit":type,Color.WHITE);p.setStrokeWidth(1.8f);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);}
+        Glyph(String type,boolean selected){this.type=type;this.selected=selected;symbol=type.startsWith("quick")?new MediaSymbols(type.equals("quickHeart")?"heart":"star",selected,false):null;delegate=new ToolbarIcons.Icon(type,Color.WHITE);p.setStrokeWidth(1.8f);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);}
         public void draw(Canvas c){if(symbol!=null){symbol.setBounds(getBounds());symbol.setAlpha(alpha);symbol.draw(c);return;}int save=c.save();c.translate(getBounds().left,getBounds().top);c.scale(getBounds().width()/24f,getBounds().height()/24f);p.setColor(("favoriteAction".equals(type)||"ratingAction".equals(type))?Color.WHITE:("quickHeart".equals(type)&&selected?0xff963e49:(selected?0xffffd166:(type.startsWith("quick")?0xff686868:Color.WHITE))));p.setAlpha(alpha);p.setStyle(Paint.Style.STROKE);
             switch(type){
+                case "rename":
+                    p.setStyle(Paint.Style.FILL);
+                    p.setTypeface(Typeface.DEFAULT_BOLD);
+                    p.setTextSize(13);
+                    p.setTextAlign(Paint.Align.CENTER);
+                    c.drawText("abc",12,12-(p.ascent()+p.descent())/2,p);
+                    break;
                 case "trash":p.setStyle(Paint.Style.FILL);c.drawRect(5,7,19,21,p);c.drawRect(3,4,21,6,p);c.drawRect(9,2,15,4,p);break;
                 case "share":c.drawCircle(5,12,2.5f,p);c.drawCircle(19,5,2.5f,p);c.drawCircle(19,19,2.5f,p);path(c,7.5f,10.7f,16.5f,6.3f);path(c,7.5f,13.3f,16.5f,17.7f);break;
                 case "back":path(c,19,12,5,12,11,6);path(c,5,12,11,18);break;

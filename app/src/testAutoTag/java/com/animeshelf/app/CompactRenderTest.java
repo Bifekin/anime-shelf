@@ -83,16 +83,27 @@ public class CompactRenderTest {
             a.editor.add(new SmartRule.Condition("name","startsWith","海"));
             a.editor.add(new SmartRule.Condition("name","contains","长条件的完整内容在重新打开时可以继续编辑，检查文字是否正确换行"));
             shot(a.getWindow().getDecorView(),kind+"-smart",w,h);
-            checkFlow(a.editor.conditions);
             var first=a.editor.cs.get(0);var last=a.editor.cs.get(2);
-            if(w>=390){
-                assertEquals(first.root.getTop(),a.editor.cs.get(1).root.getTop());
-                assertTrue(first.root.getWidth()<w/2);
+            int bottom=-6;
+            for(var condition:a.editor.cs){
+                assertTrue(condition.root.getTop()>=bottom+6);
+                assertEquals(0,condition.root.getLeft());
+                assertTrue(condition.root.getRight()<=a.editor.conditions.getWidth());
+                bottom=condition.root.getBottom();
             }
+            if(w>=390)assertTrue(first.root.getWidth()<w/2);
             assertTrue(last.more.getRight()<=last.root.getWidth());
             assertTrue(last.summary.getContentDescription().toString().contains("检查文字是否正确换行"));
             assertTrue(last.summary.getLineCount()<=3);
             if(w==320)assertTrue(last.summary.getLineCount()>1);
+            a.editor.add.performClick();
+            shot(a.activeDialog.root,kind+"-conditions",w,h);
+            assertTrue(a.activeForm.field.expanded());
+            var picker=a.activeForm.choose;
+            int caption=(int)Math.ceil(android.text.Layout.getDesiredWidth(picker.getText(),picker.getPaint()));
+            assertTrue(picker.getWidth()>=caption+picker.getCompoundPaddingLeft()+picker.getCompoundPaddingRight());
+            assertTrue(picker.getRight()<=a.activeForm.root.getWidth());
+            a.activeDialog.close.performClick();
             List<Models.MediaItem> images=new ArrayList<>();
             File fixture=new File(a.getCacheDir(),"review.png");
             Bitmap pixel=Bitmap.createBitmap(80,80,Bitmap.Config.ARGB_8888);

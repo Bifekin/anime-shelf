@@ -34,11 +34,11 @@ public class SmartRuleChoiceTest {
             var f = a.activeForm;
             assertTrue(f.field.expanded());
             ViewGroup groups = (ViewGroup) f.field.getChildAt(1);
-            assertEquals(16, checkButtons(groups, true));
+            assertEquals(23, checkButtons(groups, true));
             f.field.measure(View.MeasureSpec.makeMeasureSpec(296, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
             f.field.layout(0, 0, 296, f.field.getMeasuredHeight());
-            assertEquals(16, checkButtons(groups, false));
+            assertEquals(23, checkButtons(groups, false));
             ActivitySmokeTest.text(groups, "文件名").performClick();
             assertFalse(f.field.expanded());
             assertEquals("name", f.value().field);
@@ -63,6 +63,101 @@ public class SmartRuleChoiceTest {
             a.activeDialog.close.performClick();
             assertTrue(a.draft().conditions.isEmpty());
         }
+    }
+
+    private static SmartAlbumActivity.ConditionForm select(SmartAlbumActivity a,
+            SmartAlbumActivity.GroupEditor parent,String title){
+        parent.add.performClick();
+        var form=a.activeForm;
+        assertTrue(form.field.expanded());
+        var button=ActivitySmokeTest.text(form.field.getChildAt(1),title);
+        assertNotNull(title,button);
+        button.performClick();
+        assertFalse(form.field.expanded());
+        assertEquals(title,form.field.getSelectedItem());
+        return form;
+    }
+
+    @Test public void commonFieldsAreAvailableInsideNestedGroupsWithoutDuplicatingShortcuts() throws Exception {
+        try(var host=Robolectric.buildActivity(SmartAlbumActivity.class,
+                new android.content.Intent().putExtra("editTree","")).setup()){
+            var a=host.get();
+            a.editor.addGroup(new SmartRule.Group());
+            var nested=a.editor.gs.get(0);
+            for(String label:new String[]{"正式标签组","图库","来源相册","堆叠状态","待保存元数据","媒体文字","文件大小","宽度","高度"})
+                assertNull(label,ActivitySmokeTest.text(a.body,label));
+            var stack=select(a,nested,"堆叠状态");
+            assertEquals("stacked",stack.value().value);
+            assertEquals(View.VISIBLE,stack.inlineChoices.getVisibility());
+            stack.inlineChoices.getChildAt(2).performClick();
+            a.activeDialog.confirm.performClick();
+            assertEquals("cover",nested.cs.get(0).condition.value);
+            var pending=select(a,nested,"待保存元数据");
+            assertEquals("1",pending.value().value);
+            a.activeDialog.confirm.performClick();
+            assertEquals("待保存元数据",nested.cs.get(1).summary.getText().toString());
+            assertTrue(a.editor.cs.isEmpty());
+            for(String label:new String[]{"文件大小","宽度","高度"}){
+                var number=select(a,nested,label);
+                assertEquals("gte",number.value().op);
+                number.value.setText("128");
+                a.activeDialog.confirm.performClick();
+                assertNull(a.activeDialog);
+            }
+            var saved=SmartRule.fromJson(a.collect().toJson());
+            assertNull(saved.error);
+            assertEquals(5,saved.groups.get(0).conditions.size());
+            assertEquals("stack",saved.groups.get(0).conditions.get(0).field);
+            assertEquals("pending",saved.groups.get(0).conditions.get(1).field);
+            nested.cs.get(0).root.performClick();
+            assertEquals("堆叠状态",a.activeForm.field.getSelectedItem());
+            assertEquals("cover",a.activeForm.value().value);
+            a.activeDialog.close.performClick();
+        }
+    }
+
+    @Test public void formalGroupAndTextUseTheirEditorsAndRoundTrip() throws Exception {
+        try(var host=Robolectric.buildActivity(SmartAlbumActivity.class).setup()){
+            var a=host.get();
+            long tag=a.db.createTag("蓝");
+            long id=new TagGroups(a.db).saveDefinition(0,"色调",java.util.List.of(tag),5,5);
+            var group=select(a,a.editor,"正式标签组");
+            group.choose.performClick();
+            ActivitySmokeTest.drain();
+            var chooser=ShadowAlertDialog.getLatestAlertDialog();
+            ListView list=chooser.findViewById(android.R.id.list);
+            assertNotNull(list);
+            list.performItemClick(null,0,list.getItemIdAtPosition(0));
+            assertEquals(Long.toString(id),group.value().value);
+            assertTrue(group.choose.getText().toString().contains("色调"));
+            a.activeDialog.confirm.performClick();
+            assertTrue(a.editor.cs.get(0).summary.getText().toString().contains("色调"));
+            var text=select(a,a.editor,"媒体文字");
+            text.choose.performClick();
+            var dialog=ShadowAlertDialog.getLatestAlertDialog();
+            EditText input=findInput(dialog.getWindow().getDecorView());
+            assertNotNull(input);
+            dialog.getButton(-1).performClick();
+            assertTrue(dialog.isShowing());
+            assertEquals("",text.value().value);
+            input.setText("海风");
+            dialog.getButton(-1).performClick();
+            assertFalse(dialog.isShowing());
+            a.activeDialog.confirm.performClick();
+            var tree=SmartRule.fromJson(a.collect().toJson());
+            assertNull(tree.error);
+            assertEquals("海风",QueryDefinition.textSpec(tree.conditions.get(1).value).term);
+            assertEquals("媒体文字 · 包含 海风",a.editor.cs.get(1).summary.getText().toString());
+        }
+    }
+
+    private static EditText findInput(View view){
+        if(view instanceof EditText input)return input;
+        if(view instanceof ViewGroup group)for(int i=0;i<group.getChildCount();i++){
+            EditText input=findInput(group.getChildAt(i));
+            if(input!=null)return input;
+        }
+        return null;
     }
 
     private static int checkButtons(ViewGroup parent, boolean enlarge) {

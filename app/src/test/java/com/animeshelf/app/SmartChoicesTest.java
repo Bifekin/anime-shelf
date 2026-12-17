@@ -31,7 +31,7 @@ public class SmartChoicesTest {
             SmartAlbumActivity a=host.get();
             a.editor.cs.get(0).summary.performClick();
             SmartAlbumActivity.ConditionForm form=a.activeForm;
-            assertEquals(16,form.field.getCount());assertEquals(a.getString(R.string.origin_label),form.field.getItemAtPosition(15));
+            assertEquals(23,form.field.getCount());assertEquals(a.getString(R.string.origin_label),form.field.getItemAtPosition(15));
             assertTrue(Arrays.asList(form.keys).containsAll(Arrays.asList("albumRef","queryScope","nestedFolder")));
             assertEquals("图库范围",form.field.getSelectedItem());
             assertEquals(android.view.View.GONE,form.value.getVisibility());

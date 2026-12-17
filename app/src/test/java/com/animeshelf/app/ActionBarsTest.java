@@ -15,7 +15,7 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class) @Config(sdk={29,34},qualifiers="w800dp-h1000dp-mdpi")
 public class ActionBarsTest {
     MediaBrowseTest f;
-    final int[] order={R.id.btnFileTools,R.id.btnViewerSave,R.id.btnTag,R.id.btnRating,R.id.btnFav,R.id.btnMoreViewer};
+    final int[] order={R.id.btnFileTools,R.id.btnViewerSave,R.id.btnTag,R.id.btnFav,R.id.btnAddAlbum,R.id.btnMoreViewer};
     @Before public void setup()throws Exception{f=new MediaBrowseTest();f.setup();}
     static void settle(){for(int n=0;n<4;n++)ActivitySmokeTest.drain();}
     void check(LinearLayout row,int width,int[] expected){
@@ -23,40 +23,43 @@ public class ActionBarsTest {
         for(int n=0;n<expected.length;n++){assertEquals(expected[n],row.getChildAt(n).getId());assertEquals(52,row.getChildAt(n).getWidth());assertTrue(row.getChildAt(n).getHeight()>=48);}
         assertEquals(width,row.getChildAt(expected.length-1).getRight());
     }
-    private void checkSelection(LinearLayout row,int width,boolean hasAlbum,boolean hasLabels){
+    private void checkSelection(LinearLayout row,int width,boolean hasLabels){
         // Match the floating bar's wrap-content constraints without a host relayout replacing them.
         row.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.AT_MOST),
                 View.MeasureSpec.makeMeasureSpec(48,View.MeasureSpec.EXACTLY));
         row.layout(0,0,row.getMeasuredWidth(),row.getMeasuredHeight());
         assertTrue(row.getWidth()<=width);
-        int iconWidth=Math.min(48,(width-8)/(hasAlbum?7:6));
-        int count=0,right=0;
+        int iconWidth=Math.min(48,(width-8)/order.length);
+        assertEquals(order.length,row.getChildCount());
+        int right=0;
         for(int i=0;i<row.getChildCount();i++){
             ViewerButton b=(ViewerButton)row.getChildAt(i);
-            if(b.getVisibility()!=View.VISIBLE)continue;
+            assertEquals(View.VISIBLE,b.getVisibility());
             assertTrue(b.getLeft()>=right);
             assertTrue(b.getRight()<=row.getWidth()-row.getPaddingRight());
             assertEquals(48,b.getHeight());
             assertEquals("available="+width+" "+b.getContentDescription(),hasLabels?b.labelledWidth():iconWidth,b.getWidth());
             if(width>=296)assertTrue(b.getWidth()>=48);
             assertNotNull(b.getTooltipText());
-            if(b.getId()!=R.id.btnAddAlbum)assertEquals(order[count++],b.getId());
+            assertEquals(order[i],b.getId());
             right=b.getRight();
         }
-        assertEquals(order.length,count);
-        assertEquals(hasAlbum,row.findViewById(R.id.btnAddAlbum).getVisibility()==View.VISIBLE);
+        assertNull(row.findViewById(R.id.btnRating));
+        assertEquals("rename",((ViewerButton)row.getChildAt(0)).kind);
         assertEquals(row.getPaddingLeft(),row.getChildAt(0).getLeft());
         assertEquals(row.getPaddingRight(),row.getWidth()-right);
     }
     @Test public void selectionAndViewerKeepTheirOwnFrequentActionsWithoutDuplicateMenuEntries()throws Exception{
         try(var host=Robolectric.buildActivity(Activity.class).setup()){
             LinearLayout row=SelectionUi.bar(host.get(),()->List.of(f.first,f.second),LibraryQuery::new,()->{});
-            checkSelection(row,800,true,true);checkSelection(row,296,false,false);checkSelection(row,280,false,false);
-            checkSelection(row,336,false,false);checkSelection(row,344,true,false);
-            checkSelection(row,366,true,false);checkSelection(row,800,true,true);
+            checkSelection(row,800,true);
+            for(int width:new int[]{296,280,336,344,366})checkSelection(row,width,false);
+            checkSelection(row,800,true);
             host.get().setContentView(row);
             row.findViewById(R.id.btnMoreViewer).performClick();PopupMenu menu=ShadowPopupMenu.getLatestPopupMenu();assertNull(menu.getMenu().findItem(4));
-            for(int n=0;n<menu.getMenu().size();n++)assertFalse(List.of("重命名","保存元数据","编辑标签","设置评分","收藏所选图片").contains(menu.getMenu().getItem(n).getTitle().toString()));
+            assertNull(menu.getMenu().findItem(3));
+            assertTrue(menu.getMenu().findItem(R.id.btnRating).hasSubMenu());
+            for(int n=0;n<menu.getMenu().size();n++)assertFalse(List.of("重命名","保存元数据","编辑标签","添加到普通相册","收藏所选图片").contains(menu.getMenu().getItem(n).getTitle().toString()));
         }
         try(var host=Robolectric.buildActivity(ViewerActivity.class,new Intent(f.c,ViewerActivity.class).putExtra("ids",new long[]{f.first})).setup()){
             settle();ViewerActivity viewer=host.get();GalleryInteractionTest.layout(viewer.findViewById(android.R.id.content),800,1000);check(viewer.findViewById(R.id.viewerActions),800,new int[]{R.id.btnDelete,R.id.btnInfo,R.id.btnTag,R.id.btnRating,R.id.btnFav});

@@ -107,9 +107,9 @@ final class RuleChoice extends LinearLayout {
                 for (int i = 0; i < keys.length; i++) {
                     int section = switch (keys[i]) {
                         case "folder", "nestedFolder", "albumRef", "queryScope" -> 0;
-                        case "tag", "tagCount", "rating", "favorite", "origin", "tagGroup" -> 1;
-                        case "orientation", "video", "megapixels", "width", "height", "duration" -> 2;
-                        case "name", "fullPath", "dateModified", "extension", "size" -> 3;
+                        case "tag", "tagCount", "rating", "favorite", "origin", "tagGroup", "pending" -> 1;
+                        case "orientation", "video", "megapixels", "width", "height", "duration", "stack" -> 2;
+                        case "name", "fullPath", "dateModified", "extension", "size", "mediaText" -> 3;
                         default -> 4;
                     };
                     if (section != group) continue;
@@ -137,7 +137,7 @@ final class RuleChoice extends LinearLayout {
                     chip(row, i);
                 }
             }
-            ui.line(groups, 0);
+            groups.setPadding(0,0,0,ui.dp(4));
         }
         if (groups != null) groups.setVisibility(open ? VISIBLE : GONE);
         describe(open);

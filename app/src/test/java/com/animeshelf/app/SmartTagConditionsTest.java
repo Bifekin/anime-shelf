@@ -70,7 +70,7 @@ public class SmartTagConditionsTest {
    child.close.performClick();
    a.activeDialog.confirm.performClick();
    assertTrue(a.editor.cs.get(0).summary.getText().toString().contains("abc"));
-   assertEquals(16,form.field.getCount());assertEquals(a.getString(R.string.origin_label),form.field.getItemAtPosition(15));
+   assertEquals(23,form.field.getCount());assertEquals(a.getString(R.string.origin_label),form.field.getItemAtPosition(15));
    assertEquals(1,f.db.getAlbums().size());
   }
  }

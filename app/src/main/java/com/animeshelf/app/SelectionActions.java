@@ -110,7 +110,16 @@ final class SelectionActions {
         if(canEdit&&!"hidden".equals(q.filter)&&!"trash".equals(q.filter)&&!"offline".equals(q.filter))
             menu.add(3,48,19,R.string.origin_set);
         menu.add(6,5,49,"还原磁盘上的元数据").setEnabled(hasAny);
-        menu.add(3,3,21,"添加到普通相册").setEnabled(hasAny);
+        SubMenu ratings=menu.addSubMenu(3,R.id.btnRating,20,"设置评分");
+        ratings.getItem().setEnabled(hasAny);
+        for(int n=0;n<=5;n++){
+            int value=n;
+            ratings.add(Menu.NONE,100+value,value,value==0?"清除评级":value+" 星")
+                    .setOnMenuItemClickListener(item->{
+                        StackUi.withScope(a,ids,q,chosen->BatchMenu.value(a,chosen,value,null,done));
+                        return true;
+                    });
+        }
         if("album".equals(q.mode))menu.add(6,44,48,"移出当前相册");
         if(!groupedMode)menu.add(3,2,22,"设置自定义排序").setEnabled(hasAny);
         if(hasCover)menu.add(3,6,23,coverLabel(q)).setEnabled(single);
@@ -145,7 +154,9 @@ final class SelectionActions {
             }
         }
         long openStack=viewedStack;
-        popup.setOnMenuItemClickListener(item->{int n=item.getItemId();
+        popup.setOnMenuItemClickListener(item->{
+            if(item.hasSubMenu())return false;
+            int n=item.getItemId();
             switch(n){
                 case 50:StackUi.removeMembers(a,ids,q,options.target,done);break;
                 case 48:OriginUi.batch(a,ids,q,done);break;
@@ -187,7 +198,6 @@ final class SelectionActions {
     private static void scopedAction(Activity a,LibraryQuery q,int action,List<Long> ids,Runnable done){
         switch(action){
             case 0:FileActionUi.perform(a,ids,"copy");break;
-            case 3:AsyncBatch.album(a,ids,done);break;
             case 4:case 5:metadata(a,ids,action==5,done);break;
             case 10:VaultActivity.fromGallery(a,ids);break;
             case 12:case 13:com.animeshelf.app.hidden.HiddenUi.gallery(a,ids,action==12,done);break;

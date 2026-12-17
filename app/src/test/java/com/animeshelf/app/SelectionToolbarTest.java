@@ -59,6 +59,7 @@ public class SelectionToolbarTest {
             assertNotNull(locked.getMenu().findItem(7));
             assertNull(locked.getMenu().findItem(1));
             assertNull(locked.getMenu().findItem(21));
+            assertNull(locked.getMenu().findItem(R.id.btnRating));
             locked.dismiss();
         }
     }
