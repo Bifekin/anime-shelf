@@ -20,7 +20,7 @@ public final class XmpCodec {
     public static final String XMP = "http://ns.adobe.com/xap/1.0/";
     public static final String RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
     public static final String FSTOP = "http://www.fstopapp.com/xmp/";
-
+    private static final String SHELF = "https://animeshelf.app/xmp/1.0/";
     private static final String X_NS = "adobe:ns:meta/";
     private static final String XMLNS = "http://www.w3.org/2000/xmlns/";
     private static final String FSTOP_LEGACY_1 = "http://www.fstopapp.com/";
@@ -35,6 +35,8 @@ public final class XmpCodec {
     public static class Data {
         public final LinkedHashSet<String> tags = new LinkedHashSet<>();
         public boolean tagsPresent;
+        private boolean tagsCleared;
+        public boolean updatesTags() { return tagsPresent || tagsCleared || !tags.isEmpty(); }
         public Integer rating;
         public Boolean favorite;
         public boolean hasUnknownFields;
@@ -327,6 +329,8 @@ public final class XmpCodec {
                     if(attribution(aUri,aLocal))source(aVal);
                     if (RDF.equals(aUri) && "about".equals(aLocal)) {
                         if (aVal != null && !aVal.isEmpty()) hasUnknownFields = true;
+                    } else if (SHELF.equals(aUri) && "tagsCleared".equals(aLocal) && "1".equals(aVal)) {
+                        out.tagsCleared = true;
                     } else if (XMP.equals(aUri) && "Rating".equals(aLocal)) {
                         if (ratingAttr == null) ratingAttr = aVal;
                     } else if ("favorite".equals(aLocal)) {
@@ -513,7 +517,8 @@ public final class XmpCodec {
         sb.append("   xmp:Rating=\"").append(clamped).append("\"\n");
         sb.append("   fstop:favorite=\"").append(favorite ? "1" : "0").append('"');
         if (cleaned.isEmpty()) {
-            sb.append("/>\n");
+            // Omit dc:subject for interoperability, but distinguish an intentional clear from a partial edit.
+            sb.append(" xmlns:ashelf=\"").append(SHELF).append("\" ashelf:tagsCleared=\"1\"/>\n");
         } else {
             sb.append(">\n");
             sb.append("   <dc:subject>\n");
@@ -555,13 +560,21 @@ public final class XmpCodec {
 
         remove(d, DC, "subject");
         remove(d, XMP, "Rating");
+        remove(d, SHELF, "tagsCleared");
         for (String ns : FSTOP_NAMESPACES) remove(d, ns, "favorite");
 
         desc.setAttributeNS(XMP, "xmp:Rating", Integer.toString(Math.max(0, Math.min(5, rating))));
         desc.setAttributeNS(FSTOP, "fstop:favorite", favorite ? "1" : "0");
 
         LinkedHashSet<String> cleaned = cleanTags(tags);
-        if (!cleaned.isEmpty()) {
+        if (cleaned.isEmpty()) {
+            String prefix = "ashelf";
+            while (desc.lookupNamespaceURI(prefix) != null && !SHELF.equals(desc.lookupNamespaceURI(prefix))) {
+                prefix += "_";
+            }
+            ensureNamespace(desc, prefix, SHELF);
+            desc.setAttributeNS(SHELF, prefix + ":tagsCleared", "1");
+        } else {
             Element subject = d.createElementNS(DC, "dc:subject");
             Element bag = d.createElementNS(RDF, "rdf:Bag");
             subject.appendChild(bag);

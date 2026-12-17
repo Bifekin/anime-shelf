@@ -545,16 +545,11 @@ public class StorageRobustnessTest {
 
         // Simulate interrupted write (.json + .bak) AND an orphan .bak with no .json.
         File target = new File(dir, "interrupted.xmp");
-        Files.write(target.toPath(), "corrupted-half-write".getBytes(StandardCharsets.UTF_8));
+        Files.write(target.toPath(), v1);
         File bak = new File(access.journalDir(), "tx1.bak");
-        Files.write(bak.toPath(), v1);
-        JSONObject intent = new JSONObject()
-                .put("target", new StorageAccess.Ref(null, target).token())
-                .put("hadOriginal", true)
-                .put("backup", bak.getAbsolutePath())
-                .put("expected", StorageAccess.hash(v2));
-        Files.write(new File(access.journalDir(), "tx1.json").toPath(),
-                intent.toString().getBytes(StandardCharsets.UTF_8));
+        SidecarWriteJournal.prepare(new File(access.journalDir(), "tx1.json"),
+                new StorageAccess.Ref(null,target), v1, v2);
+        Files.write(target.toPath(), java.util.Arrays.copyOf(v2, 64));
         File orphanBak = new File(access.journalDir(), "orphan-legacy.bak");
         Files.write(orphanBak.toPath(), v1);
 

@@ -389,7 +389,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
                         preview->{
                             if(preview.overwriteable<=0){
                                 String reason=preview.protectedCount>0
-                                        ?"当前范围内 "+preview.protectedCount+" 个冲突项均为未入库外部文件或不支持安全覆盖的 SAF 目录，已自动保护。\n\n请改用「编号重试」或「跳过并结束」。"
+                                        ?"当前范围内 "+preview.protectedCount+" 个冲突项无法确认源文件或已入库的本地目标，已自动保护。\n\n请改用「编号重试」或「跳过并结束」。"
                                         :"当前没有可安全覆盖的重名冲突项。";
                                 new GalleryDialogBuilder(this).setTitle("无法执行安全覆盖").setMessage(reason)
                                         .setPositiveButton("知道了",null).show();
@@ -400,11 +400,11 @@ public final class FileJobsActivity extends BaseGalleryActivity {
                                     .append(" 个已入库的旧目标文件（及独享旧 XMP）先安全移入私有回收站，再提交新文件。");
                             if(preview.protectedCount>0){
                                 msg.append("\n\n另有 ").append(preview.protectedCount)
-                                        .append(" 个未入库外部文件或 SAF 目标将被自动保护并跳过，绝不直接裸删。");
+                                        .append(" 个无法确认的目标将受保护，保留在失败列表中。确认后目标变化也不会覆盖。");
                             }
                             Ui.confirmDanger(this,"批量安全覆盖（旧文件入回收站）",msg.toString(),
                                     ()->TaskUi.notice(this,"安全覆盖",p->{
-                                        TransferConflictResolver.Outcome out=TransferConflictResolver.safeOverwrite(this,id,scopeIds,p);
+                                        TransferConflictResolver.Outcome out=TransferConflictResolver.safeOverwrite(this,id,preview,p);
                                         StringBuilder res=new StringBuilder("覆盖成功 ").append(out.resolved).append(" 项");
                                         if(out.skipped>0)res.append("，跳过 ").append(out.skipped).append(" 项");
                                         if(out.failed>0)res.append("，保留失败 ").append(out.failed).append(" 项");

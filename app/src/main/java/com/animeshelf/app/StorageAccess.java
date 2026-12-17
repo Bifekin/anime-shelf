@@ -11,7 +11,6 @@ import java.io.*;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
-import org.json.JSONObject;
 
 /** File and SAF access share the same recoverable write protocol. */
 public final class StorageAccess {
@@ -222,7 +221,7 @@ public final class StorageAccess {
         ref=resolved(ref);
         return bytes(ref.file!=null?new FileInputStream(ref.file):context.getContentResolver().openInputStream(ref.uri),max);
     }
-    private void write(Ref ref,byte[] data)throws Exception{
+    void write(Ref ref,byte[] data)throws Exception{
         ref=resolved(ref);
         if(ref.file!=null){try(FileOutputStream out=new FileOutputStream(ref.file)){out.write(data);out.getFD().sync();}}
         else try(OutputStream out=context.getContentResolver().openOutputStream(ref.uri,"rwt")){
@@ -246,23 +245,27 @@ public final class StorageAccess {
     void forgetSidecarHistory(Ref directory,Collection<String> names)throws Exception{
         for(String name:names){
             String id=hash((directory.token()+"/"+name).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            for(String suffix:new String[]{".json",".bak"}){File file=new File(journalDir(),id+suffix);if(file.exists()&&!file.delete())throw new IOException("无法移除这张图片的元数据恢复记录，请重试");}
+            for(String suffix:new String[]{".json",".bak",".payload"}){File file=new File(journalDir(),id+suffix);if(file.exists()&&!file.delete())throw new IOException("无法移除这张图片的元数据恢复记录，请重试");}
         }
     }
-    public synchronized Ref save(Ref dir,String name,Ref existing,byte[] data)throws Exception{
-        return saveInternal(dir,name,existing,data,null,false,false,-1,-1);
+    private static final Object JOURNAL_LOCK = new Object();
+
+    public Ref save(Ref dir,String name,Ref existing,byte[] data)throws Exception{
+        synchronized (JOURNAL_LOCK) {
+            return saveInternal(dir,name,existing,data,existing==null?null:read(existing,16*1024*1024));
+        }
     }
-    synchronized Ref saveChecked(Ref dir,String name,Ref existing,byte[] data,byte[] expectedOriginal)throws Exception{
-        return saveInternal(dir,name,existing,data,expectedOriginal,true,false,-1,-1);
+    Ref saveChecked(Ref dir,String name,Ref existing,byte[] data,byte[] expectedOriginal)throws Exception{
+        synchronized (JOURNAL_LOCK) {
+            return saveInternal(dir,name,existing,data,expectedOriginal);
+        }
     }
-    synchronized Ref saveCheckedBulk(Ref dir,String name,Ref existing,byte[] data,byte[] expectedOriginal,long expectedModified,long expectedSize)throws Exception{
-        return saveInternal(dir,name,existing,data,expectedOriginal,true,true,expectedModified,expectedSize);
-    }
-    private Ref saveInternal(Ref dir,String name,Ref existing,byte[] data,byte[] expectedOriginal,boolean checkOriginal,boolean bulk,long expectedModified,long expectedSize)throws Exception{
+    private Ref saveInternal(Ref dir,String name,Ref existing,byte[] data,byte[] expectedOriginal)throws Exception{
+        if ((existing == null) != (expectedOriginal == null)) throw new SidecarManager.Conflict("XMP 文件状态已变更，请重新核对");
         dir=resolved(dir);
         if(name.contains("/")||name.contains("\\")||name.equals(".")||name.equals(".."))throw new IOException("无效文件名");
         String id=hash((dir.token()+"/"+name).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        File meta=new File(journalDir(),id+".json"), backup=new File(journalDir(),id+".bak");
+        File meta=new File(journalDir(),id+".json");
         if(meta.exists())throw new IOException("上次保存尚未恢复，请先重试保存队列");
         if(dir.file!=null&&existing==null&&atomicMover!=null&&atomicMover.available()){
             File targetFile=new File(dir.file,name);
@@ -274,43 +277,28 @@ public final class StorageAccess {
                 part.delete();
             }catch(FileOperations.TargetConflict conflict){
                 part.delete();
-                if(checkOriginal)throw new SidecarManager.Conflict("保存前外部 XMP 又有改变，请比较后重试");
-                throw new IOException("目标文件已存在，未覆盖："+name,conflict);
+                throw new SidecarManager.Conflict("保存前外部 XMP 又有改变，请比较后重试");
             }catch(Exception failure){
                 part.delete();
                 throw failure;
             }
         }
-        Ref target=existing;
-        byte[] old;
-        if(existing==null){
-            old=null;
-        }else if(bulk&&checkOriginal&&existing.file!=null&&expectedOriginal!=null&&expectedModified>0
-                &&existing.modified()==expectedModified&&existing.size()==expectedSize){
-            old=expectedOriginal;
-        }else{
-            old=read(existing,16*1024*1024);
-            if(checkOriginal&&!Arrays.equals(old,expectedOriginal))throw new SidecarManager.Conflict("保存前外部 XMP 又有改变，请比较后重试");
+        Ref target=existing==null?create(dir,name,"application/rdf+xml"):existing;
+        SidecarWriteJournal intent=SidecarWriteJournal.prepare(meta,target,expectedOriginal,data);
+        try{
+            // Even an unchanged timestamp and length cannot authorize overwriting a different version.
+            intent.requireOriginal(this,target,expectedOriginal==null?new byte[0]:expectedOriginal);
+        }catch(Exception changed){
+            try{intent.finish();}catch(IOException cleanup){changed.addSuppressed(cleanup);}
+            throw changed;
         }
-        if(old!=null)try(FileOutputStream out=new FileOutputStream(backup)){out.write(old);out.getFD().sync();}
-        // For new documents, persist the allocated URI before writing any content.
-        if(target==null)target=create(dir,name,"application/rdf+xml");
-        String expectedHash=hash(data);
-        JSONObject j=new JSONObject().put("target",target.token()).put("hadOriginal",old!=null)
-                .put("backup",backup.getAbsolutePath()).put("expected",expectedHash);
-        try(FileOutputStream out=new FileOutputStream(meta)){out.write(j.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));out.getFD().sync();}
         try{
             write(target,data);
-            if(!hash(read(target,16*1024*1024)).equals(expectedHash))throw new IOException("写入校验失败");
-            // Remove intent first, then clean up backup so sidecar-journal/ does not leak stale .bak files.
-            if(!meta.delete())throw new IOException("无法提交保存记录");
-            if(backup.exists())backup.delete();
+            if(!hash(read(target,16*1024*1024)).equals(intent.expected()))throw new IOException("写入校验失败");
+            intent.finish();
             return target;
         }catch(Exception failure){
-            try{
-                if(old!=null)write(target,old);else delete(target);
-                if(meta.delete()&&backup.exists())backup.delete();
-            }catch(Exception restore){failure.addSuppressed(restore);}
+            try{intent.recover(this);}catch(Exception restore){failure.addSuppressed(restore);}
             throw failure;
         }
     }
@@ -337,42 +325,24 @@ public final class StorageAccess {
         return hash((directory.token()+"/"+name).getBytes(java.nio.charset.StandardCharsets.UTF_8))+".json";
     }
     private int recoverOnly(String id){
+        synchronized (JOURNAL_LOCK) { return recoverLocked(id); }
+    }
+    private int recoverLocked(String id){
         int unresolved=0;File[] files;
         File dir=journalDir();
         if(id==null)files=dir.listFiles((d,n)->n.endsWith(".json"));
         else{File intent=new File(dir,id+".json");files=intent.isFile()?new File[]{intent}:new File[0];}
         if(files!=null){
             for(File f:files)try{
-                JSONObject j=new JSONObject(new String(Files.readAllBytes(f.toPath()),java.nio.charset.StandardCharsets.UTF_8));
-                Ref ref=fromToken(j.getString("target"));
-                boolean complete=false;
-                try{complete=hash(read(ref,16*1024*1024)).equals(j.getString("expected"));}catch(Exception ignored){}
-                String backupPath=j.optString("backup","");
-                if(!complete){
-                    if(j.getBoolean("hadOriginal"))write(ref,Files.readAllBytes(new File(backupPath).toPath()));
-                    else delete(ref);
-                }
-                if(!f.delete()){
-                    unresolved++;
-                }else{
-                    if(!backupPath.isEmpty()){
-                        File bak=new File(backupPath);
-                        if(bak.exists())bak.delete();
-                    }
-                    String name=f.getName();
-                    if(name.endsWith(".json")){
-                        File siblingBak=new File(dir,name.substring(0,name.length()-5)+".bak");
-                        if(siblingBak.exists())siblingBak.delete();
-                    }
-                }
+                SidecarWriteJournal.open(f).recover(this);
             }catch(Exception e){recoveryError=SidecarManager.message(e);unresolved++;}
         }
         if(id==null){
-            File[] baks=dir.listFiles((d,n)->n.endsWith(".bak"));
+            File[] baks=dir.listFiles((d,n)->n.endsWith(".bak")||n.endsWith(".payload"));
             if(baks!=null){
                 for(File bak:baks){
                     String name=bak.getName();
-                    File pair=new File(dir,name.substring(0,name.length()-4)+".json");
+                    File pair=new File(dir,name.substring(0,name.lastIndexOf('.'))+".json");
                     if(!pair.exists())bak.delete();
                 }
             }

@@ -17,6 +17,39 @@ public class MetadataWriteBatchTest {
     @Before public void setup()throws Exception{f=new LibraryDatabaseTest();f.setup();sql=f.db.getWritableDatabase();MetadataWriteService.running=false;}
     List<Long> images(int count)throws Exception{List<Long> ids=new ArrayList<>();sql.beginTransaction();try{for(int n=0;n<count;n++)ids.add(f.media("write-"+n+".png").id);sql.setTransactionSuccessful();}finally{sql.endTransaction();}return ids;}
     File xmp(long id){return new File(f.directory,SidecarManager.baseName(f.db.getMedia(id).name)+".xmp");}
+    @Test public void equalSizeAndTimestampDoNotAuthorizeBulkReplacement()throws Exception{
+        List<Long> ids=images(24);
+        byte[] before=XmpCodec.write(null,List.of("图甲"),3,false);
+        byte[] changed=XmpCodec.write(null,List.of("图乙"),3,false);
+        assertEquals(before.length,changed.length);
+        for(long id:ids){
+            Files.write(xmp(id).toPath(),before);
+            new SidecarManager(f.context,f.db).acceptCurrentExternal(id);
+        }
+        BulkMetadataEdit.value(f.db,ids,5,null,null);
+        var batch=new MetadataWriteBatch(f.context);
+        long run=batch.create(ids,false).id;
+        long[] competing={-1};
+        batch.writer=new SidecarManager(f.context,f.db,true);
+        batch.writer.afterWrite=()->{
+            if(competing[0]!=-1)return;
+            try{
+                for(long id:ids){
+                    Path file=xmp(id).toPath();
+                    if(!Arrays.equals(before,Files.readAllBytes(file)))continue;
+                    var time=Files.getLastModifiedTime(file);
+                    Files.write(file,changed);Files.setLastModifiedTime(file,time);
+                    assertEquals(time,Files.getLastModifiedTime(file));
+                    competing[0]=id;return;
+                }
+            }catch(IOException e){throw new AssertionError(e);}
+        };
+        var result=batch.run(run,null);
+        assertEquals(23,result.saved);assertEquals(1,result.failed);
+        assertEquals("CONFLICT",f.state(competing[0]));
+        assertArrayEquals(changed,Files.readAllBytes(xmp(competing[0]).toPath()));
+    }
+
     @Test public void saveFeedbackDistinguishesCompletePartialAndPaused(){
         MetadataWriteBatch.Run run=new MetadataWriteBatch.Run();
         run.status="COMPLETED";run.saved=run.total=5;
@@ -98,8 +131,14 @@ public class MetadataWriteBatchTest {
     }
     @Test public void partialFileJournalRestoresBeforeRetryAndDoesNotScanOtherJournals()throws Exception{
         long id=images(1).get(0);f.db.setRating(id,1);SidecarManager manager=new SidecarManager(f.context,f.db);assertTrue(manager.exportById(id));byte[] old=Files.readAllBytes(xmp(id).toPath());f.db.setRating(id,5);
-        StorageAccess access=new StorageAccess(f.context);StorageAccess.Ref dir=new StorageAccess.Ref(null,f.directory);String key=StorageAccess.hash((dir.token()+"/write-0.xmp").getBytes(java.nio.charset.StandardCharsets.UTF_8));File backup=new File(access.journalDir(),key+".bak");Files.write(backup.toPath(),old);
-        JSONObject j=new JSONObject().put("target",new StorageAccess.Ref(null,xmp(id)).token()).put("hadOriginal",true).put("backup",backup.getAbsolutePath()).put("expected","unfinished");Files.write(new File(access.journalDir(),key+".json").toPath(),j.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));Files.write(xmp(id).toPath(),new byte[]{1,2});File unrelated=new File(access.journalDir(),"unrelated.json");Files.write(unrelated.toPath(),new byte[]{1,2});
+        StorageAccess access=new StorageAccess(f.context);
+        StorageAccess.Ref dir=new StorageAccess.Ref(null,f.directory);
+        String key=StorageAccess.hash((dir.token()+"/write-0.xmp").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        byte[] intended=XmpCodec.write(old,List.of("新内容"),5,false);
+        SidecarWriteJournal.prepare(new File(access.journalDir(),key+".json"),new StorageAccess.Ref(null,xmp(id)),old,intended);
+        Files.write(xmp(id).toPath(),Arrays.copyOf(intended,64));
+        File unrelated=new File(access.journalDir(),"unrelated.json");
+        Files.write(unrelated.toPath(),new byte[]{1,2});
         assertTrue(new SidecarManager(f.context,f.db).exportById(id));assertEquals(Integer.valueOf(5),XmpCodec.read(Files.readAllBytes(xmp(id).toPath())).rating);assertTrue(unrelated.exists());assertFalse(new File(access.journalDir(),key+".json").exists());
     }
     @Test public void failuresDoNotLoopAndNewChangesAreOutsideTheCurrentSnapshot()throws Exception{

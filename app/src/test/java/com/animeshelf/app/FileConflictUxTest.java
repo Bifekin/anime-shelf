@@ -204,6 +204,47 @@ public class FileConflictUxTest {
         assertArrayEquals(BYTES_A, Files.readAllBytes(new File(sourceDir, "dup (1).jpg").toPath()));
     }
 
+    @Test public void approvalNeverExpandsWhenAnotherConflictIsIndexed() throws Exception {
+        var one=insertMedia(sourceDir,"src/","first.jpg",BYTES_A);
+        var two=insertMedia(sourceDir,"src/","second.jpg",BYTES_A);
+        var prior=insertMedia(targetDir,"dst/","first.jpg",BYTES_B);
+        File other=new File(targetDir,"second.jpg");
+        Files.write(other.toPath(),BYTES_B);
+        String task=jobs.create("MOVE",List.of(one.id,two.id),new StorageAccess.Ref(null,targetDir));
+        jobs.run(task,s->{});
+        var approved=TransferConflictResolver.previewSafeOverwrite(context,task,null);
+        assertEquals(1,approved.overwriteable);assertEquals(1,approved.protectedCount);
+        var late=insertMedia(targetDir,"dst/","second.jpg",BYTES_B);
+        var out=TransferConflictResolver.safeOverwrite(context,task,approved,null);
+        assertEquals(1,out.resolved);assertEquals(1,deletedFlag(prior.id));assertEquals(0,deletedFlag(late.id));
+        assertArrayEquals(BYTES_B,Files.readAllBytes(other.toPath()));assertTrue(new File(two.path).isFile());
+    }
+
+    @Test public void changedFileOrSidecarRequiresAnotherConfirmation() throws Exception {
+        for(boolean sidecar:new boolean[]{false,true}){
+            String name="conditional-"+sidecar+".jpg";
+            var incoming=insertMedia(sourceDir,"src/",name,BYTES_A);
+            var target=insertMedia(targetDir,"dst/",name,BYTES_B);
+            String task=jobs.create("MOVE",List.of(incoming.id),new StorageAccess.Ref(null,targetDir));
+            jobs.run(task,s->{});
+            var approved=TransferConflictResolver.previewSafeOverwrite(context,task,null);
+            assertEquals(1,approved.overwriteable);
+            File file=new File(target.path);
+            byte[] replacement=BYTES_B.clone();replacement[0]++;
+            if(sidecar)Files.write(new File(targetDir,SidecarManager.canonicalName(target)).toPath(),
+                    XmpCodec.write(null,List.of("后来新增"),3,false));
+            else{
+                var time=Files.getLastModifiedTime(file.toPath());
+                Files.write(file.toPath(),replacement);Files.setLastModifiedTime(file.toPath(),time);
+            }
+            var out=TransferConflictResolver.safeOverwrite(context,task,approved,null);
+            assertEquals(0,out.resolved);assertEquals(1,out.failed);
+            assertEquals(0,deletedFlag(target.id));assertTrue(new File(incoming.path).isFile());
+            assertArrayEquals(sidecar?BYTES_B:replacement,Files.readAllBytes(file.toPath()));
+            assertEquals(0,TransferConflictResolver.previewSafeOverwrite(context,task,List.of()).overwriteable);
+        }
+    }
+
     @Test
     public void safeOverwriteTrashesCatalogedTargetAndProtectsUncatalogedFiles() throws Exception {
         // Case 1: Cataloged target -> moved to trash, incoming item committed.
@@ -216,7 +257,7 @@ public class FileConflictUxTest {
         assertEquals("PARTIAL", jobs.summary(taskId).status);
 
         TransferConflictResolver.Outcome outcome = TransferConflictResolver.safeOverwrite(
-                context, taskId, null, new TaskUi.Progress(null, null));
+                context, taskId, TransferConflictResolver.previewSafeOverwrite(context, taskId, null), new TaskUi.Progress(null, null));
         assertEquals(1, outcome.resolved);
         assertEquals(0, outcome.failed);
         assertEquals("COMPLETE", jobs.summary(taskId).status);
@@ -235,7 +276,7 @@ public class FileConflictUxTest {
         assertEquals("PARTIAL", jobs.summary(task2).status);
 
         TransferConflictResolver.Outcome protectedOutcome = TransferConflictResolver.safeOverwrite(
-                context, task2, null, new TaskUi.Progress(null, null));
+                context, task2, TransferConflictResolver.previewSafeOverwrite(context, task2, null), new TaskUi.Progress(null, null));
         assertEquals(0, protectedOutcome.resolved);
         assertEquals(1, protectedOutcome.failed);
         assertArrayEquals("Uncataloged external file must not be deleted", BYTES_B, Files.readAllBytes(uncataloged.toPath()));
@@ -275,7 +316,7 @@ public class FileConflictUxTest {
         assertEquals(0, preview.protectedCount);
 
         TransferConflictResolver.Outcome outcome = TransferConflictResolver.safeOverwrite(
-                context, taskId, null, new TaskUi.Progress(null, null));
+                context, taskId, preview, new TaskUi.Progress(null, null));
         assertEquals(3, outcome.resolved);
         assertEquals(0, outcome.failed);
         assertEquals("COMPLETE", jobs.summary(taskId).status);
@@ -306,7 +347,7 @@ public class FileConflictUxTest {
         };
 
         TransferConflictResolver.Outcome outcome = TransferConflictResolver.safeOverwrite(
-                context, taskId, null, new TaskUi.Progress(null, null), failingFiles);
+                context, taskId, TransferConflictResolver.previewSafeOverwrite(context, taskId, null), new TaskUi.Progress(null, null), failingFiles);
         assertEquals(0, outcome.resolved);
         assertEquals(1, outcome.failed);
 
@@ -358,7 +399,7 @@ public class FileConflictUxTest {
         assertEquals(0, preview.protectedCount);
 
         TransferConflictResolver.Outcome outcome = TransferConflictResolver.safeOverwrite(
-                context, taskId, null, new TaskUi.Progress(null, null));
+                context, taskId, preview, new TaskUi.Progress(null, null));
         assertEquals(1, outcome.resolved);
         assertEquals(0, outcome.failed);
         assertEquals("COMPLETE", jobs.summary(taskId).status);

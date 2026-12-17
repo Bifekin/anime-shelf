@@ -266,21 +266,29 @@ public final class FileJobs extends SQLiteOpenHelper {
     List<Item> items(String task,boolean incomplete,int offset,int limit){
         return readItems(task,incomplete,offset,limit,-1);
     }
+    private static final String ITEM_SELECT = "SELECT id,media_id,source_uri,source_name,target_dir,target_name,status,error,source_path,source_proof,position FROM items WHERE task_id=?";
+
+    private static Item readItem(Cursor c){
+        Item item=new Item();
+        item.id=c.getString(0);item.media=c.getLong(1);item.uri=c.getString(2);item.name=c.getString(3);
+        item.dir=c.getString(4);item.target=c.getString(5);item.status=c.getString(6);item.error=c.getString(7);
+        item.sourcePath=c.getString(8);item.sourceProof=c.getString(9);item.position=c.getInt(10);
+        return item;
+    }
+
+    Item itemById(String task, String id) {
+        try (Cursor c=getReadableDatabase().rawQuery(ITEM_SELECT+" AND id=?",new String[]{task,id})) {
+            return c.moveToFirst()?readItem(c):null;
+        }
+    }
+
     private List<Item> readItems(String task,boolean incomplete,int offset,int limit,int after){
         List<Item> result=new ArrayList<>();
-        String where="SELECT id,media_id,source_uri,source_name,target_dir,target_name,status,error,source_path,source_proof,position FROM items WHERE task_id=?"
+        String where=ITEM_SELECT
                 +(incomplete?" AND status NOT IN('DONE','SKIPPED')":"")+(after>=0?" AND position>?":"")+" ORDER BY position";
         String[] args=after>=0?new String[]{task,""+after,""+limit,"0"}:new String[]{task,""+limit,""+Math.max(0,offset)};
         try(Cursor c=getReadableDatabase().rawQuery(where+" LIMIT ? OFFSET ?",args)){
-            while(c.moveToNext()){
-                long id=c.getLong(1);
-                Item item=new Item();
-                item.id=c.getString(0);item.media=id;item.uri=c.getString(2);item.name=c.getString(3);
-                item.dir=c.getString(4);item.target=c.getString(5);item.status=c.getString(6);item.error=c.getString(7);item.sourcePath=c.getString(8);
-                item.sourceProof=c.getString(9);
-                item.position=c.getInt(10);
-                result.add(item);
-            }
+            while(c.moveToNext())result.add(readItem(c));
         }
         return result;
     }

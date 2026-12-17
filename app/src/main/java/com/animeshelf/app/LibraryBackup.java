@@ -240,7 +240,7 @@ public final class LibraryBackup {
         // Phase 3 (off-lock): stream manifest.json + library.db + STORED thumbnails + backup-complete.
         try{
             FolderMigration.check(progress);
-            try(OutputStream out=c.getContentResolver().openOutputStream(uri,"wt")){
+            try(OutputStream out=openBackupOutput(c, uri, snapshot.file())){
                 if(out==null)throw new IOException("无法创建备份");
                 streamV4Archive(snapshot,out,c,options,progress);
             }
@@ -265,10 +265,24 @@ public final class LibraryBackup {
         }
         PortableSnapshot snapshot=buildPortableDatabase(db,context,options,progress,hashMissing);
         try{
+            requireReadableSize(snapshot.file().length());
             streamV4Archive(snapshot,output,context,options,progress);
         }finally{
             deleteDbFiles(snapshot.file());
         }
+    }
+
+    static void requireReadableSize(long bytes) throws IOException {
+        if (bytes < 100) throw new IOException("备份数据库已损坏");
+        if (bytes > MAX_DATABASE_BYTES) {
+            throw new IOException("备份数据库超过可还原的 2 GiB 上限。请取消勾选模型推荐标签或以图搜图索引后重试。");
+        }
+    }
+
+    static OutputStream openBackupOutput(Context context, Uri uri, File staged) throws IOException {
+        // Opening a provider with "wt" can immediately truncate the only usable backup.
+        requireReadableSize(staged.length());
+        return context.getContentResolver().openOutputStream(uri, "wt");
     }
 
     private static PortableSnapshot buildPortableDatabase(SQLiteDatabase db,Context context,Options options,

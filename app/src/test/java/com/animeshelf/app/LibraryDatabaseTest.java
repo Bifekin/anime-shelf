@@ -218,9 +218,10 @@ public class LibraryDatabaseTest {
     }
     @Test public void recoverableWriteRestoresAnInterruptedReplacement()throws Exception{
         StorageAccess access=new StorageAccess(context);File target=new File(directory,"interrupted.xmp");byte[] old=XmpCodec.write(null,Collections.singleton("旧数据"),3,false);Files.write(target.toPath(),old);
-        File backup=new File(access.journalDir(),"test.bak");Files.write(backup.toPath(),old);Files.write(target.toPath(),"half written".getBytes());
-        JSONObject journal=new JSONObject().put("target",new StorageAccess.Ref(null,target).token()).put("hadOriginal",true).put("backup",backup.getAbsolutePath()).put("expected","different");
-        Files.write(new File(access.journalDir(),"test.json").toPath(),journal.toString().getBytes());int unresolved=access.recover();assertEquals(access.recoveryError,0,unresolved);assertArrayEquals(old,Files.readAllBytes(target.toPath()));
+        byte[] planned=XmpCodec.write(null,Collections.singleton("已修改"),4,true);
+        SidecarWriteJournal.prepare(new File(access.journalDir(),"test.json"),new StorageAccess.Ref(null,target),old,planned);
+        Files.write(target.toPath(),Arrays.copyOf(planned,72));
+        int unresolved=access.recover();assertEquals(access.recoveryError,0,unresolved);assertArrayEquals(old,Files.readAllBytes(target.toPath()));
     }
     @Test public void rootFoldersRemainDistinctAndVolumesAreScoped()throws Exception{
         Models.MediaItem a=media("scope1.png");a.relativePath="Pictures/Anime/";db.upsertMedia(a);

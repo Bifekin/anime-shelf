@@ -233,7 +233,7 @@ final class MetadataWriteBatch {
                         if("SAVED".equals(item.job.status)&&item.savedAt>item.savedBefore){
                             SidecarManager.BulkOutcome ack=new SidecarManager.BulkOutcome(item.mediaId,true,true,item.job.revision,
                                     item.job.baseline,item.job.fileModified,item.job.fileSize,null,null,false,false,item.media,item.tagNames);
-                            stagedList.add(new SidecarManager.StagedWrite(item,null,null,null,null,-1,-1,null,null,null,false,ack));
+                            stagedList.add(new SidecarManager.StagedWrite(item,null,null,null,null,null,null,null,false,ack));
                         }else{
                             SidecarManager.StagedWrite staged=writer.stageBulkExport(item,current.force);
                             stagedList.add(staged);

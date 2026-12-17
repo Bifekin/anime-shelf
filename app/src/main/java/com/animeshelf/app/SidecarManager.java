@@ -191,6 +191,13 @@ public final class SidecarManager {
         return "dual:"+canonicalHash+"|"+legacyHash;
     }
 
+    private void deleteRedundant(StorageAccess.Ref kept,String keptHash, StorageAccess.Ref ref,String hash) throws Exception {
+        if (!Objects.equals(keptHash, StorageAccess.hash(access.read(kept,16*1024*1024)))
+                || !Objects.equals(hash, StorageAccess.hash(access.read(ref,16*1024*1024))))
+            throw new Conflict("外部 XMP 已变化，保留两份文件，请重新比较");
+        access.delete(ref);
+    }
+
     boolean acceptDualExternal(long id,boolean useLegacy,String expectedCanonicalHash,String expectedLegacyHash)throws Exception{
         synchronized(LOCK){
             refreshLocations();
@@ -225,12 +232,12 @@ public final class SidecarManager {
                 files.put(canonicalName,written);
                 afterWrite.run();
             }
-            access.delete(fullRef);
+            deleteRedundant(written,useLegacy?fullHash:canonicalHash,fullRef,fullHash);
             files.remove(fullName);
             String finalHash=useLegacy?fullHash:canonicalHash;
             applyExternal(id,previous,chosenData,finalHash,written,false);
             Models.MediaItem updated=db.getMedia(id);
-            if(updated!=null)refreshSharedSiblings(updated,new ArrayList<>(chosenData.tags));
+            if(updated!=null)refreshSharedSiblings(updated,new ArrayList<>(tagNames(id)));
             return true;
         }
     }
@@ -299,7 +306,7 @@ public final class SidecarManager {
                     files.put(canonicalName,written);
                     afterWrite.run();
                 }
-                access.delete(fullRef);
+                deleteRedundant(written,mergedHash,fullRef,fullHash);
                 files.remove(fullName);
                 XmpCodec.Data mergedData=XmpMerger.fromLibrary(merged.tags,merged.rating,merged.favorite);
                 applyExternal(id,previous,mergedData,mergedHash,written,false);
@@ -596,8 +603,10 @@ public final class SidecarManager {
                     for(PendingScanWrite w:writes){
                         if(w.kind==PendingScanWrite.IMPORT){
                             String[] idArg={Long.toString(w.mediaId)};
-                            int deletedTags=sql.delete("media_tags","media_id=?",idArg);
-                            if(w.data.tagsPresent||deletedTags>0||!w.data.tags.isEmpty())anyTagsChanged=true;
+                            if(w.data.updatesTags()){
+                                sql.delete("media_tags","media_id=?",idArg);
+                                anyTagsChanged=true;
+                            }
                             for(String tag:w.data.tags){
                                 long tagId=db.createMetadataTagInTransaction(sql,tag,tagIdCache,tagCatalogMutated);
                                 if(tagId>0){
@@ -714,8 +723,8 @@ public final class SidecarManager {
             if(latest.revision!=previous.revision||(requireClean&&!"SAVED".equals(latest.status)))
                 throw new Conflict("读取期间发生本地修改，已保留两边数据");
             sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
-            // External XMP sidecars omit dc:subject when all tags are removed (F-Stop/Exiv2 convention).
-            int deletedTags=sql.delete("media_tags","media_id=?",args);
+            // Missing fields are a partial update. A present empty collection or our clear marker is explicit.
+            if(data.updatesTags())sql.delete("media_tags","media_id=?",args);
             for(String tag:data.tags){
                 long tagId=db.createMetadataTagInTransaction(sql,tag,null,tagCatalogMutated);
                 if(tagId>0)db.addTagToMedia(id,tagId,"IMPORT",1);
@@ -723,7 +732,7 @@ public final class SidecarManager {
             if(data.rating!=null)db.setRating(id,data.rating);
             if(data.favorite!=null)db.setFavorite(id,data.favorite);
             sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");
-            if(data.tagsPresent||deletedTags>0||!data.tags.isEmpty())TagSearchIndex.bumpRevision(sql);
+            if(data.updatesTags())TagSearchIndex.bumpRevision(sql);
             LibrarySchema.bumpLibraryRevision(sql);
             saved(id,previous.revision,hash);
             sql.execSQL("UPDATE sidecar_jobs SET file_modified=?,file_size=? WHERE media_id=?",
@@ -789,17 +798,16 @@ public final class SidecarManager {
         final StorageAccess.Ref existingRef;
         final String writeName;
         final byte[] original;
-        final long origModified,origSize;
         final byte[] data;
         final String hash;
         final String receiptTarget;
         final boolean needsReceipt;
         final BulkOutcome immediateOutcome; // non-null if skipped/failed/recovered before writing
         StagedWrite(BulkPrepared item,StorageAccess.Ref dir,StorageAccess.Ref existingRef,String writeName,
-                    byte[] original,long origModified,long origSize,byte[] data,String hash,String receiptTarget,
+                    byte[] original,byte[] data,String hash,String receiptTarget,
                     boolean needsReceipt,BulkOutcome immediateOutcome){
             this.item=item;this.dir=dir;this.existingRef=existingRef;this.writeName=writeName;
-            this.original=original;this.origModified=origModified;this.origSize=origSize;
+            this.original=original;
             this.data=data;this.hash=hash;this.receiptTarget=receiptTarget;
             this.needsReceipt=needsReceipt;this.immediateOutcome=immediateOutcome;
         }
@@ -813,15 +821,15 @@ public final class SidecarManager {
         refreshLocations();
         long id=item.mediaId;
         if(item.media==null||item.deleted){
-            return new StagedWrite(item,null,null,null,null,-1,-1,null,null,null,false,
+            return new StagedWrite(item,null,null,null,null,null,null,null,false,
                     new BulkOutcome(id,false,false,item.job.revision,null,0,0,null,"图片已变化或已移入回收站",false,false,null,null));
         }
         if(item.fileTaskPending){
-            return new StagedWrite(item,null,null,null,null,-1,-1,null,null,null,false,
+            return new StagedWrite(item,null,null,null,null,null,null,null,false,
                     new BulkOutcome(id,false,false,item.job.revision,null,0,0,"WAITING_FILE","文件任务尚未完成，处理后会继续保存标注",false,false,item.media,item.tagNames));
         }
         if(item.media.offline){
-            return new StagedWrite(item,null,null,null,null,-1,-1,null,null,null,false,
+            return new StagedWrite(item,null,null,null,null,null,null,null,false,
                     new BulkOutcome(id,false,false,item.job.revision,null,0,0,"FAILED","文件暂不可访问，请授权并扫描后保存",false,false,item.media,item.tagNames));
         }
         try{
@@ -830,18 +838,16 @@ public final class SidecarManager {
             checkOwnership(m);
             StorageAccess.Ref dir=directory(m);
             if(access.recoverFor(dir,canonicalName(m))+access.recoverFor(dir,legacyName(m))>0)
-                throw new Exception("此图片上次写入尚未恢复，请检查目录授权");
+                throw new java.io.IOException("上次 XMP 保存尚未恢复。"+access.recoveryError);
             StorageAccess.Ref ref=existing(dir,m);
             StorageAccess.Ref fullRef=named(listing.get(dir.token()),legacyName(m));
             String writeName=ref!=null&&fullRef!=null&&ref.token().equals(fullRef.token())?legacyName(m):canonicalName(m);
-            long origMod=ref!=null&&ref.file!=null?ref.modified():-1;
             byte[] original=ref==null?null:access.read(ref,16*1024*1024);
-            long origSize=original==null?-1:original.length;
             if(item.hasReceipt){
                 boolean recovered=reconcileReceipt(id,ref,original);
                 j=job(id);
                 if(recovered&&"SAVED".equals(j.status)){
-                    return new StagedWrite(item,dir,ref,writeName,original,origMod,origSize,null,j.baseline,null,false,
+                    return new StagedWrite(item,dir,ref,writeName,original,null,j.baseline,null,false,
                             new BulkOutcome(id,true,true,j.revision,j.baseline,j.fileModified,j.fileSize,null,null,false,item.hasSharedSiblings,m,item.tagNames));
                 }
             }
@@ -864,12 +870,12 @@ public final class SidecarManager {
             String target=ref==null?dir.token()+"/"+canonicalName(m):ref.token();
             boolean fastNewLocal=ref==null&&dir.file!=null&&access.atomicMover!=null&&access.atomicMover.available();
             boolean needsReceipt=!fastNewLocal;
-            return new StagedWrite(item,dir,ref,writeName,original,origMod,origSize,data,hash,target,needsReceipt,null);
+            return new StagedWrite(item,dir,ref,writeName,original,data,hash,target,needsReceipt,null);
         }catch(Conflict e){
-            return new StagedWrite(item,null,null,null,null,-1,-1,null,null,null,false,
+            return new StagedWrite(item,null,null,null,null,null,null,null,false,
                     new BulkOutcome(id,false,false,item.job.revision,null,0,0,"CONFLICT",e.getMessage(),false,false,item.media,item.tagNames));
         }catch(Exception e){
-            return new StagedWrite(item,null,null,null,null,-1,-1,null,null,null,false,
+            return new StagedWrite(item,null,null,null,null,null,null,null,false,
                     new BulkOutcome(id,false,false,item.job.revision,null,0,0,"FAILED",message(e),false,false,item.media,item.tagNames));
         }
     }
@@ -885,8 +891,8 @@ public final class SidecarManager {
             Models.MediaItem current=db.getMedia(id);
             if(current==null||db.mediaState(id)!=0||fileTaskPending(id)||!Objects.equals(current.uri,staged.item.media.uri))
                 throw new java.io.IOException("图片位置已变化，请重新保存");
-            StorageAccess.Ref written=access.saveCheckedBulk(staged.dir,staged.writeName,staged.existingRef,
-                    staged.data,staged.original,staged.origModified,staged.origSize);
+            StorageAccess.Ref written=access.saveChecked(staged.dir,staged.writeName,staged.existingRef,
+                    staged.data,staged.original);
             Map<String,StorageAccess.Ref> cached=listing.get(staged.dir.token());
             if(cached!=null)cached.put(staged.writeName,written);
             afterWrite.run();
@@ -920,6 +926,13 @@ public final class SidecarManager {
     public boolean export(Models.MediaItem m){return m!=null&&exportById(m.id);}
     public boolean exportById(long id){return exportById(id,false);}
     public boolean exportById(long id,boolean force){
+        return exportById(id,force,null);
+    }
+    private record ExpectedFiles(String primary, String secondary) {}
+    boolean exportCompared(long id,String primary,String secondary){
+        return exportById(id,true,new ExpectedFiles(primary,secondary));
+    }
+    private boolean exportById(long id,boolean force,ExpectedFiles expected){
         synchronized(LOCK){
             refreshLocations();
             Job j=job(id);
@@ -932,9 +945,10 @@ public final class SidecarManager {
                 checkOwnership(m);StorageAccess.Ref dir=directory(m);
                 String canonicalName=canonicalName(m);
                 String fullName=legacyName(m);
-                if(access.recoverFor(dir,canonicalName)+access.recoverFor(dir,fullName)>0)throw new Exception("此图片上次写入尚未恢复，请检查目录授权");
+                if(access.recoverFor(dir,canonicalName)+access.recoverFor(dir,fullName)>0)throw new java.io.IOException("上次 XMP 保存尚未恢复。"+access.recoveryError);
                 StorageAccess.Ref ref;
                 StorageAccess.Ref redundantLegacy=null;
+                String redundantHash=null;
                 String writeName;
                 if(force){
                     String token=dir.token();
@@ -943,6 +957,12 @@ public final class SidecarManager {
                     directoryListings++;listing.put(token,files);listedAt.put(token,System.currentTimeMillis());
                     StorageAccess.Ref canonical=named(files,canonicalName);
                     StorageAccess.Ref fullRef=named(files,fullName);
+                    if (fullRef != null && (expected != null || canonical != null))
+                        redundantHash=StorageAccess.hash(access.read(fullRef,16*1024*1024));
+                    if (expected != null && (!Objects.equals(expected.primary(),
+                            canonical==null?null:StorageAccess.hash(access.read(canonical,16*1024*1024)))
+                            || !Objects.equals(expected.secondary(),redundantHash)))
+                        throw new Conflict("外部 XMP 在比较后发生变化，请重新比较");
                     if(canonical!=null&&fullRef!=null){
                         ref=canonical;
                         writeName=canonicalName;
@@ -964,11 +984,14 @@ public final class SidecarManager {
                 }
 
                 byte[] original=ref==null?null:access.read(ref,16*1024*1024);
+                if(expected!=null&&!Objects.equals(expected.primary()!=null?expected.primary():expected.secondary(),
+                        original==null?null:StorageAccess.hash(original)))
+                    throw new Conflict("外部 XMP 在比较后发生变化，请重新比较");
                 // The file can be verified just before process death, before the
                 // database commits SAVED. Recognize only our exact durable receipt.
                 boolean recovered=reconcileReceipt(id,ref,original);j=job(id);if(recovered&&"SAVED".equals(j.status)){
                     if(redundantLegacy!=null){
-                        access.delete(redundantLegacy);
+                        deleteRedundant(ref,j.baseline,redundantLegacy,redundantHash);
                         Map<String,StorageAccess.Ref> cached=listing.get(dir.token());
                         if(cached!=null)cached.remove(fullName);
                     }
@@ -992,7 +1015,7 @@ public final class SidecarManager {
                 StorageAccess.Ref written=access.saveChecked(dir,writeName,ref,data,original);
                 Map<String,StorageAccess.Ref> cached=listing.get(dir.token());if(cached!=null)cached.put(writeName,written);
                 if(redundantLegacy!=null){
-                    access.delete(redundantLegacy);
+                    deleteRedundant(written,hash,redundantLegacy,redundantHash);
                     if(cached!=null)cached.remove(fullName);
                 }
                 afterWrite.run();
@@ -1032,7 +1055,10 @@ public final class SidecarManager {
             if(old==null)throw new Exception("没有旧命名 XMP");
             if(named(files,canonicalName(m))!=null)throw new Conflict("同名 XMP 已存在，不能覆盖");
             byte[] data=access.read(old,16*1024*1024);XmpCodec.read(data);
-            access.save(dir,canonicalName(m),null,data);access.delete(old);listing.remove(dir.token());importSidecar(m,false);
+            StorageAccess.Ref saved=access.save(dir,canonicalName(m),null,data);
+            String digest=StorageAccess.hash(data);
+            deleteRedundant(saved,digest,old,digest);
+            listing.remove(dir.token());importSidecar(m,false);
         }
     }
     public static String message(Exception e){
