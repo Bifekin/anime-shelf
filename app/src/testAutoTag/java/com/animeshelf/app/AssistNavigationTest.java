@@ -448,7 +448,7 @@ public class AssistNavigationTest {
         try(var page=Robolectric.buildActivity(AssistMappingActivity.class,AssistMappingActivity.intent(f.context,f.store.engine)).setup()){
             settle();
             View rootDecor=page.get().getWindow().getDecorView();
-            assertNotNull(containing(rootDecor,"映射关系多对一"));
+            assertNotNull(containing(rootDecor,"2 个模型特征"));
             assertNotNull(containing(rootDecor,"图库标签"));
             assertNotNull(ActivitySmokeTest.text(rootDecor,"模型特征（标签）"));
             ListView table=child(rootDecor,ListView.class);
@@ -495,10 +495,10 @@ public class AssistNavigationTest {
         long tag=f.db.createTag("天空");f.db.createTag("风景");f.image("a");
         try(var page=Robolectric.buildActivity(AssistMappingActivity.class,AssistMappingActivity.intent(f.context,f.store.engine)).setup()){
             settle();
-            page.get().openMoreMenu();popup("新增映射");
+            description(page.get().getWindow().getDecorView(),"新增映射").performClick();settle();
             AlertDialog first=dialog();
             View firstRoot=first.getWindow().getDecorView();
-            assertNotNull(containing(firstRoot,"新增图库-模型标签映射"));
+            assertNotNull(containing(firstRoot,"新增标签映射"));
             List<ListView> firstLists=collect(firstRoot,ListView.class);
             assertEquals(2,firstLists.size());
             GalleryInteractionTest.layout(firstRoot,first.getWindow().getAttributes().width,first.getWindow().getAttributes().height);
@@ -510,7 +510,7 @@ public class AssistNavigationTest {
             first.getButton(-2).performClick();
             settle();
             assertTrue(f.store.mappings().isEmpty());
-            page.get().openMoreMenu();popup("新增映射");
+            description(page.get().getWindow().getDecorView(),"新增映射").performClick();settle();
             AlertDialog add=dialog();
             View view=add.getWindow().getDecorView();
             List<EditText> fields=collect(view,EditText.class);
@@ -536,6 +536,30 @@ public class AssistNavigationTest {
             assertEquals("天空 blue_sky",table.getAdapter().getItem(0).toString());
         }
     }
+    @Test public void mappingsFilterByTypeAndTranslatedNameWithoutChangingRecords()throws Exception{
+        long a=f.db.createTag("服饰"),b=f.db.createTag("人物"),c=f.db.createTag("作者");
+        f.store.map("long_hair",a);
+        f.store.map("character:remilia_scarlet",b);
+        f.store.map("artist:kantoku",c);
+        try(var host=Robolectric.buildActivity(AssistMappingActivity.class,AssistMappingActivity.intent(f.context,f.store.engine)).setup()){
+            settle();
+            View root=host.get().getWindow().getDecorView();
+            ListView list=child(root,ListView.class);
+            assertEquals(3,list.getCount());
+            ActivitySmokeTest.text(root,"角色").performClick();
+            assertEquals(1,list.getCount());
+            assertEquals(b,list.getAdapter().getItemId(0));
+            host.get().toggleSearch();
+            child(root,EditText.class).setText("蕾米莉亚");
+            settle();
+            assertEquals(1,list.getCount());
+            ActivitySmokeTest.text(root,"画师").performClick();
+            assertEquals(0,list.getCount());
+            host.get().toggleSearch();
+            assertEquals(c,list.getAdapter().getItemId(0));
+            assertEquals(3,f.store.mappings().size());
+        }
+    }
     @Test public void mappingPageSupportsSortSearchEditAndBulkDelete()throws Exception{
         long sky=f.db.createTag("天空"),scene=f.db.createTag("风景"),night=f.db.createTag("夜景");
         f.store.link("blue_sky",sky);f.store.link("sky",sky);f.store.link("cloud",sky);
@@ -547,7 +571,7 @@ public class AssistNavigationTest {
             View root=activity.getWindow().getDecorView();
             ListView table=child(root,ListView.class);
             assertEquals(3,table.getCount());
-            assertEquals(List.of("新增映射","修改映射","删除映射"),labels(activity.openMoreMenu()));
+            assertEquals(List.of("修改映射","删除映射"),labels(activity.openMoreMenu()));
             ShadowPopupMenu.getLatestPopupMenu().dismiss();
             assertNotNull(ActivitySmokeTest.text(root,"图库标签 ↑"));
             ActivitySmokeTest.text(root,"图库标签 ↑").performClick();
@@ -686,7 +710,7 @@ public class AssistNavigationTest {
             List<String> actual=new ArrayList<>();for(int n=0;n<menu.size();n++)actual.add(menu.getItem(n).getTitle().toString());
             List<String> expected=new ArrayList<>(List.of("模型配置","模型任务管理"));
             expected.add("模型加速配置");
-            expected.addAll(List.of("全局","图库-模型标签映射","全局忽略标签管理","翻译模型标签","显示置信度","对当前所选图片操作","撤销上一批标签标注","推荐标签排序方式"));
+            expected.addAll(List.of("全局","标签映射","全局忽略标签管理","翻译模型标签","显示置信度","对当前所选图片操作","撤销上一批标签标注","推荐标签排序方式"));
             assertEquals(expected,actual);
             for(String heading:List.of("模型配置","全局","对当前所选图片操作"))assertFalse(item(menu,heading).isEnabled());
         }

@@ -47,6 +47,43 @@ public class AccelerationTest {
         assertTrue(QnnProfile.used(new StringReader("[{\"args\":{\"provider\":\"QNNExecutionProvider\",\"nested\":[1,2]},\"cat\":\"Node\",\"dur\":25}]")));
         assertFalse(QnnProfile.used(new StringReader("[{\"cat\":\"Node\",\"dur\":0,\"args\":{\"provider\":\"QNNExecutionProvider\"}}]")));
     }
+    @Test public void smallBatchesReuseValidatedHardwareButNeverStartAComparison(){
+        AccelerationPolicy policy=new AccelerationPolicy(context);
+        assertEquals(AccelerationPolicy.Route.CPU,policy.route(8,true,false,false));
+        assertEquals(AccelerationPolicy.Route.CPU,policy.route(255,true,false,false));
+        assertEquals(AccelerationPolicy.Route.COMPARE,policy.route(256,true,false,false));
+        assertEquals(AccelerationPolicy.Route.CPU,policy.route(10_000,false,false,false));
+        assertEquals(AccelerationPolicy.Route.CPU,policy.route(10_000,true,true,false));
+        policy.save("NPU","verified");
+        assertEquals(AccelerationPolicy.Route.NPU,policy.route(1,true,false,true));
+        assertEquals(AccelerationPolicy.Route.CPU,policy.route(1,true,false,false));
+        assertEquals(AccelerationPolicy.Route.CPU,policy.route(999,true,true,true));
+        assertEquals("NPU",policy.saved());
+        policy.prefs.edit().putInt("mode",2).commit();
+        AccelerationPolicy gpu=new AccelerationPolicy(context);
+        assertEquals(AccelerationPolicy.Route.CPU,gpu.route(999,true,false,false));
+        gpu.save("GPU","manual");
+        assertEquals(AccelerationPolicy.Route.GPU,gpu.route(2,true,false,true));
+        gpu.prefs.edit().putInt("mode",3).commit();
+        assertEquals(AccelerationPolicy.Route.CPU,new AccelerationPolicy(context).route(999,true,false,true));
+    }
+    @Test public void manualBenchmarkRequiresACompatibleDeviceAndInstalledModel(){
+        try(var host=Robolectric.buildActivity(android.app.Activity.class).setup()){
+            var activity=host.get();Ui.prepare(activity);
+            AccelerationPolicy policy=new AccelerationPolicy(context);
+            policy.save("CPU","previous");
+            AccelerationPolicy.show(activity);
+            var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            var button=dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL);
+            assertEquals("立即测速",button.getText().toString());
+            assertTrue(button.performClick());
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertFalse(TagInference.benchmarkRunning());
+            assertEquals("CPU",policy.saved());
+            assertEquals("previous",policy.summary());
+            assertNull(Shadows.shadowOf((android.app.Application)context).getNextStartedService());
+        }
+    }
     @Test public void interruptedProbeIsDurableAndDoesNotAffectOtherModes(){
         AccelerationPolicy p=new AccelerationPolicy(context);p.begin("NPU");
         AccelerationPolicy next=new AccelerationPolicy(context);assertEquals("NPU",next.pending());

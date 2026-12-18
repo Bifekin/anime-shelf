@@ -14,7 +14,7 @@ import java.util.concurrent.*;
 
 /** All vendor code lives in a disposable process; it never opens the gallery database. */
 public final class AcceleratorService extends Service {
-    static final int HELLO=1,OPEN=2,INFER=3;
+    static final int HELLO=1,OPEN=2,INFER=3,SAMPLE=4;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Messenger incoming=new Messenger(new Handler(Looper.getMainLooper(),this::message));
     private AssistModel model;
@@ -31,11 +31,13 @@ public final class AcceleratorService extends Service {
                 if(what==OPEN){
                     engine=AssistEngine.byId(args.getString("engine"));
                     if(engine==null||!engine.haruka())throw new IOException("不支持的加速模型");
-                    open(args.getString("backend"),args.getInt("threads",2));
+                    open(args.getString("backend"),args.getInt("threads",2),args.getBoolean("allowCompile"));
                 }
-                else if(what==INFER){
+                else if(what==INFER||what==SAMPLE){
                     if(model==null)throw new IOException("加速进程尚未准备完成");
-                    com.animeshelf.app.TagInference.Result inferred=model.inferResult(this,Uri.parse(args.getString("uri")),()->Thread.currentThread().isInterrupted());
+                    com.animeshelf.app.TagInference.Result inferred=what==SAMPLE
+                            ?AccelerationBenchmark.inferSample(model,this,args.getInt("sample",-1),()->Thread.currentThread().isInterrupted())
+                            :model.inferResult(this,Uri.parse(args.getString("uri")),()->Thread.currentThread().isInterrupted());
                     if(inferred!=null){
                         result.putByteArray("scores",inferred.scores());
                         if(inferred.candidate()!=null)result.putByteArray("candidate",inferred.candidate());
@@ -51,7 +53,7 @@ public final class AcceleratorService extends Service {
             reply(destination,id,result);
         });return true;
     }
-    private void open(String backend,int threads)throws Exception{
+    private void open(String backend,int threads,boolean allowCompile)throws Exception{
         if(!"NPU".equals(backend)&&!"GPU".equals(backend))throw new IOException("无效的加速后端");
         String dir=getApplicationInfo().nativeLibraryDir;
         Os.setenv("ADSP_LIBRARY_PATH",dir+";/vendor/lib/rfsa/adsp;/vendor/dsp;/system/lib/rfsa/adsp;/dsp",true);
@@ -72,12 +74,16 @@ public final class AcceleratorService extends Service {
             config.put("htp_graph_finalization_optimization_mode","1");
         }
         File fixed=HarukaGraph.file(this,engine);
-        File cache=new File(getFilesDir(),"haruka-compiled-"+AccelerationPolicy.revision(engine)+"-"+Integer.toHexString(Build.FINGERPRINT.hashCode())+"-"+backend+".onnx");
+        File cache=HarukaGraph.compiled(this,engine,backend);
         File ready=new File(cache.getPath()+".ready");
-        boolean compiled=cache.isFile()&&ready.isFile();
+        boolean compiled=HarukaGraph.ready(this,engine,backend);
+        if(!compiled&&!allowCompile)throw new IOException("缺少可用的编译缓存");
         try{model=create(compiled?cache:fixed,cache,device,config,threads,!compiled);}
         catch(Exception failure){
-            if(!compiled)throw failure;ready.delete();model=create(fixed,cache,device,config,threads,true);
+            if(!compiled)throw failure;
+            ready.delete();
+            if(!allowCompile)throw failure;
+            model=create(fixed,cache,device,config,threads,true);
         }
         if(cache.isFile()&&!ready.isFile())try(FileOutputStream out=new FileOutputStream(ready)){out.write(1);out.getFD().sync();}
     }

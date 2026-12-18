@@ -41,10 +41,21 @@ final class AssistMappingManager {
 
     static List<Group> groups(AssistStore store) {
         Map<Long, Group> grouped = new LinkedHashMap<>();
-        for (var mapping : store.mappings().entrySet()) {
-            Models.Tag tag = store.library.getTag(mapping.getValue());
-            if (tag == null) continue;
-            grouped.computeIfAbsent(tag.id, k -> new Group(tag, new ArrayList<>())).features().add(mapping.getKey());
+        // Read the entire mapping in one statement, including tags with multiple associations.
+        try (var rows = store.library.getReadableDatabase().rawQuery(
+                "SELECT t.id,t.name,m.feature FROM assist_mapping m JOIN tags t ON t.id=m.tag_id",null)) {
+            while (rows.moveToNext()) {
+                long id = rows.getLong(0);
+                Group group = grouped.get(id);
+                if (group == null) {
+                    Models.Tag tag = new Models.Tag();
+                    tag.id=id;
+                    tag.name=rows.getString(1);
+                    group = new Group(tag,new ArrayList<>());
+                    grouped.put(id,group);
+                }
+                group.features().add(rows.getString(2));
+            }
         }
         List<Group> result = new ArrayList<>(grouped.values());
         for (Group group : result) group.features().sort(String.CASE_INSENSITIVE_ORDER);
@@ -92,7 +103,7 @@ final class AssistMappingManager {
         if (!nav.active()) return;
         LinearLayout body = dialogBody();
         LinearLayout header = titleRow(body);
-        TextView title = Ui.title(activity, "新增图库-模型标签映射", 17);
+        TextView title = Ui.title(activity, "新增标签映射", 17);
         title.setMaxLines(2);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1.1f));
 
@@ -122,7 +133,7 @@ final class AssistMappingManager {
         AssistMappingChoices<Models.Tag> tags = new AssistMappingChoices<>(activity, options.tags(), t -> t.name,
                 "搜索图库标签", "", t -> { tag[0] = t; update.run(); });
         AssistMappingChoices<AssistRank.Feature> features = new AssistMappingChoices<>(activity, options.features(),
-                AssistMappingManager::featureLabel, "搜索模型特征", "", f -> { feature[0] = f; update.run(); });
+                this::featureLabel, "搜索模型特征", "", f -> { feature[0] = f; update.run(); });
         addColumn(columns, "图库标签", tags);
         View divider = new View(activity);
         divider.setBackgroundColor(activity.getColor(R.color.line));
@@ -251,18 +262,32 @@ final class AssistMappingManager {
     private void addFeature(AssistDialogs.Navigator nav, Models.Tag tag) {
         TaskUi.loadRead(activity, "读取模型标签", this::modelFeatures, features ->
                 choose(nav, "添加映射", "选择需要映射到当前图库标签的模型特征（标签）",
-                        "模型特征", features, AssistMappingManager::featureLabel,
+                        "模型特征", features, this::featureLabel,
                         feature -> save("新增", Set.of(feature.key()), tag)));
     }
 
-    private List<AssistRank.Feature> modelFeatures() throws Exception {
-        Map<String, AssistRank.Feature> unique = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-        for (AssistEngine engine : AssistEngine.values()) {
-            for (AssistRank.Feature feature : AssistRank.load(activity, engine)) {
-                if (AssistRank.linkable(feature)) unique.putIfAbsent(feature.key(), feature);
-            }
+    private List<AssistRank.Feature> selectable;
+    private volatile String[] translated;
+
+    String[] translations() {
+        if (store.engine != AssistEngine.HARUKA) return null;
+        if (translated == null) {
+            try { translated = HarukaTranslations.load(activity); }
+            catch (java.io.IOException ignored) { return null; }
         }
-        return new ArrayList<>(unique.values());
+        return translated;
+    }
+
+    private synchronized List<AssistRank.Feature> modelFeatures() throws Exception {
+        if (selectable != null) return selectable;
+        translations();
+        List<AssistRank.Feature> features = new ArrayList<>();
+        for (var feature : AssistRank.load(activity,store.engine)) {
+            if (AssistRank.linkable(feature)) features.add(feature);
+        }
+        features.sort(Comparator.comparing(AssistRank.Feature::key,String.CASE_INSENSITIVE_ORDER));
+        selectable = Collections.unmodifiableList(features);
+        return selectable;
     }
 
     private List<Models.Tag> libraryTags() {
@@ -271,8 +296,11 @@ final class AssistMappingManager {
         return tags;
     }
 
-    private static String featureLabel(AssistRank.Feature feature) {
-        return feature.label + " · " + feature.key();
+    private String featureLabel(AssistRank.Feature feature) {
+        String[] dictionary = translated;
+        String reference = dictionary == null ? null : dictionary[feature.id];
+        String label = feature.label.equals(feature.key()) ? feature.label : feature.label + " · " + feature.key();
+        return reference == null ? label : label + " · " + reference;
     }
 
     private LinearLayout dialogBody() {

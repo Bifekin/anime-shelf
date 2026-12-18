@@ -66,7 +66,7 @@ public final class ImageSearchService extends Service {
     }
 
     public static boolean running() { return liveToken!=null; }
-    public static boolean modelBusy() { return running() || AssistScanService.running; }
+    public static boolean modelBusy() { return running() || AssistScanService.running || com.animeshelf.app.TagInference.benchmarkRunning(); }
 
     public static boolean launch(Activity context, LibraryQuery scope, ImageSearchModel.Kind setup, Uri imported) {
         if (modelBusy()) {

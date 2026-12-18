@@ -470,7 +470,7 @@ final class AssistBatchPresenter {
         m.getMenu().add(1, m.getMenu().size() + 1, 0, "模型加速配置")
                 .setOnMenuItemClickListener(i -> { TagInference.settings(activity); return true; });
         menuHeading(m.getMenu(), 2, "全局");
-        m.getMenu().add(2, m.getMenu().size() + 1, 0, "图库-模型标签映射")
+        m.getMenu().add(2, m.getMenu().size() + 1, 0, "标签映射")
                 .setOnMenuItemClickListener(i -> {
                     if (activity.requireRecommendations()) AssistMappingManager.open(activity, activity.currentStore(), activity::definitionChanged);
                     return true;

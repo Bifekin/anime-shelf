@@ -495,7 +495,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         index.setText("备份以图搜图索引（计算中…）");
         index.setChecked(backupIndex);form.addView(index);
         AlertDialog dialog=DisplayOptions.plain(new GalleryDialogBuilder(this).setTitle("备份")
-                .setMessage("图库数据和设置会随包保存。图库-模型标签映射、全局忽略和不符合记录也会备份。"
+                .setMessage("图库数据和设置会随包保存。标签映射、全局忽略和不符合记录也会备份。"
                         +"勾选可带上缩略图和识别结果，换机时省去重复处理。原媒体、XMP 和保险箱请另行备份。")
                 .setView(form).setPositiveButton("确定",(d,which)->{
                     backupThumbnails=thumbs.isChecked();backupModels=models.isChecked();backupIndex=index.isChecked();

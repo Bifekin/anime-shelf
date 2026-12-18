@@ -22,6 +22,15 @@ public final class HarukaGraph {
         if(!sha.equals(digest(temporary))||!temporary.renameTo(target))throw new IOException("Haruka 加速图校验失败");
         return target;
     }
+    static File compiled(Context context,AssistEngine engine,String backend){
+        return new File(context.getFilesDir(),"haruka-compiled-"+AccelerationPolicy.revision(engine)+"-"
+                +Integer.toHexString(android.os.Build.FINGERPRINT.hashCode())+"-"+backend+".onnx");
+    }
+    static boolean ready(Context context,AssistEngine engine,String backend){
+        if(!"NPU".equals(backend)&&!"GPU".equals(backend))return false;
+        File cache=compiled(context,engine,backend);
+        return cache.isFile()&&cache.length()>0&&new File(cache.getPath()+".ready").isFile();
+    }
     static String digest(File file)throws Exception{
         MessageDigest hash=MessageDigest.getInstance("SHA-256");byte[] buffer=new byte[128*1024];
         try(InputStream in=new FileInputStream(file)){int n;while((n=in.read(buffer))!=-1)hash.update(buffer,0,n);}

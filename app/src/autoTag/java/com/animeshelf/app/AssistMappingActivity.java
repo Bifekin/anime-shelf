@@ -46,6 +46,11 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
     private EditText searchInput;
     private ImageButton searchButton;
     private ImageButton sortButton;
+    private ImageButton addButton;
+    private SearchWrap categories;
+    private int category;
+    private int loadRevision;
+    private static final String[] TYPES = {"全部", "普通标签", "角色", "画师"};
     private ImageButton moreButton;
     private TextView summaryView;
     private TextView headerTagView;
@@ -87,6 +92,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         manager = new AssistMappingManager(this, store, this::onMappingMutated);
 
         if (savedInstanceState != null) {
+            category = savedInstanceState.getInt("category", 0);
             searchQuery = savedInstanceState.getString("searchQuery", "");
             searchExpanded = savedInstanceState.getBoolean("searchExpanded", !searchQuery.isEmpty());
             selecting = savedInstanceState.getBoolean("selecting", false);
@@ -98,11 +104,11 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
 
         LinearLayout root = TagUi.column(this);
         root.setFitsSystemWindows(true);
-        root.setBackgroundColor(getColor(R.color.ink));
+        root.setBackgroundColor(GalleryTone.of(this).page);
         setContentView(root);
         Ui.blueChrome(this, root);
 
-        LinearLayout toolbar = Ui.toolbar(this, "图库-模型标签映射", null, null);
+        LinearLayout toolbar = Ui.toolbar(this, "标签映射", null, null);
         backButton = toolbar.getChildAt(0);
         backButton.setOnClickListener(v -> handleBackNavigation());
         titleView = (TextView) toolbar.getChildAt(1);
@@ -111,7 +117,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
             toggleSelectAllVisible();
         });
 
-        searchInput = MediaBrowseUi.searchInput(this, "映射", "搜索模型标签或图库标签", searchQuery);
+        searchInput = MediaBrowseUi.searchInput(this, "映射", "搜索图库标签、模型原文或译名", searchQuery);
         searchInput.setVisibility(View.GONE);
         searchInput.setOnEditorActionListener((v, actionId, event) -> {
             hideKeyboard();
@@ -136,16 +142,35 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         sortButton.setImageDrawable(new ToolbarIcons.Icon("sort", Color.WHITE));
         toolbar.addView(sortButton);
 
+        addButton = ToolbarIcons.button(this, "add", "新增映射", manager::addNew);
+        toolbar.addView(addButton);
         moreButton = ToolbarIcons.button(this, "more", "更多选项", this::openMoreMenu);
         moreButton.setImageDrawable(new ToolbarIcons.Icon("more", Color.WHITE));
         toolbar.addView(moreButton);
 
         root.addView(toolbar);
-
+        categories = new SearchWrap(this);
+        int margin = Ui.dp(this, 12);
+        categories.setPadding(margin, Ui.dp(this, 8), margin, 0);
+        for (int i=0; i<TYPES.length; i++) {
+            final int type = i;
+            TextView button = new TextView(this);
+            button.setText(TYPES[i]);
+            button.setOnClickListener(v -> {
+                if (selecting || category == type) return;
+                category = type;
+                updateCategories();
+                applyFilterAndSort();
+                listView.setSelection(0);
+            });
+            categories.addView(button, new LinearLayout.LayoutParams(-2, -2));
+        }
+        updateCategories();
+        root.addView(categories, new LinearLayout.LayoutParams(-1, -2));
         summaryView = Ui.muted(this, "");
         summaryView.setTextSize(12);
         summaryView.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
-        summaryView.setBackgroundColor(getColor(R.color.surface));
+        summaryView.setBackgroundColor(GalleryTone.of(this).card);
         root.addView(summaryView, new LinearLayout.LayoutParams(-1, -2));
 
         addHorizontalDivider(root);
@@ -199,6 +224,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
+        outState.putInt("category", category);
         outState.putString("searchQuery", searchQuery);
         outState.putBoolean("searchExpanded", searchExpanded);
         outState.putBoolean("selecting", selecting);
@@ -240,7 +266,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setBackgroundColor(getColor(R.color.surface2));
+        header.setBackgroundColor(GalleryTone.of(this).raised);
         int padH = Ui.dp(this, 12), padV = Ui.dp(this, 9);
 
         headerTagView = new TextView(this);
@@ -280,22 +306,37 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         reload();
     }
 
+    private void updateCategories() {
+        for (int i=0; i<categories.getChildCount(); i++) {
+            TextView button = (TextView)categories.getChildAt(i);
+            ActionStyle.similarFilter(button, category == i);
+            button.setSelected(category == i);
+        }
+    }
+
     void reload() {
+        int request = ++loadRevision;
         TaskUi.load(this, "读取标签映射", () -> {
             List<AssistMappingManager.Group> loaded = AssistMappingManager.groups(store);
+            Set<String> wanted = new LinkedHashSet<>();
+            for (var group : loaded) wanted.addAll(group.features());
             Map<String, String> labels = new HashMap<>();
-            try {
-                for (AssistEngine engine : AssistEngine.values()) {
-                    for (AssistRank.Feature feature : AssistRank.load(this, engine)) {
-                        if (feature.label != null && !feature.label.isEmpty()) {
-                            labels.putIfAbsent(feature.key(), feature.label);
-                        }
+            if (!wanted.isEmpty()) {
+                try {
+                    String[] translations = manager.translations();
+                    for (AssistRank.Feature feature : AssistRank.load(this, store.engine)) {
+                        if (!wanted.remove(feature.key())) continue;
+                        String translated = translations == null ? null : translations[feature.id];
+                        labels.put(feature.key(), translated == null ? feature.label : feature.label + " · " + translated);
+                        if (wanted.isEmpty()) break;
                     }
+                } catch (java.io.IOException e) {
+                    android.util.Log.w("TagMappings","Vocabulary unavailable",e);
                 }
-            } catch (Exception ignored) {}
+            }
             return new LoadResult(loaded, labels);
         }, data -> {
-            if (isFinishing() || isDestroyed()) return;
+            if (request != loadRevision || isFinishing() || isDestroyed()) return;
             allGroups = data.groups;
             featureLabels = data.labels;
             Set<Long> liveIds = new LinkedHashSet<>();
@@ -324,7 +365,19 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         String query = searchQuery == null ? "" : searchQuery.trim().toLowerCase(Locale.ROOT);
         List<AssistMappingManager.Group> filtered = new ArrayList<>();
         for (AssistMappingManager.Group group : allGroups) {
-            if (matchesQuery(group, query)) filtered.add(group);
+            if (category == 0) {
+                if (matchesQuery(group, query)) filtered.add(group);
+                continue;
+            }
+            List<String> keys = new ArrayList<>();
+            for (String feature : group.features()) {
+                int type = feature.startsWith("character:") ? 2 : feature.startsWith("artist:") ? 3 : 1;
+                if (type == category) keys.add(feature);
+            }
+            if (!keys.isEmpty()) {
+                var subset = new AssistMappingManager.Group(group.tag(), keys);
+                if (matchesQuery(subset, query)) filtered.add(subset);
+            }
         }
         visibleGroups = AssistMappingManager.sort(filtered, sortKey, ascending);
         adapter.submit(visibleGroups);
@@ -333,8 +386,8 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         updateHeaderIndicators(sortKey, ascending);
         updateSummary(query);
         if (visibleGroups.isEmpty()) {
-            emptyView.setText(query.isEmpty()
-                    ? "还没有标签映射，点击右上角更多选项新增映射"
+            emptyView.setText(allGroups.isEmpty()
+                    ? "还没有标签映射，点右上角 ＋ 新增"
                     : "没有匹配的标签映射");
             emptyView.setVisibility(View.VISIBLE);
         } else {
@@ -385,11 +438,10 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
     }
 
     private void updateSummary(String query) {
-        int totalFeatures = 0;
-        for (AssistMappingManager.Group g : allGroups) totalFeatures += g.features().size();
-        if (query.isEmpty()) {
-            summaryView.setText("共 " + allGroups.size() + " 个图库标签 · " + totalFeatures
-                    + " 个模型特征 · 映射关系多对一");
+        if (query.isEmpty() && category == 0) {
+            int totalFeatures = 0;
+            for (var g : visibleGroups) totalFeatures += g.features().size();
+            summaryView.setText(allGroups.size() + " 个图库标签 · " + totalFeatures + " 个模型特征");
         } else {
             summaryView.setText("匹配 " + visibleGroups.size() + " / " + allGroups.size() + " 个图库标签");
         }
@@ -440,16 +492,12 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
                 return true;
             });
         } else {
-            items.add(1, 1, 0, "新增映射");
-            items.add(1, 2, 1, "修改映射").setEnabled(!allGroups.isEmpty());
-            items.add(1, 3, 2, "删除映射").setEnabled(!allGroups.isEmpty());
+            items.add(1, 2, 1, "修改映射").setEnabled(!visibleGroups.isEmpty());
+            items.add(1, 3, 2, "删除映射").setEnabled(!visibleGroups.isEmpty());
             menu.setOnMenuItemClickListener(item -> {
                 switch (item.getItemId()) {
-                    case 1:
-                        manager.addNew();
-                        return true;
                     case 2:
-                        manager.chooseToEdit(visibleGroups.isEmpty() ? allGroups : visibleGroups);
+                        manager.chooseToEdit(visibleGroups);
                         return true;
                     case 3:
                         enterSelectionMode("请选择要删除的映射行，点击右上角更多选项确认删除");
@@ -521,7 +569,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
 
     private List<AssistMappingManager.Group> selectedGroups() {
         List<AssistMappingManager.Group> chosen = new ArrayList<>();
-        for (AssistMappingManager.Group g : allGroups) {
+        for (AssistMappingManager.Group g : visibleGroups) {
             if (selectedTagIds.contains(g.tag().id)) chosen.add(g);
         }
         return chosen;
@@ -542,7 +590,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
             int total = Math.max(visibleGroups.size(), selectedTagIds.size());
             SelectionUi.bindCountButton(titleView, selectedTagIds.size(), total, "项", this::toggleSelectAllVisible);
         } else {
-            titleView.setText("图库-模型标签映射");
+            titleView.setText("标签映射");
             MarqueeTitleUi.enable(titleView);
             titleView.setContentDescription(null);
             titleView.setOnClickListener(null);
@@ -550,6 +598,8 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         }
         titleView.setVisibility(showSearch ? View.GONE : View.VISIBLE);
         searchInput.setVisibility(showSearch ? View.VISIBLE : View.GONE);
+        categories.setVisibility(selecting ? View.GONE : View.VISIBLE);
+        addButton.setVisibility(selecting || showSearch ? View.GONE : View.VISIBLE);
         searchButton.setVisibility(selecting ? View.GONE : View.VISIBLE);
         sortButton.setVisibility(selecting ? View.GONE : View.VISIBLE);
         ToolbarIcons.searchToggle(searchButton, searchExpanded, "映射");
@@ -570,7 +620,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         private List<AssistMappingManager.Group> items = Collections.emptyList();
 
         void submit(List<AssistMappingManager.Group> next) {
-            items = new ArrayList<>(next);
+            items = next;
             notifyDataSetChanged();
         }
 
@@ -595,7 +645,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
                 int padH = Ui.dp(AssistMappingActivity.this, 12);
-                int padV = Ui.dp(AssistMappingActivity.this, 11);
+                int padV = Ui.dp(AssistMappingActivity.this, 7);
 
                 LinearLayout leftCol = TagUi.column(AssistMappingActivity.this);
                 leftCol.setPadding(padH, padV, Ui.dp(AssistMappingActivity.this, 8), padV);
@@ -632,7 +682,14 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
             row.setBackgroundColor(checked ? getColor(R.color.nav_pill_active) : Color.TRANSPARENT);
             holder.tagView.setText(checked ? "✓ " + group.tag().name : group.tag().name);
             holder.countView.setText(group.features().size() + " 个特征");
-            holder.featuresView.setText(String.join("、", group.features()));
+            StringBuilder labels = new StringBuilder();
+            for (String key : group.features()) {
+                if (labels.length() > 0) labels.append("、");
+                String caption = featureLabels.get(key);
+                labels.append(key);
+                if (caption != null && caption.contains(" · ")) labels.append(" · ").append(caption.substring(caption.lastIndexOf(" · ")+3));
+            }
+            holder.featuresView.setText(labels);
             return row;
         }
     }

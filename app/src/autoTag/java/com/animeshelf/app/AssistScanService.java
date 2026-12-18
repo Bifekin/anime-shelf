@@ -26,7 +26,7 @@ public final class AssistScanService extends Service {
     }
     static boolean launch(Activity a,String spec,Uri imported,boolean mirror){
         if(!AssistEngine.supportsRequest(spec)){Ui.toast(a,"该任务的识别模型已停用");return false;}
-        if(running||ImageSearchService.running()){Ui.toast(a,"已有识别或索引任务，请等待或先暂停");return false;}
+        if(running||ImageSearchService.running()||TagInference.benchmarkRunning()){Ui.toast(a,"已有识别或索引任务，请等待或先暂停");return false;}
         Intent intent=new Intent(a,AssistScanService.class).putExtra("spec",spec).putExtra("mirror",mirror);
         if(imported!=null){intent.setData(imported);intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);}
         try{
@@ -44,7 +44,7 @@ public final class AssistScanService extends Service {
     @Override public int onStartCommand(Intent intent,int flags,int id){
         if(running)return START_NOT_STICKY;
         String spec=intent==null?null:intent.getStringExtra("spec");
-        if(!AssistEngine.supportsRequest(spec)||ImageSearchService.running()){stopSelf(id);return START_NOT_STICKY;}
+        if(!AssistEngine.supportsRequest(spec)||ImageSearchService.running()||TagInference.benchmarkRunning()){stopSelf(id);return START_NOT_STICKY;}
         NotificationManager manager=getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"辅助标注",NotificationManager.IMPORTANCE_LOW));
         String token=UUID.randomUUID().toString();liveToken=token;running=true;pausing=false;

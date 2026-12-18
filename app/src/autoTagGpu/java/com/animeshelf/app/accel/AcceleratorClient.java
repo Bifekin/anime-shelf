@@ -27,7 +27,7 @@ final class AcceleratorClient implements AutoCloseable {
         @Override public void onBindingDied(ComponentName name){dead=true;connected.countDown();}
         @Override public void onNullBinding(ComponentName name){dead=true;connected.countDown();}
     };
-    AcceleratorClient(Context c,AssistEngine engine,String backend,int threads,BooleanSupplier stopped)throws Exception{
+    AcceleratorClient(Context c,AssistEngine engine,String backend,int threads,boolean allowCompile,BooleanSupplier stopped)throws Exception{
         context=c.getApplicationContext();
         try{
             bound=context.bindService(new Intent(context,AcceleratorService.class),connection,Context.BIND_AUTO_CREATE|Context.BIND_IMPORTANT);
@@ -37,8 +37,15 @@ final class AcceleratorClient implements AutoCloseable {
             check(stopped);Bundle hello=request(AcceleratorService.HELLO,new Bundle(),10_000,stopped);pid=hello.getInt("pid");
             if(pid<=0||pid==android.os.Process.myPid())throw new IOException("加速进程隔离检查失败");
             Bundle args=new Bundle();args.putString("backend",backend);args.putString("engine",engine.id);args.putInt("threads",threads);
-            request(AcceleratorService.OPEN,args,180_000,stopped);
-        }catch(Exception|LinkageError error){close();throw error;}
+            args.putBoolean("allowCompile",allowCompile);
+            request(AcceleratorService.OPEN,args,allowCompile?180_000:45_000,stopped);
+        }catch(Exception|LinkageError|OutOfMemoryError error){close();throw error;}
+    }
+    byte[] sample(int sample,BooleanSupplier stopped)throws Exception{
+        Bundle args=new Bundle();args.putInt("sample",sample);
+        byte[] scores=request(AcceleratorService.SAMPLE,args,45_000,stopped).getByteArray("scores");
+        if(scores==null)throw new IOException("加速模型未返回测速结果");
+        return scores;
     }
     byte[] infer(Uri uri,BooleanSupplier stopped)throws Exception{
         return inferResult(uri,stopped).scores();
