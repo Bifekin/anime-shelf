@@ -12,6 +12,7 @@ import com.animeshelf.app.ImageSearchIndex;
 import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.MediaSections;
 import com.animeshelf.app.SidecarManager;
+import com.animeshelf.app.VectorSimd;
 
 import java.io.File;
 import java.nio.ByteBuffer;
@@ -105,6 +106,11 @@ public final class SimilarImageClusters {
             try{
                 buildRun(stopped,progress,allowMmap&&attempt==0,epoch,revision);
                 return;
+            }catch(VectorSimd.InvalidCache invalid){
+                ImageSearchVectorCache.markDirty();
+                check(stopped,epoch);
+                if(attempt!=0)throw invalid;
+                // removeInactive() discards the partial run before the SQLite retry.
             }catch(IndexChanged changed){
                 // Discard all partially staged groups and rebuild once from the current database.
                 check(stopped,epoch);
@@ -177,8 +183,7 @@ public final class SimilarImageClusters {
                     long nextMainId=Long.MAX_VALUE;
                     int nextMainRecOff=-1;
                     while(mainIdx<mainCount){
-                        long recOffL=slice.getLong((int)(tableOffset+(long)mainIdx*8L));
-                        int recOff=(int)recOffL;
+                        int recOff=VectorSimd.checkedRecord(slice,tableOffset,mainIdx);
                         long id=slice.getLong(recOff);
                         if(id>ceiling){
                             mainIdx=mainCount;
@@ -205,8 +210,6 @@ public final class SimilarImageClusters {
 
                     if(nextMainId<=nextDeltaId){
                         mainIdx++;
-                        int summaryLen=slice.getInt(nextMainRecOff+24);
-                        if(summaryLen<SimilarImageMatcher.HEADER)continue;
                         long dHi=slice.getLong(nextMainRecOff+8);
                         long dLo=slice.getLong(nextMainRecOff+16);
                         float dinoInv=slice.getFloat(nextMainRecOff+28);

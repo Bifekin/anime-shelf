@@ -307,6 +307,40 @@ public class ImageSearchVectorCacheTest {
     }
 
     @Test
+    public void inconsistentCacheRetriesCompleteSearchAndClustersFromSqlite() throws Exception {
+        RichFixture src = createRichFixture("guard_q_", "sha-guard", 5566L);
+        Models.MediaItem first = insertImage("guard_first", "Pictures/A/",src.file(),31);
+        Models.MediaItem copy = insertImage("guard_copy", "Pictures/B/",copyToNewFile(src.file(),"guard_c_"),32);
+        assertTrue(index.save(first,src.features()));
+        assertTrue(index.save(copy,src.features()));
+        VisualFingerprint fp = new VisualFingerprint(src.features().summary(), src.features().local());
+        var groups = new SimilarImageClusters(context);
+        for (int i=0;i<2;i++) {
+            var snapshot=ImageSearchVectorCache.openSnapshot(context,index,()->false);
+            assertNotNull(snapshot);
+            assertEquals(2,snapshot.mainCount);
+            File cache=new File(ImageSearchVectorCache.currentBuiltPathForTest());
+            ImageSearchVectorCache.resetInMemoryForTest();
+            try (var file = new java.io.RandomAccessFile(cache,"rw")) {
+                file.seek(VectorSimd.ASV3_HEADER_BYTES+24L);
+                file.writeInt(0);
+            }
+            if (i==0) {
+                var result=engine.shortlist(src.features(),fp,fullLibrary,first.id,false,()->false);
+                assertEquals(1,result.size());
+                assertEquals(copy.id,result.get(0).id());
+                assertTrue(result.get(0).exact());
+            } else {
+                groups.refresh(()->false, progress->{});
+                assertEquals(java.util.Set.of(first.id,copy.id),
+                        new java.util.HashSet<>(SimilarImageClusters.gridQuery().ids(db)));
+            }
+            assertNotNull(ImageSearchVectorCache.openSnapshot(context,index,()->false));
+            assertNotEquals(cache.getPath(),ImageSearchVectorCache.currentBuiltPathForTest());
+        }
+    }
+
+    @Test
     public void mmapShortlistMatchesDirectSqliteShortlistExactly() throws Exception {
         RichFixture qFix = createRichFixture("par_q_", "sha-par-q", 11111L);
         RichFixture otherFix = createRichFixture("par_o_", "sha-par-o", 22222L);
@@ -569,11 +603,13 @@ public class ImageSearchVectorCacheTest {
             assertNotNull(first.ivf);
             ImageSearchVectorCache.awaitIvfPersistForTest();
             assertTrue("Expected persisted IVF sidecar file", sidecar.isFile() && sidecar.length() > 24);
-            long mainFileSize = new File(ImageSearchVectorCache.currentBuiltPathForTest()).length();
+            File generated = new File(ImageSearchVectorCache.currentBuiltPathForTest());
+            String generation = generated.getName();
+            long mainFileSize = generated.length();
 
             // 2) Cold-start reload hits disk sidecar cleanly and matches centroids/bucketOffsets/bucketMembers
             ImageSearchVectorCache.IvfIndex directLoaded =
-                    ImageSearchVectorCache.IvfIndex.load(sidecar, total, mainFileSize);
+                    ImageSearchVectorCache.IvfIndex.load(sidecar, generation, total, mainFileSize);
             assertNotNull("Expected direct IVF sidecar hit", directLoaded);
             assertEquals(first.ivf.buckets, directLoaded.buckets);
             int[] firstOffsets = org.robolectric.util.ReflectionHelpers.getField(first.ivf, "bucketOffsets");
@@ -597,14 +633,32 @@ public class ImageSearchVectorCacheTest {
 
             // 3) Main file size mismatch rejects stale sidecar
             assertNull("Mismatched mainFileSize must reject sidecar",
-                    ImageSearchVectorCache.IvfIndex.load(sidecar, total, mainFileSize + 16));
+                    ImageSearchVectorCache.IvfIndex.load(sidecar, generation, total, mainFileSize + 16));
+
+            // Equal count and size must not let a previous generation silently change the shortlist.
+            assertNull(ImageSearchVectorCache.IvfIndex.load(sidecar, generation+"-different", total, mainFileSize));
+            byte[] stale = java.nio.file.Files.readAllBytes(sidecar.toPath());
+            byte[] changed = stale.clone();
+            changed[24] ^= 1;
+            java.nio.file.Files.write(sidecar.toPath(),changed);
+            assertNull(ImageSearchVectorCache.IvfIndex.load(sidecar, generation, total, mainFileSize));
+            java.nio.file.Files.write(sidecar.toPath(),stale);
+            ImageSearchVectorCache.markDirty();
+            assertNotNull(ImageSearchVectorCache.openSnapshot(context,index,()->false).ivf);
+            ImageSearchVectorCache.awaitIvfPersistForTest();
+            File replacement = new File(ImageSearchVectorCache.currentBuiltPathForTest());
+            assertNotEquals(generation,replacement.getName());
+            assertEquals(mainFileSize,replacement.length());
+            assertNull(ImageSearchVectorCache.IvfIndex.load(sidecar,generation,total,mainFileSize));
+            generation = replacement.getName();
+            assertNotNull(ImageSearchVectorCache.IvfIndex.load(sidecar,generation,total,mainFileSize));
 
             // 4) Corrupted sidecar triggers automatic fallback rebuild and overwrites with valid sidecar
             try (FileOutputStream fos = new FileOutputStream(sidecar)) {
                 fos.write(new byte[]{1, 2, 3, 4, 5, 6, 7, 8});
             }
             assertNull("Corrupted sidecar must fail validation",
-                    ImageSearchVectorCache.IvfIndex.load(sidecar, total, mainFileSize));
+                    ImageSearchVectorCache.IvfIndex.load(sidecar, generation, total, mainFileSize));
 
             ImageSearchVectorCache.resetInMemoryForTest();
             ImageSearchVectorCache.CacheSnapshot rebuilt = ImageSearchVectorCache.openSnapshot(context, index, () -> false);
@@ -612,7 +666,7 @@ public class ImageSearchVectorCacheTest {
             assertNotNull("Corrupted sidecar must transparently rebuild IVF", rebuilt.ivf);
             ImageSearchVectorCache.awaitIvfPersistForTest();
             assertNotNull("Rebuilt sidecar should now validate cleanly",
-                    ImageSearchVectorCache.IvfIndex.load(sidecar, total, mainFileSize));
+                    ImageSearchVectorCache.IvfIndex.load(sidecar, generation, total, mainFileSize));
         } finally {
             ImageSearchVectorCache.setIvfThresholdForTest(-1);
         }

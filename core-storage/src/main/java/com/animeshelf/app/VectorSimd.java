@@ -17,6 +17,59 @@ public final class VectorSimd {
     public static final int ASV3_SSCD_BYTES = SSCD_DIMS; // 512
     public static final int ASV3_RECORD_PREFIX_BYTES = 8 + 8 + 8 + 4 + 4 + 4 + ASV3_DINO_BYTES + ASV3_SSCD_BYTES; // 932
     public static final int ASV3_MIN_SUMMARY_BYTES = 144;
+    public static final int ASV3_MAX_SUMMARY_BYTES = ASV3_MIN_SUMMARY_BYTES + 144 * 8;
+    private static final int MAX_NATIVE_REGIONS = 8;
+    private static final int NATIVE_PAIR_BYTES = 4096;
+
+    /** A partial cache scan must never replace the complete candidate set. */
+    public static final class InvalidCache extends IllegalArgumentException {
+        private InvalidCache() { super("Inconsistent ASV3 record"); }
+    }
+
+    public static boolean validSummarySize(int size) {
+        return size >= ASV3_MIN_SUMMARY_BYTES && size <= ASV3_MAX_SUMMARY_BYTES
+                && ((size - ASV3_MIN_SUMMARY_BYTES) & 7) == 0;
+    }
+
+    public static boolean validTable(long table, int count, int limit) {
+        return table >= ASV3_HEADER_BYTES && table <= limit && count >= 0
+                && (long)count * Long.BYTES == limit - table
+                && (long)count * (ASV3_RECORD_PREFIX_BYTES + ASV3_MIN_SUMMARY_BYTES) <= table - ASV3_HEADER_BYTES;
+    }
+
+    /** ASV3 packs consecutive records, followed by one absolute 64-bit offset per record. */
+    public static int checkedRecord(ByteBuffer slice, long table, int index) {
+        if (table < ASV3_HEADER_BYTES || table > slice.limit() || (slice.limit() - table) % Long.BYTES != 0 || index < 0
+                || index >= (slice.limit() - table) / Long.BYTES) throw new InvalidCache();
+        int slot = (int)(table + (long)index * Long.BYTES);
+        long at = slice.getLong(slot);
+        if (at < ASV3_HEADER_BYTES || at > table - ASV3_RECORD_PREFIX_BYTES
+                || (index == 0 && at != ASV3_HEADER_BYTES)) throw new InvalidCache();
+        int length = slice.getInt((int)at + 24);
+        long next = slot == slice.limit() - Long.BYTES ? table : slice.getLong(slot + Long.BYTES);
+        if (!validSummarySize(length) || next > table || next != at + ASV3_RECORD_PREFIX_BYTES + length)
+            throw new InvalidCache();
+        return (int)at;
+    }
+
+    private static void requirePair(byte[] a, int ao, byte[] b, int bo, int n) {
+        if (a == null || b == null || n < 0 || ao < 0 || bo < 0 || n > a.length - ao || n > b.length - bo)
+            throw new IllegalArgumentException("Vector slice outside array");
+    }
+
+    private static int checkedOutput(byte[] pixels, long[] hashes, byte[] palette, byte[] bands,
+                                     long[] ids, float[] visual, float[] copies, float[] ranks,
+                                     float[] colors, float[] corners, int[] meta) {
+        if (pixels == null || pixels.length < 32 || hashes == null || hashes.length < 6
+                || palette == null || palette.length < 64 || bands == null || bands.length < (4 << 16)
+                || ids == null || visual == null || copies == null || ranks == null
+                || colors == null || corners == null || meta == null)
+            throw new IllegalArgumentException("Incomplete ASV3 buffers");
+        int n = Math.min(MAX_BATCH_RESULTS, Math.min(ids.length, meta.length));
+        n = Math.min(n, Math.min(visual.length, copies.length));
+        n = Math.min(n, Math.min(colors.length, corners.length));
+        return Math.min(n, ranks.length);
+    }
     public static final int MAX_BATCH_RESULTS = 60 + 60 + 60 + 18 + 14 + 12; // 224
     public static final int META_EXACT_DIGEST = 1 << 31;
     public static final int META_PIXEL_IDENTICAL = 1 << 30;
@@ -40,7 +93,7 @@ public final class VectorSimd {
     }
 
     public static float inverseL2Norm(byte[] vec, int offset, int count) {
-        if (vec == null || offset < 0 || count <= 0 || offset + count > vec.length) return 0f;
+        if (vec == null || offset < 0 || count <= 0 || count > vec.length - offset) return 0f;
         long normSq = 0L;
         for (int i = 0; i < count; i++) {
             long x = vec[offset + i];
@@ -50,13 +103,15 @@ public final class VectorSimd {
     }
 
     public static int dotInt8(byte[] a, int aOffset, byte[] b, int bOffset, int count) {
-        if (NATIVE_READY && count >= 64) {
+        requirePair(a,aOffset,b,bOffset,count);
+        if (NATIVE_READY && count >= 64 && count <= NATIVE_PAIR_BYTES) {
             return dotInt8Native(a, aOffset, b, bOffset, count);
         }
         return dotInt8Java(a, aOffset, b, bOffset, count);
     }
 
     public static int dotInt8Java(byte[] a, int aOffset, byte[] b, int bOffset, int count) {
+        requirePair(a,aOffset,b,bOffset,count);
         int sum = 0;
         for (int i = 0; i < count; i++) {
             sum += a[aOffset + i] * b[bOffset + i];
@@ -65,13 +120,15 @@ public final class VectorSimd {
     }
 
     public static float cosine(byte[] a, int aOffset, byte[] b, int bOffset, int count) {
-        if (NATIVE_READY && count >= 64) {
+        requirePair(a,aOffset,b,bOffset,count);
+        if (NATIVE_READY && count >= 64 && count <= NATIVE_PAIR_BYTES) {
             return cosineInt8(a, aOffset, b, bOffset, count);
         }
         return cosineJava(a, aOffset, b, bOffset, count);
     }
 
     static float cosineJava(byte[] a, int aOffset, byte[] b, int bOffset, int count) {
+        requirePair(a,aOffset,b,bOffset,count);
         long sum = 0L, normA = 0L, normB = 0L;
         for (int i = 0; i < count; i++) {
             long x = a[aOffset + i];
@@ -98,13 +155,20 @@ public final class VectorSimd {
             long[] outIds, float[] outVisual, float[] outCopy, float[] outRank,
             float[] outColors, float[] outCorners, int[] outMeta) {
         if (mapped == null || fromIdx >= toIdx) return 0;
-        if (NATIVE_READY && mapped.isDirect()) {
+        int outLimit = checkedOutput(qPixels,qHashes,qPalette,qBandsFlat,outIds,outVisual,outCopy,outRank,
+                outColors,outCorners,outMeta);
+        if (outLimit == 0) return 0;
+        int regions = qSscd == null || qSscdInvNorms == null ? 0
+                : Math.min(qSscd.length / ASV3_SSCD_BYTES,qSscdInvNorms.length);
+        if (NATIVE_READY && mapped.isDirect() && mapped.limit() == mapped.capacity()
+                && regions <= MAX_NATIVE_REGIONS) {
             int nativeCount = scanAsv2BatchNative(
                     mapped, fromIdx, toIdx, candidateIndices,
                     sourceId, skipIds, queryDigestHi, queryDigestLo,
                     qDino, qDinoInvNorm, qSscd, qSscdInvNorms,
                     qPixels, qHashes, qPalette, qBandsFlat, qPointCount,
                     outIds, outVisual, outCopy, outRank, outColors, outCorners, outMeta);
+            if (nativeCount == -2) throw new InvalidCache();
             if (nativeCount >= 0) return nativeCount;
         }
         return scanAsv2BatchJava(
@@ -124,12 +188,16 @@ public final class VectorSimd {
             byte[] qPixels, long[] qHashes, byte[] qPalette, byte[] qBandsFlat, int qPointCount,
             long[] outIds, float[] outVisual, float[] outCopy, float[] outRank,
             float[] outColors, float[] outCorners, int[] outMeta) {
+        if (mapped == null || fromIdx >= toIdx) return 0;
+        int outLimit = checkedOutput(qPixels,qHashes,qPalette,qBandsFlat,outIds,outVisual,outCopy,outRank,
+                outColors,outCorners,outMeta);
+        if (outLimit == 0) return 0;
         ByteBuffer slice = mapped.duplicate().order(ByteOrder.LITTLE_ENDIAN);
-        int cap = slice.capacity();
-        if (cap < ASV3_HEADER_BYTES || slice.getInt(0) != ASV3_MAGIC) return 0;
+        int cap = slice.limit();
+        if (cap < ASV3_HEADER_BYTES || slice.getInt(0) != ASV3_MAGIC) throw new InvalidCache();
         int totalCount = slice.getInt(4);
         long tableOffset = slice.getLong(16);
-        if (tableOffset < ASV3_HEADER_BYTES || tableOffset + (long) totalCount * 8L > cap) return 0;
+        if (!validTable(tableOffset,totalCount,cap)) throw new InvalidCache();
 
         boolean hasDino = qDino != null && qDino.length >= ASV3_DINO_BYTES && qDinoInvNorm != 0f;
         int sscdRegions = 0;
@@ -148,7 +216,7 @@ public final class VectorSimd {
 
         byte[] tDino = new byte[ASV3_DINO_BYTES];
         byte[] tSscd = new byte[ASV3_SSCD_BYTES];
-        byte[] summary = new byte[ASV3_MIN_SUMMARY_BYTES + 144 * 8];
+        byte[] summary = new byte[ASV3_MAX_SUMMARY_BYTES];
 
         int start = Math.max(0, fromIdx);
         int end = candidateIndices != null ? Math.min(toIdx, candidateIndices.length) : Math.min(toIdx, totalCount);
@@ -156,9 +224,7 @@ public final class VectorSimd {
         for (int i = start; i < end; i++) {
             int idx = candidateIndices != null ? candidateIndices[i] : i;
             if (idx < 0 || idx >= totalCount) continue;
-            long recOffL = slice.getLong((int) (tableOffset + (long) idx * 8L));
-            if (recOffL < ASV3_HEADER_BYTES || recOffL + ASV3_RECORD_PREFIX_BYTES > tableOffset) continue;
-            int base = (int) recOffL;
+            int base = checkedRecord(slice,tableOffset,idx);
             long id = slice.getLong(base);
             if (id == sourceId) continue;
             if (hasSkip && Arrays.binarySearch(skipIds, id) >= 0) continue;
@@ -173,15 +239,12 @@ public final class VectorSimd {
             }
 
             int summaryLen = slice.getInt(base + 24);
-            if (summaryLen < ASV3_MIN_SUMMARY_BYTES || ((summaryLen - ASV3_MIN_SUMMARY_BYTES) & 7) != 0
-                    || recOffL + ASV3_RECORD_PREFIX_BYTES + summaryLen > tableOffset) continue;
 
             float tDinoInv = slice.getFloat(base + 28);
             float tSscdInv = slice.getFloat(base + 32);
             slice.position(base + 36);
             slice.get(tDino, 0, ASV3_DINO_BYTES);
             slice.get(tSscd, 0, ASV3_SSCD_BYTES);
-            if (summaryLen > summary.length) summary = new byte[summaryLen];
             slice.get(summary, 0, summaryLen);
 
             float visual = 0f;
@@ -255,7 +318,7 @@ public final class VectorSimd {
             hshN = heapPush(hshHeap, hshN, id, visual, copy, rank, colors, corners, meta, shape);
         }
 
-        BatchSlot[] merged = new BatchSlot[Math.min(MAX_BATCH_RESULTS, outIds.length)];
+        BatchSlot[] merged = new BatchSlot[outLimit];
         int mergedN = 0;
         mergedN = appendUnique(merged, mergedN, exactBuf, exactN);
         mergedN = appendUnique(merged, mergedN, pixelBuf, pixelN);
@@ -362,10 +425,13 @@ public final class VectorSimd {
                 | ((long) (b[off + 7] & 0xff));
     }
 
+    @androidx.annotation.Keep
     private static native float cosineInt8(byte[] a, int aOffset, byte[] b, int bOffset, int count);
 
+    @androidx.annotation.Keep
     private static native int dotInt8Native(byte[] a, int aOffset, byte[] b, int bOffset, int count);
 
+    @androidx.annotation.Keep
     private static native int scanAsv2BatchNative(
             ByteBuffer mapped, int fromIdx, int toIdx, int[] candidateIndices,
             long sourceId, long[] skipIds,

@@ -42,7 +42,7 @@ public final class ImageSearchVectorCache {
     public static final int MAGIC = VectorSimd.ASV3_MAGIC; // "ASV3" (0x41535633)
     public static final int HEADER_BYTES = VectorSimd.ASV3_HEADER_BYTES; // 24
     public static final int MIN_SUMMARY_BYTES = SimilarImageMatcher.HEADER; // 144
-    public static final int MAX_SUMMARY_BYTES = MIN_SUMMARY_BYTES + 144 * 8; // 1296
+    public static final int MAX_SUMMARY_BYTES = VectorSimd.ASV3_MAX_SUMMARY_BYTES; // 1296
     public static final int DINO_BYTES = VectorSimd.ASV3_DINO_BYTES; // 384
     public static final int SSCD_BYTES = VectorSimd.ASV3_SSCD_BYTES; // 512
     // id(8) + digestHi(8) + digestLo(8) + summaryLen(4) + dinoInvNorm(4) + sscdInvNorm(4) + dino(384) + sscd(512)
@@ -51,7 +51,8 @@ public final class ImageSearchVectorCache {
     public static final int IVF_BUCKETS = 256;
     public static final int IVF_PROBE_BUCKETS = 16;
     public static final int IVF_MAGIC = 0x41495646; // "AIVF"
-    public static final int IVF_FORMAT_VERSION = 1;
+    public static final int IVF_FORMAT_VERSION = 2;
+    private static final int IVF_CHECKSUM_BYTES = 32;
     private static final int IVF_HEADER_BYTES = 24;
     static final int COMPACT_THRESHOLD = 256;
     private static final int DELTA_MAGIC = 0x444C5441; // "DLTA"
@@ -250,9 +251,9 @@ public final class ImageSearchVectorCache {
 
         /**
          * Persists this IVF index atomically to disk (.tmp + fsync + renameTo) with a strict
-         * header bound to {@code mainCount} and {@code mainFileSize}.
+         * header and checksum bound to the main cache generation, count and length.
          */
-        public boolean save(File target, long mainFileSize) {
+        private boolean save(File target, String mainFileName, long mainFileSize) {
             if (target == null || buckets <= 0 || totalCount <= 0) return false;
             File parent = target.getParentFile();
             if (parent != null) parent.mkdirs();
@@ -270,6 +271,7 @@ public final class ImageSearchVectorCache {
                     for (float v : centroids) buf.putFloat(v);
                     for (int off : bucketOffsets) buf.putInt(off);
                     for (int m : bucketMembers) buf.putInt(m);
+                    buf.put(checksum(mainFileName,buf.array()));
                     try (FileOutputStream fos = new FileOutputStream(tmp)) {
                         fos.write(buf.array());
                         fos.flush();
@@ -285,11 +287,17 @@ public final class ImageSearchVectorCache {
             }
         }
 
-        /**
-         * Loads a persisted IVF index in < 10ms when its header and structural invariants
-         * exactly match {@code expectedMainCount} and {@code expectedMainFileSize}.
-         */
-        public static IvfIndex load(File file, int expectedMainCount, long expectedMainFileSize) {
+        // Rebuilds use a new main filename even if all record widths and counts are unchanged.
+        // This covers the small sidecar, not the much larger mmap file.
+        private static byte[] checksum(String mainFileName, byte[] payload) throws java.security.NoSuchAlgorithmException {
+            var sha = java.security.MessageDigest.getInstance("SHA-256");
+            sha.update(mainFileName.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            sha.update((byte)0);
+            sha.update(payload,0,payload.length - IVF_CHECKSUM_BYTES);
+            return sha.digest();
+        }
+
+        public static IvfIndex load(File file, String mainFileName, int expectedMainCount, long expectedMainFileSize) {
             if (file == null || !file.isFile() || expectedMainCount <= IVF_BUCKETS || expectedMainFileSize <= 0L) {
                 return null;
             }
@@ -298,7 +306,8 @@ public final class ImageSearchVectorCache {
                     long expectedBytes = expectedFileSize(IVF_BUCKETS, expectedMainCount);
                     if (file.length() != expectedBytes || expectedBytes > Integer.MAX_VALUE) return null;
                     byte[] raw = java.nio.file.Files.readAllBytes(file.toPath());
-                    if (raw.length != expectedBytes) return null;
+                    if (raw.length != expectedBytes || !Arrays.equals(checksum(mainFileName,raw),
+                            Arrays.copyOfRange(raw,raw.length-IVF_CHECKSUM_BYTES,raw.length))) return null;
                     ByteBuffer buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
                     if (buf.getInt() != IVF_MAGIC) return null;
                     if (buf.getInt() != IVF_FORMAT_VERSION) return null;
@@ -338,7 +347,7 @@ public final class ImageSearchVectorCache {
         }
 
         private static long expectedFileSize(int buckets, int mainCount) {
-            return (long) IVF_HEADER_BYTES
+            return (long) IVF_HEADER_BYTES + IVF_CHECKSUM_BYTES
                     + (long) buckets * SKETCH_DIMS * 4L
                     + (long) (buckets + 1) * 4L
                     + (long) mainCount * 4L;
@@ -390,7 +399,7 @@ public final class ImageSearchVectorCache {
         }
 
         private static boolean readSketch(ByteBuffer slice, long tableOffset, int idx, byte[] dino, float[] out) {
-            int base = (int) slice.getLong((int) (tableOffset + (long) idx * 8L));
+            int base = VectorSimd.checkedRecord(slice,tableOffset,idx);
             float inv = slice.getFloat(base + 28);
             if (inv == 0f) {
                 Arrays.fill(out, 0f);
@@ -511,19 +520,19 @@ public final class ImageSearchVectorCache {
         } catch (Exception ignored) {}
     }
 
-    private static IvfIndex loadOrBuildIvf(File dir, MappedByteBuffer mapped, int mainCount,
+    private static IvfIndex loadOrBuildIvf(File main, MappedByteBuffer mapped, int mainCount,
                                            long mainFileSize, long tableOffset, boolean allowDiskHit,
                                            BooleanSupplier stop) {
         if (mainCount <= effectiveIvfThreshold()) return null;
-        File sidecar = new File(dir, IVF_FILE_NAME);
+        File sidecar = new File(main.getParentFile(), IVF_FILE_NAME);
         if (allowDiskHit) {
-            IvfIndex loaded = IvfIndex.load(sidecar, mainCount, mainFileSize);
+            IvfIndex loaded = IvfIndex.load(sidecar, main.getName(), mainCount, mainFileSize);
             if (loaded != null) return loaded;
         }
         IvfIndex built = IvfIndex.build(mapped, mainCount, tableOffset, stop);
         if (built != null) {
             final IvfIndex toPersist = built;
-            IVF_PERSIST_POOL.execute(() -> toPersist.save(sidecar, mainFileSize));
+            IVF_PERSIST_POOL.execute(() -> toPersist.save(sidecar, main.getName(), mainFileSize));
         }
         return built;
     }
@@ -727,7 +736,7 @@ public final class ImageSearchVectorCache {
             File deltaFile = new File(dir, target.getName() + DELTA_SUFFIX);
             writeMeta(dir, target.getName(), deltaFile.getName(), dbId, revBefore, revBefore, epoch, mainCount, mainFileSize);
             cleanupOldFiles(dir, target.getName(), deltaFile.getName());
-            IvfIndex ivf = loadOrBuildIvf(dir, mapped, mainCount, mainFileSize, mapped.getLong(16), false, () -> false);
+            IvfIndex ivf = loadOrBuildIvf(target, mapped, mainCount, mainFileSize, mapped.getLong(16), false, () -> false);
             builtVersion = targetVersion;
             builtEpoch = epoch;
             builtDbId = dbId;
@@ -768,7 +777,7 @@ public final class ImageSearchVectorCache {
                     && builtPath.startsWith(dirPath);
             if (cacheHit && version.get() == targetVersion && expectedEpoch == FileJobs.epoch(context)) {
                 File active = new File(builtPath);
-                if (active.isFile() && active.length() >= HEADER_BYTES) {
+                if (active.isFile() && active.length() == cachedBuffer.capacity()) {
                     return snapshotFromLockedState();
                 }
             }
@@ -828,7 +837,7 @@ public final class ImageSearchVectorCache {
             File deltaFile = new File(dir, target.getName() + DELTA_SUFFIX);
             writeMeta(dir, target.getName(), deltaFile.getName(), buildDbId, buildRev, buildRev, buildEpoch, mainCount, mainFileSize);
             cleanupOldFiles(dir, target.getName(), deltaFile.getName());
-            IvfIndex ivf = loadOrBuildIvf(dir, mapped, mainCount, mainFileSize, mapped.getLong(16), true, stop);
+            IvfIndex ivf = loadOrBuildIvf(target, mapped, mainCount, mainFileSize, mapped.getLong(16), false, stop);
             builtVersion = buildStartVersion;
             builtEpoch = buildEpoch;
             builtDbId = buildDbId;
@@ -860,7 +869,12 @@ public final class ImageSearchVectorCache {
         File deltaFile = new File(dir, meta.deltaFileName);
         DeltaReplay replay = replayDeltaFile(deltaFile, meta.baseRev);
         if (replay == null || replay.finalRev != expectedRev) return false;
-        IvfIndex ivf = loadOrBuildIvf(dir, mapped, meta.mainCount, meta.mainFileSize, mapped.getLong(16), true, stop);
+        IvfIndex ivf;
+        try {
+            ivf = loadOrBuildIvf(mainFile, mapped, meta.mainCount, meta.mainFileSize, mapped.getLong(16), true, stop);
+        } catch (VectorSimd.InvalidCache invalid) {
+            return false;
+        }
         if (stop.getAsBoolean() || Thread.currentThread().isInterrupted()) return false;
         builtVersion = targetVersion;
         builtEpoch = expectedEpoch;
@@ -985,8 +999,7 @@ public final class ImageSearchVectorCache {
                     long digestHi = bb.getLong();
                     long digestLo = bb.getLong();
                     int summaryLen = bb.getInt();
-                    if (summaryLen < MIN_SUMMARY_BYTES || summaryLen > MAX_SUMMARY_BYTES
-                            || ((summaryLen - MIN_SUMMARY_BYTES) & 7) != 0) break;
+                    if (!VectorSimd.validSummarySize(summaryLen)) break;
                     float dinoInv = bb.getFloat();
                     float sscdInv = bb.getFloat();
                     if (bb.remaining() < DINO_BYTES + SSCD_BYTES + summaryLen + 12) break;
@@ -1053,7 +1066,7 @@ public final class ImageSearchVectorCache {
                 ? features.dino().clone()
                 : (features.dino().length > DINO_BYTES ? Arrays.copyOf(features.dino(), DINO_BYTES) : null);
         byte[] sscd = features.sscd().length == SSCD_BYTES ? features.sscd().clone() : null;
-        if (summary.length < MIN_SUMMARY_BYTES || ((summary.length - MIN_SUMMARY_BYTES) & 7) != 0
+        if (!VectorSimd.validSummarySize(summary.length)
                 || dino == null || sscd == null) {
             return new DeltaRecord(mediaId, true, 0L, 0L, 0f, 0f, null, null, null);
         }
@@ -1179,7 +1192,7 @@ public final class ImageSearchVectorCache {
             if (count < 0) return null;
             if (buf.getLong(8) != expectedEpoch) return null;
             long tableOffset = buf.getLong(16);
-            if (tableOffset < HEADER_BYTES || tableOffset + (long) count * 8L != len) return null;
+            if (!VectorSimd.validTable(tableOffset,count,buf.limit())) return null;
             return buf;
         } catch (Exception ignored) {
             return null;
@@ -1211,8 +1224,7 @@ public final class ImageSearchVectorCache {
                     byte[] summary = c.getBlob(2);
                     byte[] dino = c.getBlob(3);
                     byte[] sscd = c.getBlob(4);
-                    if (summary == null || summary.length < MIN_SUMMARY_BYTES
-                            || ((summary.length - MIN_SUMMARY_BYTES) & 7) != 0
+                    if (summary == null || !VectorSimd.validSummarySize(summary.length)
                             || dino == null || dino.length != DINO_BYTES
                             || sscd == null || sscd.length != SSCD_BYTES) continue;
                     long nextPos = pos + RECORD_PREFIX_BYTES + summary.length;

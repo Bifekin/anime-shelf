@@ -21,6 +21,7 @@
 #define ASV3_SSCD_BYTES 512
 #define ASV3_RECORD_PREFIX_BYTES 932u
 #define ASV3_MIN_SUMMARY_BYTES 144u
+#define ASV3_MAX_SUMMARY_BYTES (ASV3_MIN_SUMMARY_BYTES + 144u * 8u)
 #define MAX_SSCD_REGIONS 8
 #define CAP_EXACT 60
 #define CAP_PIXEL 60
@@ -195,6 +196,7 @@ static void append_unique(BatchCand *out, int *outCount, int maxOut, const Batch
 static int read_rename_path(JNIEnv *env, jbyteArray input, char *path) {
     if (input == NULL) return EBADMSG;
     jsize size = (*env)->GetArrayLength(env, input);
+    if ((*env)->ExceptionCheck(env)) return ENOMEM;
     if (size < 2 || size > PATH_MAX) return ENAMETOOLONG;
     (*env)->GetByteArrayRegion(env, input, 0, size, (jbyte *) path);
     if ((*env)->ExceptionCheck(env)) return ENOMEM;
@@ -215,26 +217,48 @@ Java_com_animeshelf_app_LocalFileMove_renameNoReplace(JNIEnv *env, jclass type,
     return syscall(__NR_renameat2, AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE_FLAG) == 0 ? 0 : errno;
 }
 
+static jint invalid_vector_input(JNIEnv *env) {
+    if (!(*env)->ExceptionCheck(env)) {
+        jclass error = (*env)->FindClass(env, "java/lang/IllegalArgumentException");
+        if (error != NULL && !(*env)->ExceptionCheck(env)) {
+            (*env)->ThrowNew(env, error, "Invalid vector buffers");
+            (*env)->DeleteLocalRef(env, error);
+        }
+    }
+    return -1;
+}
+
+static jsize checked_length(JNIEnv *env, jarray array) {
+    if (array == NULL || (*env)->ExceptionCheck(env)) return -1;
+    jsize length = (*env)->GetArrayLength(env, array);
+    return (*env)->ExceptionCheck(env) ? -1 : length;
+}
+
+// Keep JNI critical sections out of the comparison loop. Only the requested
+// regions are copied, even if one side is a large shared pool of descriptors.
+#define NATIVE_PAIR_BYTES 4096
+static int read_pair(JNIEnv *env, jbyteArray aArr, jint aOff, jbyteArray bArr, jint bOff, jint count,
+                     int8_t *a, int8_t *b) {
+    jsize aLen = checked_length(env, aArr), bLen = checked_length(env, bArr);
+    if (aOff < 0 || bOff < 0 || count <= 0 || count > NATIVE_PAIR_BYTES ||
+            aOff > aLen || bOff > bLen || count > aLen - aOff || count > bLen - bOff) {
+        invalid_vector_input(env);
+        return 0;
+    }
+    (*env)->GetByteArrayRegion(env, aArr, aOff, count, (jbyte *)a);
+    if ((*env)->ExceptionCheck(env)) return 0;
+    (*env)->GetByteArrayRegion(env, bArr, bOff, count, (jbyte *)b);
+    return !(*env)->ExceptionCheck(env);
+}
+
 JNIEXPORT jfloat JNICALL
 Java_com_animeshelf_app_VectorSimd_cosineInt8(JNIEnv *env, jclass type,
                                               jbyteArray aArr, jint aOff,
                                               jbyteArray bArr, jint bOff,
                                               jint count) {
     (void) type;
-    if (count <= 0 || aArr == NULL || bArr == NULL || aOff < 0 || bOff < 0) return 0.0f;
-    jsize aLen = (*env)->GetArrayLength(env, aArr);
-    jsize bLen = (*env)->GetArrayLength(env, bArr);
-    if (aOff > aLen || bOff > bLen || count > aLen - aOff || count > bLen - bOff) return 0.0f;
-    jbyte *aPtr = (*env)->GetPrimitiveArrayCritical(env, aArr, NULL);
-    if (aPtr == NULL) return 0.0f;
-    jbyte *bPtr = (*env)->GetPrimitiveArrayCritical(env, bArr, NULL);
-    if (bPtr == NULL) {
-        (*env)->ReleasePrimitiveArrayCritical(env, aArr, aPtr, JNI_ABORT);
-        return 0.0f;
-    }
-
-    const int8_t *a = (const int8_t *)(aPtr + aOff);
-    const int8_t *b = (const int8_t *)(bPtr + bOff);
+    int8_t a[NATIVE_PAIR_BYTES], b[NATIVE_PAIR_BYTES];
+    if (!read_pair(env, aArr, aOff, bArr, bOff, count, a, b)) return 0.0f;
     int64_t sum = 0;
     int64_t normA = 0;
     int64_t normB = 0;
@@ -284,9 +308,6 @@ Java_com_animeshelf_app_VectorSimd_cosineInt8(JNIEnv *env, jclass type,
         normB += (int64_t) y * y;
     }
 
-    (*env)->ReleasePrimitiveArrayCritical(env, bArr, bPtr, JNI_ABORT);
-    (*env)->ReleasePrimitiveArrayCritical(env, aArr, aPtr, JNI_ABORT);
-
     if (normA == 0 || normB == 0) return 0.0f;
     return (jfloat) ((double) sum / sqrt((double) normA * (double) normB));
 }
@@ -297,21 +318,9 @@ Java_com_animeshelf_app_VectorSimd_dotInt8Native(JNIEnv *env, jclass type,
                                                  jbyteArray bArr, jint bOff,
                                                  jint count) {
     (void) type;
-    if (count <= 0 || aArr == NULL || bArr == NULL || aOff < 0 || bOff < 0) return 0;
-    jsize aLen = (*env)->GetArrayLength(env, aArr);
-    jsize bLen = (*env)->GetArrayLength(env, bArr);
-    if (aOff > aLen || bOff > bLen || count > aLen - aOff || count > bLen - bOff) return 0;
-    jbyte *aPtr = (*env)->GetPrimitiveArrayCritical(env, aArr, NULL);
-    if (aPtr == NULL) return 0;
-    jbyte *bPtr = (*env)->GetPrimitiveArrayCritical(env, bArr, NULL);
-    if (bPtr == NULL) {
-        (*env)->ReleasePrimitiveArrayCritical(env, aArr, aPtr, JNI_ABORT);
-        return 0;
-    }
-    int32_t sum = dot_int8_fast((const int8_t *)(aPtr + aOff), (const int8_t *)(bPtr + bOff), (int)count);
-    (*env)->ReleasePrimitiveArrayCritical(env, bArr, bPtr, JNI_ABORT);
-    (*env)->ReleasePrimitiveArrayCritical(env, aArr, aPtr, JNI_ABORT);
-    return (jint)sum;
+    int8_t a[NATIVE_PAIR_BYTES], b[NATIVE_PAIR_BYTES];
+    if (!read_pair(env, aArr, aOff, bArr, bOff, count, a, b)) return 0;
+    return (jint)dot_int8_fast(a, b, (int)count);
 }
 
 JNIEXPORT jint JNICALL
@@ -328,40 +337,47 @@ Java_com_animeshelf_app_VectorSimd_scanAsv2BatchNative(
         jfloatArray outRankArr, jfloatArray outColorsArr, jfloatArray outCornersArr,
         jintArray outMetaArr) {
     (void) type;
-    if (mappedBuf == NULL || fromIdx >= toIdx) return 0;
+    if (mappedBuf == NULL || fromIdx >= toIdx || toIdx <= 0) return 0;
     const uint8_t *base = (const uint8_t *)(*env)->GetDirectBufferAddress(env, mappedBuf);
+    if ((*env)->ExceptionCheck(env) || base == NULL) return -1;
     jlong capLong = (*env)->GetDirectBufferCapacity(env, mappedBuf);
-    if (base == NULL || capLong < (jlong)ASV3_HEADER_BYTES) return -1;
+    if ((*env)->ExceptionCheck(env)) return -1;
+    if (capLong < (jlong)ASV3_HEADER_BYTES || read_le32(base) != ASV3_MAGIC) return -2;
     uint64_t cap = (uint64_t)capLong;
-
-    if (read_le32(base) != ASV3_MAGIC) return -1;
     uint32_t totalCount = read_le32(base + 4);
     uint64_t tableOffset = read_le64(base + 16);
     if (tableOffset < ASV3_HEADER_BYTES || tableOffset > cap ||
-        (uint64_t)totalCount * 8u > cap - tableOffset) {
-        return -1;
-    }
+        (uint64_t)totalCount * 8u != cap - tableOffset ||
+        (uint64_t)totalCount * (ASV3_RECORD_PREFIX_BYTES + ASV3_MIN_SUMMARY_BYTES)
+            > tableOffset - ASV3_HEADER_BYTES) return -2;
 
     int8_t qDino[ASV3_DINO_BYTES];
     int hasDino = 0;
-    if (qDinoArr != NULL && qDinoInvNorm != 0.0f &&
-        (*env)->GetArrayLength(env, qDinoArr) >= ASV3_DINO_BYTES) {
-        (*env)->GetByteArrayRegion(env, qDinoArr, 0, ASV3_DINO_BYTES, (jbyte *)qDino);
-        hasDino = 1;
+    if (qDinoArr != NULL && qDinoInvNorm != 0.0f) {
+        jsize length = checked_length(env, qDinoArr);
+        if (length < 0) return -1;
+        if (length >= ASV3_DINO_BYTES) {
+            (*env)->GetByteArrayRegion(env, qDinoArr, 0, ASV3_DINO_BYTES, (jbyte *)qDino);
+            if ((*env)->ExceptionCheck(env)) return -1;
+            hasDino = 1;
+        }
     }
 
     int8_t qSscd[MAX_SSCD_REGIONS * ASV3_SSCD_BYTES];
     float qSscdInv[MAX_SSCD_REGIONS];
     int sscdRegions = 0;
     if (qSscdArr != NULL && qSscdInvNormsArr != NULL) {
-        jsize sscdLen = (*env)->GetArrayLength(env, qSscdArr);
-        jsize invLen = (*env)->GetArrayLength(env, qSscdInvNormsArr);
+        jsize sscdLen = checked_length(env, qSscdArr);
+        jsize invLen = checked_length(env, qSscdInvNormsArr);
+        if (sscdLen < 0 || invLen < 0) return -1;
         int maxR = sscdLen / ASV3_SSCD_BYTES;
         if (invLen < maxR) maxR = invLen;
-        if (maxR > MAX_SSCD_REGIONS) maxR = MAX_SSCD_REGIONS;
+        if (maxR > MAX_SSCD_REGIONS) return -1;
         if (maxR > 0) {
             (*env)->GetByteArrayRegion(env, qSscdArr, 0, maxR * ASV3_SSCD_BYTES, (jbyte *)qSscd);
+            if ((*env)->ExceptionCheck(env)) return -1;
             (*env)->GetFloatArrayRegion(env, qSscdInvNormsArr, 0, maxR, qSscdInv);
+            if ((*env)->ExceptionCheck(env)) return -1;
             sscdRegions = maxR;
         }
     }
@@ -369,44 +385,23 @@ Java_com_animeshelf_app_VectorSimd_scanAsv2BatchNative(
     uint8_t qPixels[32];
     int64_t qHashes[6];
     int8_t qPalette[64];
-    if (qPixelsArr == NULL || qHashesArr == NULL || qPaletteArr == NULL || qBandsFlatArr == NULL) {
-        return -1;
-    }
-    if ((*env)->GetArrayLength(env, qPixelsArr) < 32 ||
-        (*env)->GetArrayLength(env, qHashesArr) < 6 ||
-        (*env)->GetArrayLength(env, qPaletteArr) < 64 ||
-        (*env)->GetArrayLength(env, qBandsFlatArr) < 4 * 65536) {
-        return -1;
+    if (checked_length(env, qPixelsArr) < 32 ||
+        checked_length(env, qHashesArr) < 6 ||
+        checked_length(env, qPaletteArr) < 64 ||
+        checked_length(env, qBandsFlatArr) < 4 * 65536) {
+        return invalid_vector_input(env);
     }
     (*env)->GetByteArrayRegion(env, qPixelsArr, 0, 32, (jbyte *)qPixels);
+    if ((*env)->ExceptionCheck(env)) return -1;
     (*env)->GetLongArrayRegion(env, qHashesArr, 0, 6, (jlong *)qHashes);
+    if ((*env)->ExceptionCheck(env)) return -1;
     (*env)->GetByteArrayRegion(env, qPaletteArr, 0, 64, (jbyte *)qPalette);
+    if ((*env)->ExceptionCheck(env)) return -1;
 
-    jbyte *bandsPtr = (*env)->GetByteArrayElements(env, qBandsFlatArr, NULL);
-    if (bandsPtr == NULL) return -1;
-    const int8_t *qBands = (const int8_t *)bandsPtr;
-
-    jint *candPtr = NULL;
-    jsize candLen = 0;
-    if (candIdxArr != NULL) {
-        candLen = (*env)->GetArrayLength(env, candIdxArr);
-        candPtr = (*env)->GetIntArrayElements(env, candIdxArr, NULL);
-        if (candPtr == NULL) {
-            (*env)->ReleaseByteArrayElements(env, qBandsFlatArr, bandsPtr, JNI_ABORT);
-            return -1;
-        }
-    }
-
-    jlong *skipPtr = NULL;
-    int skipCount = 0;
-    if (skipIdsArr != NULL) {
-        jsize sl = (*env)->GetArrayLength(env, skipIdsArr);
-        if (sl > 0) {
-            skipPtr = (*env)->GetLongArrayElements(env, skipIdsArr, NULL);
-            if (skipPtr != NULL) skipCount = (int)sl;
-        }
-    }
-
+    jsize candLen = candIdxArr == NULL ? 0 : checked_length(env, candIdxArr);
+    jsize skipCount = skipIdsArr == NULL ? 0 : checked_length(env, skipIdsArr);
+    if (candLen < 0 || skipCount < 0) return -1;
+    if (candIdxArr != NULL && candLen == 0) return 0;
     BatchCand exactBuf[CAP_EXACT];
     BatchCand pixelBuf[CAP_PIXEL];
     BatchCand semHeap[CAP_SEMANTIC];
@@ -414,6 +409,22 @@ Java_com_animeshelf_app_VectorSimd_scanAsv2BatchNative(
     BatchCand copHeap[CAP_COPIES];
     BatchCand hshHeap[CAP_HASH];
     int exactN = 0, pixelN = 0, semN = 0, locN = 0, copN = 0, hshN = 0;
+
+    jint *candPtr = NULL;
+    jlong *skipPtr = NULL;
+    int corrupt = 0;
+    jbyte *bandsPtr = (*env)->GetByteArrayElements(env, qBandsFlatArr, NULL);
+    if ((*env)->ExceptionCheck(env) || bandsPtr == NULL) goto release_inputs;
+    const int8_t *qBands = (const int8_t *)bandsPtr;
+    if (candLen > 0) {
+        candPtr = (*env)->GetIntArrayElements(env, candIdxArr, NULL);
+        if ((*env)->ExceptionCheck(env) || candPtr == NULL) goto release_inputs;
+    }
+    if (skipCount > 0) {
+        skipPtr = (*env)->GetLongArrayElements(env, skipIdsArr, NULL);
+        // Failure to acquire the exclusions must never become an unrestricted search.
+        if ((*env)->ExceptionCheck(env) || skipPtr == NULL) goto release_inputs;
+    }
 
     int start = fromIdx < 0 ? 0 : fromIdx;
     int end = toIdx;
@@ -428,8 +439,22 @@ Java_com_animeshelf_app_VectorSimd_scanAsv2BatchNative(
         uint32_t idx = candPtr != NULL ? (uint32_t)candPtr[i] : (uint32_t)i;
         if (idx >= totalCount) continue;
         uint64_t recOff = read_le64(tablePtr + (uint64_t)idx * 8u);
-        if (recOff < ASV3_HEADER_BYTES || recOff + ASV3_RECORD_PREFIX_BYTES > tableOffset) continue;
+        if (recOff < ASV3_HEADER_BYTES || recOff > tableOffset ||
+            ASV3_RECORD_PREFIX_BYTES > tableOffset - recOff ||
+            (idx == 0 && recOff != ASV3_HEADER_BYTES)) {
+            corrupt = 1;
+            break;
+        }
         const uint8_t *rec = base + recOff;
+        uint32_t summaryLen = read_le32(rec + 24);
+        uint64_t next = idx + 1u == totalCount ? tableOffset
+                : read_le64(tablePtr + ((uint64_t)idx + 1u) * 8u);
+        if (summaryLen < ASV3_MIN_SUMMARY_BYTES || summaryLen > ASV3_MAX_SUMMARY_BYTES ||
+            ((summaryLen - ASV3_MIN_SUMMARY_BYTES) & 7u) != 0u || next > tableOffset ||
+            next != recOff + ASV3_RECORD_PREFIX_BYTES + summaryLen) {
+            corrupt = 1;
+            break;
+        }
         int64_t id = (int64_t)read_le64(rec);
         if (id == sourceId) continue;
         if (skipCount > 0 && skip_contains((const int64_t *)skipPtr, skipCount, id)) continue;
@@ -449,13 +474,6 @@ Java_com_animeshelf_app_VectorSimd_scanAsv2BatchNative(
                 c.keyScore = 5.0f;
                 exactBuf[exactN++] = c;
             }
-            continue;
-        }
-
-        uint32_t summaryLen = read_le32(rec + 24);
-        if (summaryLen < ASV3_MIN_SUMMARY_BYTES ||
-            ((summaryLen - ASV3_MIN_SUMMARY_BYTES) & 7u) != 0u ||
-            recOff + ASV3_RECORD_PREFIX_BYTES + (uint64_t)summaryLen > tableOffset) {
             continue;
         }
 
@@ -551,9 +569,15 @@ Java_com_animeshelf_app_VectorSimd_scanAsv2BatchNative(
         heap_push(hshHeap, &hshN, CAP_HASH, &cand);
     }
 
-    if (skipPtr != NULL) (*env)->ReleaseLongArrayElements(env, skipIdsArr, skipPtr, JNI_ABORT);
-    if (candPtr != NULL) (*env)->ReleaseIntArrayElements(env, candIdxArr, candPtr, JNI_ABORT);
-    (*env)->ReleaseByteArrayElements(env, qBandsFlatArr, bandsPtr, JNI_ABORT);
+release_inputs:
+    {
+        int acquired = bandsPtr != NULL && (candLen == 0 || candPtr != NULL) && (skipCount == 0 || skipPtr != NULL);
+        if (skipPtr != NULL) (*env)->ReleaseLongArrayElements(env, skipIdsArr, skipPtr, JNI_ABORT);
+        if (candPtr != NULL) (*env)->ReleaseIntArrayElements(env, candIdxArr, candPtr, JNI_ABORT);
+        if (bandsPtr != NULL) (*env)->ReleaseByteArrayElements(env, qBandsFlatArr, bandsPtr, JNI_ABORT);
+        if ((*env)->ExceptionCheck(env) || !acquired) return -1;
+    }
+    if (corrupt) return -2;
 
     BatchCand merged[MAX_BATCH_OUT];
     int mergedN = 0;
@@ -567,22 +591,22 @@ Java_com_animeshelf_app_VectorSimd_scanAsv2BatchNative(
     if (outIdsArr == NULL || outVisualArr == NULL || outCopyArr == NULL ||
         outRankArr == NULL || outColorsArr == NULL || outCornersArr == NULL ||
         outMetaArr == NULL) {
-        return -1;
+        return invalid_vector_input(env);
     }
-    jsize outCap = (*env)->GetArrayLength(env, outIdsArr);
-    jsize lenVis = (*env)->GetArrayLength(env, outVisualArr);
-    jsize lenCop = (*env)->GetArrayLength(env, outCopyArr);
-    jsize lenRnk = (*env)->GetArrayLength(env, outRankArr);
-    jsize lenCol = (*env)->GetArrayLength(env, outColorsArr);
-    jsize lenCor = (*env)->GetArrayLength(env, outCornersArr);
-    jsize lenMet = (*env)->GetArrayLength(env, outMetaArr);
+    jsize outCap = checked_length(env, outIdsArr);
+    jsize lenVis = checked_length(env, outVisualArr);
+    jsize lenCop = checked_length(env, outCopyArr);
+    jsize lenRnk = checked_length(env, outRankArr);
+    jsize lenCol = checked_length(env, outColorsArr);
+    jsize lenCor = checked_length(env, outCornersArr);
+    jsize lenMet = checked_length(env, outMetaArr);
     if (lenVis < outCap) outCap = lenVis;
     if (lenCop < outCap) outCap = lenCop;
     if (lenRnk < outCap) outCap = lenRnk;
     if (lenCol < outCap) outCap = lenCol;
     if (lenCor < outCap) outCap = lenCor;
     if (lenMet < outCap) outCap = lenMet;
-    if (outCap < 0) outCap = 0;
+    if (outCap < 0) return invalid_vector_input(env);
     if (mergedN > outCap) mergedN = (int)outCap;
 
     if (mergedN > 0) {
@@ -603,12 +627,19 @@ Java_com_animeshelf_app_VectorSimd_scanAsv2BatchNative(
             met[i] = (jint)merged[i].meta;
         }
         (*env)->SetLongArrayRegion(env, outIdsArr, 0, mergedN, ids);
+        if ((*env)->ExceptionCheck(env)) return -1;
         (*env)->SetFloatArrayRegion(env, outVisualArr, 0, mergedN, vis);
+        if ((*env)->ExceptionCheck(env)) return -1;
         (*env)->SetFloatArrayRegion(env, outCopyArr, 0, mergedN, cop);
+        if ((*env)->ExceptionCheck(env)) return -1;
         (*env)->SetFloatArrayRegion(env, outRankArr, 0, mergedN, rnk);
+        if ((*env)->ExceptionCheck(env)) return -1;
         (*env)->SetFloatArrayRegion(env, outColorsArr, 0, mergedN, col);
+        if ((*env)->ExceptionCheck(env)) return -1;
         (*env)->SetFloatArrayRegion(env, outCornersArr, 0, mergedN, cor);
+        if ((*env)->ExceptionCheck(env)) return -1;
         (*env)->SetIntArrayRegion(env, outMetaArr, 0, mergedN, met);
+        if ((*env)->ExceptionCheck(env)) return -1;
     }
     return (jint)mergedN;
 }

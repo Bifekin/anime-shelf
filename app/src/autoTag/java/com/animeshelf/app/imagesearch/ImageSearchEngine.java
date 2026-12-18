@@ -690,8 +690,13 @@ public final class ImageSearchEngine {
     public List<Candidate> shortlist(ImageSearchIndex.Features query,VisualFingerprint fingerprint,LibraryQuery scope,
                                      long sourceId,boolean crop,BooleanSupplier stop) throws InterruptedException {
         if (ImageSearchVectorCache.isFullLibraryScope(scope)) {
-            ImageSearchVectorCache.CacheSnapshot snap=ImageSearchVectorCache.openSnapshot(context,index,stop);
-            if (snap!=null) return shortlistMapped(snap,query,fingerprint,sourceId,crop,index.hiddenSearchIds(),stop);
+            try {
+                ImageSearchVectorCache.CacheSnapshot snap=ImageSearchVectorCache.openSnapshot(context,index,stop);
+                if (snap!=null) return shortlistMapped(snap,query,fingerprint,sourceId,crop,index.hiddenSearchIds(),stop);
+            } catch (VectorSimd.InvalidCache invalid) {
+                ImageSearchVectorCache.markDirty();
+                check(stop);
+            }
         }
         return shortlistDirect(query,fingerprint,scope,sourceId,crop,stop);
     }
@@ -816,7 +821,10 @@ public final class ImageSearchEngine {
                 }
                 for (Future<?> f:futures) {
                     try { f.get(); }
-                    catch (ExecutionException e) { throw new RuntimeException(e.getCause()); }
+                    catch (ExecutionException e) {
+                        if (e.getCause() instanceof VectorSimd.InvalidCache invalid) throw invalid;
+                        throw new RuntimeException(e.getCause());
+                    }
                 }
             } finally {
                 for (Future<?> f:futures) f.cancel(true);
