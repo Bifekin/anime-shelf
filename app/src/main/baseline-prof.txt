@@ -1,5 +1,5 @@
-# AnimeShelf ART Baseline Profile — Cold Start, 120Hz Grid Scroll & Immersive Viewer Hot Paths
-# Generated & maintained alongside :benchmark BaselineProfileGenerator
+# AnimeShelf ART Baseline Profile — Cold start, grid and viewer
+# Curated app rules before R8. See BaselineProfileRulesTest and :benchmark.
 HSPLcom/animeshelf/app/GalleryApplication;->onCreate()V
 HSPLcom/animeshelf/app/MainActivity;->onCreate(Landroid/os/Bundle;)V
 HSPLcom/animeshelf/app/MainActivity;->onResume()V
@@ -13,7 +13,7 @@ HSPLcom/animeshelf/app/AppDatabase;->get(Landroid/content/Context;)Lcom/animeshe
 HSPLcom/animeshelf/app/LibraryQuery;->page(Lcom/animeshelf/app/AppDatabase;II)Ljava/util/List;
 HSPLcom/animeshelf/app/LibraryQuery;->pageAfter(Lcom/animeshelf/app/AppDatabase;Lcom/animeshelf/app/LibraryQuery$PageCursor;II)Ljava/util/List;
 HSPLcom/animeshelf/app/PagedGrid;->load(Lcom/animeshelf/app/LibraryQuery;)V
-HSPLcom/animeshelf/app/PagedGrid;->seek(I)V
+HSPLcom/animeshelf/app/PagedGrid;->seek(I)I
 HSPLcom/animeshelf/app/ThumbnailLoader;->load(Lcom/animeshelf/app/Models$MediaItem;Landroid/widget/ImageView;I)V
 HSPLcom/animeshelf/app/ThumbnailLoader;->peek(Lcom/animeshelf/app/Models$MediaItem;I)Landroid/graphics/Bitmap;
 HSPLcom/animeshelf/app/ThumbnailLoader;->prefetchRange(Ljava/util/List;III)V
@@ -31,3 +31,29 @@ HSPLcom/animeshelf/app/Ui;->setVectorIcon(Landroid/widget/TextView;III)V
 Lcom/animeshelf/app/Models$MediaItem;
 Lcom/animeshelf/app/grid/MediaRecyclerAdapter$Entry;
 Lcom/animeshelf/app/grid/MediaRecyclerAdapter$MediaHolder;
+
+# Seeded cold start through first media tile
+SPLcom/animeshelf/app/MainActivity;->openStartupView(Landroid/os/Bundle;)V
+SPLcom/animeshelf/app/PagedGrid;->load(Lcom/animeshelf/app/LibraryQuery;Lcom/animeshelf/app/PagedGrid$Position;Z)V
+HSPLcom/animeshelf/app/PagedGrid;->readIndex(Lcom/animeshelf/app/LibraryQuery;II)Lcom/animeshelf/app/PagedGrid$ScrollIndex;
+SPLcom/animeshelf/app/PagedGrid;->readPage(Lcom/animeshelf/app/LibraryQuery;Lcom/animeshelf/app/PagedGrid$ScrollIndex;IILcom/animeshelf/app/LibraryQuery$PageCursor;)Ljava/util/List;
+SPLcom/animeshelf/app/PagedGrid;->readPageByIds(Lcom/animeshelf/app/LibraryQuery;Lcom/animeshelf/app/PagedGrid$ScrollIndex;II)Ljava/util/List;
+SPLcom/animeshelf/app/LibraryQuery;->orderedIndexSql(Lcom/animeshelf/app/SmartRule$Sql;Lcom/animeshelf/app/LibraryQuery$Browse;Ljava/lang/String;)Ljava/lang/String;
+SPLcom/animeshelf/app/LibraryQuery;->indexScope(Lcom/animeshelf/app/AppDatabase;Z)Lcom/animeshelf/app/SmartRule$Sql;
+SPLcom/animeshelf/app/LibraryQuery;->indexBrowse(Lcom/animeshelf/app/SmartRule$Sql;Z)Lcom/animeshelf/app/LibraryQuery$Browse;
+SPLcom/animeshelf/app/IndexWindow;->open(Lcom/animeshelf/app/AppDatabase;Ljava/lang/String;[Ljava/lang/String;Landroid/os/CancellationSignal;)Lcom/animeshelf/app/IndexWindow;
+SPLcom/animeshelf/app/grid/MediaRecyclerView;->dispatchDraw(Landroid/graphics/Canvas;)V
+SPLcom/animeshelf/app/grid/MediaRecyclerAdapter;->onBindViewHolder(Landroidx/recyclerview/widget/RecyclerView$ViewHolder;ILjava/util/List;)V
+SPLcom/animeshelf/app/grid/MediaRecyclerAdapter;->bindDisplayChrome(Lcom/animeshelf/app/grid/MediaRecyclerAdapter$MediaHolder;Lcom/animeshelf/app/grid/MediaRecyclerAdapter$Entry;)V
+SPLcom/animeshelf/app/grid/MediaRecyclerAdapter;->bindBadges(Lcom/animeshelf/app/grid/MediaRecyclerAdapter$MediaHolder;Lcom/animeshelf/app/grid/MediaRecyclerAdapter$Entry;)V
+SPLcom/animeshelf/app/ThumbnailLoader;->decodeCachedFile(Ljava/io/File;)Landroid/graphics/Bitmap;
+
+# Browsing, global search and opening a result after startup
+PLcom/animeshelf/app/PerformanceBudget;->interaction()V
+PLcom/animeshelf/app/GlobalSearchActivity;->onCreate(Landroid/os/Bundle;)V
+PLcom/animeshelf/app/GlobalSearchActivity;->changed(Z)V
+PLcom/animeshelf/app/GlobalSearchActivity;->suggest()V
+PLcom/animeshelf/app/TagSearchIndex;->matchingTagIds(Landroid/database/sqlite/SQLiteDatabase;Ljava/lang/String;)[J
+PLcom/animeshelf/app/ViewerActivity;->load(I)V
+PLcom/animeshelf/app/ViewerPreviews;->get(Lcom/animeshelf/app/Models$MediaItem;)Landroid/graphics/Bitmap;
+PLcom/animeshelf/app/ViewerPreviews;->decode(Lcom/animeshelf/app/Models$MediaItem;Landroid/os/CancellationSignal;)Landroid/graphics/Bitmap;

@@ -97,8 +97,8 @@ android {
         applicationId 'com.animeshelf.app'
         minSdk 29
         targetSdk 35
-        versionCode 279
-        versionName '2.0.142'
+        versionCode 280
+        versionName '2.0.143'
         ndk { abiFilters targetAbi }
         buildConfigField 'String', 'RELEASE_CERT_SHA256', '"'+releasePin+'"'
         buildConfigField 'String', 'LEGACY_CERT_SHA256', '"'+migrationPin+'"'

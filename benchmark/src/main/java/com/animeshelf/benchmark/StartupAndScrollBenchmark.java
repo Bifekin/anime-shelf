@@ -210,7 +210,7 @@ public class StartupAndScrollBenchmark {
     // Wait for ActivityManager and the actual target UI, without retrying inside a measured run.
     static void startGallery(MacrobenchmarkScope scope) { startGallery(scope,false); }
 
-    private static void startGallery(MacrobenchmarkScope scope,boolean all) {
+    static void startGallery(MacrobenchmarkScope scope,boolean all) {
         if (android.os.Build.VERSION.SDK_INT<36) {
             if (all) scope.startActivityAndWait(new android.content.Intent(android.content.Intent.ACTION_MAIN)
                     .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
