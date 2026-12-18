@@ -1,0 +1,45 @@
+// Only loaded with -PvectorTrial=true. Release, migration and preview have no
+// Rust dependency or additional JNI entry points. The standard benchmark also
+// builds without a Rust toolchain.
+def abi = providers.gradleProperty('emulatorX86').map { it.toBoolean() }.getOrElse(false) ? 'x86_64' : 'arm64-v8a'
+def triple = abi == 'x86_64' ? 'x86_64-linux-android' : 'aarch64-linux-android'
+def os = System.getProperty('os.name').toLowerCase(Locale.ROOT)
+def host = os.startsWith('windows') ? 'windows-x86_64' : os.startsWith('mac') ? 'darwin-x86_64' : 'linux-x86_64'
+def source = file('src/benchmark/vector')
+def cStorage = rootProject.file('core-storage/src/main/jni')
+def obj = layout.buildDirectory.file("comparison/${abi}/kernel.o")
+def target = layout.buildDirectory.dir("comparison/${abi}/jni")
+def output = target.map { it.file("${abi}/libvector_trial.so") }
+def compiler = providers.environmentVariable('RUSTC').getOrElse('rustc')
+def ndk = androidComponents.sdkComponents.ndkDirectory
+
+android.sourceSets.benchmark.jniLibs.srcDir(target)
+
+def buildTrial = tasks.register('compileVectorTrial') {
+    inputs.files(fileTree(source), new File(cStorage,'local_file_move.c'))
+    inputs.property('target', triple)
+    inputs.property('rustc', compiler)
+    outputs.file(output)
+    // Toolchain versions can change even when the path is identical.
+    outputs.upToDateWhen { false }
+    doLast {
+        File object = obj.get().asFile
+        File so = output.get().asFile
+        so.parentFile.mkdirs()
+        File clang = new File(ndk.get().asFile, "toolchains/llvm/prebuilt/${host}/bin/" + (host.startsWith('windows') ? 'clang.exe' : 'clang'))
+        exec {
+            commandLine compiler,'--edition=2021','--crate-type=lib','--emit=obj','--target',triple,
+                    '-C','panic=abort','-C','opt-level=3','-C','relocation-model=pic',
+                    new File(source,'kernel.rs'),'-o',object
+        }
+        exec {
+            commandLine clang,"--target=${triple}29",'-std=gnu11','-shared','-fPIC','-O2','-DNDEBUG',
+                    '-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections','-fvisibility=hidden',
+                    '-I',cStorage,new File(source,'trial.c'),object,'-o',so,'-lm','-Wl,--gc-sections',
+                    '-Wl,--no-undefined','-Wl,-z,max-page-size=16384',"-Wl,--version-script=${new File(source,'exports.map')}"
+        }
+    }
+}
+tasks.configureEach {
+    if (name == 'mergeBenchmarkJniLibFolders') dependsOn buildTrial
+}

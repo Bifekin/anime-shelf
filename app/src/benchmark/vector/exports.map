@@ -1,0 +1,7 @@
+{
+  global:
+    Java_com_animeshelf_app_VectorTrial_nativeRust;
+    Java_com_animeshelf_app_VectorTrial_nativeBlock;
+  local:
+    *;
+};

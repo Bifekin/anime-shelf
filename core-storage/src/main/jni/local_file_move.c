@@ -323,6 +323,11 @@ Java_com_animeshelf_app_VectorSimd_dotInt8Native(JNIEnv *env, jclass type,
     return (jint)dot_int8_fast(a, b, (int)count);
 }
 
+// The optional benchmark reuses this scanner verbatim and replaces only the dot products.
+#ifndef ASV3_DOT_KERNEL
+#define ASV3_DOT_KERNEL dot_int8_fast
+#endif
+
 JNIEXPORT jint JNICALL
 Java_com_animeshelf_app_VectorSimd_scanAsv2BatchNative(
         JNIEnv *env, jclass type,
@@ -485,7 +490,7 @@ Java_com_animeshelf_app_VectorSimd_scanAsv2BatchNative(
 
         float visual = 0.0f;
         if (hasDino && tDinoInv != 0.0f) {
-            int32_t d = dot_int8_fast(qDino, tDino, ASV3_DINO_BYTES);
+            int32_t d = ASV3_DOT_KERNEL(qDino, tDino, ASV3_DINO_BYTES);
             visual = (float)((double)d * (double)qDinoInvNorm * (double)tDinoInv);
         }
 
@@ -494,7 +499,7 @@ Java_com_animeshelf_app_VectorSimd_scanAsv2BatchNative(
             for (int r = 0; r < sscdRegions; r++) {
                 float qInv = qSscdInv[r];
                 if (qInv == 0.0f) continue;
-                int32_t d = dot_int8_fast(qSscd + r * ASV3_SSCD_BYTES, tSscd, ASV3_SSCD_BYTES);
+                int32_t d = ASV3_DOT_KERNEL(qSscd + r * ASV3_SSCD_BYTES, tSscd, ASV3_SSCD_BYTES);
                 float s = (float)((double)d * (double)qInv * (double)tSscdInv);
                 if (s > copy) copy = s;
             }
@@ -516,7 +521,7 @@ Java_com_animeshelf_app_VectorSimd_scanAsv2BatchNative(
             }
         }
 
-        int32_t palDot = dot_int8_fast(qPalette, (const int8_t *)(summary + 80), 64);
+        int32_t palDot = ASV3_DOT_KERNEL(qPalette, (const int8_t *)(summary + 80), 64);
         float colors = (float)palDot / (127.0f * 127.0f);
 
         uint32_t samples = (summaryLen - ASV3_MIN_SUMMARY_BYTES) >> 3;
