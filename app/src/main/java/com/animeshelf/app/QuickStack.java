@@ -111,8 +111,8 @@ final class QuickStack {
     private void fillPage(){
         int rows=0;
         fallback.clear();
-        try(var c=store.sql.rawQuery("SELECT leader,count FROM review_group WHERE batch=? AND leader>"+last
-                +" ORDER BY leader LIMIT 64",new String[]{runner.batch})){
+        try(var c=store.sql.rawQuery("SELECT leader,count FROM review_group WHERE batch=? AND leader>?"
+                +" ORDER BY leader LIMIT 64",new String[]{runner.batch,Long.toString(last)})){
             while(c.moveToNext()){
                 int count=c.getInt(1);
                 if(rows+count>StackRepository.PAGE&&!page.isEmpty())break;

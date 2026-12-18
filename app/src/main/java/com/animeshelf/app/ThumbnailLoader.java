@@ -52,7 +52,6 @@ public final class ThumbnailLoader {
     final Set<String> legacyFiles=new HashSet<>();
     final java.util.concurrent.atomic.AtomicInteger directoryScanCount=new java.util.concurrent.atomic.AtomicInteger();
     long diskBytes;
-    long lastKnownDiskMod;
     boolean diskIndexed;
     boolean hasLegacyFiles;
     int writes;
@@ -332,7 +331,6 @@ public final class ThumbnailLoader {
                 if (diskIndexed) {
                     if (existingCacheFile(fromName) == null) removeEntryLocked(fromName);
                     indexEntryLocked(toName, to.length());
-                    lastKnownDiskMod = disk.lastModified();
                 }
             }
         }
@@ -386,7 +384,6 @@ public final class ThumbnailLoader {
             mergeScannedFilesLocked(files);
             diskIndexed=true;
             evictDiskLocked();
-            lastKnownDiskMod=disk.lastModified();
         }
     }
 
@@ -397,7 +394,6 @@ public final class ThumbnailLoader {
         mergeScannedFilesLocked(files);
         diskIndexed=true;
         evictDiskLocked();
-        lastKnownDiskMod=disk.lastModified();
     }
 
     private void mergeScannedFilesLocked(List<File> files){
@@ -1032,7 +1028,6 @@ public final class ThumbnailLoader {
                 }
                 writes++;
                 if(diskBytes>maxDiskBytes)evictDiskLocked();
-                lastKnownDiskMod=disk.lastModified();
             }
         }finally{
             synchronized(activeTemps){activeTemps.remove(temp);}
@@ -1083,9 +1078,10 @@ public final class ThumbnailLoader {
         Set<String> prefixes=new HashSet<>();
         Set<String> targets=new HashSet<>(uris);
         synchronized(loader.movingCache){
-            loader.movingCache.values().removeIf(move->targets.contains(move.oldUri)||targets.contains(move.newUri));
+            if(!loader.movingCache.isEmpty())
+                loader.movingCache.values().removeIf(move->targets.contains(move.oldUri)||targets.contains(move.newUri));
         }
-        for(String uri:uris){
+        for(String uri:targets){
             String hash=StorageAccess.hash(uri.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             hashes.add(hash);
             prefixes.add(hash+"-");
@@ -1104,7 +1100,7 @@ public final class ThumbnailLoader {
                 }
             }
             loader.stopDrainIfEmpty();
-            for(String key:loader.memory.snapshot().keySet()){
+            if(loader.memory.size()>0)for(String key:loader.memory.snapshot().keySet()){
                 int end=key.endsWith(FIRST_FRAME_SUFFIX)?key.length()-FIRST_FRAME_SUFFIX.length():key.length();
                 int last=key.lastIndexOf('@',end-1);
                 int separator=last>0?key.lastIndexOf('@',last-1):-1;
@@ -1119,7 +1115,7 @@ public final class ThumbnailLoader {
                 if(names==null||names.isEmpty())continue;
                 for(String name:new ArrayList<>(names)){
                     File sharded=loader.cacheFile(name);
-                    if(sharded.exists()&&!sharded.delete()){
+                    if(!sharded.delete()&&sharded.exists()){
                         throw new IOException("图片已移除，但缩略图缓存尚未清理，请重试");
                     }
                     File flat=new File(loader.disk,name);
@@ -1152,7 +1148,6 @@ public final class ThumbnailLoader {
                     }
                 }
             }
-            loader.lastKnownDiskMod=loader.disk.lastModified();
         }
     }
 }

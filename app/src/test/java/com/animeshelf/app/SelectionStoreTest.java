@@ -46,6 +46,7 @@ public class SelectionStoreTest {
         long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
 
         assertArrayEquals("100,000 ID round-trip must match exactly", expected, actual);
+        System.out.println("SELECTION100K elapsedMs="+elapsedMs);
         assertTrue("100,000 ID round-trip exceeded 30ms SLA: " + elapsedMs + "ms", elapsedMs < 30L);
     }
 

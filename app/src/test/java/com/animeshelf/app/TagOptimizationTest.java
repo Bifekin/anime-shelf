@@ -257,6 +257,34 @@ public class TagOptimizationTest {
         assertEquals(tagA, afterUntag.get(0).id);
     }
 
+    @Test public void batchFallbackSelectsHighestVisibleMemberForEachRequestedTag() {
+        db = AppDatabase.get(ctx);
+        SQLiteDatabase sql = db.getWritableDatabase();
+        long mixed = db.createTag("mixed"), missing = db.createTag("unavailable"), other = db.createTag("other");
+        long oldest = seedMedia("oldest.png", 900L);
+        long visible = seedMedia("visible.png", 100L);
+        db.addTagToMedia(oldest, mixed, "MANUAL", 1);
+        db.addTagToMedia(visible, mixed, "MANUAL", 1);
+        db.addTagToMedia(oldest, other, "MANUAL", 1);
+        for (String flag : List.of("deleted", "offline", "excluded")) {
+            long id = seedMedia(flag + ".png", 1000L);
+            db.addTagToMedia(id, mixed, "MANUAL", 1);
+            db.addTagToMedia(id, missing, "MANUAL", 1);
+            sql.execSQL("UPDATE media SET " + flag + "=1 WHERE id=?", new Object[]{id});
+        }
+        try {
+            List<Long> ids = List.of(mixed, missing, other, mixed);
+            Map<Long, String> expected = Map.of(mixed, "content://tag-opt/visible.png", other, "content://tag-opt/oldest.png");
+            assertEquals(expected, TagCatalog.resolveCoversBatch(db, ids));
+            // Upgraded libraries missing the optional compound index must still resolve covers.
+            TagCatalog.flushPendingCacheWrites();
+            sql.execSQL("DROP INDEX idx_media_tags_tag_media");
+            assertEquals(expected, TagCatalog.resolveCoversBatch(db, ids));
+        } finally {
+            TagCatalog.flushPendingCacheWrites();
+        }
+    }
+
     @Test
     public void tagCoversNeverRevealHiddenOrPendingImagesThroughCachedCountsOrSearch() {
         db = AppDatabase.get(ctx);

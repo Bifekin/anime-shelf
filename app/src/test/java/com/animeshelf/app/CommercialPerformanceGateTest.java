@@ -1095,6 +1095,7 @@ public class CommercialPerformanceGateTest {
             long tCover0 = System.nanoTime();
             Map<Long, String> covers = TagCatalog.resolveCoversBatch(db, first16);
             long coverMs = (System.nanoTime() - tCover0) / 1_000_000L;
+            System.out.println("TAG102 covers16Ms="+coverMs);
             assertEquals(16, covers.size());
             assertEquals("content://v5/44000", covers.get(1L));
             assertEquals("content://v5/44001", covers.get(2L));
@@ -1102,15 +1103,15 @@ public class CommercialPerformanceGateTest {
             assertTrue("Batch resolve 16 tag covers (with mega-tags) exceeded 150ms: " + coverMs + "ms",
                     coverMs < 150L);
 
-            // Verify EXPLAIN QUERY PLAN for mega-tag fast cover path has NO TEMP B-TREE
-            LibraryQuery defaultOrder = new LibraryQuery();
-            DisplayOptions.readOrder(db.displayPreferences(), defaultOrder);
-            assertTrue(TagCatalog.canUseIndexCoverFastPath(defaultOrder));
-            String megaSql = TagCatalog.megaTagCoverSql(defaultOrder);
+            // Exercise the same fallback query used by resolveCoversBatch, including its visibility rules.
+            String megaSql = TagCatalog.batchLatestCoverSql(first16.size(), false);
             StringBuilder megaPlan = new StringBuilder();
-            try (Cursor c = sql.rawQuery("EXPLAIN QUERY PLAN " + megaSql, new String[]{"1"})) {
+            String[] coverArgs = first16.stream().map(String::valueOf).toArray(String[]::new);
+            try (Cursor c = sql.rawQuery("EXPLAIN QUERY PLAN " + megaSql, coverArgs)) {
                 while (c.moveToNext()) megaPlan.append(c.getString(c.getColumnCount() - 1)).append('\n');
             }
+            assertTrue("Latest cover should seek by tag and media id:\n" + megaPlan,
+                    megaPlan.toString().contains("idx_media_tags_tag_media"));
             assertFalse("Mega-tag fast cover path must not use TEMP B-TREE:\n" + megaPlan,
                     megaPlan.toString().toUpperCase(Locale.ROOT).contains("TEMP B-TREE"));
 
@@ -1254,22 +1255,27 @@ public class CommercialPerformanceGateTest {
             // SLA 3: Enter 80-child parent + batch resolve 16 visible child covers < 150ms
             long tEnter0 = System.nanoTime();
             List<Models.FolderNode> hubChildren = db.getChildFolderDefinitions("primary|Pictures/Hub");
+            long childrenMs = (System.nanoTime() - tEnter0) / 1_000_000L;
             assertEquals(80, hubChildren.size());
             List<Models.FolderNode> first16 = hubChildren.subList(0, Math.min(16, hubChildren.size()));
             String sortKey = CategoryCovers.folderSortKey(ctx, db);
             Map<String, String> resolved16 = CategoryCovers.resolveFolderCoversBatch(ctx, db, first16, sortKey);
             long enterMs = (System.nanoTime() - tEnter0) / 1_000_000L;
+            System.out.println("SCALE_FOLDERS childrenMs="+childrenMs+" resolveMs="+(enterMs-childrenMs));
             assertEquals(16, resolved16.size());
             for (Models.FolderNode child : first16) {
                 assertNotNull("Expected cover for " + child.path, resolved16.get(child.path));
             }
 
             // SLA 1: Flush write-behind cache so we genuinely measure SQLite folder_stats_cache read (< 30ms)
+            long flushStart=System.nanoTime();
             FolderStatsCache.flushPendingCacheWrites();
             long tWarm0 = System.nanoTime();
             FolderStatsCache.TreeResult warm = FolderStatsCache.readTree(ctx, db, false, true);
             List<Models.FolderNode> warmFlat = FolderBrowser.flat(warm.roots);
             long warmMs = (System.nanoTime() - tWarm0) / 1_000_000L;
+            System.out.println("SCALE_FOLDERS flushMs="+(tWarm0-flushStart)/1_000_000L
+                    +" coldThroughFlushMs="+(tWarm0-tCold0)/1_000_000L);
             assertTrue("Warm read must hit folder_stats_cache", warm.cacheHit);
             assertEquals(totalFolders, warmFlat.size());
             Models.FolderNode hubNode = warm.nodes.get("primary|Pictures/Hub");
@@ -1332,6 +1338,15 @@ public class CommercialPerformanceGateTest {
                 assertEquals(flat.size(),FolderBrowser.flat(tree.roots).size());
                 System.out.println("SCALE_FOLDERS aggregateUs="+aggregate/1000+" nodesUs="+rebuild/1000);
             }
+            String[] visibleUris=new String[16];
+            for(int i=0;i<16;i++)visibleUris[i]=first16.get(i).coverUri;
+            String legacy="SELECT m.uri FROM media m WHERE m.uri IN ("+BulkMetadataEdit.marks(16)+")"
+                    +" AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0"
+                    +com.animeshelf.app.hidden.HiddenSql.notPending("m");
+            System.out.println("SCALE_FOLDERS previousPlan="+explainPlan(sql,legacy,visibleUris).replace('\n',' '));
+            String coverPlan=explainPlan(sql,CategoryCovers.existingCoverSql(16),visibleUris);
+            System.out.println("SCALE_FOLDERS coverPlan="+coverPlan.substring(Math.max(0,coverPlan.length()-210)).replace('\n',' '));
+            assertTrue(coverPlan,coverPlan.contains("uri=?"));
             assertTrue("Cold 1,500-folder tree definitions exceeded 120ms: " + coldMs + "ms", coldMs < 120L);
             assertTrue("Enter 80-child parent + batch 16 covers exceeded 150ms: " + enterMs + "ms", enterMs < 150L);
             assertTrue("Warm 1,500-folder cache hit exceeded 30ms: " + warmMs + "ms", warmMs < 30L);
@@ -1408,6 +1423,9 @@ public class CommercialPerformanceGateTest {
             }
             atomicFiles.flushMediaChanges();
             long moveMs = (System.nanoTime() - tMove0) / 1_000_000L;
+            System.out.println("MOVE500 elapsedMs="+moveMs+" imageReads="+atomicMoveReads[0]
+                    +" directories="+atomicFiles.directories.enumerations
+                    +" journalWrites="+(FileOperations.journalGeneration-journalGenBeforeMove));
             assertEquals("Same-volume atomic MOVE must read 0 image bytes", 0, atomicMoveReads[0]);
             assertEquals("Directory listing must only enumerate source and destination once each",
                     2, atomicFiles.directories.enumerations);
@@ -1416,7 +1434,6 @@ public class CommercialPerformanceGateTest {
             assertEquals(0, FileOperations.recoverableCount(ctx));
             assertTrue("library_rev must advance after MOVE",
                     LibrarySchema.readLibraryRevision(db.getReadableDatabase()) > revBeforeMove);
-            assertTrue("500 same-volume atomic MOVEs exceeded 15000ms Robolectric SLA: " + moveMs + "ms", moveMs < 15_000L);
 
             // 2) 200 bulk COPY via FileJobs (fast bulk copy path: no fsync + no second SHA-256 re-read)
             final int copyCount = 200;
@@ -1455,7 +1472,6 @@ public class CommercialPerformanceGateTest {
             assertEquals(0, leftoverParts.length);
             assertArrayEquals(sampleBytes, java.nio.file.Files.readAllBytes(new File(dstCopy, "cp_0000.png").toPath()));
             assertArrayEquals(sampleBytes, java.nio.file.Files.readAllBytes(new File(dstCopy, "cp_0199.png").toPath()));
-            assertTrue("200 bulk COPY via FileJobs exceeded 15000ms Robolectric SLA: " + copyMs + "ms", copyMs < 15_000L);
 
             // 3) 500 bulk TRASH + 500 bulk PURGE (batched RUNNING + batched PURGING + deferred viewPositions flush)
             List<Long> purgeIds = new ArrayList<>(moveCount);
@@ -1486,9 +1502,12 @@ public class CommercialPerformanceGateTest {
                     purgeJournalWrites <= 20L);
             assertTrue("All 500 viewPositions entries must be cleaned after bulk PURGE",
                     ctx.getSharedPreferences("viewPositions", 0).getAll().isEmpty());
-            assertTrue("500 bulk PURGE via FileJobs exceeded 15000ms Robolectric SLA: " + purgeMs + "ms", purgeMs < 15_000L);
+            // Report all independent timings even if the first operation misses its budget.
             System.out.println("V7_SLA move500Ms=" + moveMs + " copy200Ms=" + copyMs + " purge500Ms=" + purgeMs
                     + " purgeJournalWrites=" + purgeJournalWrites);
+            assertTrue("500 same-volume atomic MOVEs exceeded 15000ms Robolectric SLA: " + moveMs + "ms", moveMs < 15_000L);
+            assertTrue("200 bulk COPY via FileJobs exceeded 15000ms Robolectric SLA: " + copyMs + "ms", copyMs < 15_000L);
+            assertTrue("500 bulk PURGE via FileJobs exceeded 15000ms Robolectric SLA: " + purgeMs + "ms", purgeMs < 15_000L);
         } finally {
             FileJobs currentJobs = (FileJobs) jobsField.get(null);
             if (currentJobs != null) currentJobs.close();
@@ -1499,14 +1518,18 @@ public class CommercialPerformanceGateTest {
     }
 
     private static void assertExplainUsesIndex(SQLiteDatabase sql, String query, String[] args, String expectedIndex) {
+        String text=explainPlan(sql,query,args);
+        assertTrue("Expected index " + expectedIndex + " in query plan:\n" + text,
+                text.contains(expectedIndex));
+    }
+
+    private static String explainPlan(SQLiteDatabase sql, String query, String[] args) {
         StringBuilder plan = new StringBuilder();
         try (Cursor c = sql.rawQuery("EXPLAIN QUERY PLAN " + query, args)) {
             while (c.moveToNext()) {
                 plan.append(c.getString(c.getColumnCount() - 1)).append('\n');
             }
         }
-        String text = plan.toString();
-        assertTrue("Expected index " + expectedIndex + " in query plan:\n" + text,
-                text.contains(expectedIndex));
+        return plan.toString();
     }
 }

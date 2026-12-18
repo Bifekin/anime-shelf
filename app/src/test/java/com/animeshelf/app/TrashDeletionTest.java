@@ -214,6 +214,22 @@ public class TrashDeletionTest {
             dialog.getButton(-1).performClick();ActivitySmokeTest.drain();ActivitySmokeTest.drain();assertNull(Shadows.shadowOf(activity).getNextStartedActivity());assertEquals("PURGE",FileJobs.get(context).list().get(0).operation);assertNotNull(db.getMedia(item.id));
         }
     }
+    @Test public void emptyJournalCheckDoesNotHideLaterOrphanPayloads()throws Exception{
+        StorageAccess storage=new StorageAccess(context);
+        String key=new StorageAccess.Ref(null,directory).token()+"/orphan.png.xmp";
+        Set<String> keys=Collections.singleton(key);
+        storage.forgetSidecarHistory(keys);
+        String hash=StorageAccess.hash(key.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        File journal=storage.journalDir();
+        File backup=new File(journal,hash+".bak"),payload=new File(journal,hash+".payload");
+        File unrelated=new File(journal,"other.payload");
+        for(File f:Arrays.asList(backup,payload,unrelated))Files.write(f.toPath(),new byte[]{1});
+        storage.forgetSidecarHistory(keys);
+        assertFalse(backup.exists());
+        assertFalse(payload.exists());
+        assertTrue(unrelated.exists());
+    }
+
     @Test public void sidecarRecoveryIntentsAreRemovedSoTheQueueCannotRecreateDeletedXmp()throws Exception{
         Models.MediaItem item=media("recovery.png");FileOperations files=new FileOperations(context);StorageAccess.Ref originalDir=files.storage.directory(item);files.trash(item,null);Models.MediaItem archived=db.getMedia(item.id);StorageAccess.Ref dir=files.storage.directory(archived);
         for(StorageAccess.Ref target:Arrays.asList(originalDir,dir)){

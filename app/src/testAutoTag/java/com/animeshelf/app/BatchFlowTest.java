@@ -248,11 +248,12 @@ public class BatchFlowTest {
         query.similarState=1;assertEquals(Set.of(keep.id,b.id,copy.id),new HashSet<>(query.ids(db)));
     }
     @Test public void busyPageIncludesBothOpenItemsAndPostActionMembers()throws Exception{
-        String task=jobs.create("TRASH",List.of(copy.id),null);
         var files=jobs.getWritableDatabase();
         var page=new java.util.ArrayList<Long>();
         for(long i=10000;i<10399;i++)page.add(i);
         page.add(copy.id);
+        assertFalse(jobs.busy(page,epoch));
+        String task=jobs.create("TRASH",List.of(copy.id),null);
         assertTrue(jobs.busy(page,epoch));
         assertFalse(jobs.busy(page,epoch+1));
         files.execSQL("UPDATE items SET status='DONE' WHERE task_id=?",new Object[]{task});

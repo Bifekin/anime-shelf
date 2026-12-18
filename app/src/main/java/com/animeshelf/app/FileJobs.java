@@ -82,6 +82,10 @@ public final class FileJobs extends SQLiteOpenHelper {
     }
     boolean busy(Collection<Long> ids,long epoch){
         if(ids.isEmpty())return false;
+        SQLiteDatabase sql=getReadableDatabase();
+        // Both branches require a task. Probe afresh on each large page, never across pages.
+        if(ids.size()>=BULK_THRESHOLD&&android.database.DatabaseUtils.longForQuery(
+                sql,"SELECT EXISTS(SELECT 1 FROM tasks)",null)==0)return false;
         // Reuse the same bound selection for both task checks in one database snapshot.
         String picked="WITH picked(media) AS (VALUES "
                 +String.join(",",java.util.Collections.nCopies(ids.size(),"(?)"))+") ";
@@ -90,7 +94,7 @@ public final class FileJobs extends SQLiteOpenHelper {
                 +" AND t.status IN ('PENDING','RUNNING','PAUSED','PARTIAL')"
                 +" UNION ALL SELECT 1 FROM task_members m JOIN tasks t ON t.id=m.task WHERE t.epoch="+epoch
                 +" AND m.media IN (SELECT media FROM picked) AND t.post_action IS NOT NULL LIMIT 1";
-        try(Cursor c=getReadableDatabase().rawQuery(query,StackRepository.args(new ArrayList<>(ids)))){
+        try(Cursor c=sql.rawQuery(query,StackRepository.args(ids))){
             return c.moveToFirst();
         }
     }
@@ -697,17 +701,10 @@ public final class FileJobs extends SQLiteOpenHelper {
         }
     }
     private void batchMarkRunning(List<Item> page){
-        SQLiteDatabase sql=getWritableDatabase();
-        sql.beginTransaction();
-        try(SQLiteStatement update=sql.compileStatement("UPDATE items SET status='RUNNING',error='' WHERE id=? AND status NOT IN('DONE','SKIPPED')")){
-            for(Item item:page){
-                if(isTerminal(item.status))continue;
-                update.clearBindings();
-                update.bindString(1,item.id);
-                update.executeUpdateDelete();
-            }
-            sql.setTransactionSuccessful();
-        }finally{sql.endTransaction();}
+        List<String> ids=new ArrayList<>(page.size());
+        for(Item item:page)if(!isTerminal(item.status))ids.add(item.id);
+        if(!ids.isEmpty())getWritableDatabase().execSQL("UPDATE items SET status='RUNNING',error='' "
+                +"WHERE id IN("+BulkMetadataEdit.marks(ids.size())+") AND status NOT IN('DONE','SKIPPED')",ids.toArray());
     }
     void run(String task,java.util.function.Consumer<String> changed)throws Exception{
         run(task,changed,false);
@@ -955,7 +952,16 @@ public final class FileJobs extends SQLiteOpenHelper {
     }
     private void writeOutcomes(List<Item> outcomes){
         SQLiteDatabase sql=getWritableDatabase();sql.beginTransaction();
-        try{for(Item item:outcomes)itemState(item.id,item.status,item.error);sql.setTransactionSuccessful();}
+        try{
+            List<String> done=new ArrayList<>(outcomes.size());
+            for(Item item:outcomes){
+                if("DONE".equals(item.status)&&"".equals(item.error))done.add(item.id);
+                else itemState(item.id,item.status,item.error);
+            }
+            if(!done.isEmpty())sql.execSQL("UPDATE items SET status='DONE',error='' WHERE id IN("
+                    +BulkMetadataEdit.marks(done.size())+")",done.toArray());
+            sql.setTransactionSuccessful();
+        }
         finally{sql.endTransaction();}
     }
     private void transferItem(FileOperations files,Models.MediaItem media,Item item,String operation,

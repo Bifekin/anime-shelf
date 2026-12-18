@@ -68,4 +68,45 @@ public class VectorGuardTest {
         assertThrows(IllegalArgumentException.class,()->VectorSimd.cosine(a,0,a,Integer.MAX_VALUE,2));
         assertEquals(0,VectorSimd.dotInt8(a,a.length,a,a.length,0));
     }
+
+    @Test public void javaScannerReadsBothSignedVectorsAndVariableSummaryAtTheirBoundaries() {
+        int table = HEADER + RECORD + 8; // One additional eight-byte corner sample.
+        ByteBuffer record = ByteBuffer.allocate(table + 8).order(ByteOrder.LITTLE_ENDIAN);
+        record.putInt(VectorSimd.ASV3_MAGIC).putInt(1).putLong(1).putLong(table);
+        record.putLong(table, HEADER);
+        record.putLong(101).putLong(0).putLong(0).putInt(SUMMARY + 8).putFloat(.2f).putFloat(.2f);
+        byte[] dino = new byte[VectorSimd.DINO_DIMS];
+        dino[0] = 3;
+        dino[dino.length - 1] = -4;
+        record.put(dino);
+        dino[dino.length - 1] = 4;
+        byte[] sscd = new byte[2 * VectorSimd.SSCD_DIMS];
+        sscd[VectorSimd.SSCD_DIMS - 1] = 5;
+        record.put(sscd, 0, VectorSimd.SSCD_DIMS);
+        sscd[VectorSimd.SSCD_DIMS - 1] = -5;
+        sscd[sscd.length - 1] = 5;
+
+        byte[] pixels = new byte[32], palette = new byte[64];
+        pixels[31] = 8;
+        palette[0] = -7;
+        palette[63] = 9;
+        long[] hashes = {0x1020304050607080L, 0, 0, 0, 0, 0};
+        record.put(pixels).order(ByteOrder.BIG_ENDIAN).putLong(hashes[0]);
+        record.position(record.position() + 5 * Long.BYTES);
+        record.put(palette).putLong(0x1234432100000000L);
+        palette[0] = 7;
+        bands[0x1234] = 1;
+        bands[(1 << 16) | 0x4321] = 2;
+        float[] visual = new float[1], copy = new float[1], colors = new float[1], corners = new float[1];
+        int[] meta = new int[1];
+        assertEquals(1, VectorSimd.scanAsv2BatchJava(record, 0, 1, null, 0, null, 0, 0,
+                dino, .2f, sscd, new float[]{.2f, .2f}, pixels, hashes, palette, bands, 1,
+                ids, visual, copy, new float[1], colors, corners, meta));
+        assertEquals(101L, ids[0]);
+        assertEquals(-.28f, visual[0], 1e-6f);
+        assertEquals(1f, copy[0], 1e-6f);
+        assertEquals(32f / (127f * 127f), colors[0], 1e-6f);
+        assertEquals(.25f, corners[0], 0f);
+        assertEquals(VectorSimd.META_PIXEL_IDENTICAL | (64 << 8), meta[0]);
+    }
 }

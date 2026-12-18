@@ -366,8 +366,7 @@ final class CategoryCovers {
         List<String> uris=new ArrayList<>(candidates.keySet());
         for(int i=0;i<uris.size();i+=200){
             List<String> chunk=uris.subList(i,Math.min(i+200,uris.size()));
-            String query="SELECT m.uri FROM media m WHERE m.uri IN ("+BulkMetadataEdit.marks(chunk.size())+")"
-                    +" AND m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0"+HiddenSql.notPending("m");
+            String query=existingCoverSql(chunk.size());
             try(Cursor c=sql.rawQuery(query,chunk.toArray(new String[0]))){
                 while(c.moveToNext())candidates.remove(c.getString(0));
             }
@@ -375,6 +374,13 @@ final class CategoryCovers {
         candidates.forEach((uri,nodes)->{
             for(var node:nodes)if(uri.equals(node.coverUri))node.coverUri=null;
         });
+    }
+
+    // Keep the small set of visible tiles on the outside of the join. Each URI is unique.
+    static String existingCoverSql(int count){
+        return "WITH wanted(uri) AS (VALUES "+String.join(",",java.util.Collections.nCopies(count,"(?)"))+") "
+                +"SELECT m.uri FROM wanted w CROSS JOIN media m ON m.uri=w.uri "
+                +"WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0"+HiddenSql.notPending("m");
     }
 
     static void applyDefaultFolders(android.content.Context context,AppDatabase db,Map<String,Models.FolderNode> nodes){

@@ -3,12 +3,13 @@ package com.animeshelf.app;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
-import android.database.sqlite.SQLiteStatement;
 import com.animeshelf.app.hidden.HiddenSql;
 import java.util.*;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Persistent folder statistics cache (folder_stats_cache) with O(F) in-memory tree reconstruction,
@@ -24,7 +25,7 @@ final class FolderStatsCache {
 
     private static final Object WRITE_LOCK = new Object();
     private static final Object MEMORY_LOCK = new Object();
-    private static final ExecutorService CACHE_WRITER = Executors.newSingleThreadExecutor(r -> {
+    private static final ScheduledExecutorService CACHE_WRITER = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "FolderStatsCacheWriter");
         t.setDaemon(true);
         return t;
@@ -126,9 +127,24 @@ final class FolderStatsCache {
         }
     }
 
+    // Let the first visible cover requests run before a large background write takes
+    // the database connection. A later update or flush drains the snapshot first.
+    private static FutureTask<Void> deferredSnapshot;
+    private static synchronized Future<?> enqueueWrite(Runnable write, boolean defer) {
+        if (deferredSnapshot != null) {
+            // FutureTask runs at most once, even if its timer has already fired.
+            if (!deferredSnapshot.isDone()) CACHE_WRITER.execute(deferredSnapshot);
+            deferredSnapshot = null;
+        }
+        if (!defer) return CACHE_WRITER.submit(write);
+        deferredSnapshot = new FutureTask<>(write, null);
+        CACHE_WRITER.schedule(deferredSnapshot, 64, TimeUnit.MILLISECONDS);
+        return deferredSnapshot;
+    }
+
     static void flushPendingCacheWrites() {
         try {
-            Future<?> barrier = CACHE_WRITER.submit(() -> {});
+            Future<?> barrier = enqueueWrite(() -> {}, false);
             barrier.get();
         } catch (Exception ignored) {
         }
@@ -240,7 +256,7 @@ final class FolderStatsCache {
         if (!cacheHit && currentRev >= 0) {
             final List<DirectRow> toPersist = rows;
             final long revToPersist = currentRev;
-            CACHE_WRITER.execute(() -> persistFullSnapshot(db, toPersist, revToPersist));
+            enqueueWrite(() -> persistFullSnapshot(db, toPersist, revToPersist), toPersist.size() >= 512);
         }
         return new TreeResult(roots, nodes, currentRev, sortKey, cacheHit);
     }
@@ -385,7 +401,7 @@ final class FolderStatsCache {
             }
         }
 
-        CACHE_WRITER.execute(() -> {
+        enqueueWrite(() -> {
             persistCoverUpdates(db, snapshot, idSnapshot, effectiveSort, expectedRev);
             synchronized (MEMORY_LOCK) {
                 if (cachedDbId == dbId) {
@@ -399,7 +415,7 @@ final class FolderStatsCache {
                     }
                 }
             }
-        });
+        }, false);
     }
 
     static void inheritPureParentCovers(List<Models.FolderNode> roots) {
@@ -528,13 +544,14 @@ final class FolderStatsCache {
     }
 
     private static List<DirectRow> queryDirectRowsFromCache(SQLiteDatabase sql, long currentRev, String[] range) {
-        String scope = range == null ? "" : " WHERE folder_path>=? AND folder_path<?";
+        // The full cache is sorted once in Java for UTF-16 binary search.
+        String scope = range == null ? "" : " WHERE folder_path>=? AND folder_path<? ORDER BY folder_path";
         String[] args = range == null ? new String[]{Long.toString(currentRev)}
                 : new String[]{Long.toString(currentRev),range[0],range[1]};
         try (Cursor raw = sql.rawQuery(
                 "SELECT folder_path,direct_count,direct_modified,cover_media_id,"
                         + "CASE WHEN library_rev=? THEN cover_uri END,sort_key"
-                        + " FROM folder_stats_cache" + scope + " ORDER BY folder_path",args)) {
+                        + " FROM folder_stats_cache" + scope,args)) {
             CursorRows c = new CursorRows(raw);
             List<DirectRow> rows = new ArrayList<>(c.count);
             String volume = null;
@@ -744,24 +761,31 @@ final class FolderStatsCache {
                 try {
                     if (CatalogRevision.folders(wdb) != expectedRev) return;
                     wdb.delete("folder_stats_cache", null, null);
-                    try (SQLiteStatement ins = wdb.compileStatement(
-                            "INSERT OR REPLACE INTO folder_stats_cache"
+                    // Keep the entire revision atomic, with at most 800 bindings per statement.
+                    final int batchSize = 100;
+                    String insert = null;
+                    Object[] args = null;
+                    for (int start = 0; start < rows.size(); start += batchSize) {
+                        int count = Math.min(batchSize, rows.size() - start);
+                        if (args == null || args.length != count * 8) {
+                            insert = "INSERT OR REPLACE INTO folder_stats_cache"
                                     + "(folder_path,volume,direct_count,direct_modified,cover_media_id,cover_uri,library_rev,sort_key)"
-                                    + " VALUES(?,?,?,?,?,?,?,?)")) {
-                        for (int i = 0, total = rows.size(); i < total; i++) {
-                            DirectRow r = rows.get(i);
-                            ins.clearBindings();
-                            ins.bindString(1, r.folderPath);
-                            ins.bindString(2, r.volume);
-                            ins.bindLong(3, r.directCount);
-                            ins.bindLong(4, r.directModified);
-                            ins.bindLong(5, r.coverMediaId);
-                            if (r.coverUri == null) ins.bindNull(6);
-                            else ins.bindString(6, r.coverUri);
-                            ins.bindLong(7, expectedRev);
-                            ins.bindString(8, r.sortKey);
-                            ins.executeInsert();
+                                    + " VALUES " + String.join(",", Collections.nCopies(count, "(?,?,?,?,?,?,?,?)"));
+                            args = new Object[count * 8];
                         }
+                        int at = 0;
+                        for (int i = 0; i < count; i++) {
+                            DirectRow r = rows.get(start + i);
+                            args[at++] = r.folderPath;
+                            args[at++] = r.volume;
+                            args[at++] = r.directCount;
+                            args[at++] = r.directModified;
+                            args[at++] = r.coverMediaId;
+                            args[at++] = r.coverUri;
+                            args[at++] = expectedRev;
+                            args[at++] = r.sortKey;
+                        }
+                        wdb.execSQL(insert, args);
                     }
                     wdb.execSQL("INSERT OR REPLACE INTO library_settings([key],value) VALUES(?,?)",
                             new Object[]{SETTING_REV, Long.toString(expectedRev)});

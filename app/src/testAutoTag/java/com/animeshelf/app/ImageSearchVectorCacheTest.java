@@ -558,6 +558,7 @@ public class ImageSearchVectorCacheTest {
             }
         }
         assertTrue("Planted visually similar neighbor must be recalled under IVF", foundNear);
+        System.out.println("IVF32000 searchMs="+searchMs);
         assertTrue("32k IVF batch scan exceeded 100ms SLA: " + searchMs + "ms", searchMs < 100L);
     }
 

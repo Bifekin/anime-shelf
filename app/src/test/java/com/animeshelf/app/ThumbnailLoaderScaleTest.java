@@ -487,6 +487,7 @@ public class ThumbnailLoaderScaleTest {
 
         assertEquals("invalidate() must not trigger full directory scan when indexed",
                 scansBefore, loader.directoryScanCount.get());
+        System.out.println("THUMB10K invalidateMs="+elapsedMs);
         assertTrue("invalidate() over 10,000 entries must finish < 10ms, actual=" + elapsedMs + "ms",
                 elapsedMs < 10L);
         assertFalse("Target 160px thumbnail must be deleted", targetFile160.exists());

@@ -16,7 +16,6 @@ import java.util.concurrent.Future;
 
 /** Shared tag counts, persistent stats cache, ordering, and batched cover resolution. */
 public final class TagCatalog {
-    static final int MEGA_TAG_THRESHOLD = 2000;
     static final int COVER_BATCH_SIZE = 16;
     // Only non-hidden counts and URIs are persisted. Discard pre-filter cache rows
     // even when upgrading the app leaves library_rev unchanged.
@@ -521,8 +520,20 @@ public final class TagCatalog {
                 + "(SELECT m.uri FROM tag_stats_cache c JOIN media m ON m.id=c.cover_media_id"
                 + " WHERE c.tag_id=t.id AND c.cover_media_id>0 AND " + visible
                 + " AND EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id=t.id)),"
-                + "(SELECT m.uri FROM media_tags mt CROSS JOIN media m WHERE mt.tag_id=t.id"
-                + " AND m.id=mt.media_id AND " + visible + " ORDER BY mt.media_id DESC LIMIT 1))";
+                + latestVisibleMember("m.uri", visible) + ")";
+    }
+
+    // Seek the (tag_id,media_id) index backwards. Check visibility before LIMIT,
+    // so a hidden or unavailable maximum never masks an older visible member.
+    private static String latestVisibleMember(String column, String visible) {
+        return "(SELECT " + column + " FROM media_tags mt CROSS JOIN media m WHERE mt.tag_id=t.id"
+                + " AND m.id=mt.media_id AND " + visible + " ORDER BY mt.media_id DESC LIMIT 1)";
+    }
+
+    static String batchLatestCoverSql(int count, boolean showHidden) {
+        return "SELECT t.id,cover.id,cover.uri FROM tags t CROSS JOIN media cover ON cover.id="
+                + latestVisibleMember("mt.media_id", visible("m", showHidden))
+                + " WHERE t.id IN (" + BulkMetadataEdit.marks(count) + ")";
     }
 
     static String coverUri(AppDatabase db, long tag, String coverProjection) {
@@ -539,7 +550,7 @@ public final class TagCatalog {
      * Fallback batch cover resolver using 3-tier sticky priority:
      * 1) Manual cover overrides (tags.cover_media_id);
      * 2) Surviving sticky defaults (tag_stats_cache.cover_media_id);
-     * 3) Latest media by covering-index MAX(mt.media_id) (no ROW_NUMBER() window sort);
+     * 3) Highest visible media id via a descending index seek per unresolved tag;
      * 4) Persists resolved (cover_media_id, cover_uri) to tag_stats_cache when library_rev is unchanged.
      */
     static Map<Long, String> resolveCoversBatch(AppDatabase db, List<Long> tagIds) {
@@ -623,7 +634,7 @@ public final class TagCatalog {
             }
         }
 
-        // 3. Fallback: MAX(mt.media_id) per unresolved tag
+        // 3. Stop as soon as each unresolved tag has a visible cover.
         List<Long> unresolved = new ArrayList<>(remaining.size());
         for (int i = 0; i < remaining.size(); i++) {
             long id = remaining.get(i);
@@ -633,13 +644,7 @@ public final class TagCatalog {
             for (int start = 0; start < unresolved.size(); start += 400) {
                 List<Long> chunk = unresolved.subList(start, Math.min(start + 400, unresolved.size()));
                 String[] args = toStringArgs(chunk);
-                String maxIdSql = "SELECT agg.tag_id,agg.latest_id,m.uri FROM ("
-                        + "SELECT mt.tag_id,MAX(mt.media_id) AS latest_id"
-                        + " FROM media_tags mt CROSS JOIN media m ON m.id=mt.media_id"
-                        + " WHERE mt.tag_id IN (" + BulkMetadataEdit.marks(chunk.size()) + ") AND " + visible
-                        + " GROUP BY mt.tag_id"
-                        + ") agg JOIN media m ON m.id=agg.latest_id";
-                try (Cursor c = sql.rawQuery(maxIdSql, args)) {
+                try (Cursor c = sql.rawQuery(batchLatestCoverSql(chunk.size(), showHidden), args)) {
                     while (c.moveToNext()) {
                         long tagId = c.getLong(0);
                         long mediaId = c.getLong(1);
@@ -701,32 +706,6 @@ public final class TagCatalog {
             });
         }
         return resolved;
-    }
-
-    static boolean canUseIndexCoverFastPath(LibraryQuery order) {
-        if (order == null) return false;
-        switch (order.sort) {
-            case "modified":
-            case "date":
-            case "manual":
-            case "taken":
-            case "takenModified":
-            case "size":
-            case "rating":
-            case "path":
-                return true;
-            case "name":
-                return "none".equals(order.grouping);
-            default:
-                return false;
-        }
-    }
-
-    static String megaTagCoverSql(LibraryQuery order) {
-        String visible = visible("m", HiddenPrefs.showHiddenInApp());
-        return "SELECT m.uri FROM media m WHERE " + visible
-                + " AND EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id=?)"
-                + " ORDER BY " + order.order() + " LIMIT 1";
     }
 
     private static void persistCoversToCache(AppDatabase db, Map<Long, String> resolved,

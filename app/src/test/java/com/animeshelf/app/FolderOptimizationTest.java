@@ -79,6 +79,38 @@ public class FolderOptimizationTest {
         return node;
     }
 
+    @Test public void snapshotBatchesKeepNullCoversAndRollbackTheWholeRevisionOnTailFailure() {
+        db = AppDatabase.get(ctx);
+        SQLiteDatabase sql = db.getWritableDatabase();
+        // A deferred write with six full batches and a short tail. Reusing bindings must not leak a URI.
+        sql.execSQL("WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<605)"
+                + " INSERT INTO media(uri,name,volume,folder_key,relative_path,date_modified,hidden)"
+                + " SELECT 'content://batch/'||i,'test.jpg','primary',printf('Series/F%03d',i),"
+                + " printf('Series/F%03d/',i),i,i=101 FROM seq");
+        var first = FolderStatsCache.readTree(ctx, db, false, true);
+        assertFalse(first.cacheHit);
+        FolderStatsCache.flushPendingCacheWrites();
+        var cached = FolderStatsCache.readTree(ctx, db, false, true);
+        assertTrue(cached.cacheHit);
+        assertEquals(605, cached.nodes.get("primary|Series").totalCount);
+        assertNull(cached.nodes.get("primary|Series/F101").coverUri);
+        assertEquals("content://batch/605", cached.nodes.get("primary|Series/F605").coverUri);
+
+        sql.execSQL("UPDATE media SET date_modified=999 WHERE folder_key='Series/F001'");
+        sql.execSQL("CREATE TRIGGER fail_tail BEFORE INSERT ON folder_stats_cache "
+                + "WHEN NEW.folder_path='primary|Series/F605' BEGIN SELECT RAISE(ABORT,'tail'); END");
+        var changed = FolderStatsCache.readTree(ctx, db, false, true);
+        assertFalse(changed.cacheHit);
+        assertEquals(999L, changed.nodes.get("primary|Series/F001").directModified);
+        FolderStatsCache.flushPendingCacheWrites();
+        try (Cursor c = sql.rawQuery("SELECT COUNT(*),MIN(direct_modified),MAX(library_rev) FROM folder_stats_cache", null)) {
+            assertTrue(c.moveToFirst());
+            assertEquals(605, c.getInt(0));
+            assertEquals(1L, c.getLong(1));
+            assertEquals(first.libraryRev, c.getLong(2));
+        }
+    }
+
     @Test public void persistedLargeTreeSpansWindowsAndChecksEachCoverRevision(){
         db=AppDatabase.get(ctx);
         SQLiteDatabase sql=db.getWritableDatabase();

@@ -214,9 +214,11 @@ public final class VectorSimd {
         BatchSlot[] hshHeap = new BatchSlot[12];
         int exactN = 0, pixelN = 0, semN = 0, locN = 0, copN = 0, hshN = 0;
 
-        byte[] tDino = new byte[ASV3_DINO_BYTES];
-        byte[] tSscd = new byte[ASV3_SSCD_BYTES];
-        byte[] summary = new byte[ASV3_MAX_SUMMARY_BYTES];
+        // Both vectors and the variable-length fingerprint are contiguous in ASV3.
+        // Keep one bulk read per candidate and share the small signed-byte dot loop.
+        final int sscdStart = ASV3_DINO_BYTES;
+        final int summaryStart = sscdStart + ASV3_SSCD_BYTES;
+        byte[] payload = new byte[summaryStart + ASV3_MAX_SUMMARY_BYTES];
 
         int start = Math.max(0, fromIdx);
         int end = candidateIndices != null ? Math.min(toIdx, candidateIndices.length) : Math.min(toIdx, totalCount);
@@ -243,14 +245,11 @@ public final class VectorSimd {
             float tDinoInv = slice.getFloat(base + 28);
             float tSscdInv = slice.getFloat(base + 32);
             slice.position(base + 36);
-            slice.get(tDino, 0, ASV3_DINO_BYTES);
-            slice.get(tSscd, 0, ASV3_SSCD_BYTES);
-            slice.get(summary, 0, summaryLen);
+            slice.get(payload, 0, summaryStart + summaryLen);
 
             float visual = 0f;
             if (hasDino && tDinoInv != 0f) {
-                int dot = 0;
-                for (int k = 0; k < ASV3_DINO_BYTES; k++) dot += qDino[k] * tDino[k];
+                int dot = dotInt8Java(qDino, 0, payload, 0, ASV3_DINO_BYTES);
                 visual = (float) ((double) dot * (double) qDinoInvNorm * (double) tDinoInv);
             }
 
@@ -260,8 +259,7 @@ public final class VectorSimd {
                     float qInv = qSscdInvNorms[r];
                     if (qInv == 0f) continue;
                     int off = r * ASV3_SSCD_BYTES;
-                    int dot = 0;
-                    for (int k = 0; k < ASV3_SSCD_BYTES; k++) dot += qSscd[off + k] * tSscd[k];
+                    int dot = dotInt8Java(qSscd, off, payload, sscdStart, ASV3_SSCD_BYTES);
                     float s = (float) ((double) dot * (double) qInv * (double) tSscdInv);
                     if (s > copy) copy = s;
                 }
@@ -269,14 +267,14 @@ public final class VectorSimd {
 
             boolean pixExact = true;
             for (int k = 0; k < 32; k++) {
-                if (qPixels[k] != summary[k]) {
+                if (qPixels[k] != payload[summaryStart + k]) {
                     pixExact = false;
                     break;
                 }
             }
             int wholeDist = 64, regionDist = 64;
             for (int hi = 0; hi < 6; hi++) {
-                long other = readBeLong(summary, 32 + hi * 8);
+                long other = readBeLong(payload, summaryStart + 32 + hi * 8);
                 if (other == 0L) continue;
                 for (int hj = 0; hj < 6; hj++) {
                     long qh = qHashes[hj];
@@ -286,17 +284,16 @@ public final class VectorSimd {
                     else if (dist < regionDist) regionDist = dist;
                 }
             }
-            int palDot = 0;
-            for (int k = 0; k < 64; k++) palDot += qPalette[k] * summary[80 + k];
+            int palDot = dotInt8Java(qPalette, 0, payload, summaryStart + 80, 64);
             float colors = palDot / (127f * 127f);
 
             int samples = (summaryLen - ASV3_MIN_SUMMARY_BYTES) >>> 3;
             float votes = 0f;
-            int pos = ASV3_MIN_SUMMARY_BYTES;
+            int pos = summaryStart + ASV3_MIN_SUMMARY_BYTES;
             for (int s = 0; s < samples; s++) {
                 int hits = 0;
                 for (int band = 0; band < 4; band++) {
-                    int key = ((summary[pos] & 0xff) << 8) | (summary[pos + 1] & 0xff);
+                    int key = ((payload[pos] & 0xff) << 8) | (payload[pos + 1] & 0xff);
                     pos += 2;
                     byte cnt = qBandsFlat[(band << 16) | key];
                     if (cnt == 1 || cnt == 2) hits++;

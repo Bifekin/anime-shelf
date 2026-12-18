@@ -182,16 +182,13 @@ final class TrashPurger {
             SQLiteDatabase sql=db.getWritableDatabase();
             sql.beginTransaction();
             try(SQLiteStatement ins=sql.compileStatement(
-                    "INSERT INTO file_journal(media_id,operation,status,source,destination,payload) VALUES(?,?,?,?,?,?)")){
+                    "INSERT INTO file_journal(media_id,operation,status,source,destination,payload) VALUES(?1,'PURGE','PURGING',?2,?2,?3)")){
                 for(Prepared prepared:freshEntries){
                     String token=prepared.dir.token();
                     ins.clearBindings();
                     ins.bindLong(1,prepared.media.id);
-                    ins.bindString(2,"PURGE");
-                    ins.bindString(3,"PURGING");
-                    ins.bindString(4,token);
-                    ins.bindString(5,token);
-                    ins.bindString(6,prepared.manifest.toString());
+                    ins.bindString(2,token);
+                    ins.bindString(3,prepared.manifest.toString());
                     prepared.journalId=ins.executeInsert();
                 }
                 sql.setTransactionSuccessful();
@@ -317,13 +314,16 @@ final class TrashPurger {
             }
         }
         // Recovery backups must not recreate deleted sidecars on the next queue run.
-        storage.forgetSidecarHistory(dir,m.hidden?Collections.singletonList(SidecarManager.canonicalName(m))
-                :Arrays.asList(SidecarManager.canonicalName(m),SidecarManager.legacyName(m)));
-        if(m.documentParent!=null&&!m.documentParent.isEmpty())storage.forgetSidecarHistory(storage.fromToken(m.documentParent),Arrays.asList(SidecarManager.baseName(m.name)+".xmp",m.name+".xmp"));
+        Set<String> keys=new LinkedHashSet<>();
+        String prefix=dir.token()+"/";
+        keys.add(prefix+SidecarManager.canonicalName(m));
+        if(!m.hidden)keys.add(prefix+SidecarManager.legacyName(m));
+        if(m.documentParent!=null&&!m.documentParent.isEmpty())addHistoryKeys(keys,m.documentParent,m.name);
         JSONArray histories=manifest.optJSONArray("histories");if(histories!=null)for(int i=0;i<histories.length();i++){
             JSONObject entry=histories.getJSONObject(i);String name=entry.getString("name");
-            storage.forgetSidecarHistory(storage.fromToken(entry.getString("directory")),Arrays.asList(SidecarManager.baseName(name)+".xmp",name+".xmp"));
+            addHistoryKeys(keys,entry.getString("directory"),name);
         }
+        storage.forgetSidecarHistory(keys);
         for(String name:members.keySet()){
             if(progress!=null)progress.check();
             StorageAccess.Ref ref=actual.get(name);
@@ -335,6 +335,12 @@ final class TrashPurger {
         // Invalidate caches before removing the record, so failures remain retryable.
         List<String> uris=new ArrayList<>();JSONArray list=manifest.getJSONArray("uris");for(int i=0;i<list.length();i++)uris.add(list.getString(i));
         return new Removed(m.id,dir.file,uris,m.hidden);
+    }
+
+    private void addHistoryKeys(Set<String> keys,String directory,String name){
+        String prefix=storage.fromToken(directory).token()+"/";
+        keys.add(prefix+SidecarManager.baseName(name)+".xmp");
+        keys.add(prefix+name+".xmp");
     }
 
     static final class Removed {

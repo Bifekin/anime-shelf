@@ -333,6 +333,56 @@ public class FileTransfer99Test {
         assertArrayEquals(new int[]{1,1},attempts);
     }
 
+    @Test public void movePreflightChecksPendingJournalsAndHiddenWritesBeforeTouchingSource() throws Exception {
+        Models.MediaItem item=media("blocked.png");
+        LocalMoves files=new LocalMoves();
+        var sql=db.getWritableDatabase();
+        for(String state:new String[]{"STAGING","COMMITTED","PURGING"}){
+            sql.execSQL("INSERT INTO file_journal(media_id,operation,status) VALUES(?,?,?)",
+                    new Object[]{item.id,state.equals("PURGING")?"PURGE":"MOVE",state});
+            assertThrows(IOException.class,()->files.transfer(item,target(),item.name,true,false,null));
+            assertFalse(target(item).exists());
+            sql.delete("file_journal","media_id=?",new String[]{""+item.id});
+        }
+        sql.execSQL("INSERT INTO hidden_records(media_id,orig_uri,orig_path,orig_dir,orig_name,hidden_path,"
+                +"hidden_sidecar_path,volume_key,hidden_at,state,image_key) VALUES(?,'','','','','','','',0,0,'')",
+                new Object[]{item.id});
+        assertThrows(IOException.class,()->files.transfer(item,target(),item.name,true,false,null));
+        assertFalse(target(item).exists());
+        assertArrayEquals(ORIGINAL,Files.readAllBytes(new File(item.path).toPath()));
+        assertEquals(0,FileOperations.recoverableCount(context));
+    }
+
+    @Test public void sameNameMoveDoesNotRewriteUnchangedIndexes() throws Exception {
+        Models.MediaItem item=media("stable.png");
+        db.getWritableDatabase().execSQL("CREATE TRIGGER guard_moved_columns BEFORE UPDATE OF "
+                +"deleted,offline,name,extension,sort_name,size,date_modified ON media "
+                +"BEGIN SELECT RAISE(ABORT,'unexpected rewrite'); END");
+        try {
+            Models.MediaItem moved=new LocalMoves().transfer(item,target(),item.name,true,false,null);
+            assertEquals(target(item).getAbsolutePath(),moved.path);
+            assertEquals(Uri.fromFile(target(item)).toString(),moved.uri);
+            assertEquals(item.size,moved.size);
+            assertEquals(item.dateModified,moved.dateModified);
+        } finally {
+            db.getWritableDatabase().execSQL("DROP TRIGGER guard_moved_columns");
+        }
+    }
+
+    @Test public void sameNameMoveRollsBackWhenSourceRevisionChangesBeforePublish() throws Exception {
+        Models.MediaItem item=media("revision.png");
+        LocalMoves files=new LocalMoves();
+        files.checkpoint=(point,job)->{
+            if("PAIR_VERIFIED".equals(point)) db.getWritableDatabase().execSQL(
+                    "UPDATE media SET offline=1 WHERE id=?",new Object[]{item.id});
+        };
+        assertThrows(IOException.class,()->files.transfer(item,target(),item.name,true,false,null));
+        assertTrue(db.getMedia(item.id).offline);
+        assertFalse(target(item).exists());
+        assertArrayEquals(ORIGINAL,Files.readAllBytes(new File(item.path).toPath()));
+        assertEquals(0,FileOperations.recoverableCount(context));
+    }
+
     @Test public void nativeMoveRecoveryBeforeAndAfterCommit() throws Exception {
         for (String boundary : new String[]{"IMAGE_COPIED", "PAIR_VERIFIED", "COMMITTED"}) {
             Models.MediaItem item = media(boundary + ".png");

@@ -145,12 +145,18 @@ public final class StorageAccess {
         throw new IOException("请先在工具中授权图片所在目录，标签修改已保留");
     }
     static boolean containsDocument(String root,String target){return root.equals(target)||target.startsWith(root+(root.endsWith(":")?"":"/"));}
+    private static boolean insideRoot(String canonicalPath,File root)throws IOException{
+        if(root==null)return false;
+        String base=root.getCanonicalPath();
+        return canonicalPath.equals(base)||canonicalPath.startsWith(base+File.separator);
+    }
     boolean requiresDirectoryGrant(File directory)throws IOException{
         if(Build.VERSION.SDK_INT<30||allFilesAccess())return false;
         String path=directory.getCanonicalPath();
-        List<File> privateRoots=new ArrayList<>(Arrays.asList(context.getFilesDir(),context.getCacheDir()));
-        privateRoots.addAll(Arrays.asList(context.getExternalFilesDirs(null)));privateRoots.addAll(Arrays.asList(context.getExternalCacheDirs()));
-        for(File root:privateRoots)if(root!=null){String base=root.getCanonicalPath();if(path.equals(base)||path.startsWith(base+File.separator))return false;}
+        // Resolving external roots can prepare directories on every mounted volume.
+        if(insideRoot(path,context.getFilesDir())||insideRoot(path,context.getCacheDir()))return false;
+        for(File root:context.getExternalFilesDirs(null))if(insideRoot(path,root))return false;
+        for(File root:context.getExternalCacheDirs())if(insideRoot(path,root))return false;
         String primary=Environment.getExternalStorageDirectory().getCanonicalPath(),raw=directory.getAbsolutePath();
         return path.equals(primary)||path.startsWith(primary+File.separator)||raw.startsWith("/storage/")||raw.equals("/sdcard")||raw.startsWith("/sdcard/");
     }
@@ -242,10 +248,23 @@ public final class StorageAccess {
         @Override public boolean move(File source,File target)throws IOException{return LocalFileMove.move(source,target);}
     };
     public File journalDir(){File d=new File(context.getFilesDir(),"sidecar-journal");d.mkdirs();return d;}
-    void forgetSidecarHistory(Ref directory,Collection<String> names)throws Exception{
-        for(String name:names){
-            String id=hash((directory.token()+"/"+name).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            for(String suffix:new String[]{".json",".bak",".payload"}){File file=new File(journalDir(),id+suffix);if(file.exists()&&!file.delete())throw new IOException("无法移除这张图片的元数据恢复记录，请重试");}
+    void forgetSidecarHistory(Set<String> keys)throws Exception{
+        synchronized(JOURNAL_LOCK){
+            File dir=journalDir();
+            // Inspect only the first entry, including orphan backups. Never cache emptiness
+            // across images: a new journal may have appeared after the previous purge.
+            try(DirectoryStream<Path> entries=Files.newDirectoryStream(dir.toPath())){
+                if(!entries.iterator().hasNext())return;
+            }catch(IOException|DirectoryIteratorException unavailable){
+                // If enumeration fails, still check the exact paths below.
+            }
+            for(String key:keys){
+                String id=hash(key.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                for(String suffix:new String[]{".json",".bak",".payload"}){
+                    File file=new File(dir,id+suffix);
+                    if(file.exists()&&!file.delete())throw new IOException("无法移除这张图片的元数据恢复记录，请重试");
+                }
+            }
         }
     }
     private static final Object JOURNAL_LOCK = new Object();
