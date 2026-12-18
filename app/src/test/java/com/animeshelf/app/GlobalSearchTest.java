@@ -42,6 +42,16 @@ public class GlobalSearchTest {
         db = AppDatabase.get(context);
     }
 
+    @Test public void optionalFtsProbeKeepsChineseBigramsAndProviderSpecificFallback() {
+        var sql=db.getWritableDatabase();
+        GlobalSearch.ensure(sql);
+        if(!GlobalSearch.canProbeFts5(sql)) assertFalse(GlobalSearch.hasFts5(sql));
+        try(Cursor indexes=sql.rawQuery("PRAGMA index_info(idx_bigrams_media)",null)) {
+            assertTrue(indexes.moveToFirst());
+            assertEquals("media_id",indexes.getString(2));
+        }
+    }
+
     @After
     public void tearDown() throws Exception {
         if (db != null) db.close();

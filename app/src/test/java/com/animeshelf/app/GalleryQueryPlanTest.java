@@ -105,6 +105,29 @@ public class GalleryQueryPlanTest {
         compare(q,false);
     }
 
+    @Test public void directCoverProjectionUsesOnlyTheWinningRowsIncludingNullAndNegativeDates() throws Exception {
+        var q=new LibraryQuery();
+        q.foldStacks=true;
+        for (int i=0;i<16;i++) {
+            long a=add("a"+i,101), b=add("b"+i,102), c=add("c"+i,103);
+            long group=library.stacks.group(List.of(a,b,c),null);
+            sql.execSQL("UPDATE media_stacks SET cover_media_id=? WHERE id=?",new Object[]{c,group});
+            sql.execSQL("UPDATE media SET date_modified=? WHERE id=?",new Object[]{
+                    switch(i%4){case 0->null;case 1->Long.MIN_VALUE;case 2->0L;default->Long.MAX_VALUE;},a});
+            sql.execSQL("UPDATE media SET date_modified=? WHERE id=?",new Object[]{i%4==2?-1:101,b});
+            sql.execSQL("UPDATE media SET hidden=? WHERE id=?",new Object[]{i%2==0?1:0,c});
+            if(i>=12) sql.execSQL("INSERT OR IGNORE INTO stack_reconcile(stack_id) VALUES(?)",new Object[]{group});
+        }
+        for(boolean ascending:List.of(false,true)) {
+            q.ascending=ascending;
+            assertFalse(compare(q,true).isEmpty());
+        }
+        var where=q.where(db);
+        var plan=q.orderedIndexSql(where,q.browse(where,true),"m.id,m.date_modified,m.stack_id,cards.visible_count");
+        assertTrue(plan.contains("representative_time"));
+        assertFalse(plan.contains("CROSS JOIN media m"));
+    }
+
     @Test public void sparsePlanPreservesScopeAfterEditsWithoutMaterializingCandidateIds() {
         long a=add("a",1),b=add("b",2),c=add("c",3);
         long common=db.createTag("发色"),rare=db.createTag("角色"),excluded=db.createTag("不展示");

@@ -208,21 +208,47 @@ public class StartupAndScrollBenchmark {
 
     // Newer system images can omit the launch marker expected by the older gfxinfo parser.
     // Wait for ActivityManager and the actual target UI, without retrying inside a measured run.
-    static void startGallery(MacrobenchmarkScope scope) {
+    static void startGallery(MacrobenchmarkScope scope) { startGallery(scope,false); }
+
+    private static void startGallery(MacrobenchmarkScope scope,boolean all) {
         if (android.os.Build.VERSION.SDK_INT<36) {
-            scope.startActivityAndWait();
+            if (all) scope.startActivityAndWait(new android.content.Intent(android.content.Intent.ACTION_MAIN)
+                    .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+                    .setClassName(TARGET_PACKAGE,"com.animeshelf.app.MainActivity").putExtra("section",0));
+            else scope.startActivityAndWait();
             return;
         }
         UiDevice device=scope.getDevice();
         try {
             String result=device.executeShellCommand("am start -W -f 0x10008000 -a android.intent.action.MAIN"
-                    +" -c android.intent.category.LAUNCHER -n "+TARGET_PACKAGE+"/com.animeshelf.app.MainActivity");
+                    +" -c android.intent.category.LAUNCHER -n "+TARGET_PACKAGE+"/com.animeshelf.app.MainActivity"
+                    +(all?" --ei section 0":""));
             assertTrue("Target failed to start: "+result,result.contains("Status: ok"));
         } catch (java.io.IOException failure) {
             throw new AssertionError("Failed to start benchmark gallery",failure);
         }
         assertTrue("Target gallery never drew navigation",
                 device.wait(Until.hasObject(By.res(TARGET_PACKAGE,"navTabAll").enabled(true)),UI_TIMEOUT_MS));
+    }
+
+    /** Include asynchronous index work in the trace. Initial-display time alone omits the first grid. */
+    @Test public void coldAllGallery() {
+        benchmarkRule.measureRepeated(TARGET_PACKAGE,Collections.singletonList(new StartupTimingMetric()),
+                CompilationMode.DEFAULT,StartupMode.COLD,5,
+                scope->{ scope.pressHome(); return Unit.INSTANCE; },
+                scope->{
+                    long start=android.os.SystemClock.elapsedRealtime();
+                    startGallery(scope,true);
+                    UiDevice device=scope.getDevice();
+                    assertTrue("Cold All gallery did not publish media",
+                            device.wait(Until.hasObject(By.res(TARGET_PACKAGE,"mediaTile")),UI_TIMEOUT_MS));
+                    String id=requireFirstVisibleMediaId(device,"cold All gallery");
+                    android.os.Bundle stats=new android.os.Bundle();
+                    stats.putString("stream","coldToObservedTileMs="+(android.os.SystemClock.elapsedRealtime()-start)
+                            +" first="+id+"\n");
+                    androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().sendStatus(2,stats);
+                    return Unit.INSTANCE;
+                });
     }
 
     @Test public void warmStartup() {

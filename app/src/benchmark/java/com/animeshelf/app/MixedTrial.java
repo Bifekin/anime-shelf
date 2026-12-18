@@ -58,10 +58,8 @@ final class MixedTrial {
         Activity activity=null;
         try {
             for (int i=1;i<=48;i++) expected[i%48]=fingerprint(i);
-            Intent intent=new Intent(context,MainActivity.class).putExtra("section",0)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK);
-            activity=instrument.startActivitySync(intent);
-            MediaRecyclerView grid=waitForGrid(activity);
+            activity=openGallery(instrument);
+            MediaRecyclerView grid=waitForGrid(instrument,activity);
             var modes=PerformanceBudget.Mode.values();
             for(int pass=-1;pass<3;pass++) {
                 for(int turn=0;turn<3;turn++) {
@@ -92,7 +90,33 @@ final class MixedTrial {
         return null;
     }
 
-    private MediaRecyclerView waitForGrid(Activity activity) {
+    private static Activity openGallery(Instrumentation instrument) {
+        Intent intent=new Intent(instrument.getTargetContext(),MainActivity.class).putExtra("section",0)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        return instrument.startActivitySync(intent);
+    }
+
+    /** First entry after synthetic library integrity checks, without the mixed test's decode warm-up. */
+    static String entry(Instrumentation instrument) {
+        long start=SystemClock.elapsedRealtime();
+        Activity activity=openGallery(instrument);
+        try {
+            long launched=SystemClock.elapsedRealtime();
+            MediaRecyclerView grid=waitForGrid(instrument,activity);
+            long first=SystemClock.elapsedRealtime();
+            long[] id={0};
+            instrument.runOnMainSync(()->{
+                int position=grid.firstMediaPosition();
+                if (position>=0) id[0]=grid.mediaAdapter().getItem(position).id;
+            });
+            if(id[0]<=0) throw new AssertionError("Missing first media ID");
+            return "entry launchMs="+(launched-start)+" observedMs="+(first-start)+" firstId="+id[0];
+        } finally {
+            instrument.runOnMainSync(activity::finish);
+        }
+    }
+
+    private static MediaRecyclerView waitForGrid(Instrumentation instrument,Activity activity) {
         var grid=new AtomicReference<MediaRecyclerView>();
         long limit=SystemClock.elapsedRealtime()+20000;
         do {

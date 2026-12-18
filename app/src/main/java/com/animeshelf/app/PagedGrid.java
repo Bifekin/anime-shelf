@@ -1037,6 +1037,7 @@ public final class PagedGrid implements AutoCloseable {
                     final int fallback=location;
                     activity.runOnUiThread(()->{
                         if(!current(token))return;
+                        long entered=measuring?android.os.SystemClock.elapsedRealtimeNanos():0L;
                         pendingQuery=null;pendingPosition=null;
                         similarRun=run;
                         restoringPosition=null;
@@ -1044,6 +1045,7 @@ public final class PagedGrid implements AutoCloseable {
                         query=spec;index=loaded;selectionToken=saved;selectionHash=loaded.idsHash;selectionCount=count;total=count;
                         windowStart=start;windowEnd=limit;
                         dateLabel=dateFormat(spec);
+                        long formatted=measuring?android.os.SystemClock.elapsedRealtimeNanos():0L;
                         grid.prepareWindow(spec,sectionTotals,start==0);
                         pendingSelection=null;pendingSelectionToken=null;
                         adapter.selected.use(loaded.stacks);
@@ -1067,7 +1069,9 @@ public final class PagedGrid implements AutoCloseable {
                             boolean keep=count>0&&managingSearch()&&(adapter.isSelectionMode()||small!=null);
                             adapter.setSelectionMode(keep);
                         }else if(!reselect.isEmpty())adapter.setSelectionMode(true);
+                        long prepared=measuring?android.os.SystemClock.elapsedRealtimeNanos():0L;
                         installWindow(page);
+                        long installed=measuring?android.os.SystemClock.elapsedRealtimeNanos():0L;
                         if(anchor!=null&&anchor.prefix()>=0&&grid.hasPrefix())
                             grid.restoreAnchor(new long[]{Long.MIN_VALUE,anchor.prefix(),anchor.offset()});
                         else if(anchor!=null&&anchor.ids().length>0&&!page.isEmpty()){
@@ -1084,7 +1088,12 @@ public final class PagedGrid implements AutoCloseable {
                                 +" indexUs="+(afterIndex-beforeIndex)/1000
                                 +" pageUs="+(beforeSave-afterIndex)/1000
                                 +" selectionUs="+(afterSave-beforeSave)/1000
-                                +" dispatchUs="+(android.os.SystemClock.elapsedRealtimeNanos()-afterSave)/1000);
+                                +" dispatchUs="+(android.os.SystemClock.elapsedRealtimeNanos()-afterSave)/1000
+                                +" queueUs="+(entered-afterSave)/1000
+                                +" formatUs="+(formatted-entered)/1000
+                                +" prepareGridUs="+(prepared-formatted)/1000
+                                +" installUs="+(installed-prepared)/1000
+                                +" notifyUs="+(android.os.SystemClock.elapsedRealtimeNanos()-installed)/1000);
                     });
                     return;
                 }

@@ -56,6 +56,7 @@ public class BackgroundSyncAndRecoveryTest {
         WorkManagerTestInitHelper.initializeTestWorkManager(context, config);
 
         LibraryMaintenanceWorker.schedule(context);
+        LibraryMaintenanceWorker.schedule(context);
 
         List<WorkInfo> infos = WorkManager.getInstance(context)
                 .getWorkInfosForUniqueWork(LibraryMaintenanceWorker.UNIQUE_WORK_NAME)

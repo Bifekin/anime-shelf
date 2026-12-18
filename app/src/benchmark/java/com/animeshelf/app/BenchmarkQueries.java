@@ -117,6 +117,9 @@ final class BenchmarkQueries {
         var scope=query.indexScope(library,false);
         var source=query.indexBrowse(scope,true);
         String sql=query.orderedIndexSql(scope,source,"m.id,m.date_modified,m.stack_id,cards.visible_count");
+        try (var plan=library.getReadableDatabase().rawQuery("EXPLAIN QUERY PLAN "+sql,source.args().toArray(new String[0]))) {
+            while(plan.moveToNext()) output.accept("foldedPlan="+plan.getString(3));
+        }
         try (var scan=IndexWindow.open(library,sql,source.args().toArray(new String[0]),null)) {
             var c=scan.rows;
             if(c.getCount()!=expected)throw new AssertionError("Wrong count");

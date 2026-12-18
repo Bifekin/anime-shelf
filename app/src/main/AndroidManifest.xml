@@ -86,6 +86,12 @@
         <provider android:name=".ShareProvider" android:authorities="${applicationId}.share" android:exported="false" android:grantUriPermissions="false">
             <grant-uri-permission android:pathPrefix="/media/" />
         </provider>
+        <!-- Keep other Startup initializers. WorkManager is created on demand by GalleryApplication. -->
+        <provider android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup" android:exported="false" tools:node="merge">
+            <meta-data android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup" tools:node="remove" />
+        </provider>
         <!-- Keep native model loading at explicit inference entry points, outside gallery startup. -->
         <provider android:name="ai.onnxruntime.TelemetryInitializer" tools:node="remove" />
         <activity android:name=".HarukaDictionaryActivity" android:exported="false" />

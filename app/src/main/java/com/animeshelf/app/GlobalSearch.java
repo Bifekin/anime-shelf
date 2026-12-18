@@ -93,6 +93,20 @@ final class GlobalSearch {
         ensureBigramsSchema(sql);
     }
 
+    // An older SQLite may not understand module_list. Only skip the existing creation
+    // probe if the engine returns a populated module list that explicitly omits FTS5.
+    static boolean canProbeFts5(SQLiteDatabase sql){
+        try(Cursor modules=sql.rawQuery("PRAGMA module_list",null)){
+            if(!modules.moveToFirst()) return true;
+            do {
+                if("fts5".equalsIgnoreCase(modules.getString(0))) return true;
+            } while(modules.moveToNext());
+            return false;
+        }catch(android.database.sqlite.SQLiteException unknown){
+            return true;
+        }
+    }
+
     private static void ensureFts5(SQLiteDatabase sql){
         try{
             boolean existed=false;
@@ -100,6 +114,7 @@ final class GlobalSearch {
                 existed=c.moveToFirst();
             }
             if(!existed){
+                if(!canProbeFts5(sql))return;
                 sql.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS media_fts USING fts5("
                         +"name,relative_path,path,content='media',content_rowid='id',tokenize='trigram')");
                 sql.execSQL("INSERT INTO media_fts(media_fts) VALUES('rebuild')");

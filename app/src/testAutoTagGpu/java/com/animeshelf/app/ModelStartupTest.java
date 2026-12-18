@@ -13,6 +13,17 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 34, 35})
 public class ModelStartupTest {
+    @Test public void periodicMaintenanceInitializesOnDemandWithoutDisablingOtherStartupComponents() {
+        var app=RuntimeEnvironment.getApplication();
+        assertTrue(app instanceof androidx.work.Configuration.Provider);
+        var provider=app.getPackageManager().resolveContentProvider(
+                app.getPackageName()+".androidx-startup",PackageManager.GET_META_DATA);
+        assertNotNull(provider);
+        assertNotNull(provider.metaData);
+        assertFalse(provider.metaData.containsKey("androidx.work.WorkManagerInitializer"));
+        assertTrue(provider.metaData.containsKey("androidx.profileinstaller.ProfileInstallerInitializer"));
+    }
+
     @Test public void localMediaDoesNotNeedOnnxTelemetryAtProcessStart() throws Exception {
         var app = RuntimeEnvironment.getApplication();
         var pm = app.getPackageManager();

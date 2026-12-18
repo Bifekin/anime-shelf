@@ -66,6 +66,29 @@ final class QueryAlternatives {
         new TagSetTrial(db,count,out).run();
     }
 
+    /** Compare the pre-2.0.137 plan to the production planner under the same page-cache conditions. */
+    void compareCoverRead() {
+        var q=new LibraryQuery();
+        q.sort="modified";
+        q.ascending=false;
+        q.foldStacks=true;
+        var scope=q.indexScope(db,false);
+        if(!scope.args.isEmpty())throw new AssertionError("Use unfiltered synthetic media");
+        var source=q.indexBrowse(scope,true);
+        String cols="m.id,m.date_modified,m.stack_id,cards.visible_count";
+        String singles="SELECT m.id,m.date_modified,0,1 FROM media m WHERE ("+scope.where+")"
+                +" AND m.id NOT IN(SELECT id FROM media WHERE stack_id>0)";
+        var group=new SmartRule.Sql("("+scope.where+") AND m.stack_id>0",scope.args);
+        String prior=q.browse(group,true).select(cols)
+                .replace("FROM media m LEFT JOIN media_stacks own","FROM media m INDEXED BY idx_media_stack LEFT JOIN media_stacks own");
+        if(!prior.contains("INDEXED BY idx_media_stack") || !prior.contains("CROSS JOIN media m"))
+            throw new AssertionError("Review the reference query after planner changes");
+        String legacy=singles+" UNION ALL "+prior+" ORDER BY 2 DESC,1 DESC";
+        String current=q.orderedIndexSql(scope,source,cols);
+        compare("covers","chronological",count*3/5,
+                new Plan("rejoin",legacy,true),new Plan("covering",current,true));
+    }
+
     private long allocatedBytes() {
         return (DatabaseUtils.longForQuery(sql,"PRAGMA page_count",null)
                 -DatabaseUtils.longForQuery(sql,"PRAGMA freelist_count",null))

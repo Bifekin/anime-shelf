@@ -94,11 +94,7 @@ public final class LibraryQuery {
         if (!folded) return new Browse(browseFrom(scope), scope.where, scope.args, false);
         // Aggregate only narrow fields. Fetch the representative by rowid before applying
         // the display order, group key or page boundary. Bind the user's scope just once.
-        return foldedSource(scope,false);
-    }
-
-    private Browse foldedSource(SmartRule.Sql scope,boolean membersOnly) {
-        return new Browse("(" + foldedCards(scope, false, membersOnly) + ") cards CROSS JOIN " + from(),
+        return new Browse("(" + foldedCards(scope, false, false) + ") cards CROSS JOIN " + from(),
                 "m.id=cards.representative", scope.args, true);
     }
 
@@ -113,8 +109,10 @@ public final class LibraryQuery {
                     +" AND m.id NOT IN(SELECT id FROM media WHERE stack_id>0)";
             var stacked=new SmartRule.Sql("("+scope.where+") AND m.stack_id>0",scope.args);
             String direction=isAscending()?" ASC":" DESC";
-            return singles+" UNION ALL "+foldedSource(stacked,true).select(columns)
-                    +" ORDER BY 2"+direction+",1"+direction;
+            // Keep the narrow stack scan covering. A second media lookup for each representative
+            // becomes thousands of random reads when the database is cold.
+            return singles+" UNION ALL SELECT representative,representative_time,representative_stack,visible_count"
+                    +" FROM ("+foldedCards(stacked,false,true)+") ORDER BY 2"+direction+",1"+direction;
         }
         return source.select(columns)+" ORDER BY "+order();
     }
@@ -136,6 +134,10 @@ public final class LibraryQuery {
                 :"album".equals(mode)?"media m NOT INDEXED":GlobalSearch.mediaSource(scope);
         String columns = countOnly ? "1" : "CAST(substr(MIN(CASE WHEN own.id IS NULL OR m.id=own.cover_media_id THEN m.id ELSE " + rank
                 + " END),-20) AS INTEGER) AS representative,COUNT(*) AS visible_count";
+        // SQLite's single built-in MIN selects all bare columns from its winning row.
+        // The rank includes the unique media ID, and each group has at most one explicit cover.
+        // Keep this projection paired with that single MIN. COUNT(*) does not select a row.
+        if (membersOnly) columns+=",m.date_modified AS representative_time,m.stack_id AS representative_stack";
         return "SELECT " + columns + " FROM " + table + " LEFT JOIN media_stacks own ON own.id=m.stack_id AND m.stack_id>0"
                 + " AND m.deleted=0 AND m.offline=0"
                 + " AND m.stack_id NOT IN(SELECT stack_id FROM stack_reconcile)"

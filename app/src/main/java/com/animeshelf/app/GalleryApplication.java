@@ -26,7 +26,12 @@ import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
-public class GalleryApplication extends Application {
+public class GalleryApplication extends Application implements androidx.work.Configuration.Provider {
+    @Override @androidx.annotation.NonNull
+    public androidx.work.Configuration getWorkManagerConfiguration() {
+        return new androidx.work.Configuration.Builder().build();
+    }
+
     private static final int MAX_CRASH_LOGS = 10;
     private static final long ANR_TIMEOUT_MS = 4_000L;
     private static final Pattern STORAGE_EMULATED_PATH =
@@ -97,8 +102,11 @@ public class GalleryApplication extends Application {
         installCrashLogger();
         PerformanceBudget.startProcess();
         installForegroundTracking();
-        if (!"robolectric".equalsIgnoreCase(Build.FINGERPRINT)) {
-            LibraryMaintenanceWorker.schedule(this);
+        if (!"robolectric".equalsIgnoreCase(Build.FINGERPRINT) && getPackageName().equals(Application.getProcessName())) {
+            // Existing periodic work remains scheduled. Do not open WorkManager's database
+            // while the first activity is inflating, or in the isolated accelerator process.
+            new Handler(Looper.getMainLooper()).postDelayed(
+                    () -> TaskUi.worker.execute(() -> LibraryMaintenanceWorker.schedule(this)), 4000L);
         }
         if (BuildConfig.DEBUG) {
             StrictMode.setThreadPolicy(new StrictMode.ThreadPolicy.Builder()
