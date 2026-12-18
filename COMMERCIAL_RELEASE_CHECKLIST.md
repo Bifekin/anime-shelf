@@ -1,30 +1,22 @@
-# 次元相册（AnimeShelf）商用发布核对清单
+# 堆次元相册 · 本地发布检查
 
-## 1. 正式签名与密钥管理
+## 签名和连续升级
 
-1. 运行 `.\scripts\generate_release_keystore.ps1` 生成独立商用 `.jks` 签名密钥（**严禁提交至 Git**）。
-2. 通过环境变量或本机 `local.properties` 注入签名参数：
-   - `ANIME_SHELF_KEYSTORE` / `RELEASE_STORE_FILE`
-   - `ANIME_SHELF_STORE_PASSWORD` / `RELEASE_STORE_PASSWORD`
-   - `ANIME_SHELF_KEY_ALIAS` / `RELEASE_KEY_ALIAS`
-   - `ANIME_SHELF_KEY_PASSWORD` / `RELEASE_KEY_PASSWORD`
-3. 从旧开发签名升级到正式商用签名时，提示用户先在「设置 → 备份和还原」导出完整图库备份及 XMP，卸载旧版后再安装正式版还原。
+- [ ] 正式包固定为 `com.animeshelf.app`，从已交付版本递增版本码和版本名。通过 `.\scripts\release.ps1 -Offline -Archive` 生成本机签名包，核实 APK 证书与首次正式签名一致。后续构建禁止重新生成密钥。
+- [ ] 离线分别保管原 PKCS12 密钥库和密码。Windows 账户保护的密码文件不能代替异机恢复所需的密码。仓库不保存任何签名材料。
+- [ ] 兼容迁出包固定为原图搜身份，先核实原签名，再原地升级。正式版并排安装后通过配套应用交接，验证旧库不变、私有回收站、模型、标注、草稿、相册、设置和重复迁入拦截。不要卸载旧应用来解决签名冲突。授权需重新授予，旧保险箱不迁移。
+- [ ] 普通升级仅覆盖相同签名的正式版。验收已有正式库的覆盖升级，确认媒体原件、元数据及数据库关联仍然可用。
 
-## 2. 模块化架构与多芯片 AI / AAB 分发
+## 本机 APK 和硬件
 
-- 工程已拆分为 `:core-storage`（SQLite/FTS5/AES-GCM Vault）、`:core-media`（缩略图/TiledDrawable/Media3/AI 元数据与主色调提取）、`:core-ai`（NEON SIMD + LSH 搜图与缓存）、`:app`（UI/导航/业务流程）、`:benchmark`（Macrobenchmark 与 ART Baseline Profiles）。
-- 商店分发使用 `.\gradlew.bat bundleImageSearch`（或 `bundleRelease`）产出 `.aab`，已启用 `abi` / `density` / `language` split，并内嵌 `app/src/main/baseline-prof.txt` + `androidx.profileinstaller`。
-- 若需面向非骁龙 8 Elite 旗舰机型（如骁龙 8 Gen 2/3）打全量 QNN SoC 包，构建时附加 `-PincludeAllQnnSocs=true`。
+- [ ] ARM64 为当前交付目标。模型标注、搜图、相似与堆叠共享一套产品逻辑。验证兼容设备上的加速和其他 ARM64 设备的 CPU 回退，验证未加载权重时仍能使用基础图库。
+- [ ] 调试、预览、性能测试均使用独立的应用 ID。模拟器的 x86_64 测试包仅用于兼容性和对照测试。比对原生库、模型资源、APK 体积、签名和 SHA-256，按版本归档。
+- [ ] 正式版禁用调试。确认正式 APK 不含合成图库测试仪器和旧版数据提供方。核对第三方通知及模型授权，权重和个人媒体不得进入验收产物。
 
-## 3. 发布前自动化门禁
+## 自动化和体验验收
 
-- [ ] 核心库单测通过：`.\gradlew.bat :core-storage:testDebugUnitTest :core-media:testDebugUnitTest :core-ai:testDebugUnitTest`
-- [ ] 全量应用单测与国际化门禁通过（Windows 建议 `"-Djava.io.tmpdir=C:\tmp"`）：`.\gradlew.bat :app:testDebugUnitTest :app:testImageSearchUnitTest`
-- [ ] 10 万张级性能与 Schema SLA 门禁通过：`.\gradlew.bat :app:testDebugUnitTest --tests "com.animeshelf.app.CommercialPerformanceGateTest"`
-- [ ] 三语（简体中文 / 英语 / 日语）资源完整性与 Lint 零错误：`.\gradlew.bat :app:lintRelease`
-- [ ] R8 混淆、资源裁剪与版本化 APK 产出：`.\gradlew.bat :app:assembleRelease :app:assembleReview :app:assembleImageSearch`
-- [ ] Macrobenchmark 模块编译与真机基线验证：
-  - 编译校验：`.\gradlew.bat :benchmark:assembleBenchmark`
-  - 真机冷启动与 120Hz 滚动帧率验收（冷启动 `< 350ms`，掉帧率 `< 1%`）：`.\gradlew.bat :benchmark:connectedBenchmarkAndroidTest`
-- [ ] 一键脱敏诊断包验证：在「设置 → 诊断与崩溃日志 → 导出诊断包」导出 ZIP，核对无本机真实路径与隐私信息。
-- [ ] 第三方许可证核对：`THIRD_PARTY_NOTICES.md`、`licenses/`（ONNX Runtime、QNN Runtime、BouncyCastle、Metadata-Extractor、Media3）随包分发合规。
+- [ ] 核心库与全功能应用单测通过。运行 `.\gradlew.bat :core-storage:testDebugUnitTest :core-media:testDebugUnitTest :core-ai:testDebugUnitTest :app:testDebugUnitTest`。列明缺少模型或设备导致的跳过项。
+- [ ] 通过 `:app:lintRelease` 和 R8 构建，复核三语资源与历史警告。导出诊断压缩包，核对无原始路径或隐私信息。
+- [ ] `CommercialPerformanceGateTest` 通过。对照 1 万、5 万、10 万张合成数据和最多 300 万条标签关系的查询与分页，逐项核对 ID 顺序、堆叠和数量。详见 [性能基准](docs/性能基准.md)。
+- [ ] 编译并运行 `:app:assembleBenchmark` 与 `:benchmark:assembleBenchmark` 对应的专用测试包。目标真机验证冷／热启动、连续滑动、快速反向和混合任务。保留冷启动小于 350 ms、120 Hz 掉帧比例低于 1% 的历史目标，报告时必须写明设备、数据与测量口径，不使用模拟器代替真机成绩。
+- [ ] 在均衡、浏览优先、处理优先验证任务暂停、中断恢复、过热及低内存保护。旧版迁移中断、外部 XMP 冲突、文件移动和完全同图回收要单独复核。

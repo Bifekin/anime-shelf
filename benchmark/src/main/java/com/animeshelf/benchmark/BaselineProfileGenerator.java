@@ -3,7 +3,6 @@ package com.animeshelf.benchmark;
 import androidx.benchmark.macro.junit4.BaselineProfileRule;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.uiautomator.By;
-import androidx.test.uiautomator.Direction;
 import androidx.test.uiautomator.UiObject2;
 import androidx.test.uiautomator.Until;
 import kotlin.Unit;
@@ -13,7 +12,7 @@ import org.junit.runner.RunWith;
 
 /**
  * Generates an on-device ART Baseline Profile covering cold launch, bottom-nav tab switches,
- * high-velocity gallery scrolling, and global search transitions.
+ * and high-velocity gallery scrolling.
  */
 @RunWith(AndroidJUnit4.class)
 public class BaselineProfileGenerator {
@@ -32,11 +31,11 @@ public class BaselineProfileGenerator {
                 true,
                 scope -> {
                     scope.pressHome();
-                    scope.startActivityAndWait();
+                    StartupAndScrollBenchmark.startGallery(scope);
 
                     String[] tabs = {"navTabAll", "navTabFolders", "navTabAlbums", "navTabTags"};
                     for (String tabId : tabs) {
-                        UiObject2 tab = scope.getDevice().wait(Until.findObject(By.res(TARGET_PACKAGE, tabId)), 2_000L);
+                        UiObject2 tab = scope.getDevice().wait(Until.findObject(By.res(TARGET_PACKAGE, tabId).enabled(true)), 5_000L);
                         if (tab != null) {
                             tab.click();
                             scope.getDevice().waitForIdle();
@@ -47,10 +46,9 @@ public class BaselineProfileGenerator {
                     if (allTab != null) allTab.click();
                     UiObject2 content = scope.getDevice().wait(Until.findObject(By.res(TARGET_PACKAGE, "content")), 2_000L);
                     if (content != null) {
-                        content.setGestureMargin(scope.getDevice().getDisplayWidth() / 8);
-                        content.fling(Direction.DOWN);
+                        StartupAndScrollBenchmark.swipeViewport(scope.getDevice(), content.getVisibleBounds(), true);
                         scope.getDevice().waitForIdle();
-                        content.fling(Direction.UP);
+                        StartupAndScrollBenchmark.swipeViewport(scope.getDevice(), content.getVisibleBounds(), false);
                         scope.getDevice().waitForIdle();
                     }
                     return Unit.INSTANCE;

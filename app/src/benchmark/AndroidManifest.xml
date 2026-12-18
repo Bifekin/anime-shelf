@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Only installed with :app:assembleBenchmark. No receiver or provider in the user app. -->
+    <instrumentation android:name="com.animeshelf.app.SyntheticLibrary"
+        android:label="AnimeShelf isolated scale dataset"
+        android:targetPackage="${applicationId}" />
+</manifest>

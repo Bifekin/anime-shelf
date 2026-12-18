@@ -1,0 +1,90 @@
+package com.animeshelf.app;
+
+import android.os.SystemClock;
+import java.util.Arrays;
+import java.util.List;
+import java.util.function.Consumer;
+
+/** Run the production search compiler and gallery page loader on the same synthetic library. */
+final class BenchmarkQueries {
+    private static final int PAGE=72, RUNS=5;
+    private final AppDatabase library;
+    private final int count;
+    private final Consumer<String> output;
+    private BenchmarkQueries(AppDatabase library,int count,Consumer<String> output) {
+        this.library=library;this.count=count;this.output=output;
+    }
+    static void run(AppDatabase db,int count,Consumer<String> output) {
+        var suite=new BenchmarkQueries(db,count,output);
+        suite.measure("plain",new LibraryQuery(),count);
+        suite.measure("dense",suite.rules(1),count);
+        suite.measure("rare",suite.rules(4),count/997);
+        int expected=0;
+        for (int id=10;id<=count;id+=10) if (id%7!=0 && id%6>=4) expected++;
+        suite.measure("combined",suite.rules(1,2,3),expected);
+        var folded=new LibraryQuery();
+        folded.foldStacks=true;
+        suite.measure("folded",folded,count*3/5);
+    }
+
+    private LibraryQuery rules(int... tags) {
+        SmartRule tree=new SmartRule();
+        for (int id:tags) tree.conditions.add(new SmartRule.Condition("tagId","eq",""+id));
+        if (tags.length>1) {
+            tree.conditions.add(new SmartRule.Condition("rating","gte","4"));
+            tree.conditions.add(new SmartRule.Condition("favorite","eq","0"));
+        }
+        SearchSpec spec=new SearchSpec();
+        spec.advanced=tree.toJson();
+        spec.fold=false;
+        return spec.query();
+    }
+
+    private void measure(String name,LibraryQuery query,int expected) {
+        query.sort="modified";
+        query.ascending=false;
+        query.grouping="none";
+        var db=library.getReadableDatabase();
+        long[] first=new long[RUNS],page=new long[RUNS],full=new long[RUNS];
+        long hash=0;
+        for (int pass=-1;pass<RUNS;pass++) {
+            long start=SystemClock.elapsedRealtimeNanos();
+            var source=query.browse(library);
+            String sql=source.select("m.id,m.date_modified")+" ORDER BY "+query.order();
+            String[] values=source.args().toArray(new String[0]);
+            int read=0;
+            long current=0xcbf29ce484222325L;
+            long[] prefix=new long[Math.min(PAGE,expected)];
+            long firstNanos=0;
+            try (var rows=db.rawQuery(sql,values)) {
+                if (rows.getCount()!=expected) throw new AssertionError(name+" count="+rows.getCount()+" expected="+expected);
+                while (rows.moveToNext()) {
+                    long id=rows.getLong(0);
+                    if (read<prefix.length) prefix[read]=id;
+                    current=(current^id)*0x100000001b3L;
+                    if (++read==prefix.length) firstNanos=SystemClock.elapsedRealtimeNanos()-start;
+                }
+            }
+            long elapsed=SystemClock.elapsedRealtimeNanos()-start;
+            if (read!=expected || pass>=0 && current!=hash) throw new AssertionError("Result changed "+name);
+            hash=current;
+            start=SystemClock.elapsedRealtimeNanos();
+            List<Models.MediaItem> actual=query.page(library,0,PAGE);
+            long pageNanos=SystemClock.elapsedRealtimeNanos()-start;
+            if (actual.size()!=prefix.length) throw new AssertionError("Missing first page");
+            for (int i=0;i<prefix.length;i++) if (actual.get(i).id!=prefix[i])
+                throw new AssertionError(name+" order "+i);
+            if (pass>=0) {
+                first[pass]=firstNanos;
+                full[pass]=elapsed;
+                page[pass]=pageNanos;
+            }
+        }
+        output.accept("scale="+count+" query="+name+" matches="+expected+" hash="+Long.toUnsignedString(hash,16)
+                +" cursorPrefixUs="+summary(first)+" cursorFullUs="+summary(full)+" hydratedLimitUs="+summary(page));
+    }
+    private static String summary(long[] values) {
+        Arrays.sort(values);
+        return values[RUNS/2]/1000+"["+values[0]/1000+","+values[RUNS-1]/1000+"]";
+    }
+}

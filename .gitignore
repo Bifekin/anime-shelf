@@ -52,6 +52,8 @@
 !/scripts/generate_release_keystore.ps1
 !/AGENTS.md
 !/ARCHITECTURE.md
+!/COMMERCIAL_RELEASE_CHECKLIST.md
+!/docs/性能基准.md
 **/*.dpapi
 !/scripts/benchmark_image_search.py
 !/scripts/ImageSearchDesktopProbe.java
