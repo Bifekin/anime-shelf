@@ -38,11 +38,10 @@ public class ModelRecommendationsTest {
         db=AppDatabase.get(context);
     }
 
-    @Test public void collectionOpensModelScopedGalleryAndDetailsAlignScores()throws Exception{
-        Models.MediaItem both=picture("both",1),stale=picture("stale",2);
-        score(both,AssistEngine.HARUKA,"blue_sky",240,"rating_g",200);
-        score(both,AssistEngine.PIXAI,"blue_sky",220,"short_hair",210);
-        score(stale,AssistEngine.PIXAI,"blue_sky",220);
+    @Test public void collectionOpensHarukaGalleryAndDetailsShowCurrentScores()throws Exception{
+        Models.MediaItem current=picture("current",1),stale=picture("stale",2);
+        score(current,AssistEngine.HARUKA,"blue_sky",240,"rating_g",200);
+        score(stale,AssistEngine.HARUKA,"blue_sky",220);
         db.getWritableDatabase().execSQL("UPDATE media SET date_modified=date_modified+1 WHERE id=?",new Object[]{stale.id});
 
         try(var host=Robolectric.buildActivity(MainActivity.class).setup()){
@@ -57,40 +56,36 @@ public class ModelRecommendationsTest {
             menu.findViewById(R.id.navigationModelRecommendations).performClick();
             ActivitySmokeTest.drain();
             GridView cards=(GridView)((ViewGroup)activity.findViewById(R.id.content)).getChildAt(0);
-            assertEquals(2,cards.getCount());
+            assertEquals(1,cards.getCount());
             cards.performItemClick(null,0,cards.getAdapter().getItemId(0));
             Intent opened=Shadows.shadowOf(activity).getNextStartedActivity();
             assertEquals(GalleryActivity.class.getName(),opened.getComponent().getClassName());
             LibraryQuery query=LibraryQuery.parse(opened.getStringExtra("query"));
             assertEquals(AssistEngine.HARUKA.id,query.rule);
-            assertEquals(List.of(both.id),query.ids(db));
+            assertEquals(List.of(current.id),query.ids(db));
         }
-        ModelRecommendationDetails.Comparison comparison=ModelRecommendationDetails.read(context,both.id);
+        ModelRecommendationDetails.Comparison comparison=ModelRecommendationDetails.read(context,current.id);
         ModelRecommendationDetails.Row sky=comparison.rows().stream().filter(row->row.label().equals("blue sky")).findFirst().orElseThrow();
-        assertEquals(Integer.valueOf(240),sky.score(AssistEngine.HARUKA));assertEquals(Integer.valueOf(220),sky.score(AssistEngine.PIXAI));
-        ModelRecommendationDetails.Row hair=comparison.rows().stream().filter(row->row.label().equals("short hair")).findFirst().orElseThrow();
-        assertNull(hair.score(AssistEngine.HARUKA));assertEquals(Integer.valueOf(210),hair.score(AssistEngine.PIXAI));
+        assertEquals(Integer.valueOf(240),sky.score(AssistEngine.HARUKA));
         assertEquals(Integer.valueOf(200),comparison.rows().stream().filter(row->row.label().equals("普通（G）"))
                 .findFirst().orElseThrow().score(AssistEngine.HARUKA));
         assertTrue(ModelRecommendationDetails.read(context,stale.id).rows().isEmpty());
-        assertTrue(db.getTagsForMedia(both.id).isEmpty());
+        assertTrue(db.getTagsForMedia(current.id).isEmpty());
         try(var host=Robolectric.buildActivity(android.app.Activity.class).setup()){
-            MediaDetails.show(host.get(),both.id);
+            MediaDetails.show(host.get(),current.id);
             ActivitySmokeTest.drain();
             View dialog=ShadowAlertDialog.getLatestAlertDialog().getWindow().getDecorView();
             View tab=ActivitySmokeTest.text(dialog,"推荐标签");
             assertNotNull(tab);assertTrue(((View)tab.getParent()).performClick());
             ActivitySmokeTest.drain();
             assertNotNull(ActivitySmokeTest.text(dialog,"Haruka Base"));
-            assertNotNull(ActivitySmokeTest.text(dialog,"PixAI"));
-            assertNotNull(ActivitySmokeTest.text(dialog,"short hair"));
+            assertNotNull(ActivitySmokeTest.text(dialog,"blue sky"));
         }
     }
 
-    @Test public void optionalArchiveRestoresBothModelsOnlyToMatchingImageContents()throws Exception{
+    @Test public void optionalArchiveRestoresHarukaOnlyToMatchingImageContents()throws Exception{
         Models.MediaItem same=picture("same",1),changed=picture("changed",2);
         score(same,AssistEngine.HARUKA,"blue_sky",240,"rating_g",200);
-        score(same,AssistEngine.PIXAI,"short_hair",210);
         score(changed,AssistEngine.HARUKA,"blue_sky",240,"rating_g",200);
         db.addTagToMedia(same.id,"手工标签","MANUAL",1);
         Uri full=archive(true),plain=archive(false);
@@ -101,8 +96,8 @@ public class ModelRecommendationsTest {
         restore(full,false,0);
         assertEquals(0,countScores());
 
-        restore(full,true,3);
-        assertEquals(3,countScores());
+        restore(full,true,2);
+        assertEquals(2,countScores());
         assertNull(new AssistStore(db).cachedScore(same.id));
         File moved=new File(context.getCacheDir(),"moved.jpg");
         Files.move(new File(same.path).toPath(),moved.toPath());
@@ -113,17 +108,15 @@ public class ModelRecommendationsTest {
                 new Object[]{mediaUri("changed",new File(changed.path)).toString(),changed.id});
         ModelRecommendationArchive.reconnect(context,db,()->false);
         assertEquals(List.of(same.id),ModelRecommendationBrowser.query(AssistEngine.HARUKA).ids(db));
-        assertEquals(List.of(same.id),ModelRecommendationBrowser.query(AssistEngine.PIXAI).ids(db));
-        assertEquals(2,countScores());
+        assertEquals(1,countScores());
         assertEquals("手工标签",db.getTagsForMedia(same.id).get(0).name);
         assertFalse(new File(context.getCacheDir(),"moved.xmp").exists());
     }
 
-    @Test public void thumbnailShowsEitherModelAndClearsTheBadgeWhenRecycled()throws Exception{
+    @Test public void thumbnailShowsCurrentHarukaAndClearsTheBadgeWhenRecycled()throws Exception{
         picture("blank",1);
-        Models.MediaItem wd=picture("wd",2),pixai=picture("pixai",3),stale=picture("stale",4);
-        score(wd,AssistEngine.HARUKA); // Even if no feature passes the recommendation threshold.
-        score(pixai,AssistEngine.PIXAI,"short_hair",210);
+        Models.MediaItem recognized=picture("recognized",2),stale=picture("stale",4);
+        score(recognized,AssistEngine.HARUKA); // Even if no feature passes the recommendation threshold.
         score(stale,AssistEngine.HARUKA,"blue_sky",240,"rating_g",200);
         db.getWritableDatabase().execSQL("UPDATE media SET date_modified=date_modified+1 WHERE id=?",new Object[]{stale.id});
         LibraryQuery query=new LibraryQuery();query.sort="name";
@@ -134,21 +127,20 @@ public class ModelRecommendationsTest {
                 Models.MediaItem image=adapter.getItem(i);tile=adapter.getView(i,tile,grid);
                 View badge=tile.findViewById(R.id.badgeModelRead);
                 assertSame(tile.findViewById(R.id.badgeStateRow),badge.getParent());
-                assertEquals(image.name,image.id==wd.id||image.id==pixai.id?View.VISIBLE:View.GONE,badge.getVisibility());
+                assertEquals(image.name,image.id==recognized.id?View.VISIBLE:View.GONE,badge.getVisibility());
             }
-            assertEquals(4,adapter.getCount());
+            assertEquals(3,adapter.getCount());
         }
     }
 
-    @Test public void trashHidesBothModelsUntilRestoreAndPurgeRemovesTheirScores()throws Exception{
+    @Test public void trashHidesHarukaUntilRestoreAndPurgeRemovesItsScores()throws Exception{
         Models.MediaItem image=picture("trash",1);
         score(image,AssistEngine.HARUKA,"blue_sky",240,"rating_g",200);
-        score(image,AssistEngine.PIXAI,"short_hair",210);
         FileOperations files=new FileOperations(context);
         files.trash(image,null);
         LibraryQuery trash=new LibraryQuery();trash.filter="trash";
         assertTrue(trash.page(db,0,1).get(0).modelRead);
-        assertEquals(2,countScores());
+        assertEquals(1,countScores());
         for(AssistEngine engine:AssistEngine.values()){
             LibraryQuery collection=ModelRecommendationBrowser.query(engine);
             assertEquals(0,collection.count(db));
@@ -168,7 +160,6 @@ public class ModelRecommendationsTest {
     @Test public void fastRestoreKeepsCurrentScoresAtTheRestoredAddress()throws Exception{
         Models.MediaItem original=picture("fast-restore",1);
         score(original,AssistEngine.HARUKA,"blue_sky",240);
-        score(original,AssistEngine.PIXAI,"short_hair",210);
         Models.MediaItem trashed=db.getMedia(original.id);
         trashed.uri="file:///trash/fast-restore.jpg";
         android.database.sqlite.SQLiteDatabase sql=db.getWritableDatabase();
@@ -260,7 +251,7 @@ public class ModelRecommendationsTest {
     }
 
     private int countScores(){
-        return NavigationMenu.scalar(db,"SELECT (SELECT count(*) FROM assist_pixai_scores)+(SELECT count(*) FROM assist_haruka_scores)");
+        return NavigationMenu.scalar(db,"SELECT count(*) FROM assist_haruka_scores");
     }
     private Uri archive(boolean models)throws Exception{
         File file=File.createTempFile("recommendations-",".zip",context.getCacheDir());

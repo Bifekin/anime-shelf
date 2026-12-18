@@ -22,10 +22,6 @@ This project references F-Stop Gallery's workflows and XMP interoperability. It 
 
 ## Optional offline models
 
-The CLIP feature can download or import the [quantized Xenova conversion of OpenAI CLIP ViT-B/32](https://huggingface.co/Xenova/clip-vit-base-patch32/blob/6ef1ebc8b0766a7a8d11b146462c99cdf74dd22d/onnx/vision_model_quantized.onnx), under the [CLIP MIT license](licenses/clip-LICENSE.txt). Model weights and sample images are not bundled in the APK.
-
-The app can download or import the [Mexes INT8 ONNX export](https://huggingface.co/Mexes/pixai-tagger-v1.0-onnx-fp32-fp16-int8/tree/0800778) of [PixAI Tagger v1.0](https://huggingface.co/pixai-labs/pixai-tagger-v1.0) (Apache 2.0). The bundled PixAI output label list is derived from the export's `selected_tags.csv` with IDs and counts removed. Output order is retained. Weights are downloaded separately.
-
 The app can download or import [Haruka Tagger Base 448 by KaraKaraWitch](https://huggingface.co/KaraKaraWitch/haruka-tagger/tree/a65f3de8a32da3a40eec6b41bd45b47ad1a1e7be) ([Apache License 2.0](licenses/Apache-2.0.txt)). The bundled Haruka vocabulary retains the `idx_to_tag` order and category mapping from `haruka-tagger_metadata.json`. The complete weights are acquired separately. The Chinese reference labels are indexed by the same vocabulary.
 
 The full app also includes a modified static Haruka graph with folded constants (12.8 MB). Most parameters reference byte ranges in the separately downloaded, checksum-verified original ONNX file. The graph fixes batch size to one and replaces the final Einsum with equivalent matrix operations. Its source model is licensed under Apache 2.0. See the [external tensor mapping](app/src/autoTagGpu/assets/haruka-qnn.json). It does not include the full original weight file or sample images.

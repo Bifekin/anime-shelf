@@ -2,7 +2,7 @@
 
 - 每次完成代码改动和验证后，将本次改动提交到 Git，并推送到仓库对应的 GitHub 远端分支。核对远端已包含本次提交后，再报告交付完成。
 - Git 提交作者名按所用 Agent 区分：Codex 使用 `Codex`，邮箱 `<noreply@openai.com>`，Gemini Agent（Antigravity）使用 `Antigravity`，邮箱：`<noreply@google.com>`。仅为当前提交设置作者身份，保留开发者的 Git 全局配置。
-- 从 2.0.128 起统一按全功能产品交付。正式应用 ID 固定为 `com.animeshelf.app`。debug、preview、benchmark 分别使用独立后缀。CPU、GPU、NPU 由运行时选择，所有常规构建使用相同的完整模型标注、图搜和堆叠功能，不再单独维护基础版、autoTag、autoTagGpu 或 imageSearch 产品。
+- 从 2.0.128 起统一按全功能产品交付。正式应用 ID 固定为 `com.animeshelf.app`。debug、preview、benchmark 分别使用独立后缀。应用显示名固定为「次元相册」，开发、预览与基准版保留用途后缀。推荐模型使用 Haruka Base 448，必须保留离线中英词典、模型标签中文翻译和译名搜索。以图搜图与相似图片使用 DINOv2 和 SSCD。CPU、GPU、NPU 由运行时选择，所有常规构建使用相同的完整模型标注、图搜和堆叠功能，不再单独维护基础版、autoTag、autoTagGpu 或 imageSearch 产品。
 - 每次独立代码提交都在 `app/build.gradle` 递增统一的 `versionCode` 与 `versionName`。从已交付的最大版本码 264 继续，禁止重置或复用。工作版依次使用 2.0.128、2.0.129 等，发布候选使用 3.0.0-rc.1、3.0.0-rc.2 等，验收通过后才使用 3.0.0。所有构建共享此版本码，不另设旧版后缀计数器。
 - APK 统一命名为 `AnimeShelf-<buildType>-v<versionName>-<versionCode>-<abi>.apk`。手机默认 arm64-v8a，模拟器 x86_64 另包。交付前归档并核对应用 ID、版本、签名和 SHA-256，不覆盖历史产物。正式 release 只用独立的正式密钥，不得回退到调试签名，禁止把私钥、密码及本机签名配置提交入库。
 - 一次性 migration 仅用于从 `com.animeshelf.app.imagesearch` 原地升级并迁出，沿用旧签名并核对证书。正式版在独立身份下接收。验收前不得清空、卸载源应用或覆盖已有目标库。完成交接后停止交付迁移包，不产生第二条产品线。

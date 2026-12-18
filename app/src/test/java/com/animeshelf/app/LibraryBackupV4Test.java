@@ -174,6 +174,109 @@ public class LibraryBackupV4Test {
         }
     }
 
+    private static final String RETIRED_ID="pixai-v1-71b78283-rgb1008-v1";
+
+    // Produce an RC.2-format archive from a real export without installing or invoking a second engine.
+    private Uri scoreArchive(int schema,String mutation)throws Exception{
+        File source=File.createTempFile("source-",".zip",f.dir);
+        LibraryBackup.export(f.c,Uri.fromFile(source),new LibraryBackup.Options(false,true,false),null);
+        File database=File.createTempFile("idx",".db",f.c.getCacheDir());
+        JSONObject manifest;
+        try(ZipFile zip=new ZipFile(source)){
+            Files.write(database.toPath(),zip.getInputStream(zip.getEntry("library.db")).readAllBytes());
+            manifest=new JSONObject(new String(zip.getInputStream(zip.getEntry("manifest.json")).readAllBytes(),
+                    StandardCharsets.UTF_8));
+        }
+        assertTrue(manifest.getBoolean(ModelRecommendationArchive.FLAG));
+        assertEquals(AssistEngine.HARUKA.id,manifest.getString("recommendationModel"));
+        try(SQLiteDatabase sql=SQLiteDatabase.openDatabase(database.getPath(),null,SQLiteDatabase.OPEN_READWRITE)){
+            assertEquals(0,sql.compileStatement("SELECT COUNT(*) FROM sqlite_master WHERE name='assist_pixai_scores'")
+                    .simpleQueryForLong());
+            assertEquals(1,sql.compileStatement("SELECT COUNT(*) FROM assist_haruka_scores").simpleQueryForLong());
+            if(schema<35){
+                manifest.put("schema",schema).put("recommendationModel",RETIRED_ID)
+                        .put("assistPreferences",new JSONObject().put("model",RETIRED_ID).put("showConfidence",false).toString())
+                        .put("organization",new JSONObject().put("modelPin:"+RETIRED_ID,"1")
+                                .put("modelPin:"+AssistEngine.HARUKA.id,"1").toString());
+                sql.setVersion(schema);
+                String ddl=sql.compileStatement("SELECT sql FROM sqlite_master WHERE name='assist_haruka_scores'")
+                        .simpleQueryForString();
+                sql.execSQL(ddl.replace("assist_haruka_scores","assist_pixai_scores"));
+                sql.execSQL("INSERT INTO assist_pixai_scores SELECT media_id,?,uri,bytes,modified,width,height,digest,?"
+                        +" FROM assist_haruka_scores",new Object[]{RETIRED_ID,AssistStore.pack(new byte[30877])});
+            }
+            if(mutation!=null)sql.execSQL(mutation);
+        }
+        File copy=File.createTempFile("fixture-",".zip",f.dir);
+        writeV4Zip(copy,manifest.toString().getBytes(StandardCharsets.UTF_8),Files.readAllBytes(database.toPath()),true,null);
+        return Uri.fromFile(copy);
+    }
+
+    private void cacheHaruka()throws Exception{
+        Models.MediaItem media=fixture.item;
+        String digest=StorageAccess.hash(Files.readAllBytes(new File(media.path).toPath()));
+        f.db.getWritableDatabase().execSQL("INSERT INTO "+AssistEngine.HARUKA.table+" VALUES(?,?,?,?,?,?,?,?,?)",
+                new Object[]{media.id,AssistEngine.HARUKA.id,media.uri,media.size,media.dateModified,media.width,
+                        media.height,digest,AssistStore.pack(new byte[AssistEngine.HARUKA.outputs])});
+    }
+
+    @Test public void dualArchivePreservesHarukaAndMappings()throws Exception{
+        cacheHaruka();
+        long tag=f.db.createTag("蓝天");
+        AssistStore store=new AssistStore(f.db);
+        store.map("blue_sky",tag);
+        store.reject(null,tag,List.of(fixture.item),false);
+        SQLiteDatabase sql=f.db.getWritableDatabase();
+        Uri archive=scoreArchive(34,null);
+        store.unmapFeature("blue_sky");
+        sql.delete("autotag_excluded",null,null);
+        sql.delete(AssistEngine.HARUKA.table,null,null);
+        JSONObject stage=LibraryBackup.inspect(f.c,archive);
+        try{
+            assertEquals(1,stage.getInt("modelRecommendationCount"));
+            BackupMedia.resolve(f.c,stage,null);
+            LibraryBackup.restore(f.c,stage);
+        }finally{LibraryBackup.discardStage(f.c,stage);}
+        assertNotNull(store.cachedScore(fixture.item.id));
+        assertEquals(1,ModelRecommendationArchive.cacheStats(sql)[1]);
+        assertEquals(0,sql.compileStatement("SELECT COUNT(*) FROM sqlite_master WHERE name='assist_pixai_scores'").simpleQueryForLong());
+        assertEquals(Long.valueOf(tag),store.mappings().get("blue_sky"));
+        assertEquals(1,sql.compileStatement("SELECT COUNT(*) FROM autotag_excluded WHERE tag_id="+tag
+                +" AND media_id="+fixture.item.id).simpleQueryForLong());
+        assertEquals(AssistEngine.HARUKA,AssistEngine.selected(f.c));
+        assertFalse(f.c.getSharedPreferences("assist",0).getBoolean("showConfidence",true));
+        assertEquals(1,sql.compileStatement("SELECT COUNT(*) FROM library_settings WHERE key LIKE 'modelPin:%'").simpleQueryForLong());
+        assertEquals(1,sql.compileStatement("SELECT COUNT(*) FROM library_settings WHERE key='modelPin:"
+                +AssistEngine.HARUKA.id+"'").simpleQueryForLong());
+    }
+
+    @Test public void retiredScoresNeverBecomeHaruka()throws Exception{
+        cacheHaruka();
+        Uri archive=scoreArchive(33,"DELETE FROM assist_haruka_scores");
+        JSONObject stage=LibraryBackup.inspect(f.c,archive);
+        try{
+            assertEquals(0,stage.getInt("modelRecommendationCount"));
+            LibraryBackup.restore(f.c,stage);
+            assertNotNull(f.db.getMedia(fixture.item.id));
+            assertEquals(0,ModelRecommendationArchive.cacheStats(f.db.getReadableDatabase())[1]);
+        }finally{LibraryBackup.discardStage(f.c,stage);}
+    }
+
+    @Test public void scoreTablesMustMatchAdvertisedSchemaBeforeRestore()throws Exception{
+        cacheHaruka();
+        for(String mutation:List.of("DROP TABLE assist_haruka_scores","DROP TABLE assist_pixai_scores",
+                "ALTER TABLE assist_pixai_scores ADD COLUMN unexpected TEXT","UPDATE assist_pixai_scores SET scores=x'0101'",
+                "UPDATE assist_pixai_scores SET model='unknown'","PRAGMA user_version=35")){
+            Uri invalid=scoreArchive(34,mutation);
+            assertThrows(mutation,IOException.class,()->LibraryBackup.inspect(f.c,invalid));
+        }
+        for(String mutation:List.of("DROP TABLE assist_haruka_scores","CREATE TABLE assist_pixai_scores(x INTEGER)")){
+            Uri invalid=scoreArchive(AppDatabase.DB_VERSION,mutation);
+            assertThrows(mutation,IOException.class,()->LibraryBackup.inspect(f.c,invalid,false));
+        }
+        assertNotNull(new AssistStore(f.db).cachedScore(fixture.item.id));
+    }
+
     @Test public void backupFromBeforeSimilarIgnoreTableStillRestores() throws Exception {
         File archive=new File(f.dir,"current.zip");
         LibraryBackup.export(f.c,Uri.fromFile(archive),new LibraryBackup.Options(false,false,false),null);

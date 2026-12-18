@@ -15,7 +15,6 @@ import android.os.SystemClock;
 import com.animeshelf.app.AppDatabase;
 import com.animeshelf.app.PerformanceBudget;
 import com.animeshelf.app.AssistScanService;
-import com.animeshelf.app.AutoTagScanService;
 import com.animeshelf.app.AutoTagStore;
 import com.animeshelf.app.ImageSearchIndex;
 import com.animeshelf.app.LibraryQuery;
@@ -67,7 +66,7 @@ public final class ImageSearchService extends Service {
     }
 
     public static boolean running() { return liveToken!=null; }
-    public static boolean modelBusy() { return running() || AssistScanService.running || AutoTagScanService.running; }
+    public static boolean modelBusy() { return running() || AssistScanService.running; }
 
     public static boolean launch(Activity context, LibraryQuery scope, ImageSearchModel.Kind setup, Uri imported) {
         if (modelBusy()) {
@@ -92,7 +91,7 @@ public final class ImageSearchService extends Service {
         pausing=true;
         TaskUi.worker.execute(()->{
             new ModelTasks(AppDatabase.get(context)).pause(token);
-            AutoTagScanService.changed(context,ModelTasks.IMAGE_SEARCH);
+            ModelTasks.changed(context,ModelTasks.IMAGE_SEARCH);
         });
     }
 
@@ -164,13 +163,13 @@ public final class ImageSearchService extends Service {
             int batchesCommitted=0, batchesSinceCalibrate=0, lastThermalBatch=0;
             if (setup==null) tasks.progress(token,done,failed,total);
             liveProgress=new Progress(token,scope,coverage,done,failed);
-            AutoTagScanService.changed(this,ModelTasks.IMAGE_SEARCH);
+            ModelTasks.changed(this,ModelTasks.IMAGE_SEARCH);
             TaskFeedback.post(this,null,NOTICE,notification(liveProgress.summary(this),true));
             if (setup!=null) {
                 if (!ImageSearchModel.install(this,setup,imported,stop,percent->{
                     if (percent%5==0) {
                         tasks.preparing(token,percent);
-                        AutoTagScanService.changed(this,ModelTasks.IMAGE_SEARCH);
+                        ModelTasks.changed(this,ModelTasks.IMAGE_SEARCH);
                         TaskFeedback.post(this,null,NOTICE,notification(liveProgress.summary(this)+" · 正在准备 "+setup.label+" "+percent+"%",true));
                     }
                 })) {
@@ -178,7 +177,7 @@ public final class ImageSearchService extends Service {
                     return;
                 }
                 tasks.progress(token,done,failed,total);
-                AutoTagScanService.changed(this,ModelTasks.IMAGE_SEARCH);
+                ModelTasks.changed(this,ModelTasks.IMAGE_SEARCH);
             }
             ImageSearchModel.Kind missing=ImageSearchModel.missing(this);
             if (missing!=null) {
@@ -190,7 +189,7 @@ public final class ImageSearchService extends Service {
             List<ImageSearchEngine.PendingSave> pendingSaves=new ArrayList<>(SAVE_BATCH_SIZE);
             try (ImageSearchModel model=new ImageSearchModel(this,true)) {
                 while (!stop.getAsBoolean()) {
-                    if (!AutoTagScanService.waitForIdle(this,stop)) break;
+                    if (!ModelTasks.waitForIdle(this,stop)) break;
                     List<Models.MediaItem> items=engine.index.pending(query,after,ceiling);
                     if (items.isEmpty()) break;
                     int pageSize=items.size();
@@ -231,7 +230,7 @@ public final class ImageSearchService extends Service {
                     int consumed=0;
                     try {
                         while (consumed<pageSize && !stop.getAsBoolean()) {
-                            if (!AutoTagScanService.waitForIdle(this,stop)) break;
+                            if (!ModelTasks.waitForIdle(this,stop)) break;
                             ImageSearchEngine.PreparedImage prepared=queue.poll(100,TimeUnit.MILLISECONDS);
                             if (prepared==null) {
                                 boolean allDone=true;
@@ -283,7 +282,7 @@ public final class ImageSearchService extends Service {
                                 Progress snapshot=new Progress(token,scope,coverage,done,failed);
                                 tasks.progress(token,done,failed,total);
                                 liveProgress=snapshot;
-                                AutoTagScanService.changed(this,ModelTasks.IMAGE_SEARCH);
+                                ModelTasks.changed(this,ModelTasks.IMAGE_SEARCH);
                                 TaskFeedback.post(this,null,NOTICE,notification(snapshot.summary(this)
                                         +(failed==0?"":" · 失败 "+failed+" 张"),true));
                                 reported=now;
@@ -342,7 +341,7 @@ public final class ImageSearchService extends Service {
             } finally {
                 liveProgress=null;
                 liveToken=null;
-                AutoTagScanService.changed(this,ModelTasks.IMAGE_SEARCH);
+                ModelTasks.changed(this,ModelTasks.IMAGE_SEARCH);
                 stopForeground(STOP_FOREGROUND_REMOVE);
                 String feedback=modelFeedback==null?TaskFeedback.modelOutcome("搜图索引",state):modelFeedback;
                 TaskFeedback.finished(this,token,feedback);

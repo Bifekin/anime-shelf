@@ -684,7 +684,7 @@ public class AssistNavigationTest {
         f.image("a");try(var host=f.open()){
             description(host.get().findViewById(android.R.id.content),"辅助标注选项").performClick();Menu menu=ShadowPopupMenu.getLatestPopupMenu().getMenu();
             List<String> actual=new ArrayList<>();for(int n=0;n<menu.size();n++)actual.add(menu.getItem(n).getTitle().toString());
-            List<String> expected=new ArrayList<>(List.of("模型配置","模型任务管理","切换识别模型"));
+            List<String> expected=new ArrayList<>(List.of("模型配置","模型任务管理"));
             expected.add("模型加速配置");
             expected.addAll(List.of("全局","图库-模型标签映射","全局忽略标签管理","翻译模型标签","显示置信度","对当前所选图片操作","撤销上一批标签标注","推荐标签排序方式"));
             assertEquals(expected,actual);

@@ -16,8 +16,8 @@ android {
         applicationId 'com.animeshelf.app'
         minSdk 29
         targetSdk 35
-        versionCode 283
-        versionName '3.0.0-rc.2'
+        versionCode 284
+        versionName '3.0.0-rc.3'
         ndk { abiFilters targetAbi }
         manifestPlaceholders = [galleryLabel: '@string/app_name']
     }
@@ -43,7 +43,7 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix '.debug'
-            manifestPlaceholders = [galleryLabel: '堆次元相册·开发']
+            manifestPlaceholders = [galleryLabel: '次元相册·开发']
         }
         release {
             debuggable false
@@ -57,14 +57,14 @@ android {
             matchingFallbacks = ['release']
             applicationIdSuffix '.preview'
             signingConfig signingConfigs.debug
-            manifestPlaceholders = [galleryLabel: '堆次元相册·预览']
+            manifestPlaceholders = [galleryLabel: '次元相册·预览']
         }
         benchmark {
             initWith release
             matchingFallbacks = ['release']
             applicationIdSuffix '.benchmark'
             signingConfig signingConfigs.debug
-            manifestPlaceholders = [galleryLabel: '堆次元相册·基准']
+            manifestPlaceholders = [galleryLabel: '次元相册·基准']
         }
     }
 

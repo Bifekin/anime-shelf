@@ -81,7 +81,7 @@ public class AssistActivityBroadcastFilterTest {
     }
 
     @Test
-    public void ignoresImageSearchAndVisualIndexBroadcastsWithoutRefreshingOrLockingButtons() throws Exception {
+    public void ignoresImageSearchBroadcastsWithoutRefreshingOrLockingButtons() throws Exception {
         long sky = db.createTag("蓝天");
         store.link("blue_sky", sky);
         image("a", "blue_sky=240");
@@ -107,15 +107,7 @@ public class AssistActivityBroadcastFilterTest {
             int generationBefore = ReflectionHelpers.getField(activity, "generation");
 
             // Image search index heartbeat must NOT trigger refresh() or show refreshBar
-            AutoTagScanService.changed(context, ModelTasks.IMAGE_SEARCH);
-            Shadows.shadowOf(Looper.getMainLooper()).idle();
-            assertEquals(generationBefore, (int) ReflectionHelpers.getField(activity, "generation"));
-            assertFalse((boolean) ReflectionHelpers.getField(activity, "refreshing"));
-            assertEquals(View.GONE, refreshBar.getVisibility());
-            assertTrue(apply.isEnabled());
-
-            // Visual index heartbeat must NOT trigger refresh() or lock batch buttons
-            AutoTagScanService.changed(context, ModelTasks.VISUAL_INDEX);
+            ModelTasks.changed(context, ModelTasks.IMAGE_SEARCH);
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertEquals(generationBefore, (int) ReflectionHelpers.getField(activity, "generation"));
             assertFalse((boolean) ReflectionHelpers.getField(activity, "refreshing"));
@@ -123,7 +115,7 @@ public class AssistActivityBroadcastFilterTest {
             assertTrue(apply.isEnabled());
 
             // Assist scan broadcast MUST trigger normal refresh()
-            AutoTagScanService.changed(context, ModelTasks.ASSIST);
+            ModelTasks.changed(context, ModelTasks.ASSIST);
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             int generationAfterAssist = ReflectionHelpers.getField(activity, "generation");
             assertTrue("Expected Assist broadcast to trigger refresh()", generationAfterAssist > generationBefore);

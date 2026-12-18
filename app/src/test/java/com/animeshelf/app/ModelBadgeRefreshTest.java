@@ -43,7 +43,6 @@ public class ModelBadgeRefreshTest {
             var main = Shadows.shadowOf(Looper.getMainLooper());
 
             send(activity, ModelTasks.IMAGE_SEARCH);
-            send(activity, ModelTasks.VISUAL_INDEX);
             main.idleFor(Duration.ofSeconds(1));
             assertEquals(0, activity.modelRefreshes);
 

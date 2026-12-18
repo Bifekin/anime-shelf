@@ -40,7 +40,7 @@ def verifyDistributionContents = { File apk ->
                         'assets/notices/licenses/metadata-extractor-source-notice.txt',
                         'assets/notices/licenses/xmpcore-BSD-3-Clause.txt',
                         'assets/haruka-qnn.onnx', 'assets/haruka-qnn.json', 'assets/haruka-tags.tsv',
-                        'assets/haruka-zh-reference.tsv', 'assets/pixai-tags.tsv', 'assets/image-search/SSCD-LICENSE.txt',
+                        'assets/haruka-zh-reference.tsv', 'assets/image-search/SSCD-LICENSE.txt',
                         'assets/accelerated-onnxruntime-LICENSE.txt', 'assets/onnxruntime-qnn-LICENSE.txt',
                         'assets/qualcomm-qnn-runtime-LICENSE.pdf']
         def nativeLibraries = ['libanimeshelf_fileops.so', 'libonnxruntime.so', 'libonnxruntime4j_jni.so']

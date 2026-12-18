@@ -172,13 +172,13 @@ public class AssistReviewTest {
             dialog().dismiss();
 
             store.start("paused",spec);store.finish("paused","PAUSED","已暂停");
-            AutoTagScanService.changed(context);settle();
+            ModelTasks.changed(context, ModelTasks.ASSIST);settle();
             assertEquals(View.VISIBLE,scan.getVisibility());
             assertEquals("继续识别",scan.getText());
 
             db.getWritableDatabase().execSQL("UPDATE media SET date_modified=? WHERE id=?",new Object[]{pending.dateModified,pending.id});
             store.finish("paused","DONE","本次新增识别 1 张");
-            AutoTagScanService.changed(context);settle();
+            ModelTasks.changed(context, ModelTasks.ASSIST);settle();
             assertEquals(View.GONE,scan.getVisibility());
         }
     }
@@ -360,7 +360,6 @@ public class AssistReviewTest {
         byte[] dense=store.score(item.id);
         var sql=db.getWritableDatabase();
         sql.execSQL("DROP TABLE assist_haruka_scores_candidates");
-        sql.execSQL("DROP TABLE assist_pixai_scores_candidates");
         sql.setVersion(19);
         db.close();
         db=AppDatabase.get(context);

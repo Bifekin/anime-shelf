@@ -333,7 +333,6 @@ final class ImageEditStorage {
         String byMedia = "media_id IN (" + marks + ")";
         sql.delete("duplicate_checks", byMedia, ids);
         for (AssistEngine engine : AssistEngine.values()) sql.delete(engine.table, byMedia, ids);
-        sql.delete("autotag_embedding", byMedia, ids);
         sql.delete("image_search_features", byMedia, ids);
         String[] members = new String[ids.length * 2];
         System.arraycopy(ids, 0, members, 0, ids.length);

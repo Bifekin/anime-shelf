@@ -10,9 +10,8 @@ public class CoreAiBoundaryTest {
     @Test
     public void assistEngineAndSimilarImageMatcherOperateWithoutAppModule() {
         assertEquals(AssistEngine.HARUKA, AssistEngine.byId(AssistEngine.HARUKA.id));
-        assertEquals(AssistEngine.PIXAI, AssistEngine.byId(AssistEngine.PIXAI.id));
-        assertTrue(AssistEngine.HARUKA.haruka());
-        assertFalse(AssistEngine.PIXAI.haruka());
+        assertNull(AssistEngine.byId("pixai-v1-71b78283-rgb1008-v1"));
+        assertArrayEquals(new AssistEngine[]{AssistEngine.HARUKA}, AssistEngine.values());
         assertEquals(144, SimilarImageMatcher.HEADER);
     }
 }

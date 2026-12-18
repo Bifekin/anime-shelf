@@ -52,13 +52,13 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
     private void clearCompleted(){
         TaskUi.notice(this,"清理任务记录",p->{
             int count=store.deleteCompleted(this);
-            if(count>0)AutoTagScanService.changed(this,"tasks");
+            if(count>0)ModelTasks.changed(this,"tasks");
             return count==0?"没有已完成任务":"已删除 "+count+" 条任务记录";
         },()->{generation++;loading=false;go(selected,0);});
     }
     private void showHelp(){
         SettingsUi.showHelp(this,"模型任务说明",
-                "• 记录本地 AI 视觉索引、自动标签识别与以图搜图等后台模型任务的进度与结果。\n\n"
+                "• 记录标签识别与以图搜图索引任务的进度和结果。\n\n"
                         +"• 任务中断或暂停后，点进对应任务即可从上次位置继续，已完成的项目不会重复计算。\n\n"
                         +"• 颜色含义：绿色表示已完成，黄色表示已暂停或跳过，红色表示异常或部分失败，蓝色表示运行中。");
     }
@@ -102,10 +102,10 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
         });
     }
     private Entry entry(AutoTagStore.Scan task){
-        boolean assist=recognition(task),imageSearch=imageSearch(task);
+        boolean imageSearch=imageSearch(task);
         boolean live=task.active()&&task.token.equals(liveToken(task));
-        boolean pausing=live&&(imageSearch?ImageSearchService.pausing:assist?AssistScanService.pausing:AutoTagScanService.pause);
-        String title=imageSearch?"图像搜索索引":assist?AssistEngine.ofRequest(task.scope).title:"CLIP · 视觉索引";
+        boolean pausing=live&&(imageSearch?ImageSearchService.pausing:AssistScanService.pausing);
+        String title=imageSearch?"图像搜索索引":AssistEngine.ofRequest(task.scope).title;
         String status=switch(task.state){
             case "RUNNING","PAUSING"->live?(pausing?"正在暂停…":"正在处理"):"上次任务已中断，可继续";
             case "INTERRUPTED"->"上次任务已中断，可继续";
@@ -120,8 +120,9 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
             if(imageSearch)scope=ImageSearchIndex.scopeLabel(store.library,LibraryQuery.parse(task.scope));
             else if(key!=null)scope="选中的图片";
             else{
-                AutoTagScanService.Request request=AutoTagScanService.Request.parse(assist?AssistEngine.payload(task.scope):task.scope);
-                LibraryQuery q=request.query;Models.Tag tag=store.library.getTag(request.tag);
+                org.json.JSONObject request=new org.json.JSONObject(AssistEngine.payload(task.scope));
+                LibraryQuery q=LibraryQuery.parse(request.getString("query"));
+                Models.Tag tag=store.library.getTag(request.getLong("tag"));
                 if("folder".equals(q.mode))scope=SmartValues.folderLabel(q.folder)+(q.descendants?"（含子目录）":"");
                 else if("album".equals(q.mode)||"smart".equals(q.mode)){Models.Album a=AlbumRules.definition(store.library,q.id);scope=a==null?"已删除的相册":a.name;}
                 else scope="全库";
@@ -135,7 +136,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
     private static boolean recognition(AutoTagStore.Scan task){return ModelTasks.RECOGNITION.equals(task.kind);}
     private static boolean imageSearch(AutoTagStore.Scan task){return ModelTasks.IMAGE_SEARCH.equals(task.kind);}
     private static String liveToken(AutoTagStore.Scan task){
-        return imageSearch(task)?ImageSearchService.liveToken:recognition(task)?AssistScanService.liveToken:AutoTagScanService.liveToken;
+        return imageSearch(task)?ImageSearchService.liveToken:AssistScanService.liveToken;
     }
     private static String selection(AutoTagStore.Scan task){
         String payload=recognition(task)?AssistEngine.payload(task.scope):"";return payload.startsWith("selection:")?payload.substring(10):null;
@@ -202,11 +203,10 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
             body.addView(detailNote);
             if(detail.live&&!detail.pausing)row("暂停任务","已完成的识别或索引会保留",()->{
                 if(t.token.equals(AssistScanService.liveToken))AssistScanService.requestPause(this);
-                else if(t.token.equals(AutoTagScanService.liveToken))AutoTagScanService.requestPause(this);
                 else if(t.token.equals(ImageSearchService.liveToken))ImageSearchService.requestPause(this);load();
             });
             if(!detail.live&&ModelTasks.unfinished(t.state))row("继续任务","按原范围处理尚未完成的图片",()->resume(t,null,false));
-            row("打开结果",imageSearch(t)?"打开以图搜图":recognition(t)?"回到推荐或补标页面":"回到自动补标页面",()->open(t));
+            row("打开结果",imageSearch(t)?"打开以图搜图":"回到推荐或补标页面",()->open(t));
             if(!detail.live)row("删除任务",ModelTasks.unfinished(t.state)?"放弃续跑并移出任务列表":"从任务列表移除",()->delete(t));
         }
         body.post(()->scroll.scrollTo(0,y));
@@ -216,11 +216,11 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
             if(imageSearch(task)){startActivity(new Intent(this,ImageSearchActivity.class));return;}
             String key=selection(task);
             if(key!=null){startActivity(new Intent(this,AssistActivity.class).putExtra("selection",key).putExtra("taskModel",task.scope).putExtra("autoStarted",true));return;}
-            String request=recognition(task)?AssistEngine.payload(task.scope):task.scope;
-            long tag=AutoTagScanService.Request.parse(request).tag;
+            String request=AssistEngine.payload(task.scope);
+            long tag=new org.json.JSONObject(request).getLong("tag");
             if(store.library.getTag(tag)==null){Ui.toast(this,"原任务的标签已不存在");return;}
             Intent result=new Intent(this,AutoTagActivity.class).putExtra("tag",tag).putExtra("request",request);
-            if(recognition(task))result.putExtra("taskModel",task.scope);
+            result.putExtra("taskModel",task.scope);
             startActivity(result);
         }catch(Exception e){Ui.toast(this,SidecarManager.message(e));}
     }
@@ -234,15 +234,12 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
             });
             return;
         }
-        boolean assist=recognition(task);AssistEngine engine=assist?AssistEngine.ofRequest(task.scope):null;
-        if(uri==null&&!(assist?AssistModel.installed(this,engine):AutoTagModel.installed(this))){
+        AssistEngine engine=AssistEngine.ofRequest(task.scope);
+        if(uri==null&&!AssistModel.installed(this,engine)){
             Runnable download=()->launch(task,null,false),alternate=()->launch(task,null,true),pick=()->{
                 importTask=task.id;startActivityForResult(AssistActivity.importIntent(),IMPORT);
             };
-            if(assist)AssistActivity.modelDialog(this,engine,download,alternate,pick);
-            else new GalleryDialogBuilder(this).setTitle("准备视觉模型").setMessage("需先下载约 89 MB 的本地视觉模型，也可以导入模型文件。")
-                    .setPositiveButton("下载模型",(d,w)->download.run()).setNeutralButton("使用镜像",(d,w)->alternate.run())
-                    .setNegativeButton("导入文件",(d,w)->pick.run()).show();
+            AssistActivity.modelDialog(this,engine,download,alternate,pick);
             return;
         }
         launch(task,uri,mirror);
@@ -250,8 +247,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
     private void launch(AutoTagStore.Scan task,Uri uri,boolean mirror){
         if(ImageSearchService.modelBusy()){Ui.toast(this,"已有模型任务正在处理");return;}
         try{
-            if(recognition(task))AssistScanService.launch(this,task.scope,uri,mirror);
-            else AutoTagScanService.start(this,task.scope,uri,mirror);
+            AssistScanService.launch(this,task.scope,uri,mirror);
         }catch(RuntimeException e){Ui.toast(this,SidecarManager.message(e));}
     }
     @Override protected void onActivityResult(int code,int result,Intent data){
@@ -268,7 +264,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
             try{
                 boolean deleted=store.delete(task,liveToken(task));
                 if(deleted)SelectionStore.releaseUnusedModelTask(this,store::usesSelection,selection(task));
-                if(deleted)AutoTagScanService.changed(this,"tasks");
+                if(deleted)ModelTasks.changed(this,"tasks");
                 runOnUiThread(()->{if(!resumed)return;if(deleted)go(0,0);else Ui.toast(this,"任务状态已变化，请刷新后重试");});
             }catch(Exception e){runOnUiThread(()->{if(resumed)Ui.toast(this,SidecarManager.message(e));});}
         }));

@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">AnimeShelf</string>
-
     <!-- Common actions & labels -->
     <string name="common_ok">OK</string>
     <string name="common_cancel">Cancel</string>
@@ -167,7 +165,7 @@
     <string name="settings_diagnostics_copy">Copy sanitized summary</string>
     <string name="settings_diagnostics_copied">Sanitized diagnostic summary copied</string>
     <string name="settings_diagnostics_cleared">Diagnostic logs cleared</string>
-    <string name="settings_footer_note">AnimeShelf %1$s\nTags, ratings, and favorites are saved to sidecar XMP; albums and smart rules use library backup.</string>
+    <string name="settings_footer_note">次元相册 %1$s\nTags, ratings, and favorites are saved to sidecar XMP; albums and smart rules use library backup.</string>
 
     <!-- Media details -->
     <string name="details_loading">Loading details</string>

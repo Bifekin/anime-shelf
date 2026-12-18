@@ -65,7 +65,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     private final BroadcastReceiver changes = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             String source = intent == null ? null : intent.getStringExtra(ModelTasks.EXTRA_SOURCE);
-            if (ModelTasks.IMAGE_SEARCH.equals(source) || ModelTasks.VISUAL_INDEX.equals(source)) {
+            if (ModelTasks.IMAGE_SEARCH.equals(source)) {
                 if (alive() && presenter != null) presenter.updateScanAction(readFailed);
                 return;
             }

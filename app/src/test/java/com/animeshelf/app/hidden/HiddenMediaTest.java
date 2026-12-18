@@ -100,9 +100,10 @@ public class HiddenMediaTest {
                 new Object[]{id,com.animeshelf.app.ImageSearchIndex.VERSION,original.uri,original.size,original.dateModified,0,0,new byte[]{5}});
         sql.execSQL("INSERT INTO duplicate_checks(media_id,uri,indexed_size,modified,hash) VALUES(?,?,?,?,?)",
                 new Object[]{id,original.uri,original.size,original.dateModified,"known"});
-        sql.execSQL("INSERT INTO autotag_embedding"
-                +"(media_id,model,uri,bytes,modified,width,height,vector) VALUES(?,?,?,?,?,?,?,?)",
-                new Object[]{id,"test-model",original.uri,original.size,original.dateModified,original.width,original.height,new byte[]{8}});
+        var engine=com.animeshelf.app.AssistEngine.HARUKA;
+        sql.execSQL("INSERT INTO "+engine.table+"(media_id,model,uri,bytes,modified,width,height,scores)"
+                +" VALUES(?,?,?,?,?,?,?,?)",
+                new Object[]{id,engine.id,original.uri,original.size,original.dateModified,original.width,original.height,new byte[]{8}});
         HiddenRepository repo=new HiddenRepository(library);
         assertEquals(1,repo.hideMedia(List.of(id),null,()->false).succeeded());
         Models.MediaItem hidden=library.getMedia(id);
@@ -529,7 +530,7 @@ public class HiddenMediaTest {
 
     private void assertIndexUris(long id,String expected){
         assertEquals(expected,DatabaseUtils.stringForQuery(sql,"SELECT uri FROM duplicate_checks WHERE media_id=?",HiddenStore.args(id)));
-        assertEquals(expected,DatabaseUtils.stringForQuery(sql,"SELECT uri FROM autotag_embedding WHERE media_id=?",HiddenStore.args(id)));
+        assertEquals(expected,DatabaseUtils.stringForQuery(sql,"SELECT uri FROM "+com.animeshelf.app.AssistEngine.HARUKA.table+" WHERE media_id=?",HiddenStore.args(id)));
     }
 
     private Models.MediaItem image(String name,int data) throws Exception {

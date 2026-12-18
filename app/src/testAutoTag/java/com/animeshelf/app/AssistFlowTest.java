@@ -122,7 +122,7 @@ public class AssistFlowTest {
         assertEquals(0,store.apply(List.of(new AssistStore.Confirmation(custom,null,"传统服饰",List.of(a)))));
         store.reject(null,custom,List.of(a),true);assertEquals(List.of("传统服饰"),labels(forImages(a).known));
     }
-    @Test public void globalIgnoresSurviveReopenAndApplyAcrossModelsWithoutClearingScores()throws Exception{
+    @Test public void globalIgnoresSurviveReopenAndPreserveScores()throws Exception{
         Models.MediaItem a=picture("a","Pictures/","kimono=248","hatsune_miku=250","blue_sky=245");
         Models.MediaItem b=picture("b","Pictures/","kimono=247","hatsune_miku=248","blue_sky=240");
         long sky=db.createTag("蓝天");store.link("blue_sky",sky);db.addTagToMedia(a.id,sky,"MANUAL",1);
@@ -137,14 +137,13 @@ public class AssistFlowTest {
         assertTrue(store.ignores().stream().anyMatch(r->r.tag()==sky&&r.label().equals("晴空")));
         assertEquals(Set.of(a.id,b.id),AssistRank.backfill(store,features,new LibraryQuery(),custom,List.of(),Set.of(),()->false).scores().keySet());
 
-        AssistStore pixai=new AssistStore(db,AssistEngine.PIXAI);List<AssistRank.Feature> wdFeatures=features;
-        features=AssistRank.load(context,AssistEngine.PIXAI);pixai.start("pixai",AssistEngine.PIXAI.request("selection:test"));
-        assertTrue(pixai.cache(b,"b",AssistStore.pack(values("kimono=248","hatsune_miku=249","kantoku=240","wlop=210")),"pixai"));
-        AssistStore.Ignore kantoku=new AssistStore.Ignore(0,"artist:kantoku","kantoku");pixai.ignore(kantoku,true);
-        AssistRank.Result pix=AssistRank.recommend(pixai,features,List.of(b),()->false);
-        assertEquals(1,pix.indexed);assertTrue(pix.known.isEmpty());assertTrue(pix.characters.isEmpty());assertTrue(pix.artists.isEmpty());
-        pixai.ignore(kantoku,false);assertEquals(List.of("kantoku"),labels(AssistRank.recommend(pixai,features,List.of(b),()->false).artists));
-        store.ignore(kimono,false);store.ignore(miku,false);store.ignore(skyRule,false);features=wdFeatures;
+        var artist = new AssistStore.Ignore(0,"artist:kantoku","kantoku");
+        store.ignore(artist,true);
+        Models.MediaItem author=picture("author","Pictures/","kantoku=240");
+        assertTrue(forImages(author).artists.isEmpty());
+        store.ignore(artist,false);
+        assertEquals(List.of("kantoku"),labels(forImages(author).artists));
+        store.ignore(kimono,false);store.ignore(miku,false);store.ignore(skyRule,false);
         assertEquals(Set.of("传统服饰","晴空"),new HashSet<>(labels(forImages(a,b).known)));
         assertEquals(List.of("hatsune miku"),labels(forImages(a,b).characters));
         assertTrue(store.missing(new LibraryQuery(),0,Long.MAX_VALUE).isEmpty());
@@ -233,7 +232,7 @@ public class AssistFlowTest {
         assertEquals(List.of("hakurei reimu","初音未来"),labels(forImages(a,b).characters));
         assertEquals(Set.of(a.id,b.id),AssistRank.backfill(store,features,new LibraryQuery(),role,List.of(),Set.of(),()->false).scores().keySet());
     }
-    @Test public void artistCandidatesRequireAConfidentLeadAndRespectReview()throws Exception{
+    @Test public void harukaArtistThresholdAndReviewRespectManualTags()throws Exception{
         Models.MediaItem a=picture("a","Pictures/","artist_name=255"),b=picture("b","Pictures/"),
                 weak=picture("weak","Pictures/"),tie=picture("tie","Pictures/"),manual=picture("manual","Pictures/");
         assertTrue(forImages(a).artists.isEmpty());
@@ -241,52 +240,47 @@ public class AssistFlowTest {
         store.link("blue_sky",sky);
         TagGroups groups=new TagGroups(db);groups.add(groups.create("画师"),original);
         db.addTagToMedia(a.id,sky,"MANUAL",1);db.addTagToMedia(manual.id,original,"MANUAL",1);
-        AssistStore pixai=new AssistStore(db,AssistEngine.PIXAI);features=AssistRank.load(context,AssistEngine.PIXAI);
-        pixai.start("artist",AssistEngine.PIXAI.request("selection:test"));
-        assertTrue(pixai.cache(a,"a",AssistStore.pack(values("kantoku=220","wlop=177","hakurei_reimu=240","blue_sky=254")),"artist"));
-        assertTrue(pixai.cache(b,"b",AssistStore.pack(values("kantoku=150","wlop=90")),"artist"));
-        assertTrue(pixai.cache(weak,"weak",AssistStore.pack(values("kantoku=37")),"artist"));
-        assertTrue(pixai.cache(tie,"tie",AssistStore.pack(values("kantoku=200","wlop=190")),"artist"));
-        assertTrue(pixai.cache(manual,"manual",AssistStore.pack(values("kantoku=220")),"artist"));
+        store.start("artist",AssistEngine.HARUKA.request("selection:test"));
+        assertTrue(store.cache(a,"a",AssistStore.pack(values("kantoku=220","wlop=177","hakurei_reimu=240","blue_sky=254")),"artist"));
+        assertTrue(store.cache(b,"b",AssistStore.pack(values("kantoku=150","wlop=90")),"artist"));
+        assertTrue(store.cache(weak,"weak",AssistStore.pack(values("kantoku=37")),"artist"));
+        assertTrue(store.cache(tie,"tie",AssistStore.pack(values("kantoku=63","wlop=63")),"artist"));
+        assertTrue(store.cache(manual,"manual",AssistStore.pack(values("kantoku=220")),"artist"));
         List<Models.MediaItem> batch=List.of(a,b,weak,tie,manual);
-        AssistRank.Result result=AssistRank.recommend(pixai,features,batch,()->false);
+        AssistRank.Result result=AssistRank.recommend(store,features,batch,()->false);
         assertEquals(List.of("hakurei reimu"),labels(result.characters));assertTrue(result.novel.isEmpty());
         assertEquals(1,result.artists.size());AssistRank.Row candidate=result.artists.get(0);
         assertEquals(author,candidate.tag);assertEquals("artist:kantoku",candidate.feature.key());assertEquals(Set.of(a.id,b.id),candidate.scores.keySet());
-        pixai.reject(candidate.feature.key(),0,List.of(b),false);
-        assertEquals(Set.of(a.id),AssistRank.recommend(pixai,features,batch,()->false).artists.get(0).scores.keySet());
-        assertEquals(Set.of(a.id),AssistRank.backfill(pixai,features,new LibraryQuery(),author,List.of(),Set.of(),()->false).scores().keySet());
-        pixai.reject(candidate.feature.key(),0,List.of(b),true);
-        assertEquals(Set.of(a.id,b.id),AssistRank.backfill(pixai,features,new LibraryQuery(),author,List.of(),Set.of(),()->false).scores().keySet());
-        assertEquals(1,pixai.apply(List.of(new AssistStore.Confirmation(author,candidate.feature.key(),candidate.title,List.of(a,manual)))));
+        store.reject(candidate.feature.key(),0,List.of(b),false);
+        assertEquals(Set.of(a.id),AssistRank.recommend(store,features,batch,()->false).artists.get(0).scores.keySet());
+        assertEquals(Set.of(a.id),AssistRank.backfill(store,features,new LibraryQuery(),author,List.of(),Set.of(),()->false).scores().keySet());
+        store.reject(candidate.feature.key(),0,List.of(b),true);
+        assertEquals(Set.of(a.id,b.id),AssistRank.backfill(store,features,new LibraryQuery(),author,List.of(),Set.of(),()->false).scores().keySet());
+        assertEquals(1,store.apply(List.of(new AssistStore.Confirmation(author,candidate.feature.key(),candidate.title,List.of(a,manual)))));
         assertEquals(Set.of(sky,author),tags(a));assertTrue(tags(b).isEmpty());assertEquals(Set.of(original),tags(manual));
-        assertEquals(1,pixai.undo());assertEquals(Set.of(sky),tags(a));assertEquals(Set.of(original),tags(manual));
+        assertEquals(1,store.undo());assertEquals(Set.of(sky),tags(a));assertEquals(Set.of(original),tags(manual));
         AutoTagStore index=new AutoTagStore(db);
         assertEquals(1,index.apply(author,List.of(b,manual),true));
         assertEquals(Set.of(original),tags(manual));assertEquals(Set.of(author),tags(b));
         assertEquals(1,index.undo(author,index.lastBatch(author)));assertTrue(tags(b).isEmpty());
-        assertTrue(pixai.cache(b,"b",AssistStore.pack(values("wlop=190")),"artist"));
-        AssistRank.Row novel=AssistRank.recommend(pixai,features,List.of(b),()->false).artists.get(0);
-        assertEquals(0,novel.tag);assertEquals(1,pixai.apply(List.of(new AssistStore.Confirmation(0,novel.feature.key(),"WLOP",List.of(b)))));
-        long wlop=pixai.mappings().get("artist:wlop");
-        assertTrue(AssistRank.artistTags(pixai,TagDraft.load(db,List.of())).contains(wlop));assertEquals(Set.of(wlop),tags(b));
+        assertTrue(store.cache(b,"b",AssistStore.pack(values("wlop=190")),"artist"));
+        AssistRank.Row novel=AssistRank.recommend(store,features,List.of(b),()->false).artists.get(0);
+        assertEquals(0,novel.tag);assertEquals(1,store.apply(List.of(new AssistStore.Confirmation(0,novel.feature.key(),"WLOP",List.of(b)))));
+        long wlop=store.mappings().get("artist:wlop");
+        assertTrue(AssistRank.artistTags(store,TagDraft.load(db,List.of())).contains(wlop));assertEquals(Set.of(wlop),tags(b));
     }
-    @Test public void modelSwitchKeepsBothCachesAndConfirmedRating()throws Exception{
+    @Test public void retiredTaskCannotRunAsDefaultOrChangeConfirmedTags()throws Exception{
         Models.MediaItem a=picture("image","Pictures/","hatsune_miku=244","rating_e=240");
         assertEquals(1,store.apply(List.of(new AssistStore.Confirmation(0,"rating:R18","R18",List.of(a)))));
         long rating=AssistRank.ratingTag(TagDraft.load(db,List.of()),"R18");
-        AssistStore pixai=new AssistStore(db,AssistEngine.PIXAI);
-        List<AssistRank.Feature> original=features;
-        features=AssistRank.load(context,AssistEngine.PIXAI);
-        assertNull(pixai.score(a.id));assertEquals(Set.of(rating),tags(a));
-        String request=AssistEngine.PIXAI.request("selection:test");
-        assertEquals("selection:test",AssistEngine.payload(request));assertEquals(AssistEngine.PIXAI,AssistEngine.ofRequest(request));
-        pixai.start("pixai",request);
-        assertTrue(pixai.cache(a,"image",AssistStore.pack(values("hakurei_reimu=240","rating:q=250")),"pixai"));
-        AssistRank.Result switched=AssistRank.recommend(pixai,features,List.of(a),()->false);
-        assertEquals(List.of("hakurei reimu"),labels(switched.characters));assertEquals(List.of("R16"),labels(switched.ratings));
-        features=original;assertEquals(List.of("hatsune miku"),labels(forImages(a).characters));
-        assertNotNull(store.digest("image"));assertNotNull(pixai.digest("image"));
+        context.getSharedPreferences("assist",0).edit().putString("model","retired").commit();
+        assertSame(AssistEngine.HARUKA,AssistEngine.selected(context));
+        for(String old:List.of("pixai:selection:test","unknown:selection:test","visual:1")){
+            assertFalse(AssistEngine.supportsRequest(old));
+            assertThrows(IllegalArgumentException.class,()->AssistEngine.ofRequest(old));
+        }
+        assertEquals(List.of("hatsune miku"),labels(forImages(a).characters));
+        assertNotNull(store.digest("image"));
         assertEquals(Set.of(rating),tags(a));
     }
     @Test public void ratingGroupsApplyOnlyCheckedImagesAndUndoPreservesExistingTags()throws Exception{

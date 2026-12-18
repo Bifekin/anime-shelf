@@ -1,13 +1,16 @@
 package com.animeshelf.app;
 
+import android.content.Context;
+import android.content.Intent;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 
 /** Durable task history. A retry changes the attempt token, not the task's identity. */
 public final class ModelTasks {
-    public static final String RECOGNITION="recognition", VISUAL="visual", CHANGED=".AUTO_TAG_CHANGED";
-    public static final String IMAGE_SEARCH="image_search", ASSIST="assist", VISUAL_INDEX="visual_index";
+    public static final String RECOGNITION="recognition", CHANGED=".AUTO_TAG_CHANGED";
+    public static final String IMAGE_SEARCH="image_search", ASSIST="assist";
     public static final String EXTRA_SOURCE="source";
     private static final String COLUMNS="token,scope,state,done,failed,total,message,id,kind,created,updated,preparing";
     final AppDatabase library;
@@ -18,22 +21,47 @@ public final class ModelTasks {
                 +"total INTEGER NOT NULL DEFAULT 0,message TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,updated INTEGER NOT NULL,preparing INTEGER NOT NULL DEFAULT -1)");
         db.execSQL("CREATE INDEX IF NOT EXISTS model_tasks_scope ON model_tasks(kind,scope,id)");
         db.execSQL("CREATE INDEX IF NOT EXISTS model_tasks_recent ON model_tasks(updated DESC,id DESC)");
-        if(!hasTable(db,"assist_scan")&&!hasTable(db,"autotag_scan"))return;
-        db.beginTransactionNonExclusive();try{
-            migrate(db,"assist_scan",RECOGNITION);migrate(db,"autotag_scan",VISUAL);db.setTransactionSuccessful();
+        if(!hasTable(db,"assist_scan"))return;
+        db.beginTransactionNonExclusive();
+        try{
+            long now=System.currentTimeMillis();
+            db.execSQL("INSERT OR IGNORE INTO model_tasks(kind,token,scope,state,done,failed,total,message,created,updated)"
+                    +" SELECT ?,token,scope,CASE WHEN state='DONE' AND failed>0 THEN 'PARTIAL' WHEN state IN ('RUNNING','PAUSING') THEN 'INTERRUPTED' ELSE state END,"
+                    +" CASE WHEN total=0 THEN 0 ELSE done END,failed,total,message,?,? FROM assist_scan WHERE scope NOT LIKE 'pixai:%'",
+                    new Object[]{RECOGNITION,now,now});
+            db.execSQL("DROP TABLE assist_scan");
+            db.setTransactionSuccessful();
         }finally{db.endTransaction();}
     }
     private static boolean hasTable(SQLiteDatabase db,String name){
         try(Cursor c=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",new String[]{name})){return c.moveToFirst();}
     }
-    private static void migrate(SQLiteDatabase db,String table,String kind){
-        if(!hasTable(db,table))return;
-        long now=System.currentTimeMillis();
-        db.execSQL("INSERT OR IGNORE INTO model_tasks(kind,token,scope,state,done,failed,total,message,created,updated)"
-                +" SELECT ?,token,scope,CASE WHEN state='DONE' AND failed>0 THEN 'PARTIAL' WHEN state IN ('RUNNING','PAUSING') THEN 'INTERRUPTED' ELSE state END,"
-                +" CASE WHEN total=0 THEN 0 ELSE done END,failed,total,message,?,? FROM "+table,new Object[]{kind,now,now});
-        db.execSQL("DROP TABLE "+table);
+
+    // Schema 35. Drop derived data only. The separate tag exclusions, mappings and
+    // undo receipts still apply to recommendations from the active model.
+    static void retireLegacyIndexes(SQLiteDatabase db){
+        if(hasTable(db,"model_tasks")){
+            db.delete("model_tasks","kind='visual' OR (kind=? AND scope LIKE 'pixai:%')",new String[]{RECOGNITION});
+        }
+        db.execSQL("DROP TABLE IF EXISTS autotag_scan");
+        db.execSQL("DROP TABLE IF EXISTS autotag_embedding");
+        db.execSQL("DROP TABLE IF EXISTS assist_pixai_scores_candidates");
+        db.execSQL("DROP TABLE IF EXISTS assist_pixai_scores");
     }
+
+    public static void changed(Context context){changed(context,null);}
+    public static void changed(Context context,String source){
+        Intent event=new Intent(context.getPackageName()+CHANGED).setPackage(context.getPackageName());
+        if(source!=null)event.putExtra(EXTRA_SOURCE,source);
+        context.sendBroadcast(event);
+    }
+
+    public static boolean waitForIdle(Context context,BooleanSupplier stopped)throws InterruptedException{
+        while(!stopped.getAsBoolean()&&(FileJobs.get(context).isWorking()
+                ||ScanService.libraryRunning()||MetadataWriteService.busy()))Thread.sleep(200);
+        return !stopped.getAsBoolean();
+    }
+
     private SQLiteDatabase db(){return library.getWritableDatabase();}
     public static boolean unfinished(String state){return !"DONE".equals(state);}
     int count(){try(Cursor c=db().rawQuery("SELECT COUNT(*) FROM model_tasks WHERE state<>'DONE'",null)){c.moveToFirst();return c.getInt(0);}}
@@ -54,6 +82,9 @@ public final class ModelTasks {
         }
     }
     public void start(String kind,String token,String scope){
+        if(!IMAGE_SEARCH.equals(kind)&&(!RECOGNITION.equals(kind)||scope==null
+                ||(scope.indexOf(':')>=0&&!AssistEngine.supportsRequest(scope))))
+            throw new IllegalArgumentException("不支持的模型任务");
         SQLiteDatabase sql=db();long now=System.currentTimeMillis();sql.beginTransactionNonExclusive();try{
             // Only one model service can run. A leftover active row belongs to an interrupted attempt.
             sql.execSQL("UPDATE model_tasks SET state='INTERRUPTED',message='上次任务已中断，可继续',preparing=-1 WHERE state IN ('RUNNING','PAUSING')");

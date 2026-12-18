@@ -20,11 +20,11 @@ final class TagTrial {
                 || (limit!=10 && limit!=100 && limit!=1000))throw new IllegalArgumentException("Invalid trial");
         long stamp=SystemClock.elapsedRealtime();
         File file=AssistModel.file(context,engine);
-        String sha=engine.haruka()?AssistModel.HARUKA_SHA:AssistModel.PIXAI_SHA;
+        String sha=AssistModel.HARUKA_SHA;
         if(!valid(context,file,engine,sha)){
             File parent=context.getExternalFilesDir(null);
             if(parent==null||Files.isSymbolicLink(parent.toPath()))throw new IOException("No fixtures");
-            File fixture=new File(parent,engine.haruka()?"haruka.onnx":"pixai.onnx");
+            File fixture=new File(parent,"haruka.onnx");
             if(!fixture.isFile()||Files.isSymbolicLink(fixture.toPath())||fixture.length()!=AssistModel.size(engine))
                 throw new IOException("Invalid fixture "+fixture.getName());
             if(!AssistModel.install(context,engine,Uri.fromFile(fixture),false,()->false,n->{})
@@ -36,8 +36,7 @@ final class TagTrial {
             int threads=PerformanceBudget.inferenceThreads(AssistScanService.cpuThreads(limit,
                     Runtime.getRuntime().availableProcessors(),false));
             long start=SystemClock.elapsedRealtimeNanos();
-            try(var model=TagInference.open(context,engine,threads,limit,message->log.accept("backend="+message));
-                var scratch=engine.haruka()?null:new AssistModel.PixaiScratch()){
+            try(var model=TagInference.open(context,engine,threads,limit,message->log.accept("backend="+message))){
                 if(!model.prefersPrefetchedPixels())throw new IOException("CPU test requires CPU inference");
                 long ready=SystemClock.elapsedRealtimeNanos();
                 log.accept("threads="+threads+" loadMs="+(ready-start)/1_000_000L);
@@ -52,7 +51,7 @@ final class TagTrial {
                     if(Files.isSymbolicLink(dir.toPath())||Files.isSymbolicLink(image.toPath())||
                             !image.isFile()||image.length()>1_000_000)throw new IOException("Unexpected media");
                     Uri uri=Uri.fromFile(image);
-                    int[] pixels=AssistModel.decodePixels(context,uri,Files.readAllBytes(image.toPath()),engine,scratch);
+                    int[] pixels=AssistModel.decodePixels(context,uri,Files.readAllBytes(image.toPath()));
                     long decoded=SystemClock.elapsedRealtimeNanos();
                     prepare+=decoded-mark;
                     var result=model.inferPrepared(context,pixels,uri,()->false);

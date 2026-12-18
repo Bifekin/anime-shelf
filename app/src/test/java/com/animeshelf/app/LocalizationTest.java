@@ -107,6 +107,14 @@ public class LocalizationTest {
     }
 
     @Test
+    public void productNameIsStableAcrossDeviceLanguages() {
+        Context app=RuntimeEnvironment.getApplication();
+        for (Locale locale : new Locale[]{Locale.SIMPLIFIED_CHINESE,Locale.ENGLISH,Locale.JAPANESE}) {
+            assertEquals("次元相册",LocaleFormat.forLocale(app,locale).getString(R.string.app_name));
+        }
+    }
+
+    @Test
     public void localeFormatRendersLocalizedDatesSizesNumbersAndPlurals() {
         Context base = RuntimeEnvironment.getApplication();
         Context zh = LocaleFormat.forLocale(base, Locale.SIMPLIFIED_CHINESE);

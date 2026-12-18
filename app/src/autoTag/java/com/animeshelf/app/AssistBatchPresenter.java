@@ -150,7 +150,6 @@ final class AssistBatchPresenter {
     static void modelDialog(Activity a, AssistEngine engine, Runnable official, Runnable mirror, Runnable local) {
         new GalleryDialogBuilder(a).setTitle("准备 " + engine.title)
                 .setMessage("首次使用需要下载约 " + Math.round(AssistModel.size(engine) / 1000000f) + " MB 的模型。"
-                        + (engine == AssistEngine.PIXAI ? "此模型识别较慢，建议先试一小批。" : "")
                         + " 图片只在本机处理，也可以导入同一版本的模型文件。")
                 .setPositiveButton("下载模型", (d, w) -> official.run())
                 .setNeutralButton("使用镜像", (d, w) -> mirror.run())
@@ -264,7 +263,7 @@ final class AssistBatchPresenter {
         if(!searching||artists>0)addGroup(lines,headers,"artist","画师候选 ("+artists+")",artistsOpen,()->state.showArtists=!state.showArtists);
         if(artistsOpen){
             if(!activity.currentEngine().supportsArtists()){
-                if(!searching)message(lines,"artist:switch","切换到 Haruka 或 PixAI",guarded(this::chooseEngine));
+                if(!searching)message(lines,"artist:switch","切换到支持画师的模型",guarded(this::chooseEngine));
             }else if(artists==0){
                 if(!searching)message(lines,"artist:note","没有把握足够的画师候选",null);
             }else{
@@ -466,7 +465,7 @@ final class AssistBatchPresenter {
         menuHeading(m.getMenu(), 1, "模型配置");
         m.getMenu().add(1, m.getMenu().size() + 1, 0, "模型任务管理")
                 .setOnMenuItemClickListener(i -> { activity.startActivity(new Intent(activity, ModelTasksActivity.class)); return true; });
-        m.getMenu().add(1, m.getMenu().size() + 1, 0, "切换识别模型")
+        if (AssistEngine.values().length > 1) m.getMenu().add(1, m.getMenu().size() + 1, 0, "切换识别模型")
                 .setOnMenuItemClickListener(i -> { chooseEngine(); return true; });
         m.getMenu().add(1, m.getMenu().size() + 1, 0, "模型加速配置")
                 .setOnMenuItemClickListener(i -> { TagInference.settings(activity); return true; });

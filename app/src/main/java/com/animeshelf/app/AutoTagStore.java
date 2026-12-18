@@ -5,26 +5,18 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import java.util.*;
 
-/** App-local visual index, review decisions and scan checkpoints. The library archive preserves explicit exclusions. */
+/** Media eligibility, version checks and user decisions shared by recognition and tag backfill. */
 public final class AutoTagStore {
-    static final String MODEL="clip-vit-b32-q8-583fd111-prep1";
-    static final int DIMS=512, PAGE=48;
+    static final int RESULT_LIMIT=120;
     public static final String LIVE="m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.is_video=0";
     static String visible() { return LIVE+com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")
             +com.animeshelf.app.hidden.HiddenSql.notPending("m"); }
-    private static final String REV="m.uri=e.uri AND COALESCE(m.size,0)=e.bytes AND COALESCE(m.date_modified,0)=e.modified"
-            +" AND COALESCE(m.width,0)=e.width AND COALESCE(m.height,0)=e.height AND (m.hash IS NULL OR e.digest=m.hash)";
-    private static final String JOIN=" LEFT JOIN autotag_embedding e ON e.media_id=m.id AND e.model='"+MODEL+"' AND "+REV;
     private static final String EXCLUDED=" AND NOT EXISTS(SELECT 1 FROM autotag_excluded x WHERE x.media_id=m.id AND x.tag_id=?)";
     private static final String UNTAGGED=" AND NOT EXISTS(SELECT 1 FROM media_tags t WHERE t.media_id=m.id AND t.tag_id=?)";
     final AppDatabase library;
 
     AutoTagStore(AppDatabase library){this.library=library;}
     static void install(SQLiteDatabase db){
-        db.execSQL("CREATE TABLE IF NOT EXISTS autotag_embedding(media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,"
-                +"model TEXT NOT NULL,uri TEXT NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,width INTEGER NOT NULL,height INTEGER NOT NULL,"
-                +"digest TEXT, vector BLOB, failed_run TEXT)");
-        db.execSQL("CREATE INDEX IF NOT EXISTS autotag_digest ON autotag_embedding(model,digest) WHERE vector IS NOT NULL");
         db.execSQL("CREATE TABLE IF NOT EXISTS autotag_excluded(tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,"
                 +"media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE, PRIMARY KEY(tag_id,media_id))");
         db.execSQL("CREATE INDEX IF NOT EXISTS autotag_excluded_media ON autotag_excluded(media_id)");
@@ -36,8 +28,6 @@ public final class AutoTagStore {
                 +"FOREIGN KEY(media_id,tag_id) REFERENCES media_tags(media_id,tag_id) ON DELETE CASCADE)");
         db.execSQL("CREATE INDEX IF NOT EXISTS autotag_added_relation ON autotag_added(media_id,tag_id)");
         ModelUndo.EXAMPLE.install(db);
-        ModelTasks.install(db);
-        AssistStore.install(db);
     }
     SQLiteDatabase db(){return library.getWritableDatabase();}
     SmartRule.Sql scope(LibraryQuery query){
@@ -49,55 +39,12 @@ public final class AutoTagStore {
         for(Object value:extra)values.add(String.valueOf(value));
         return values.toArray(new String[0]);
     }
-    int[] counts(LibraryQuery query){
-        SmartRule.Sql s=scope(query);
-        try(Cursor c=db().rawQuery("SELECT COUNT(*),COUNT(e.vector) FROM media m"+JOIN+" WHERE "+s.where,args(s))){
-            c.moveToFirst();return new int[]{c.getInt(0),c.getInt(1)};
-        }
-    }
     long ceiling(){
         try(Cursor c=db().rawQuery("SELECT COALESCE(MAX(id),0) FROM media",null)){c.moveToFirst();return c.getLong(0);}
-    }
-    List<Models.MediaItem> scanPage(SmartRule.Sql s,long after,long ceiling,String token){
-        return library.rawMedia("SELECT m.* FROM media m"+JOIN+" WHERE "+s.where+
-                " AND m.id>? AND m.id<=? AND e.vector IS NULL AND (e.failed_run IS NULL OR e.failed_run<>?)"+
-                " ORDER BY m.id LIMIT "+PAGE,args(s,after,ceiling,token));
-    }
-    List<Models.MediaItem> missingExamples(long tag,List<Long> examples){
-        String base="SELECT m.* FROM media m"+JOIN+" WHERE "+visible()+" AND e.vector IS NULL";
-        if(examples.isEmpty())return library.rawMedia(base+
-                " AND EXISTS(SELECT 1 FROM media_tags t WHERE t.media_id=m.id AND t.tag_id=? AND t.confirmed=1)"+
-                " ORDER BY ((m.id*73856093)&2147483647) LIMIT 32",new String[]{""+tag});
-        return library.rawMedia(base+" AND m.id IN("+BulkMetadataEdit.marks(examples.size())+")",
-                examples.stream().map(String::valueOf).toArray(String[]::new));
     }
     public static boolean same(Models.MediaItem a,Models.MediaItem b){
         return b!=null&&a.id==b.id&&Objects.equals(a.uri,b.uri)&&a.size==b.size&&a.dateModified==b.dateModified
                 &&a.width==b.width&&a.height==b.height;
-    }
-    boolean cache(Models.MediaItem item,String digest,byte[] vector,String token){
-        SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();
-        try{
-            Scan active=attempt(token);
-            if(active==null||!"RUNNING".equals(active.state)||!currentForWrite(item,digest))return false;
-            ContentValues row=new ContentValues();
-            row.put("media_id",item.id);row.put("model",MODEL);row.put("uri",item.uri);row.put("bytes",item.size);
-            row.put("modified",item.dateModified);row.put("width",item.width);row.put("height",item.height);
-            row.put("digest",digest);row.put("vector",vector);row.put("failed_run",vector==null?token:null);
-            sql.insertWithOnConflict("autotag_embedding",null,row,SQLiteDatabase.CONFLICT_REPLACE);
-            sql.setTransactionSuccessful();return true;
-        }finally{sql.endTransaction();}
-    }
-    byte[] byDigest(String digest){
-        try(Cursor c=db().rawQuery("SELECT vector FROM autotag_embedding WHERE model=? AND digest=? AND vector IS NOT NULL LIMIT 1",
-                new String[]{MODEL,digest})){return c.moveToFirst()?c.getBlob(0):null;}
-    }
-    Cursor vectors(SmartRule.Sql scope,long tag,boolean positives,List<Long> examples){
-        String base="SELECT m.id,e.digest,e.vector FROM media m"+JOIN+" WHERE "+scope.where+" AND e.vector IS NOT NULL";
-        if(!positives)return db().rawQuery(base+UNTAGGED+EXCLUDED,args(scope,tag,tag));
-        if(examples.isEmpty())return db().rawQuery(base+
-                " AND EXISTS(SELECT 1 FROM media_tags t WHERE t.media_id=m.id AND t.tag_id=? AND t.confirmed=1) ORDER BY m.id",args(scope,tag));
-        return db().rawQuery(base+" AND m.id IN("+BulkMetadataEdit.marks(examples.size())+") ORDER BY m.id",args(scope,examples.toArray()));
     }
     List<Models.MediaItem> media(List<Long> ids){return media(ids,true);}
 
@@ -168,10 +115,6 @@ public final class AutoTagStore {
         return current!=null&&current.matches(item);
     }
 
-    boolean currentForWrite(Models.MediaItem item,String digest){
-        Version current=versions(List.of(item.id)).get(item.id);
-        return current!=null&&current.canCache(item,digest);
-    }
     int exclude(long tag,List<Models.MediaItem> chosen,boolean undo){
         SQLiteDatabase sql=db();int changed=0;sql.beginTransactionNonExclusive();
         try{
@@ -242,11 +185,4 @@ public final class AutoTagStore {
             id=c.getLong(7);kind=c.getString(8);created=c.getLong(9);updated=c.getLong(10);preparing=c.getInt(11);}
         public boolean active(){return "RUNNING".equals(state)||"PAUSING".equals(state);}
     }
-    private ModelTasks tasks(){return new ModelTasks(library);}
-    Scan scan(){return tasks().latest(ModelTasks.VISUAL);}
-    Scan attempt(String token){return tasks().attempt(ModelTasks.VISUAL,token);}
-    void start(String token,String scope){tasks().start(ModelTasks.VISUAL,token,scope);}
-    void requestPause(){Scan task=scan();if(task!=null)tasks().pause(task.token);}
-    void progress(String token,int done,int failed,int total){tasks().progress(token,done,failed,total);}
-    void finish(String token,String state,String message){tasks().finish(token,state,message);}
 }

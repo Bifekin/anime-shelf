@@ -66,7 +66,6 @@ public class AssistForegroundTest {
         var scope=remember(store,ids);
         assertTrue(scope.current(store,ids,()->true));
         assertFalse(scope.current(store,ids.subList(1,ids.size()),()->true));
-        assertFalse(scope.current(new AssistStore(f.db,AssistEngine.PIXAI),ids,()->true));
         var reordered=new ArrayList<>(ids);
         Collections.swap(reordered,0,1000);
         assertFalse(scope.current(store,reordered,()->true));

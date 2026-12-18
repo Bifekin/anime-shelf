@@ -11,7 +11,7 @@ import java.util.function.BooleanSupplier;
 
 final class AssistRank {
     static final int LIMIT_PER_IMAGE=18;
-    private static final int ARTIST_MIN=38, ARTIST_GAP=20;
+    private static final int ARTIST_MIN=64;
     private static final int PARALLEL_RECOMMEND_THRESHOLD=1024;
     private static final int RANK_THREADS=Math.max(2,Math.min(4,Runtime.getRuntime().availableProcessors()));
     private static final ExecutorService RANK_POOL=Executors.newFixedThreadPool(RANK_THREADS,r->{
@@ -436,35 +436,22 @@ final class AssistRank {
         }
         return result;
     }
-    /** A credible guess needs both an absolute score and separation from the next artist. */
     static Feature topArtist(AssistEngine engine,byte[] raw,List<Feature> artists){
-        Feature first=null;int high=0,runnerUp=0;
+        Feature first=null;
+        int high=ARTIST_MIN-1;
         for(Feature f:artists){
-            int v=value(raw,f.id);
-            if(v>high){runnerUp=high;high=v;first=f;}
-            else if(v>runnerUp)runnerUp=v;
+            int score=value(raw,f.id);
+            if(score>high){high=score;first=f;if(score==255)break;}
         }
-        return (engine.haruka()?high>=64:high>=ARTIST_MIN&&high-runnerUp>=ARTIST_GAP)?first:null;
+        return first;
     }
     private static int artistIndex(AssistEngine engine,byte[] raw,int[] ids){
-        int first=-1,high=0,runnerUp=0;
-        if(engine.haruka()){
-            high=63;
-            for(int id:ids){
-                int score=raw[id]&255;
-                if(score>high){
-                    first=id;high=score;
-                    if(high==255)break;
-                }
-            }
-            return first;
-        }
+        int first=-1,high=ARTIST_MIN-1;
         for(int id:ids){
             int score=raw[id]&255;
-            if(score>high){runnerUp=high;high=score;first=id;}
-            else if(score>runnerUp)runnerUp=score;
+            if(score>high){first=id;high=score;if(high==255)break;}
         }
-        return high>=ARTIST_MIN&&high-runnerUp>=ARTIST_GAP?first:-1;
+        return first;
     }
 
     record Prediction(Feature feature,int score) {}
@@ -912,7 +899,7 @@ final class AssistRank {
                     float fit=samples.fit(scores.general);
                     if(fit>=(samples.positive.size()==1?.56f:.60f))score=Math.max(score,Math.round(fit*205));
                 }
-                if(score>0){best.add(new AbstractMap.SimpleImmutableEntry<>(id,score));if(best.size()>AutoTagRank.LIMIT)best.poll();}
+                if(score>0){best.add(new AbstractMap.SimpleImmutableEntry<>(id,score));if(best.size()>AutoTagStore.RESULT_LIMIT)best.poll();}
             }
         }finally{inflater.end();}
         LinkedHashMap<Long,Integer> out=new LinkedHashMap<>();

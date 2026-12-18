@@ -14,7 +14,6 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.net.Uri;
 import android.os.PowerManager;
-import com.animeshelf.app.AutoTagRank;
 import com.animeshelf.app.ImageSearchIndex;
 import com.animeshelf.app.ModelFiles;
 import com.animeshelf.app.VisualFingerprint;
@@ -205,8 +204,9 @@ public final class ImageSearchModel implements AutoCloseable {
                         Math.max(r[1]*bh/12+1,r[3]*bh/12));
                 scratchCanvas.drawColor(Color.WHITE);
                 scratchCanvas.drawBitmap(bitmap,scratchSrc,scratchDest,scratchPaint);
-                byte[] vector=AutoTagRank.quantize(((float[][])infer(copies,scratchBitmap,"image_embeds",scratchPixels,scratchTensor))[0]);
-                System.arraycopy(vector,0,copy,i*dimensions,dimensions);
+                float[] embedding=((float[][])infer(copies,scratchBitmap,"image_embeds",scratchPixels,scratchTensor))[0];
+                if (embedding.length!=dimensions) throw new IOException("SSCD 输出尺寸不符");
+                quantizeUnit(embedding,copy,i*dimensions);
             }
             return new Vectors(semantic,copy);
         }
@@ -278,6 +278,14 @@ public final class ImageSearchModel implements AutoCloseable {
         }
     }
 
+    private static void quantizeUnit(float[] source, byte[] output, int offset) throws IOException {
+        double length=0;
+        for(float value:source) length+=(double)value*value;
+        if(!Double.isFinite(length)||length==0) throw new IOException("模型没有生成有效特征");
+        double scale=127/Math.sqrt(length);
+        for(int i=0;i<source.length;i++) output[offset+i]=(byte)Math.round(source[i]*scale);
+    }
+
     public static byte[] dinoTokens(float[][][] output, RectF fit) throws IOException {
         return dinoTokens(output, fit, new float[DIMS]);
     }
@@ -286,7 +294,7 @@ public final class ImageSearchModel implements AutoCloseable {
         if (output.length!=1 || output[0].length!=1+PATCHES*PATCHES || output[0][0].length!=DIMS)
             throw new IOException("DINOv2 输出尺寸不符");
         byte[] result=new byte[BLOCKS*DIMS];
-        System.arraycopy(AutoTagRank.quantizeUnit(output[0][0]),0,result,0,DIMS);
+        quantizeUnit(output[0][0],result,0);
         for (int region=1;region<BLOCKS;region++) {
             int[] box=VisualFingerprint.REGIONS[region==1?0:region];
             java.util.Arrays.fill(pooled, 0f);
@@ -299,7 +307,7 @@ public final class ImageSearchModel implements AutoCloseable {
                 for (int k=0;k<DIMS;k++) pooled[k]+=token[k];
                 count++;
             }
-            if (count>0) System.arraycopy(AutoTagRank.quantizeUnit(pooled),0,result,region*DIMS,DIMS);
+            if (count>0) quantizeUnit(pooled,result,region*DIMS);
         }
         return result;
     }

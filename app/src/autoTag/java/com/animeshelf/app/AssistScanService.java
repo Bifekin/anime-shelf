@@ -25,7 +25,8 @@ public final class AssistScanService extends Service {
         catch(Exception e){throw new IllegalArgumentException(e);}
     }
     static boolean launch(Activity a,String spec,Uri imported,boolean mirror){
-        if(running||AutoTagScanService.running||ImageSearchService.running()){Ui.toast(a,"已有识别或索引任务，请等待或先暂停");return false;}
+        if(!AssistEngine.supportsRequest(spec)){Ui.toast(a,"该任务的识别模型已停用");return false;}
+        if(running||ImageSearchService.running()){Ui.toast(a,"已有识别或索引任务，请等待或先暂停");return false;}
         Intent intent=new Intent(a,AssistScanService.class).putExtra("spec",spec).putExtra("mirror",mirror);
         if(imported!=null){intent.setData(imported);intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);}
         try{
@@ -37,13 +38,13 @@ public final class AssistScanService extends Service {
     static void requestPause(Context c){
         if(!running)return;pausing=true;
         TagInference model=activeModel;if(model!=null)model.cancel();
-        AutoTagScanService.changed(c,ModelTasks.ASSIST);
+        ModelTasks.changed(c,ModelTasks.ASSIST);
     }
     @Override public IBinder onBind(Intent intent){return null;}
     @Override public int onStartCommand(Intent intent,int flags,int id){
         if(running)return START_NOT_STICKY;
         String spec=intent==null?null:intent.getStringExtra("spec");
-        if(spec==null||AutoTagScanService.running||ImageSearchService.running()){stopSelf(id);return START_NOT_STICKY;}
+        if(!AssistEngine.supportsRequest(spec)||ImageSearchService.running()){stopSelf(id);return START_NOT_STICKY;}
         NotificationManager manager=getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"辅助标注",NotificationManager.IMPORTANCE_LOW));
         String token=UUID.randomUUID().toString();liveToken=token;running=true;pausing=false;
@@ -101,7 +102,7 @@ public final class AssistScanService extends Service {
         };
         ScanWakeLock wakeLock=ScanWakeLock.acquire(this,"AssistScan");
         try(var budget=PerformanceBudget.batch(this)){
-            store.start(token,spec);AutoTagScanService.changed(this,ModelTasks.ASSIST);
+            store.start(token,spec);ModelTasks.changed(this,ModelTasks.ASSIST);
             String payload=AssistEngine.payload(spec);
             if(payload.startsWith("selection:"))try{SelectionStore.keepForModelTask(this,payload.substring(10));}
                 catch(java.io.FileNotFoundException e){throw new java.io.IOException("原来的选图记录已丢失，请从图库重新选择图片",e);}
@@ -127,7 +128,7 @@ public final class AssistScanService extends Service {
                     liveToken=null;running=false;stopForeground(STOP_FOREGROUND_REMOVE);
                     TaskFeedback.finished(this,token,feedback);
                     TaskFeedback.post(this,token,NOTICE+1,notice(feedback+" · "+summary,false));
-                    AutoTagScanService.changed(this,ModelTasks.ASSIST);
+                    ModelTasks.changed(this,ModelTasks.ASSIST);
                     if(coverage.committed>0)sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));
                     stopSelf();
                 });
@@ -160,7 +161,7 @@ public final class AssistScanService extends Service {
     }
 
     private PreparedAssist prepareItem(AssistStore store,Models.MediaItem m,byte[] buffer,
-                                       AssistModel.PixaiScratch scratch,boolean prefetchPixels,BooleanSupplier stop){
+                                       boolean prefetchPixels,BooleanSupplier stop){
         try{
             if(stop.getAsBoolean())return null;
             Uri input=Uri.parse(m.uri);
@@ -182,7 +183,7 @@ public final class AssistScanService extends Service {
             }
             int[] colors=null;
             if(prefetchPixels&&!stop.getAsBoolean()){
-                colors=AssistModel.decodePixels(this,input,rawBytes,store.engine,scratch);
+                colors=AssistModel.decodePixels(this,input,rawBytes);
             }
             return new PreparedAssist(m,input,digest,null,colors,null,false);
         }catch(Exception e){
@@ -249,8 +250,8 @@ public final class AssistScanService extends Service {
         store.progress(token,cached,0,total);
         long ceiling=ids==null?store.index.ceiling():0,last=0,reportAt=0,lastFlushAt=SystemClock.elapsedRealtime();
         int batchesCommitted=0;
-        int maxProducers=(conserve||store.engine==AssistEngine.PIXAI)?1:Math.min(2,Math.max(1,Runtime.getRuntime().availableProcessors()/4));
-        int queueCap=store.engine==AssistEngine.PIXAI?3:6;
+        int maxProducers=conserve?1:Math.min(2,Math.max(1,Runtime.getRuntime().availableProcessors()/4));
+        int queueCap=6;
         ExecutorService producers=Executors.newFixedThreadPool(maxProducers,r->{
             Thread t=new Thread(r,"AssistScan-Prefetch");
             t.setDaemon(true);
@@ -278,19 +279,17 @@ public final class AssistScanService extends Service {
                         try{
                             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
                             byte[] buf=new byte[128*1024];
-                            try(AssistModel.PixaiScratch scratch=store.engine==AssistEngine.PIXAI?new AssistModel.PixaiScratch():null){
-                                while(!stop.getAsBoolean()&&!Thread.currentThread().isInterrupted()){
-                                    int idx=nextIdx.getAndIncrement();
-                                    if(idx>=page.size())break;
-                                    PerformanceBudget.beforeDecode(this);
-                                    if(stop.getAsBoolean())break;
-                                    PreparedAssist prep=prepareItem(store,page.get(idx),buf,scratch,prefetchPixels.get(),stop);
-                                    if(prep==null||stop.getAsBoolean())break;
-                                    while(!stop.getAsBoolean()){
-                                        if(queue.offer(prep,200,TimeUnit.MILLISECONDS)){
-                                            coverage.enqueued.incrementAndGet();
-                                            break;
-                                        }
+                            while(!stop.getAsBoolean()&&!Thread.currentThread().isInterrupted()){
+                                int idx=nextIdx.getAndIncrement();
+                                if(idx>=page.size())break;
+                                PerformanceBudget.beforeDecode(this);
+                                if(stop.getAsBoolean())break;
+                                PreparedAssist prep=prepareItem(store,page.get(idx),buf,prefetchPixels.get(),stop);
+                                if(prep==null||stop.getAsBoolean())break;
+                                while(!stop.getAsBoolean()){
+                                    if(queue.offer(prep,200,TimeUnit.MILLISECONDS)){
+                                        coverage.enqueued.incrementAndGet();
+                                        break;
                                     }
                                 }
                             }
@@ -311,7 +310,7 @@ public final class AssistScanService extends Service {
                         }
                         if(prep.poison)break;
                         coverage.taken++;
-                        if(!AutoTagScanService.waitForIdle(this,stop))break;
+                        if(!ModelTasks.waitForIdle(this,stop))break;
                         if(prep.error!=null){
                             if(stop.getAsBoolean())break;
                             coverage.failed++;
@@ -422,7 +421,7 @@ public final class AssistScanService extends Service {
     }
     private void tasksMessage(AssistStore store,String token,String text){
         inferenceSummary=text;
-        new ModelTasks(store.library).note(token,text);AutoTagScanService.changed(this,ModelTasks.ASSIST);
+        new ModelTasks(store.library).note(token,text);ModelTasks.changed(this,ModelTasks.ASSIST);
     }
     @Override public void onTimeout(int startId,int type){requestPause(this);stopSelf(startId);}
     @Override public void onDestroy(){if(running)requestPause(this);worker.shutdownNow();super.onDestroy();}

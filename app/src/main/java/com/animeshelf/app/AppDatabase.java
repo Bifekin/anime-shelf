@@ -20,7 +20,7 @@ import java.util.Set;
 public class AppDatabase extends SQLiteOpenHelper {
 
     static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 34;
+    static final int DB_VERSION = 35;
     private static final byte[] SQLITE_MAGIC = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
     private volatile boolean openedOnce;
     private final Object upgradePrepLock = new Object();
@@ -218,6 +218,8 @@ public class AppDatabase extends SQLiteOpenHelper {
             DuplicateFiles.ensure(db);
             GlobalSearch.ensure(db);
             AutoTagStore.install(db);
+            ModelTasks.install(db);
+            AssistStore.install(db);
             AssistRecommendationCache.install(db);
             ImageSearchIndex.install(db);
             ImageSearchIndex.installSimilarGroups(db);
@@ -393,6 +395,9 @@ public class AppDatabase extends SQLiteOpenHelper {
             LibrarySchema.installRestoreGuards(db);
             LibrarySchema.installRevisionTriggers(db);
             LibrarySchema.bumpLibraryRevision(db);
+        }
+        if(oldVersion<35&&newVersion>=35){
+            ModelTasks.retireLegacyIndexes(db);
         }
     }
 

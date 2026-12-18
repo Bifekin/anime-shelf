@@ -22,7 +22,12 @@ import android.widget.TextView;
 import com.animeshelf.app.imagesearch.ImageSearchModel;
 import com.animeshelf.app.imagesearch.ImageSearchService;
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -36,15 +41,9 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
         HARUKA("Haruka Base 448",
                 "动漫/通用标签推荐（98,782 维，支持中文翻译）",
                 AssistModel.HARUKA_SIZE, true, true, false, AssistEngine.HARUKA, null),
-        PIXAI("PixAI v1.0（INT8）",
-                "偏重角色与画师识别（30,877 维，1008×1008）",
-                AssistModel.PIXAI_SIZE, true, true, false, AssistEngine.PIXAI, null),
         HARUKA_QNN("Haruka QNN 加速图",
                 "高通 NPU/GPU 硬件加速配套图（haruka-qnn.onnx）",
                 HARUKA_QNN_ESTIMATE_BYTES, false, false, true, null, null),
-        CLIP("CLIP ViT-B/32（INT8）",
-                "本地视觉向量索引与自动标签聚类",
-                AutoTagModel.SIZE, true, true, false, null, null),
         DINO("DINOv2 Small（INT8）",
                 "全局 + 局部视觉语义编码（384 维 × 6 块）",
                 ImageSearchModel.Kind.DINO.bytes, true, false, false, null, ImageSearchModel.Kind.DINO),
@@ -76,7 +75,6 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
 
         File file(Context c) {
             if (assistEngine != null) return AssistModel.file(c, assistEngine);
-            if (this == CLIP) return AutoTagModel.file(c);
             if (imageSearchKind != null) return imageSearchKind.file(c);
             return null;
         }
@@ -90,16 +88,8 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
         boolean installed(Context c) {
             if (builtIn) return true;
             if (assistEngine != null) return AssistModel.installed(c, assistEngine);
-            if (this == CLIP) return AutoTagModel.installed(c);
             if (imageSearchKind != null) return imageSearchKind.installed(c);
             return false;
-        }
-
-        long installedBytes(Context c) {
-            if (builtIn) return 0L;
-            File f = file(c);
-            if (f == null || !f.isFile()) return 0L;
-            return installed(c) ? f.length() : 0L;
         }
 
         String rowTag() {
@@ -107,72 +97,61 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
         }
     }
 
-    static final class Snapshot {
-        final int readyCount;
+    private static final class Snapshot {
+        final EnumSet<ModelSlot> ready = EnumSet.noneOf(ModelSlot.class);
         final int totalCount;
         final long occupiedBytes;
         final AssistEngine defaultEngine;
-        final boolean harukaInstalled;
-        final boolean pixaiInstalled;
-        final boolean clipInstalled;
-        final boolean dinoInstalled;
-        final boolean sscdInstalled;
-        final long harukaBytes;
-        final long pixaiBytes;
-        final long clipBytes;
-        final long dinoBytes;
-        final long sscdBytes;
 
         Snapshot(Context c) {
             defaultEngine = AssistEngine.selected(c);
-            harukaInstalled = ModelSlot.HARUKA.installed(c);
-            pixaiInstalled = ModelSlot.PIXAI.installed(c);
-            clipInstalled = ModelSlot.CLIP.installed(c);
-            dinoInstalled = ModelSlot.DINO.installed(c);
-            sscdInstalled = ModelSlot.SSCD.installed(c);
-            harukaBytes = ModelSlot.HARUKA.installedBytes(c);
-            pixaiBytes = ModelSlot.PIXAI.installedBytes(c);
-            clipBytes = ModelSlot.CLIP.installedBytes(c);
-            dinoBytes = ModelSlot.DINO.installedBytes(c);
-            sscdBytes = ModelSlot.SSCD.installedBytes(c);
-            int total = 5;
-            int ready = (harukaInstalled ? 1 : 0)
-                    + (pixaiInstalled ? 1 : 0)
-                    + (clipInstalled ? 1 : 0)
-                    + (dinoInstalled ? 1 : 0)
-                    + (sscdInstalled ? 1 : 0);
-            this.readyCount = ready;
-            this.totalCount = total;
-            this.occupiedBytes = harukaBytes + pixaiBytes + clipBytes + dinoBytes + sscdBytes;
+            int total = 0;
+            long bytes = 0;
+            for (ModelSlot slot : ModelSlot.values()) {
+                if (slot.builtIn) continue;
+                total++;
+                if (slot.installed(c)) {
+                    ready.add(slot);
+                    bytes += slot.expectedBytes;
+                }
+            }
+            totalCount = total;
+            occupiedBytes = bytes;
         }
 
-        boolean installed(ModelSlot slot) {
-            return switch (slot) {
-                case HARUKA -> harukaInstalled;
-                case PIXAI -> pixaiInstalled;
-                case HARUKA_QNN -> true;
-                case CLIP -> clipInstalled;
-                case DINO -> dinoInstalled;
-                case SSCD -> sscdInstalled;
-            };
-        }
-
-        long bytes(ModelSlot slot) {
-            return switch (slot) {
-                case HARUKA -> harukaBytes;
-                case PIXAI -> pixaiBytes;
-                case HARUKA_QNN -> HARUKA_QNN_ESTIMATE_BYTES;
-                case CLIP -> clipBytes;
-                case DINO -> dinoBytes;
-                case SSCD -> sscdBytes;
-            };
+        String summary() {
+            return "已就绪 " + ready.size() + " / " + totalCount + " 个模型 · 已占用 " + formatMiB(occupiedBytes);
         }
     }
 
-    /** Called reflectively by ToolsActivity to display an async summary without coupling main to autoTag. */
+    /** Only private copies previously installed by this app. Never scan a user-selected directory. */
+    private record RetiredWeight(File file, long bytes, long modified, Object identity) {
+        static RetiredWeight inspect(File file) {
+            try {
+                BasicFileAttributes attrs = Files.readAttributes(file.toPath(),
+                        BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (attrs.isRegularFile()) {
+                    return new RetiredWeight(file, attrs.size(), attrs.lastModifiedTime().toMillis(), attrs.fileKey());
+                }
+            } catch (IOException | SecurityException ignored) {
+                // Missing or inaccessible weights cannot be offered for removal.
+            }
+            return null;
+        }
+
+        static List<RetiredWeight> existing(Context context) {
+            List<RetiredWeight> found = new ArrayList<>();
+            for (String name : List.of("pixai-v1-71b78283-rgb1008-v1.onnx",
+                    "clip-vit-b32-q8-583fd111-prep1.onnx")) {
+                RetiredWeight weight = inspect(new File(context.getFilesDir(), name));
+                if (weight != null) found.add(weight);
+            }
+            return found;
+        }
+    }
+
     public static String summary(Context context) {
-        Snapshot snap = new Snapshot(context.getApplicationContext());
-        return "已就绪 " + snap.readyCount + " / " + snap.totalCount + " 个模型 · 已占用 " + formatMiB(snap.occupiedBytes);
+        return new Snapshot(context.getApplicationContext()).summary();
     }
 
     static String formatMiB(long bytes) {
@@ -263,10 +242,9 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
 
     private void showHelp() {
         SettingsUi.showHelp(this, "模型管理说明",
-                "• 一、标签推荐与辅助打标：Haruka Base 448 为默认推荐模型，覆盖 98,782 个动漫与通用标签且支持中文翻译，大多数场景只需安装 Haruka 即可；PixAI v1.0 偏重角色与画师识别，可按需额外安装。\n\n"
-                        + "• 二、视觉索引与自动分类：CLIP ViT-B/32 用于构建本地视觉向量索引与相似风格自动补标。\n\n"
-                        + "• 三、以图搜图与相似图查找：DINOv2 负责语义检索，SSCD 负责同源与裁剪查重（SSCD 仅支持本地导入 sscd-mixup-224.onnx）。\n\n"
-                        + "• 校验与清理：所有模型导入/下载均采用文件字节长度 + SHA-256 严格校验，中断会自动清理临时文件；删除本地模型仅移除 .onnx 文件以释放空间，图库中已生成的推荐标签与搜图索引数据会被保留。");
+                "Haruka Base 448 提供动漫标签推荐和中文翻译。内置 QNN 加速图需配合 Haruka 权重使用，不计入已安装模型数量。\n\n"
+                        + "DINOv2 用于语义检索，SSCD 用于查找同源和裁剪图片。SSCD 仅支持本地导入 sscd-mixup-224.onnx。\n\n"
+                        + "导入和下载时会校验文件大小及 SHA-256。删除本地模型会保留图库中的推荐标签和搜图索引。");
     }
 
     void reload() {
@@ -274,14 +252,15 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
         Context app = getApplicationContext();
         TaskUi.worker.execute(() -> {
             Snapshot snap = new Snapshot(app);
+            List<RetiredWeight> retired = RetiredWeight.existing(app);
             runOnUiThread(() -> {
                 if (token != generation || isFinishing() || isDestroyed()) return;
-                render(snap);
+                render(snap, retired);
             });
         });
     }
 
-    private void render(Snapshot snap) {
+    private void render(Snapshot snap, List<RetiredWeight> retired) {
         int scrollY = scroll.getScrollY();
         body.removeAllViews();
 
@@ -297,41 +276,56 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
         cardBg.setStroke(Ui.dp(this, 1), getColor(R.color.line));
         summaryCard.setBackground(cardBg);
 
-        TextView summaryTitle = Ui.title(this,
-                "已就绪 " + snap.readyCount + " / " + snap.totalCount + " 个模型 · 已占用 " + formatMiB(snap.occupiedBytes),
-                15);
+        TextView summaryTitle = Ui.title(this, snap.summary(), 15);
         summaryTitle.setTypeface(null, Typeface.BOLD);
         summaryCard.addView(summaryTitle);
 
-        TextView summarySub = Ui.muted(this, "当前默认推荐模型：" + snap.defaultEngine.shortTitle()
-                + (snap.installed(snap.defaultEngine == AssistEngine.HARUKA ? ModelSlot.HARUKA : ModelSlot.PIXAI)
-                ? "（已就绪）" : "（未安装）"));
-        summarySub.setTextSize(13);
-        summarySub.setTextColor(getColor(R.color.settings_secondary));
-        summarySub.setPadding(0, Ui.dp(this, 4), 0, 0);
-        summaryCard.addView(summarySub);
+        if (!retired.isEmpty()) {
+            String size = formatMiB(retired.stream().mapToLong(RetiredWeight::bytes).sum());
+            TextView cleanup = SettingsUi.actionPill(this, "清理旧模型 · " + size, 0, false,
+                    () -> confirmCleanup(retired, size));
+            cleanup.setTag("cleanup_old_models");
+            ((LinearLayout.LayoutParams) cleanup.getLayoutParams()).topMargin = Ui.dp(this, 8);
+            summaryCard.addView(cleanup);
+        }
         body.addView(summaryCard, cardLp);
 
-        // Group 1: Tag recommendation & assisted tagging
         body.addView(SettingsUi.section(this, "一、标签推荐与辅助打标"));
-        addModelRow(ModelSlot.HARUKA, snap);
-        addModelRow(ModelSlot.PIXAI, snap);
+        for (ModelSlot slot : ModelSlot.values()) {
+            if (slot.assistEngine != null) addModelRow(slot, snap);
+        }
         addModelRow(ModelSlot.HARUKA_QNN, snap);
 
-        // Group 2: Visual index & auto classification
-        body.addView(SettingsUi.section(this, "二、视觉索引与自动分类"));
-        addModelRow(ModelSlot.CLIP, snap);
-
-        // Group 3: Image search & similar image finder
-        body.addView(SettingsUi.section(this, "三、以图搜图与相似图查找"));
+        body.addView(SettingsUi.section(this, "二、以图搜图与相似图查找"));
         addModelRow(ModelSlot.DINO, snap);
         addModelRow(ModelSlot.SSCD, snap);
 
         body.post(() -> scroll.scrollTo(0, scrollY));
     }
 
+    private void confirmCleanup(List<RetiredWeight> retired, String size) {
+        new GalleryDialogBuilder(this, true)
+                .setTitle("清理旧模型？")
+                .setMessage("将删除应用内部已停用的 " + retired.size() + " 份模型文件（" + size
+                        + "）。原始导入文件、当前模型、标签和搜图索引均会保留。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("清理", (dialog, which) -> TaskUi.worker.execute(() -> {
+                    int deleted = 0;
+                    for (RetiredWeight weight : retired) {
+                        if (weight.equals(RetiredWeight.inspect(weight.file())) && weight.file().delete()) deleted++;
+                    }
+                    String result = deleted == retired.size() ? "已清理旧模型 · " + size
+                            : "已清理 " + deleted + " 份，文件已变化或无法删除的项目已跳过";
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        Ui.toast(this, result);
+                        reload();
+                    });
+                })).show();
+    }
+
     private void addModelRow(ModelSlot slot, Snapshot snap) {
-        boolean installed = snap.installed(slot);
+        boolean installed = slot.builtIn || snap.ready.contains(slot);
         boolean isDefault = slot.assistEngine != null && slot.assistEngine == snap.defaultEngine;
 
         LinearLayout row = TagUi.column(this);
@@ -360,12 +354,13 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
             badgeText = "已内置";
             badgeColor = SettingsUi.runningColor(this);
         } else if (installed) {
-            badgeText = isDefault ? "已就绪 [当前默认]" : "已就绪";
+            badgeText = "已就绪";
             badgeColor = SettingsUi.doneColor(this);
         } else {
-            badgeText = isDefault ? "未安装 [当前默认]" : "未安装";
+            badgeText = "未安装";
             badgeColor = SettingsUi.skippedColor(this);
         }
+        if (isDefault && AssistEngine.values().length > 1) badgeText += " [当前默认]";
 
         TextView statusBadge = new TextView(this);
         statusBadge.setText(badgeText);
@@ -395,7 +390,7 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
             detailText = "内置加速图 · 约 " + formatMiB(slot.expectedBytes) + " · 点击配置硬件加速策略";
             detailColor = SettingsUi.runningColor(this);
         } else if (installed) {
-            detailText = "已占用 " + formatMiB(snap.bytes(slot)) + " · " + slot.filename(this);
+            detailText = "已占用 " + formatMiB(slot.expectedBytes) + " · " + slot.filename(this);
             detailColor = SettingsUi.doneColor(this);
         } else if (slot == ModelSlot.SSCD) {
             detailText = "仅支持本地导入 · 需 " + slot.filename(this) + "（约 " + formatMiB(slot.expectedBytes) + "）";
@@ -461,7 +456,7 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
 
     private void selectDefault(AssistEngine engine) {
         engine.select(this);
-        AutoTagScanService.changed(this, "models");
+        ModelTasks.changed(this, "models");
         Ui.toast(this, "已将 " + engine.shortTitle() + " 设为默认推荐模型");
         reload();
     }
@@ -544,7 +539,7 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
                     dismissProgress();
                     if (isFinishing() || isDestroyed()) return;
                     if (ok) {
-                        AutoTagScanService.changed(this, "models");
+                        ModelTasks.changed(this, "models");
                         Ui.toast(this, slot.title + " 已就绪");
                     } else {
                         Ui.toast(this, cancelled.get() ? "已取消" : "未能完成模型准备");
@@ -579,9 +574,6 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
                                        java.util.function.IntConsumer progress) throws Exception {
         if (slot.assistEngine != null) {
             return AssistModel.install(app, slot.assistEngine, importUri, mirror, stopped, progress);
-        }
-        if (slot == ModelSlot.CLIP) {
-            return AutoTagModel.install(app, importUri, mirror, stopped, progress);
         }
         if (slot.imageSearchKind != null) {
             return ImageSearchModel.install(app, slot.imageSearchKind, importUri, stopped, progress);
@@ -630,7 +622,7 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (ok) {
-                    AutoTagScanService.changed(this, "models");
+                    ModelTasks.changed(this, "models");
                     Ui.toast(this, "已删除 " + slot.title + " 本地模型");
                 } else {
                     Ui.toast(this, "无法删除模型文件，请稍后重试");

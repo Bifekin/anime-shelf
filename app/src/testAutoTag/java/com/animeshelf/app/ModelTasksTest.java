@@ -29,18 +29,64 @@ public class ModelTasksTest {
         tasks.start(ModelTasks.RECOGNITION,"haruka-next",spec);assertTrue(tasks.usesSelection("haruka-batch"));
     }
     @Test public void interruptedAndPartialTasksStayInHistoryAcrossOtherBatchesAndRetry(){
-        String first=ModelTasks.RECOGNITION,visual=ModelTasks.VISUAL;
+        String first=ModelTasks.RECOGNITION,search=ModelTasks.IMAGE_SEARCH;
         tasks.start(first,"a",AssistEngine.HARUKA.request("selection:a"));long id=tasks.attempt(first,"a").id;
         tasks.progress("a",3,0,12);tasks.pause("a");tasks.finish("a","PAUSED","已暂停");
-        tasks.start(first,"b","pixai:selection:b");tasks.progress("b",1,0,6);
-        tasks.start(visual,"c","{}");tasks.progress("c",4,1,5);tasks.finish("c","PARTIAL","有 1 张失败");
+        tasks.start(first,"b",AssistEngine.HARUKA.request("selection:b"));tasks.progress("b",1,0,6);
+        tasks.start(search,"c","{}");tasks.progress("c",4,1,5);tasks.finish("c","PARTIAL","有 1 张失败");
         db.close();assertEquals(3,tasks.count());assertEquals(3,tasks.get(id).done);
         assertEquals("INTERRUPTED",tasks.attempt(first,"b").state);
         tasks.start(first,"a2",AssistEngine.HARUKA.request("selection:a"));assertEquals(id,tasks.attempt(first,"a2").id);
         tasks.progress("a",12,0,12);assertEquals(0,tasks.get(id).done);
         tasks.progress("a2",12,0,12);tasks.finish("a2","DONE","完成");assertEquals(2,tasks.count());
         assertEquals(3,tasks.list(false,0,20).size());assertEquals(2,tasks.list(true,0,20).size());
-        assertFalse(tasks.delete(tasks.get(id),"a2"));assertTrue(tasks.delete(tasks.attempt(visual,"c"),null));assertEquals(1,tasks.count());
+        assertFalse(tasks.delete(tasks.get(id),"a2"));assertTrue(tasks.delete(tasks.attempt(search,"c"),null));assertEquals(1,tasks.count());
+    }
+    @Test public void rc2UpgradeRetiresOnlyLegacyCachesAndTasks()throws Exception{
+        var sql=db.getWritableDatabase();
+        Models.MediaItem item=new Models.MediaItem();
+        item.name="blue.png";item.uri="content://upgrade/blue.png";item.relativePath="Pictures/";
+        item.width=100;item.height=100;item.dateModified=20;item.size=900;
+        long id=db.upsertMedia(item);
+        long tag=db.createTag("蓝天"),excluded=db.createTag("草原");
+        db.addTagToMedia(id,tag,"MANUAL",1);
+        new AssistStore(db).map("blue_sky",tag);
+        assertEquals(1,new AutoTagStore(db).exclude(excluded,List.of(db.getMedia(id)),false));
+        sql.execSQL("INSERT INTO "+AssistEngine.HARUKA.table+"(media_id,model,uri,bytes,modified,width,height,scores)"
+                +" VALUES(?,?,?,?,?,?,?,?)",new Object[]{id,AssistEngine.HARUKA.id,item.uri,item.size,item.dateModified,item.width,item.height,new byte[]{1,2}});
+        sql.execSQL("INSERT INTO image_search_features(media_id,version,uri,bytes,modified,width,height,summary)"
+                +" VALUES(?,?,?,?,?,?,?,?)",new Object[]{id,ImageSearchIndex.VERSION,item.uri,item.size,item.dateModified,item.width,item.height,new byte[]{8}});
+        sql.execSQL("CREATE TABLE autotag_embedding(media_id INTEGER PRIMARY KEY REFERENCES media(id),vector BLOB)");
+        sql.execSQL("CREATE TABLE assist_pixai_scores(media_id INTEGER PRIMARY KEY REFERENCES media(id),scores BLOB)");
+        sql.execSQL("CREATE TABLE assist_pixai_scores_candidates(media_id INTEGER PRIMARY KEY REFERENCES assist_pixai_scores(media_id),payload BLOB)");
+        for(String table:List.of("autotag_embedding","assist_pixai_scores","assist_pixai_scores_candidates"))
+            sql.execSQL("INSERT INTO "+table+" VALUES(?,?)",new Object[]{id,new byte[]{7}});
+        sql.execSQL("INSERT INTO model_tasks(kind,token,scope,state,created,updated) VALUES"
+                +"('visual','v','{}','PAUSED',1,1),('recognition','p','pixai:selection:old','RUNNING',2,2),"
+                +"('recognition','h','haruka:selection:active','PAUSED',3,3),('image_search','s','{}','PARTIAL',4,4)");
+        sql.setVersion(34);
+        db.close();
+        sql=db.getWritableDatabase();
+        assertEquals(AppDatabase.DB_VERSION,sql.getVersion());
+        assertEquals(0,NavigationMenu.scalar(db,"SELECT COUNT(*) FROM sqlite_master WHERE name IN"
+                +" ('autotag_embedding','assist_pixai_scores','assist_pixai_scores_candidates')"));
+        assertEquals(2,tasks.count());
+        assertEquals(2,tasks.list(false,0,10).size());
+        assertEquals("PAUSED",tasks.attempt(ModelTasks.RECOGNITION,"h").state);
+        assertEquals("PARTIAL",tasks.attempt(ModelTasks.IMAGE_SEARCH,"s").state);
+        assertEquals(1,NavigationMenu.scalar(db,"SELECT COUNT(*) FROM image_search_features"));
+        assertEquals(1,NavigationMenu.scalar(db,"SELECT COUNT(*) FROM "+AssistEngine.HARUKA.table));
+        assertEquals(tag,db.getTagsForMedia(id).get(0).id);
+        assertEquals(Long.valueOf(tag),new AssistStore(db).mappings().get("blue_sky"));
+        assertEquals(id,new AutoTagStore(db).excluded(excluded,0).get(0).id);
+        try(var rows=sql.rawQuery("PRAGMA foreign_key_check",null)){assertFalse(rows.moveToFirst());}
+        File[] snapshots=new File(context.getFilesDir(),"migration-backups").listFiles((d,name)->name.startsWith("schema-34-"));
+        assertNotNull(snapshots);assertTrue(snapshots.length>0);
+        ModelTasks.retireLegacyIndexes(sql);
+        assertEquals(2,tasks.count());
+        assertThrows(IllegalArgumentException.class,()->tasks.start("visual","retry","{}"));
+        assertThrows(IllegalArgumentException.class,()->tasks.start(ModelTasks.RECOGNITION,"retry","pixai:selection:old"));
+        assertEquals(2,tasks.count());
     }
     @Test public void upgradeKeepsOldCheckpointsAndSelectionSurvivesCacheEviction()throws Exception{
         String key=SelectionStore.save(context,List.of(13L,27L));SelectionStore.keepForModelTask(context,key);
@@ -59,11 +105,11 @@ public class ModelTasksTest {
         String scope="selection:"+key;
         tasks.start(ModelTasks.RECOGNITION,"done",AssistEngine.HARUKA.request(scope));
         tasks.finish("done","DONE","完成");
-        tasks.start(ModelTasks.VISUAL,"completed-visual","{}");
-        tasks.finish("completed-visual","DONE","完成");
+        tasks.start(ModelTasks.IMAGE_SEARCH,"completed-search","{}");
+        tasks.finish("completed-search","DONE","完成");
         tasks.start(ModelTasks.IMAGE_SEARCH,"partial","{}");
         tasks.finish("partial","PARTIAL","有未索引图片");
-        tasks.start(ModelTasks.RECOGNITION,"live",AssistEngine.PIXAI.request(scope));
+        tasks.start(ModelTasks.RECOGNITION,"live",AssistEngine.HARUKA.request(scope));
         assertTrue(new File(new File(context.getCacheDir(),"selections"),key).delete());
         try(var host=Robolectric.buildActivity(ModelTasksActivity.class).setup()){
             ArrayList<View> buttons=new ArrayList<>();
@@ -77,7 +123,7 @@ public class ModelTasksTest {
             settle();
         }
         assertNull(tasks.attempt(ModelTasks.RECOGNITION,"done"));
-        assertNull(tasks.attempt(ModelTasks.VISUAL,"completed-visual"));
+        assertNull(tasks.attempt(ModelTasks.IMAGE_SEARCH,"completed-search"));
         assertEquals("PARTIAL",tasks.attempt(ModelTasks.IMAGE_SEARCH,"partial").state);
         assertEquals("RUNNING",tasks.attempt(ModelTasks.RECOGNITION,"live").state);
         assertEquals(List.of(19L),SelectionStore.read(context,key));
@@ -86,15 +132,15 @@ public class ModelTasksTest {
         assertThrows(java.io.IOException.class,()->SelectionStore.read(context,key));
     }
     @Test public void navigationBadgeUpdatesAndTaskPageCanPauseOrReturnToTheOriginalModel()throws Exception{
-        String key=SelectionStore.save(context,List.of(13L));String spec=AssistEngine.PIXAI.request("selection:"+key);
-        tasks.start(ModelTasks.VISUAL,"done","{}");tasks.finish("done","DONE","已完成");
+        String key=SelectionStore.save(context,List.of(13L));String spec=AssistEngine.HARUKA.request("selection:"+key);
+        tasks.start(ModelTasks.IMAGE_SEARCH,"done","{}");tasks.finish("done","DONE","已完成");
         tasks.start(ModelTasks.RECOGNITION,"live",spec);tasks.progress("live",3,0,8);
         AssistScanService.running=true;AssistScanService.liveToken="live";
         try(var main=Robolectric.buildActivity(MainActivity.class).setup()){
             MainActivity a=main.get();a.findViewById(R.id.btnNavigation).performClick();ActivitySmokeTest.drain();
             Dialog drawer=ShadowDialog.getLatestDialog();View tile=drawer.findViewById(R.id.navigationModelTasks);
             assertEquals("模型任务，1 项未完成",tile.getContentDescription());
-            tasks.finish("live","PARTIAL","还有图片需要处理");AutoTagScanService.changed(a);settle();
+            tasks.finish("live","PARTIAL","还有图片需要处理");ModelTasks.changed(a);settle();
             assertEquals("模型任务，1 项未完成",tile.getContentDescription());
             tasks.start(ModelTasks.RECOGNITION,"live2",spec);tasks.progress("live2",3,0,8);AssistScanService.liveToken="live2";
             tile.performClick();assertEquals(ModelTasksActivity.class.getName(),Shadows.shadowOf(a).getNextStartedActivity().getComponent().getClassName());
@@ -105,7 +151,7 @@ public class ModelTasksTest {
             root.findViewsWithText(moreButtons,"更多选项",View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
             assertEquals(1,moreButtons.size());
             assertEquals(View.VISIBLE,moreButtons.get(0).getVisibility());
-            click(root,AssistEngine.PIXAI.title);settle();
+            click(root,AssistEngine.HARUKA.title);settle();
             assertEquals("Detail view must hide home overflow menu",View.GONE,moreButtons.get(0).getVisibility());
             click(root,"暂停任务");assertTrue(AssistScanService.pausing);
             click(root,"打开结果");Intent result=Shadows.shadowOf(a).getNextStartedActivity();

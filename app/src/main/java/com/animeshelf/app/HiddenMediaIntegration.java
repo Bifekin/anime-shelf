@@ -139,7 +139,6 @@ public final class HiddenMediaIntegration {
         private final SQLiteDatabase sql;
         private final SQLiteStatement media;
         private final SQLiteStatement features;
-        private final SQLiteStatement embedding;
         private final SQLiteStatement duplicates;
         private final SQLiteStatement receipts;
         private final long before;
@@ -150,8 +149,6 @@ public final class HiddenMediaIntegration {
             before = ImageSearchIndex.revisionNumber(sql);
             media = sql.compileStatement("UPDATE media SET uri=?,path=?,hidden=? WHERE id=? AND uri=? AND deleted=0");
             features = ImageSearchIndex.prepareFeatureMove(sql);
-            embedding = sql.compileStatement("UPDATE autotag_embedding SET uri=?"
-                    + " WHERE media_id=? AND uri=? AND modified=? AND bytes=? AND width=? AND height=?");
             duplicates = sql.compileStatement("UPDATE duplicate_checks SET uri=?"
                     + " WHERE media_id=? AND uri=? AND indexed_size=? AND modified=?");
             receipts = sql.compileStatement("UPDATE sidecar_receipts SET target=? WHERE media_id=? AND target=?");
@@ -176,7 +173,7 @@ public final class HiddenMediaIntegration {
 
             if (!from.video && features != null && ImageSearchIndex.moveFeatures(features, from, uri, from.dateModified, from.size) > 0)
                 featuresMoved = true;
-            if (!from.video && embedding != null) {
+            if (!from.video) {
                 Models.MediaItem to = new Models.MediaItem();
                 to.id = from.id;
                 to.uri = uri;
@@ -185,9 +182,6 @@ public final class HiddenMediaIntegration {
                 to.width = from.width;
                 to.height = from.height;
                 AssistStore.relocateTrashScores(sql, from, to, from.dateModified, null, null);
-                embedding.bindAllArgsAsStrings(new String[]{uri, id, from.uri, Long.toString(from.dateModified),
-                        Long.toString(from.size), Integer.toString(from.width), Integer.toString(from.height)});
-                embedding.executeUpdateDelete();
             }
             duplicates.bindAllArgsAsStrings(new String[]{uri, id, from.uri, Long.toString(from.size),
                     Long.toString(from.dateModified)});
@@ -214,7 +208,6 @@ public final class HiddenMediaIntegration {
         @Override public void close() {
             media.close();
             if (features != null) features.close();
-            if (embedding != null) embedding.close();
             duplicates.close();
             receipts.close();
         }

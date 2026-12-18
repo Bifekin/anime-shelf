@@ -793,15 +793,26 @@ public final class LibraryBackup {
         try(Cursor q=db.rawQuery("SELECT key,value FROM library_settings WHERE "+ORGANIZATION,null)){
             while(q.moveToNext()){
                 String key=q.getString(0),value=q.getString(1);
+                if(retiredModelSetting(key))continue;
                 if((!key.startsWith("ratingCover:")&&!key.startsWith("modelCover:"))||!unsupportedReference(unsupportedIds,value))out.put(key,value);
             }
         }
     }
 
+    private static boolean retiredModelSetting(String key){
+        return (key.startsWith("modelPin:")||key.startsWith("modelCover:"))
+                &&AssistEngine.byId(key.substring(key.indexOf(':')+1))==null;
+    }
+
+    private static boolean includePreference(String group,String key){
+        // The selected engine has its own normalized field in the manifest.
+        return !key.startsWith("asked")&&!("assist".equals(group)&&"model".equals(key));
+    }
+
     private static JSONObject preferences(Context context,String group)throws JSONException{
         JSONObject result=new JSONObject();
         for(var item:context.getSharedPreferences(group,0).getAll().entrySet())
-            if(!item.getKey().startsWith("asked"))result.put(item.getKey(),item.getValue());
+            if(includePreference(group,item.getKey()))result.put(item.getKey(),item.getValue());
         return result;
     }
 
@@ -952,7 +963,8 @@ public final class LibraryBackup {
 
             Set<String> allowedTables=new HashSet<>(Arrays.asList(TABLES));
             Collections.addAll(allowedTables,ASSIST_TABLES);
-            for(AssistEngine engine:AssistEngine.values())allowedTables.add(engine.table);
+            Set<String> scoreTables=ModelRecommendationArchive.tables(schema,modelFlag);
+            allowedTables.addAll(scoreTables);
             allowedTables.add(ImageSearchArchive.TABLE);
             allowedTables.add("sqlite_sequence");
             allowedTables.add("sqlite_stat1");
@@ -989,7 +1001,7 @@ public final class LibraryBackup {
                 }
             }
 
-            int modelCount=ModelRecommendationArchive.validateStaged(staged,modelFlag,modelRecommendations,progress);
+            int modelCount=ModelRecommendationArchive.validateStaged(staged,schema,scoreTables,presentTables,modelRecommendations,progress);
             int indexCount=ImageSearchArchive.validateStaged(staged,indexFlag);
 
             JSONObject counts=new JSONObject();
@@ -1263,6 +1275,7 @@ public final class LibraryBackup {
                         Iterator<String> keys=settings.keys();
                         while(keys.hasNext()){
                             String pin=keys.next();
+                            if(retiredModelSetting(pin))continue;
                             if(pin.startsWith("folderPin:")||pin.matches("ratingCover:[0-5]")||pin.matches("ratingPin:[0-5]")
                                     ||pin.startsWith("modelPin:")||pin.startsWith("modelCover:")
                                     ||pin.matches("tagPin:[0-9]+")
@@ -1306,8 +1319,10 @@ public final class LibraryBackup {
                 if(sort>=AssistRank.SORT_CONFIDENCE&&sort<=AssistRank.SORT_COUNT)
                     c.getSharedPreferences("assist",0).edit().putInt("recommendationSort",sort).apply();
             }
-            AssistEngine model=AssistEngine.byId(backup.optString("recommendationModel",null));
-            if(model!=null)model.select(c);
+            if(backup.has("recommendationModel")){
+                AssistEngine model=AssistEngine.byId(backup.optString("recommendationModel"));
+                (model!=null?model:AssistEngine.HARUKA).select(c);
+            }
             try{backup.put("restoredThumbnailCount",ThumbnailArchive.restore(c,target));}
             catch(IOException cacheError){backup.put("thumbnailWarning","缩略图缓存未全部还原，打开图库时会按需生成。");}
         }
@@ -1326,7 +1341,7 @@ public final class LibraryBackup {
         Iterator<String> names=values.keys();
         while(names.hasNext()){
             String key=names.next();
-            if(key.startsWith("asked")||key.length()>100)continue;
+            if(!includePreference(group,key)||key.length()>100)continue;
             Object value=values.get(key);
             if(value instanceof Boolean flag)editor.putBoolean(key,flag);
             else if(value instanceof Double fraction)editor.putFloat(key,fraction.floatValue());

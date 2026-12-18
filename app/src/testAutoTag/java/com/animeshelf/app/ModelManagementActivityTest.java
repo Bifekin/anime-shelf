@@ -59,9 +59,6 @@ public class ModelManagementActivityTest {
         AssistScanService.running = false;
         AssistScanService.pausing = false;
         AssistScanService.liveToken = null;
-        AutoTagScanService.running = false;
-        AutoTagScanService.pause = false;
-        AutoTagScanService.liveToken = null;
         ImageSearchService.liveToken = null;
         ImageSearchService.pausing = false;
     }
@@ -73,8 +70,6 @@ public class ModelManagementActivityTest {
         createdFiles.clear();
         for (File f : new File[]{
                 AssistModel.file(context, AssistEngine.HARUKA),
-                AssistModel.file(context, AssistEngine.PIXAI),
-                AutoTagModel.file(context),
                 ImageSearchModel.Kind.DINO.file(context),
                 ImageSearchModel.Kind.SSCD.file(context)
         }) {
@@ -155,7 +150,8 @@ public class ModelManagementActivityTest {
     }
 
     @Test
-    public void displaysVariantSpecificGroupsAndModelsWithHelpOnlyMenu() throws Exception {
+    public void displaysOnlyCurrentModelsAndNoSelectorWhenHarukaIsTheOnlyRecommender() throws Exception {
+        context.getSharedPreferences("assist", 0).edit().putString("model", "pixai-v1-71b78283-rgb1008-v1").commit();
         try (ActivityController<ModelManagementActivity> host =
                      Robolectric.buildActivity(ModelManagementActivity.class).setup()) {
             ModelManagementActivity activity = host.get();
@@ -163,10 +159,18 @@ public class ModelManagementActivityTest {
             String page = allText(activity.body);
 
             assertTrue(page.contains("一、标签推荐与辅助打标"));
-            assertTrue(page.contains("二、视觉索引与自动分类"));
-            assertNotNull(activity.body.findViewWithTag("model_haruka"));
-            assertNotNull(activity.body.findViewWithTag("model_pixai"));
-            assertNotNull(activity.body.findViewWithTag("model_clip"));
+            assertFalse(page.contains("视觉索引与自动分类"));
+            assertFalse(page.contains("当前默认"));
+            assertEquals(AssistEngine.HARUKA, AssistEngine.selected(context));
+            assertTrue(page.contains("已就绪 0 / 3 个模型"));
+            assertNull(activity.body.findViewWithTag("model_pixai"));
+            assertNull(activity.body.findViewWithTag("model_clip"));
+            assertNull(activity.body.findViewWithTag("cleanup_old_models"));
+            activity.body.findViewWithTag("model_haruka").performClick();
+            AlertDialog haruka = ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals(List.of("在线下载（Hugging Face）", "使用镜像下载（hf-mirror）", "本地导入模型文件"),
+                    dialogItems(haruka));
+            haruka.dismiss();
 
             {
                 View qnn = activity.body.findViewWithTag("model_haruka_qnn");
@@ -175,7 +179,7 @@ public class ModelManagementActivityTest {
             }
 
             {
-                assertTrue(page.contains("三、以图搜图与相似图查找"));
+                assertTrue(page.contains("二、以图搜图与相似图查找"));
                 assertNotNull(activity.body.findViewWithTag("model_dino"));
                 View sscd = activity.body.findViewWithTag("model_sscd");
                 assertNotNull(sscd);
@@ -202,15 +206,12 @@ public class ModelManagementActivityTest {
     }
 
     @Test
-    public void detectsInstalledStatusSwitchesDefaultAndGuardsDeleteWhenBusy() throws Exception {
+    public void detectsInstalledStatusAndGuardsDeleteWhenBusy() throws Exception {
         createSparseFile(AssistModel.file(context, AssistEngine.HARUKA), AssistModel.HARUKA_SIZE);
-        createSparseFile(AutoTagModel.file(context), AutoTagModel.SIZE);
-        {
-            createSparseFile(ImageSearchModel.Kind.DINO.file(context), ImageSearchModel.Kind.DINO.bytes);
-        }
+        createSparseFile(ImageSearchModel.Kind.DINO.file(context), ImageSearchModel.Kind.DINO.bytes);
 
-        int expectedTotal = 5;
-        int expectedReady = 3;
+        int expectedTotal = 3;
+        int expectedReady = 2;
 
         try (ActivityController<ModelManagementActivity> host =
                      Robolectric.buildActivity(ModelManagementActivity.class).setup()) {
@@ -222,10 +223,7 @@ public class ModelManagementActivityTest {
             assertTrue(allText(summaryCard).contains("已就绪 " + expectedReady + " / " + expectedTotal + " 个模型"));
 
             View harukaRow = activity.body.findViewWithTag("model_haruka");
-            View pixaiRow = activity.body.findViewWithTag("model_pixai");
-            assertTrue(allText(harukaRow).contains("已就绪 [当前默认]"));
-            assertTrue(allText(pixaiRow).contains("未安装"));
-            assertFalse(allText(pixaiRow).contains("[当前默认]"));
+            assertTrue(allText(harukaRow).contains("已就绪"));
             harukaRow.performClick();
             AlertDialog importAgain = ShadowAlertDialog.getLatestAlertDialog();
             assertTrue(dialogItems(importAgain).contains("重新导入并校验模型"));
@@ -235,33 +233,18 @@ public class ModelManagementActivityTest {
             assertTrue(dialogItems(repairDino).contains("重新导入并校验模型"));
             repairDino.dismiss();
 
-            // Switch default recommendation model to PixAI
-            pixaiRow.performClick();
-            AlertDialog pixaiDialog = ShadowAlertDialog.getLatestAlertDialog();
-            assertNotNull(pixaiDialog);
-            clickDialogItem(pixaiDialog, "设为默认推荐模型");
-            settle();
-            assertEquals(AssistEngine.PIXAI, AssistEngine.selected(context));
-            assertTrue(allText(activity.body.findViewWithTag("model_pixai")).contains("[当前默认]"));
-            assertFalse(allText(activity.body.findViewWithTag("model_haruka")).contains("[当前默认]"));
-
             // Block deletion when a background model scan is running
-            AutoTagScanService.running = true;
-            activity.body.findViewWithTag("model_clip").performClick();
-            AlertDialog clipDialogBusy = ShadowAlertDialog.getLatestAlertDialog();
-            assertNotNull(clipDialogBusy);
-            clickDialogItem(clipDialogBusy, "删除本地模型");
+            AssistScanService.running = true;
+            harukaRow.performClick();
+            clickDialogItem(ShadowAlertDialog.getLatestAlertDialog(), "删除本地模型");
             settle();
             assertEquals("请先在模型任务中暂停当前扫描后再删除模型", ShadowToast.getTextOfLatestToast());
-            assertTrue(AutoTagModel.file(context).exists());
+            assertTrue(AssistModel.file(context, AssistEngine.HARUKA).exists());
 
             // Allow deletion once idle and verify immediate state refresh
-            AutoTagScanService.running = false;
-            activity.body.findViewWithTag("model_clip").performClick();
-            AlertDialog clipDialog = ShadowAlertDialog.getLatestAlertDialog();
-            assertNotNull(clipDialog);
-            assertTrue(dialogItems(clipDialog).contains("重新导入并校验模型"));
-            clickDialogItem(clipDialog, "删除本地模型");
+            AssistScanService.running = false;
+            harukaRow.performClick();
+            clickDialogItem(ShadowAlertDialog.getLatestAlertDialog(), "删除本地模型");
             AlertDialog confirm = ShadowAlertDialog.getLatestAlertDialog();
             assertNotNull(confirm);
             assertTrue(((TextView) confirm.findViewById(android.R.id.message)).getText().toString()
@@ -269,18 +252,62 @@ public class ModelManagementActivityTest {
             confirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
             settle();
 
-            assertFalse(AutoTagModel.file(context).exists());
-            assertTrue(allText(activity.body.findViewWithTag("model_clip")).contains("未安装"));
+            assertFalse(AssistModel.file(context, AssistEngine.HARUKA).exists());
+            assertTrue(allText(activity.body.findViewWithTag("model_haruka")).contains("未安装"));
             assertTrue(allText(activity.body.findViewWithTag("model_summary"))
                     .contains("已就绪 " + (expectedReady - 1) + " / " + expectedTotal + " 个模型"));
         }
     }
 
     @Test
+    public void cleanupOnlyRemovesConfirmedRetiredPrivateWeights() throws Exception {
+        File pixai = new File(context.getFilesDir(), "pixai-v1-71b78283-rgb1008-v1.onnx");
+        File clip = new File(context.getFilesDir(), "clip-vit-b32-q8-583fd111-prep1.onnx");
+        File imported = new File(context.getCacheDir(), pixai.getName());
+        File other = new File(context.getFilesDir(), "clip-custom.onnx");
+        File haruka = AssistModel.file(context, AssistEngine.HARUKA);
+        createSparseFile(pixai, 1024L * 1024);
+        createSparseFile(clip, 2L * 1024 * 1024);
+        createSparseFile(imported, 1024);
+        createSparseFile(other, 1024);
+        createSparseFile(haruka, AssistModel.HARUKA_SIZE);
+        try (ActivityController<ModelManagementActivity> host =
+                     Robolectric.buildActivity(ModelManagementActivity.class).setup()) {
+            ModelManagementActivity activity = host.get();
+            settle();
+            assertTrue(ModelManagementActivity.summary(context).contains("已就绪 1 / 3 个模型"));
+            TextView cleanup = activity.body.findViewWithTag("cleanup_old_models");
+            assertTrue(cleanup.getText().toString().contains("3.0 MiB"));
+            cleanup.performClick();
+            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+            settle();
+            assertTrue(pixai.isFile());
+            assertTrue(clip.isFile());
+
+            cleanup.performClick();
+            createSparseFile(pixai, 4L * 1024 * 1024);
+            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            settle();
+            assertFalse(clip.exists());
+            assertTrue(pixai.isFile());
+            cleanup = activity.body.findViewWithTag("cleanup_old_models");
+            assertTrue(cleanup.getText().toString().contains("4.0 MiB"));
+            cleanup.performClick();
+            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            settle();
+            assertFalse(pixai.exists());
+            assertNull(activity.body.findViewWithTag("cleanup_old_models"));
+            assertTrue(imported.isFile());
+            assertTrue(other.isFile());
+            assertTrue(haruka.isFile());
+        }
+    }
+
+    @Test
     public void settingsEntryShowsAsyncSummaryAndLaunchesModelManagement() throws Exception {
-        createSparseFile(AutoTagModel.file(context), AutoTagModel.SIZE);
+        createSparseFile(ImageSearchModel.Kind.SSCD.file(context), ImageSearchModel.Kind.SSCD.bytes);
         String expectedSummary = ModelManagementActivity.summary(context);
-        assertTrue(expectedSummary.contains("已就绪 1 / " + (5) + " 个模型"));
+        assertTrue(expectedSummary.contains("已就绪 1 / 3 个模型"));
 
         try (ActivityController<ToolsActivity> host = Robolectric.buildActivity(ToolsActivity.class).setup()) {
             ToolsActivity tools = host.get();

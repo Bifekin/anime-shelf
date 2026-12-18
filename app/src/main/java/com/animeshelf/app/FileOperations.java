@@ -893,7 +893,6 @@ public class FileOperations {
     private void updateTimestampIndexes(SQLiteDatabase sql,Models.MediaItem item,long modified,boolean sameVersion){
         List<String> tables=new ArrayList<>();
         tables.add("image_search_features");
-        tables.add("autotag_embedding");
         for(AssistEngine engine:AssistEngine.values())tables.add(engine.table);
         Object[] oldRevision={modified,item.id,item.uri,item.size,item.dateModified};
         for(String table:tables){

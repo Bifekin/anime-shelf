@@ -33,7 +33,13 @@ final class ModelRecommendationArchive {
     static final String FLAG="hasModelRecommendations";
     static final String PENDING="restored-score:";
     private static final String COLUMNS="media_id,model,uri,bytes,modified,width,height,digest,scores";
-    private static final Set<String> EXPECTED_COLUMNS=new HashSet<>(Arrays.asList(COLUMNS.split(",")));
+    private static final Set<String> EXPECTED_COLUMNS=Set.of(COLUMNS.split(","));
+    // Through schema 34, a score-enabled V4 archive always included both tables, even if one was empty.
+    // These identifiers describe the input format only. Never register the retired engine at runtime.
+    private static final int LAST_DUAL_MODEL_SCHEMA=34;
+    private static final String LEGACY_TABLE="assist_pixai_scores";
+    private static final String LEGACY_ID="pixai-v1-71b78283-rgb1008-v1";
+    private static final int LEGACY_OUTPUTS=30877;
     private static final int PROGRESS_STEP=256;
     private static final int RECONNECT_BATCH=64;
     private static final int RECONNECT_THREADS=4;
@@ -117,54 +123,78 @@ final class ModelRecommendationArchive {
         }
     }
 
-    /** Validates native assist_* score tables in a staged v4 DB. */
-    static int validateStaged(SQLiteDatabase stage,boolean expectPresent,boolean importScores,TaskUi.Progress progress)throws Exception{
-        AssistEngine[] engines=AssistEngine.values();
-        int presentCount=0;
-        for(AssistEngine engine:engines){
-            try(Cursor table=stage.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",new String[]{engine.table})){
-                if(table.moveToFirst())presentCount++;
-            }
-        }
-        if(!expectPresent){
-            if(presentCount>0)throw new IOException("模型推荐标签备份不完整");
-            return 0;
-        }
-        if(presentCount!=engines.length)throw new IOException("模型推荐标签备份不完整");
+    static Set<String> tables(int schema,boolean advertised){
+        if(!advertised)return Set.of();
+        if(schema<=LAST_DUAL_MODEL_SCHEMA)return Set.of(AssistEngine.HARUKA.table,LEGACY_TABLE);
+        Set<String> tables=new HashSet<>();
+        for(AssistEngine engine:AssistEngine.values())tables.add(engine.table);
+        return tables;
+    }
+
+    /** Validate the archive's schema before deciding which scores are usable by the current app. */
+    static int validateStaged(SQLiteDatabase stage,int schema,Set<String> expected,Set<String> present,
+            boolean importScores,TaskUi.Progress progress)throws Exception{
+        if(expected.isEmpty())return 0;
+        if(stage.getVersion()!=schema||!present.containsAll(expected))throw new IOException("模型推荐标签备份不完整");
+        for(String table:expected)validateColumns(stage,table);
         if(!importScores)return 0;
 
         int count=0;
         Inflater inflater=new Inflater();
         try{
-            for(AssistEngine engine:engines){
-                Set<String> cols=new HashSet<>();
-                try(Cursor info=stage.rawQuery("PRAGMA table_info("+engine.table+")",null)){
-                    while(info.moveToNext())cols.add(info.getString(1));
-                }
-                if(!cols.equals(EXPECTED_COLUMNS))throw new IOException("模型推荐标签表结构无效");
-                try(Cursor invalid=stage.rawQuery("SELECT 1 FROM "+engine.table
-                        +" WHERE media_id<=0 OR model<>? OR digest IS NULL OR length(digest)<>64 OR digest GLOB '*[^0-9a-f]*' OR scores IS NULL LIMIT 1",
-                        new String[]{engine.id})){
-                    if(invalid.moveToFirst())throw new IOException("模型推荐标签记录无效");
-                }
-                byte[] rawBuffer=new byte[engine.outputs];
-                try(Cursor rows=stage.rawQuery("SELECT scores FROM "+engine.table,null)){
-                    while(rows.moveToNext()){
-                        FolderMigration.check(progress);
-                        byte[] scores=rows.getBlob(0);
-                        if(scores==null||!AssistStore.unpackInto(scores,rawBuffer,inflater))
-                            throw new IOException("模型推荐标签分数无效");
-                        count++;
-                        if(progress!=null&&count%PROGRESS_STEP==0){
-                            progress.set("正在校验模型推荐数据："+count);
-                        }
-                    }
-                }
+            for(AssistEngine engine:AssistEngine.values()){
+                if(!expected.contains(engine.table))continue;
+                count+=validateScores(stage,engine.table,engine.id,engine.outputs,progress,inflater);
                 stage.execSQL("UPDATE "+engine.table+" SET uri=?,bytes=0,modified=0,width=0,height=0 WHERE uri<>?",
                         new Object[]{PENDING,PENDING});
             }
+            if(expected.contains(LEGACY_TABLE)){
+                // Validate the old payload without counting, selecting, restoring or reconnecting it.
+                validateScores(stage,LEGACY_TABLE,LEGACY_ID,LEGACY_OUTPUTS,progress,inflater);
+            }
         }finally{
             inflater.end();
+        }
+        return count;
+    }
+
+    private static void validateColumns(SQLiteDatabase stage,String table)throws IOException{
+        Set<String> columns=new HashSet<>();
+        try(Cursor info=stage.rawQuery("PRAGMA table_info("+table+")",null)){
+            while(info.moveToNext()){
+                String name=info.getString(1);
+                String type=switch(name){
+                    case "model","uri","digest"->"TEXT";
+                    case "scores"->"BLOB";
+                    default->"INTEGER";
+                };
+                if(!type.equalsIgnoreCase(info.getString(2))||info.getInt(5)!=("media_id".equals(name)?1:0))
+                    throw new IOException("模型推荐标签表结构无效");
+                columns.add(name);
+            }
+        }
+        if(!columns.equals(EXPECTED_COLUMNS))throw new IOException("模型推荐标签表结构无效");
+    }
+
+    private static int validateScores(SQLiteDatabase stage,String table,String id,int outputs,
+            TaskUi.Progress progress,Inflater inflater)throws Exception{
+        FolderMigration.check(progress);
+        try(Cursor invalid=stage.rawQuery("SELECT 1 FROM "+table
+                +" WHERE media_id<=0 OR model IS NULL OR model<>? OR typeof(digest)<>'text' OR length(digest)<>64"
+                +" OR digest GLOB '*[^0-9a-f]*' OR typeof(scores)<>'blob' OR length(scores)>"+(outputs+1)+" LIMIT 1",
+                new String[]{id})){
+            if(invalid.moveToFirst())throw new IOException("模型推荐标签记录无效");
+        }
+        int count=0;
+        byte[] rawBuffer=new byte[outputs];
+        try(Cursor rows=stage.rawQuery("SELECT scores FROM "+table,null)){
+            while(rows.moveToNext()){
+                FolderMigration.check(progress);
+                byte[] scores=rows.getBlob(0);
+                if(!AssistStore.unpackInto(scores,rawBuffer,inflater)||(scores[0]==1&&inflater.getRemaining()!=0))
+                    throw new IOException("模型推荐标签分数无效");
+                if(++count%PROGRESS_STEP==0&&progress!=null)progress.set("正在校验模型推荐数据："+count);
+            }
         }
         return count;
     }
@@ -188,17 +218,7 @@ final class ModelRecommendationArchive {
     static void reconnect(Context context,AppDatabase library,BooleanSupplier stopped,TaskUi.Progress progress)throws Exception{
         SQLiteDatabase db=library.getWritableDatabase();
         AssistEngine[] engines=AssistEngine.values();String pending="'"+PENDING+"'";
-        // At most one read per image, even when several models have pending results.
-        StringBuilder columns=new StringBuilder(),joins=new StringBuilder();StringJoiner waiting=new StringJoiner(" UNION ");
-        for(int i=0;i<engines.length;i++){
-            String table=engines[i].table,alias="score"+i;
-            columns.append(',').append(alias).append(".digest");
-            joins.append(" LEFT JOIN ").append(table).append(' ').append(alias).append(" ON ").append(alias)
-                    .append(".media_id=m.id AND ").append(alias).append(".uri=").append(pending);
-            waiting.add("SELECT * FROM (SELECT media_id FROM "+table+" WHERE uri="+pending+" AND media_id>? ORDER BY media_id LIMIT "+RECONNECT_BATCH+")");
-        }
-        String sql="SELECT m.id,m.uri,m.size,m.date_modified,m.width,m.height,("+AutoTagStore.LIVE+")"+columns
-                +" FROM ("+waiting+") waiting JOIN media m ON m.id=waiting.media_id"+joins+" ORDER BY waiting.media_id LIMIT "+RECONNECT_BATCH;
+        String sql=pendingPage(engines,pending);
         String where=" WHERE media_id=? AND uri=? AND digest=? AND EXISTS(SELECT 1 FROM media m WHERE m.id=?"
                 +" AND m.uri=? AND COALESCE(m.size,0)=? AND COALESCE(m.date_modified,0)=?"
                 +" AND COALESCE(m.width,0)=? AND COALESCE(m.height,0)=? AND "+AutoTagStore.LIVE+")";
@@ -252,6 +272,25 @@ final class ModelRecommendationArchive {
             closeStatements(updates);
             closeStatements(deletes);
         }
+    }
+
+    private static String pendingPage(AssistEngine[] engines,String pending){
+        if(engines.length==1){
+            return "SELECT m.id,m.uri,m.size,m.date_modified,m.width,m.height,("+AutoTagStore.LIVE+"),w.digest"
+                    +" FROM "+engines[0].table+" w JOIN media m ON m.id=w.media_id"
+                    +" WHERE w.uri="+pending+" AND w.media_id>? ORDER BY w.media_id LIMIT "+RECONNECT_BATCH;
+        }
+        // At most one read per image, even when several models have pending results.
+        StringBuilder columns=new StringBuilder(),joins=new StringBuilder();StringJoiner waiting=new StringJoiner(" UNION ");
+        for(int i=0;i<engines.length;i++){
+            String table=engines[i].table,alias="score"+i;
+            columns.append(',').append(alias).append(".digest");
+            joins.append(" LEFT JOIN ").append(table).append(' ').append(alias).append(" ON ").append(alias)
+                    .append(".media_id=m.id AND ").append(alias).append(".uri=").append(pending);
+            waiting.add("SELECT * FROM (SELECT media_id FROM "+table+" WHERE uri="+pending+" AND media_id>? ORDER BY media_id LIMIT "+RECONNECT_BATCH+")");
+        }
+        return "SELECT m.id,m.uri,m.size,m.date_modified,m.width,m.height,("+AutoTagStore.LIVE+")"+columns
+                +" FROM ("+waiting+") waiting JOIN media m ON m.id=waiting.media_id"+joins+" ORDER BY waiting.media_id LIMIT "+RECONNECT_BATCH;
     }
 
     private static boolean hashReconnectBatch(Context context,List<Pending> liveRows,List<ResolvedPending> out,
