@@ -27,13 +27,9 @@ final class BatchPlan {
     Set<Long> excluded()throws Exception{
         return new LinkedHashSet<>(ids(doc.getJSONArray("excluded")));
     }
-    static BatchPlan inspect(BatchStore store,Group group,Batch batch)throws Exception{
-        return inspect(store,group,batch,null);
-    }
-
-    // A non-null map is the exact, consented subset in quick review. Never request frame analysis.
+    // Only the exact subset approved in QuickStack can request a new merge.
     static BatchPlan inspect(BatchStore store,Group group,Batch batch,Map<Long,String> copies)throws Exception{
-        boolean quick=copies!=null;
+        check(copies!=null&&batch.quick()&&"RUNNING".equals(batch.state())&&group.batch().equals(batch.id()));
         if(group.count()<2)throw new IOException("仅命中 1 张，保留原件");
         List<Long> list=store.members(group);
         store.checkScope(group,list);
@@ -42,12 +38,10 @@ final class BatchPlan {
         check(rows.size()==list.size());
         rows.sort(Comparator.comparingLong(m->m.id));
         FileOperations files=new FileOperations(store.context);
-        JSONObject doc=new JSONObject().put("merge",quick?!copies.isEmpty():batch.merge()).put("stack",true)
-                .put("quick",quick)
-                .put("excluded",new JSONArray()).put("offers",new JSONArray()).put("manual",new JSONObject());
+        JSONObject doc=new JSONObject().put("merge",!copies.isEmpty()).put("stack",true)
+                .put("quick",true).put("excluded",new JSONArray());
         JSONArray images=new JSONArray();doc.put("images",images);
         Set<String> owners=new HashSet<>();
-        Map<String,Models.MediaItem> unique=new LinkedHashMap<>();
         long metadataSize=0;
         for(var m:rows){
             cancelPoint();
@@ -66,7 +60,7 @@ final class BatchPlan {
                     .put("width",m.width).put("height",m.height).put("mime",m.mime)
                     .put("size",m.size).put("modified",m.dateModified).put("oldStack",m.stackId);
             images.put(data);
-            if(quick?copies.containsKey(m.id):batch.merge()){
+            if(copies.containsKey(m.id)){
                 var ref=MediaMetadataMerger.checkXmp(files,m);
                 if(ref!=null) {
                     var state=files.fileState(ref);
@@ -86,33 +80,10 @@ final class BatchPlan {
                 String sha=files.proof(file).getString("sha256");
                 FileOperations.compareProof(snap,files.sourceSnapshot(m));
                 data.put("sha",sha);
-                if(quick)check(sha.equalsIgnoreCase(copies.get(m.id)));
-                else unique.putIfAbsent(sha,m);
+                check(sha.equalsIgnoreCase(copies.get(m.id)));
             }
         }
-        if(!quick&&batch.merge()&&unique.size()>1){
-            if(unique.size()<=FrameReview.MAX_IMAGES){
-                List<FrameReview.Sample> samples=new ArrayList<>();
-                for(var m:unique.values()){
-                    cancelPoint();
-                    try{
-                        var sample=FrameReview.sample(files,m);
-                        if(sample!=null)samples.add(sample);
-                    }catch(IOException unsupported){cancelPoint();}
-                }
-                if(samples.size()!=unique.size())doc.put("note","部分格式、帧或局部信息不足，保留未选文件");
-                for(var p:FrameReview.suggestions(samples)){
-                    doc.getJSONArray("offers").put(new JSONObject().put("keep",p.keep()).put("donor",p.donor()).put("reason",p.reason()));
-                }
-                if(samples.size()>1&&doc.getJSONArray("offers").length()==0)doc.put("note","画面或质量方向难判，保留各版本");
-            }else doc.put("note","超过 12 种内容，只核对字节副本");
-        }
-        BatchPlan plan=new BatchPlan(doc);
-        if(batch.rule().has("excluded"))doc.put("excluded",batch.rule().getJSONArray("excluded"));
-        plan.rules(batch.rule());
-        // An automatic quick decision is checked again at dispatch. Keep the legacy draft check.
-        if(!quick)plan.preflight(store,group);
-        return plan;
+        return new BatchPlan(doc);
     }
     void preflight(BatchStore store,Group group)throws Exception{
         check(members.keySet().equals(new LinkedHashSet<>(store.members(group))));
@@ -150,20 +121,6 @@ final class BatchPlan {
         }
         return keys;
     }
-    void rules(JSONObject rules)throws Exception{
-        doc.put("stack",!doc.getBoolean("merge")||rules.optBoolean("stack",true))
-                .put("fewest",rules.optBoolean("fewest")).put("newest",rules.optBoolean("newest"));
-        calculate();
-    }
-    void manual(List<Long> selected,long keep)throws Exception{
-        check(doc.getBoolean("merge")&&selected.size()>1&&selected.contains(keep)
-                &&members.keySet().containsAll(selected)&&new HashSet<>(selected).size()==selected.size());
-        doc.put("manualUnit",new JSONObject().put("ids",new JSONArray(selected)).put("keep",keep)
-                .put("reason","逐张与当前保留图对比后手选"));
-        doc.put("keepAll",false);
-        for(int i=0;i<doc.getJSONArray("offers").length();i++)doc.getJSONArray("offers").getJSONObject(i).remove("selected");
-        calculate();
-    }
     private void unit(List<Long> list,long keep,String reason,boolean selected)throws Exception{
         check(list.size()>1&&list.contains(keep)&&survivors.containsAll(list));
         String hash=members.get(keep).getString("sha");
@@ -187,38 +144,43 @@ final class BatchPlan {
         return list.stream().max(Comparator.<Long>comparingLong(id->doc.optBoolean("newest")?members.get(id).optLong("modified"):0)
                 .thenComparingLong(id->members.get(id).optLong("oldStack")>0?1:0).thenComparingLong(id->-id)).orElseThrow();
     }
-    void calculate()throws Exception{
-        units.clear();survivors.clear();survivors.addAll(members.keySet());
-        exact=offers=chosen=trash=stacks=moves=0;target=0;
+    // Decode choices already made in older, confirmed batches. New quick plans never supply these.
+    private void confirmedOffers(Map<String,List<Long>> bins,boolean manual)throws Exception{
+        JSONArray suggestions=doc.getJSONArray("offers");
+        offers=suggestions.length();
+        Map<Long,List<Long>> picked=new LinkedHashMap<>();
+        Map<Long,String> reasons=new HashMap<>();
+        for(int i=0;i<suggestions.length();i++){
+            JSONObject o=suggestions.getJSONObject(i);
+            if(!o.optBoolean("selected"))continue;
+            check(!manual);
+            long k=o.getLong("keep"),d=o.getLong("donor");
+            picked.computeIfAbsent(k,h->new ArrayList<>()).add(d);
+            reasons.put(k,o.getString("reason"));
+        }
+        for(var e:picked.entrySet()){
+            List<Long> list=new ArrayList<>(bins.remove(members.get(e.getKey()).getString("sha")));
+            for(long d:e.getValue())list.addAll(bins.remove(members.get(d).getString("sha")));
+            unit(list,e.getKey(),reasons.get(e.getKey()),true);
+        }
+    }
+    private void calculate()throws Exception{
+        survivors.addAll(members.keySet());
+        boolean quick=doc.optBoolean("quick");
+        if(quick)check(!doc.has("manualUnit")&&(!doc.has("offers")||doc.getJSONArray("offers").length()==0));
         if(doc.optBoolean("merge")&&!doc.optBoolean("keepAll")){
             Map<String,List<Long>> bins=new LinkedHashMap<>();
             var manual=doc.optJSONObject("manualUnit");
-            Set<Long> taken=new HashSet<>();
+            Set<Long> taken=Collections.emptySet();
             if(manual!=null){
                 List<Long> list=ids(manual.getJSONArray("ids"));
                 unit(list,manual.getLong("keep"),manual.getString("reason"),true);
-                taken.addAll(list);
+                taken=new HashSet<>(list);
             }
-            for(long id:members.keySet())if(!taken.contains(id)&&(!doc.optBoolean("quick")||members.get(id).has("sha")))
+            for(long id:members.keySet())if(!taken.contains(id)&&(!quick||members.get(id).has("sha")))
                 bins.computeIfAbsent(members.get(id).getString("sha"),h->new ArrayList<>()).add(id);
-            JSONArray suggestions=doc.getJSONArray("offers");
-            offers=suggestions.length();
-            Map<Long,List<Long>> picked=new LinkedHashMap<>();
-            Map<Long,String> reasons=new HashMap<>();
-            for(int i=0;i<suggestions.length();i++){
-                JSONObject o=suggestions.getJSONObject(i);
-                if(!o.optBoolean("selected"))continue;
-                check(manual==null);
-                long k=o.getLong("keep"),d=o.getLong("donor");
-                picked.computeIfAbsent(k,h->new ArrayList<>()).add(d);
-                reasons.put(k,o.getString("reason"));
-            }
             for(var ids:bins.values())if(ids.size()>1)exact++;
-            for(var e:picked.entrySet()){
-                List<Long> list=new ArrayList<>(bins.remove(members.get(e.getKey()).getString("sha")));
-                for(long d:e.getValue())list.addAll(bins.remove(members.get(d).getString("sha")));
-                unit(list,e.getKey(),reasons.get(e.getKey()),true);
-            }
+            if(!quick)confirmedOffers(bins,manual!=null);
             for(var list:bins.values())if(list.size()>1)unit(list,prefer(list),"文件内容完全相同",false);
         }
         if(doc.optBoolean("stack")&&survivors.size()>1){

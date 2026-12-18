@@ -584,6 +584,7 @@ public class MetadataScanV9OptimizationTest {
 
         // Pass 2: Already scanned -> 0 opens, 0 GPS queries, 0 EXIF write transactions!
         SQLiteDatabase sql = db.getWritableDatabase();
+        sql.execSQL("UPDATE media SET gps_present=NULL");
         sql.execSQL("CREATE TRIGGER v9_forbid_media_update_2 BEFORE UPDATE ON media BEGIN SELECT RAISE(ABORT,'unexpected media update on pass 2'); END");
         try {
             MediaScanner second = new MediaScanner(context, db);
@@ -593,6 +594,10 @@ public class MetadataScanV9OptimizationTest {
         } finally {
             sql.execSQL("DROP TRIGGER IF EXISTS v9_forbid_media_update_2");
         }
+        assertEquals(total,count("SELECT COUNT(*) FROM media WHERE gps_present IS NULL"));
+        new MediaScanner(context,db).scanGps(cb);
+        assertEquals(10,count("SELECT COUNT(*) FROM media WHERE gps_present=1"));
+        assertEquals(10,count("SELECT COUNT(*) FROM media WHERE gps_present=0"));
     }
 
     private long count(String sql) {

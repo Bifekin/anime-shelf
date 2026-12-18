@@ -97,10 +97,13 @@ public class BatchScaleTest {
         stacked.similarState=2;
         assertEquals(limit,stacked.count(store.db));
         sql.execSQL("UPDATE similar_image_members SET leader=1 WHERE run='scale'");
-        String big=store.freeze(SimilarImageClusters.gridQuery(),null,null,"scale",true);
-        var runner=new BatchRunner(store,big,t->{});
-        runner.scan(false);
-        assertEquals("BLOCKED",store.group(big,1).state());
+        var oversized=new QuickStack(store,SimilarImageClusters.gridQuery(),"scale",1L,null,t->{});
+        assertNull(oversized.advance(null));
+        oversized.finish(0);
+        assertEquals(1,oversized.skipped);
+        assertNotNull(oversized.error);
+        assertTrue(oversized.error,oversized.error.contains("999"));
+        assertEquals(0,oversized.trashed);
         assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT count(*) FROM review_action",null));
     }
 }

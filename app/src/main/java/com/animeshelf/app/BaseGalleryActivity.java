@@ -14,7 +14,6 @@ import com.animeshelf.app.security.AppLockManager;
 public abstract class BaseGalleryActivity extends Activity {
     private String appliedTheme,appliedAccent,appliedTone;
     GalleryPalette palette;
-    private String appliedLanguage;
     private static final long MODEL_REFRESH_INTERVAL_MS = 800;
     private boolean filesRegistered;
     private final Handler modelChangeHandler = new Handler(Looper.getMainLooper());
@@ -105,11 +104,10 @@ public abstract class BaseGalleryActivity extends Activity {
         PerformanceBudget.bind(base);
         String mode=base.getSharedPreferences("display",0).getString("theme","dark");
         appliedTheme=mode;appliedAccent=GalleryPalette.stored(base);appliedTone=GalleryTone.stored(base);
-        appliedLanguage=LocaleFormat.selectedLanguage(base);
         // The image canvas and its overlays stay dark. The viewer resolves its bars independently.
         int night=this instanceof ViewerActivity?Configuration.UI_MODE_NIGHT_YES:galleryNightMode(base,mode);
         configuration.uiMode=(configuration.uiMode&~Configuration.UI_MODE_NIGHT_MASK)|night;
-        LocaleFormat.applyLanguage(base,configuration);
+        configuration.setLocale(java.util.Locale.SIMPLIFIED_CHINESE);
         super.attachBaseContext(base.createConfigurationContext(configuration));
         palette=new GalleryPalette(this,appliedAccent);
     }
@@ -118,16 +116,13 @@ public abstract class BaseGalleryActivity extends Activity {
         refreshScreenProtection();
         if(allowsAutoScan()&&(this instanceof MainActivity||this instanceof GalleryActivity||this instanceof ViewerActivity))AutoScan.resume(this);
         String mode=getSharedPreferences("display",0).getString("theme","dark");
-        String lang=LocaleFormat.selectedLanguage(this);
         boolean themeChanged=!java.util.Objects.equals(appliedTheme,mode);
-        boolean languageChanged=!java.util.Objects.equals(appliedLanguage,lang);
         boolean accentChanged=!java.util.Objects.equals(appliedAccent,GalleryPalette.stored(this));
         boolean toneChanged=!java.util.Objects.equals(appliedTone,GalleryTone.stored(this));
-        if((themeChanged||languageChanged||accentChanged||toneChanged)&&!isFinishing()){
+        if((themeChanged||accentChanged||toneChanged)&&!isFinishing()){
             appliedTone=GalleryTone.stored(this);
             appliedAccent=GalleryPalette.stored(this);
             appliedTheme=mode;
-            appliedLanguage=lang;
             recreate();
         }
     }

@@ -21,7 +21,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -46,39 +45,19 @@ public class UiPolishAndBackupStatsTest {
     public void setUp() throws Exception {
         fixture = new LibraryDatabaseTest();
         fixture.setup();
-        LocaleFormat.saveLanguage(fixture.context, LocaleFormat.LANG_SYSTEM);
     }
 
     @Test
-    public void settingsLanguageSwitchPersistsAndAppliesLocaleInBaseActivity() throws Exception {
+    @Config(qualifiers = "en-rUS-w360dp-h800dp-mdpi")
+    public void staleLanguagePreferenceIsIgnoredAndThemeStillApplies() {
+        fixture.context.getSharedPreferences("display", 0).edit()
+                .putString("language", "ja").putString("theme", "light").apply();
         try (ActivityController<ToolsActivity> host = Robolectric.buildActivity(ToolsActivity.class).setup()) {
             ToolsActivity tools = host.get();
-            View rowLabel = SettingsLayoutTest.text(tools.body, "应用语言");
-            assertNotNull("Expected language entry in Settings", rowLabel);
-            ((View) rowLabel.getParent()).performClick();
-            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
-            assertNotNull(dialog);
-            assertEquals(4, dialog.getListView().getCount());
-            dialog.getListView().performItemClick(null, 2, 0); // English
-            assertEquals(LocaleFormat.LANG_EN, LocaleFormat.selectedLanguage(fixture.context));
-            SettingsLayoutTest.settle();
+            assertNull(SettingsLayoutTest.text(tools.body, "应用语言"));
+            assertNotNull(SettingsLayoutTest.text(tools.body, "统一文件授权"));
+            assertTrue(Ui.isLight(tools));
         }
-
-        try (ActivityController<ToolsActivity> enHost = Robolectric.buildActivity(ToolsActivity.class).setup()) {
-            ToolsActivity enTools = enHost.get();
-            assertEquals(Locale.ENGLISH.getLanguage(), LocaleFormat.localeOf(enTools).getLanguage());
-            assertNotNull("Expected English settings title/language row",
-                    SettingsLayoutTest.text(enTools.body, "Language"));
-        }
-
-        LocaleFormat.saveLanguage(fixture.context, LocaleFormat.LANG_JA);
-        try (ActivityController<ToolsActivity> jaHost = Robolectric.buildActivity(ToolsActivity.class).setup()) {
-            ToolsActivity jaTools = jaHost.get();
-            assertEquals(Locale.JAPANESE.getLanguage(), LocaleFormat.localeOf(jaTools).getLanguage());
-            assertNotNull("Expected Japanese language row",
-                    SettingsLayoutTest.text(jaTools.body, "アプリ言語"));
-        }
-        LocaleFormat.saveLanguage(fixture.context, LocaleFormat.LANG_SYSTEM);
     }
 
     @Test

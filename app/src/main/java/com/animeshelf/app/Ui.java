@@ -243,6 +243,10 @@ public final class Ui {
         }
     }
 
+    static String integer(long value) {
+        return java.text.NumberFormat.getIntegerInstance(Locale.SIMPLIFIED_CHINESE).format(value);
+    }
+
     public static String size(long bytes) {
         if (bytes <= 0) return "0 B";
         if (bytes < 1024) return bytes + " B";

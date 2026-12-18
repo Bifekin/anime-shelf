@@ -827,8 +827,8 @@ public final class MediaScanner {
         for(Models.MediaItem m:rows){
             boolean needSize=m.size<=0;
             boolean needExif=!m.metadataRead;
-            boolean needGps=readGps&&m.gpsPresent==null;
-            if(needSize||needExif||needGps)pending.add(m);
+            // Unknown GPS on an already indexed image is resolved only on explicit request.
+            if(needSize||needExif)pending.add(m);
         }
         if(pending.isEmpty())return;
 
@@ -931,19 +931,27 @@ public final class MediaScanner {
         }
     }
 
+    private static final java.util.regex.Pattern JPEG_NAME =
+            java.util.regex.Pattern.compile(".*\\.jpe?g$",java.util.regex.Pattern.CASE_INSENSITIVE);
+    private static final String[][] VIDEO_FIELDS={{"width","18"},{"height","19"},{"duration","9"}};
+    // Existing camera searches depend on these fields. Extract them from the already-open EXIF only.
+    private static final String[][] PHOTO_FIELDS={{"iso",ExifInterface.TAG_ISO_SPEED_RATINGS},
+            {"aperture",ExifInterface.TAG_F_NUMBER},{"exposure",ExifInterface.TAG_EXPOSURE_TIME},
+            {"focal_length",ExifInterface.TAG_FOCAL_LENGTH}};
+
     private ParsedMetadata parseMediaMetadata(Models.MediaItem m,boolean needSize,boolean needExif,boolean needGps){
         ParsedMetadata out=new ParsedMetadata(m);
         if(needSize){
             long size=MediaDetails.fileSize(context,m);
             if(size>0)out.repairedSize=size;
         }
-        if(!needExif&&!needGps)return out;
+        if(!needExif)return out;
 
         if(m.video){
-            boolean needDims=needExif&&(m.width==0||m.height==0||m.duration==0);
-            ContentValues v=needExif?new ContentValues():null;
-            if(v!=null)v.put("metadata_done",1);
-            if(needDims||needGps){
+            boolean needDims=m.width==0||m.height==0||m.duration==0;
+            ContentValues v=new ContentValues();
+            v.put("metadata_done",1);
+            if(needDims){
                 android.media.MediaMetadataRetriever retriever=new android.media.MediaMetadataRetriever();
                 try{
                     Uri source=null;
@@ -958,11 +966,9 @@ public final class MediaScanner {
                     if(source!=null){
                         mediaOpenCount.incrementAndGet();
                         retriever.setDataSource(context,source);
-                        if(needDims){
-                            for(String[] field:new String[][]{{"width","18"},{"height","19"},{"duration","9"}}){
-                                String value=retriever.extractMetadata(Integer.parseInt(field[1]));
-                                if(value!=null)v.put(field[0],Long.parseLong(value));
-                            }
+                        for(String[] field:VIDEO_FIELDS){
+                            String value=retriever.extractMetadata(Integer.parseInt(field[1]));
+                            if(value!=null)v.put(field[0],Long.parseLong(value));
                         }
                         if(needGps&&gpsEligible){
                             out.gpsPresent=GpsPresence.video(retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_LOCATION));
@@ -976,18 +982,6 @@ public final class MediaScanner {
         }
 
         // Static image: single-pass open for dimensions + EXIF + GPS + legacy JPEG metadata.
-        if(!needExif){
-            // Only GPS is needed (EXIF already read).
-            try{
-                Uri original=GpsPresence.original(context,Uri.parse(m.uri));
-                mediaOpenCount.incrementAndGet();
-                try(InputStream in=openUriStream(original,m)){
-                    if(in!=null)out.gpsPresent=GpsPresence.photo(in);
-                }
-            }catch(Exception ignored){}
-            return out;
-        }
-
         ContentValues v=new ContentValues();
         v.put("metadata_done",1);
         Uri sourceUri=Uri.parse(m.uri);
@@ -999,7 +993,7 @@ public final class MediaScanner {
             }catch(Exception ignored){}
         }
         boolean needDims=m.width==0||m.height==0;
-        boolean isJpeg="image/jpeg".equals(m.mime)||(m.name!=null&&m.name.toLowerCase(Locale.ROOT).matches(".*\\.jpe?g$"));
+        boolean isJpeg="image/jpeg".equals(m.mime) || m.name!=null&&JPEG_NAME.matcher(m.name).matches();
         mediaOpenCount.incrementAndGet();
         InputStream extraStream=null;
         try(InputStream raw=openUriStream(sourceUri,m)){
@@ -1060,7 +1054,8 @@ public final class MediaScanner {
                 }catch(Exception ignored){}
             }
             out.embedded=embedded;
-            for(String[] p:new String[][]{{"iso",ExifInterface.TAG_ISO_SPEED_RATINGS},{"aperture",ExifInterface.TAG_F_NUMBER},{"exposure",ExifInterface.TAG_EXPOSURE_TIME},{"focal_length",ExifInterface.TAG_FOCAL_LENGTH}}){
+            for(String[] p:PHOTO_FIELDS){
+                if(!ex.hasAttribute(p[1]))continue;
                 double value=ex.getAttributeDouble(p[1],Double.NaN);
                 if(Double.isFinite(value))v.put(p[0],value);
             }

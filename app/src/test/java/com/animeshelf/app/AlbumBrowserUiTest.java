@@ -37,7 +37,7 @@ public class AlbumBrowserUiTest {
         inlineSearchFindsNestedAlbumsAndRecoversWithoutLosingHierarchy();
     }
     @Test @Config(qualifiers="ja-rJP-w320dp-h800dp-mdpi")
-    public void japaneseAlbumSearchRestoresItsToolbar()throws Exception{
+    public void albumSearchRestoresItsToolbarOnJapaneseDevices()throws Exception{
         inlineSearchFindsNestedAlbumsAndRecoversWithoutLosingHierarchy();
     }
     @Test public void aNestedAlbumLoadsItsCoverAfterItsCardIsShown()throws Exception{

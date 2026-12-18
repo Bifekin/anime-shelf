@@ -125,13 +125,11 @@ final class MediaDetails {
         for(Models.Tag tag:tagObjects)tags.add(tag.name);
         String path=item.path==null||item.path.isEmpty()?"—":item.path;
         String xmp=sidecarPath(context,db,item);
-        String sizeText=LocaleFormat.fileSize(context,size);
+        String sizeText=Ui.size(size);
         String dimText=item.width+" × "+item.height;
         String mimeText=item.mime==null||item.mime.isEmpty()?context.getString(R.string.common_unknown):item.mime;
         String modified=item.dateModified>0
-                ?("zh".equalsIgnoreCase(LocaleFormat.localeOf(context).getLanguage())
                 ?Ui.operationTime(item.dateModified)
-                :LocaleFormat.dateTime(context,item.dateModified))
                 :context.getString(R.string.common_unknown);
         String basic=context.getString(R.string.details_dimensions,item.width,item.height)
                 +"\n"+context.getString(R.string.details_size,sizeText)
@@ -167,7 +165,7 @@ final class MediaDetails {
                     advancedRows.add(new DetailRow("exif_"+i,labels[i],v,TONE_NORMAL));
                 }
                 if(c.getLong(7)>0){
-                    String dt=LocaleFormat.dateTime(context,c.getLong(7));
+                    String dt=Ui.date(c.getLong(7));
                     advanced.add(context.getString(R.string.details_date_taken,dt));
                     advancedRows.add(new DetailRow("date_taken",context.getString(R.string.details_label_date_taken),dt,TONE_NORMAL));
                 }

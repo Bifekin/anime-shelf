@@ -46,7 +46,7 @@ public class Feedback45Test {
  private static void assertPendingFileTasks(Activity activity,Dialog drawer,int count){
   View files=drawer.findViewById(R.id.navigationFileTasks);
   String label=activity.getString(R.string.nav_dest_file_tasks);
-  String badge=LocaleFormat.integer(activity,count);
+  String badge=Ui.integer(count);
   assertNotNull(SettingsLayoutTest.text(files,label));
   assertNotNull(SettingsLayoutTest.text(files,badge));
   assertEquals(activity.getString(R.string.nav_desc_pending_tasks,label,badge),files.getContentDescription());

@@ -164,19 +164,6 @@ public class ToolsActivity extends BaseGalleryActivity {
         button(R.string.settings_theme,"light".equals(theme)?themeLabels[1]:"system".equals(theme)?themeLabels[2]:themeLabels[0],()->new GalleryDialogBuilder(this).setTitle(getString(R.string.settings_theme)).setItems(themeLabels,(d,n)->{getSharedPreferences("display",0).edit().putString("theme",new String[]{"dark","light","system"}[n]).apply();recreate();}).show());
         button("主题色",GalleryPalette.of(this).label,()->GalleryPalette.choose(this));
         button("背景色调",GalleryTone.of(this).label,()->GalleryTone.choose(this));
-        String currentLang=LocaleFormat.selectedLanguage(this);
-        String[] langLabels={
-                getString(R.string.settings_language_system),
-                getString(R.string.settings_language_zh),
-                getString(R.string.settings_language_en),
-                getString(R.string.settings_language_ja)
-        };
-        button(R.string.settings_language,LocaleFormat.languageLabel(this,currentLang),()->new GalleryDialogBuilder(this)
-                .setTitle(getString(R.string.settings_language))
-                .setItems(langLabels,(d,n)->{
-                    LocaleFormat.saveLanguage(this,LocaleFormat.LANGUAGE_CODES[n]);
-                    recreate();
-                }).show());
         button(R.string.settings_clear_thumb_cache,getString(R.string.settings_clear_thumb_cache_hint),()->{ThumbnailLoader.get(this).clearMemory();ThumbnailLoader.get(this).clearDisk();Ui.toast(this,getString(R.string.settings_clear_thumb_cache_done));});
         section(getString(R.string.settings_section_help));
         button(R.string.settings_app_guide,getString(R.string.settings_app_guide_hint),()->startActivity(new Intent(this,AppGuideActivity.class)));
@@ -247,7 +234,8 @@ public class ToolsActivity extends BaseGalleryActivity {
         java.io.File dir=new java.io.File(getFilesDir(),"crashes");
         java.io.File[] logs=dir.listFiles((d,name)->name.endsWith(".log"));
         int count=logs==null?0:logs.length;
-        return LocaleFormat.diagnosticLogs(this,count);
+        return count==0?getString(R.string.settings_diagnostics_empty)
+                :getString(R.string.diagnostic_log_count,count);
     }
     private long queryCount(android.database.sqlite.SQLiteDatabase sql,String query){
         try{return android.database.DatabaseUtils.longForQuery(sql,query,null);}
@@ -285,7 +273,7 @@ public class ToolsActivity extends BaseGalleryActivity {
                 .append(getString(R.string.diag_labels,diagnosticNumber(tags),diagnosticNumber(albums))).append('\n')
                 .append(getString(noVault?R.string.diag_vault_off:R.string.diag_vault_on)).append("\n\n")
                 .append(formatCacheBreakdown(stats)).append('\n')
-                .append(getString(R.string.diag_logs,LocaleFormat.integer(this,logCount)));
+                .append(getString(R.string.diag_logs,Ui.integer(logCount)));
         if(logCount>0){
             sb.append("\n\n").append(getString(R.string.diag_latest,DiagnosticLogs.label(logs[0],0))).append('\n');
             try{
@@ -299,7 +287,7 @@ public class ToolsActivity extends BaseGalleryActivity {
     }
 
     private String diagnosticNumber(long value) {
-        return value<0?"—":LocaleFormat.integer(this,value);
+        return value<0?"—":Ui.integer(value);
     }
     void showDiagnostics(){
         TaskUi.worker.execute(()->{
@@ -463,19 +451,19 @@ public class ToolsActivity extends BaseGalleryActivity {
     }
     private String formatCacheBreakdown(CacheStats stats){
         String thumbLine=getString(R.string.backup_cache_thumbs,
-                LocaleFormat.fileSize(this,stats.thumbBytes),LocaleFormat.integer(this,stats.thumbCount));
+                Ui.size(stats.thumbBytes),Ui.integer(stats.thumbCount));
         String modelLine=getString(R.string.backup_cache_models,
-                        LocaleFormat.fileSize(this,stats.modelBytes),LocaleFormat.integer(this,stats.modelCount));
+                        Ui.size(stats.modelBytes),Ui.integer(stats.modelCount));
         String searchLine;
         if(stats.imageSearchMmapBytes>0){
             searchLine=getString(R.string.backup_cache_image_search_with_mmap,
-                    LocaleFormat.fileSize(this,stats.imageSearchDbBytes),
-                    LocaleFormat.integer(this,stats.imageSearchCount),
-                    LocaleFormat.fileSize(this,stats.imageSearchMmapBytes));
+                    Ui.size(stats.imageSearchDbBytes),
+                    Ui.integer(stats.imageSearchCount),
+                    Ui.size(stats.imageSearchMmapBytes));
         }else{
             searchLine=getString(R.string.backup_cache_image_search,
-                    LocaleFormat.fileSize(this,stats.imageSearchDbBytes),
-                    LocaleFormat.integer(this,stats.imageSearchCount));
+                    Ui.size(stats.imageSearchDbBytes),
+                    Ui.integer(stats.imageSearchCount));
         }
         return thumbLine+"\n"+modelLine+"\n"+searchLine;
     }
@@ -508,10 +496,10 @@ public class ToolsActivity extends BaseGalleryActivity {
             CacheStats stats=computeCacheStats();
             runOnUiThread(()->{
                 if(isFinishing()||isDestroyed()||!dialog.isShowing())return;
-                thumbs.setText("备份缩略图（"+LocaleFormat.fileSize(this,stats.thumbBytes)+" · "+LocaleFormat.integer(this,stats.thumbCount)+" 项）");
-                String modelDetail=LocaleFormat.fileSize(this,stats.modelBytes)+" · "+LocaleFormat.integer(this,stats.modelCount)+" 项";
+                thumbs.setText("备份缩略图（"+Ui.size(stats.thumbBytes)+" · "+Ui.integer(stats.thumbCount)+" 项）");
+                String modelDetail=Ui.size(stats.modelBytes)+" · "+Ui.integer(stats.modelCount)+" 项";
                 models.setText("备份模型推荐标签（"+modelDetail+"）");
-                String indexDetail=LocaleFormat.fileSize(this,stats.imageSearchDbBytes)+" · "+LocaleFormat.integer(this,stats.imageSearchCount)+" 项";
+                String indexDetail=Ui.size(stats.imageSearchDbBytes)+" · "+Ui.integer(stats.imageSearchCount)+" 项";
                 index.setText("备份以图搜图索引（"+indexDetail+"）");
             });
         });

@@ -120,9 +120,7 @@
     <string name="sf_by_rating">按评分</string>
     <string name="sf_by_size">大小区间</string>
     <string name="sf_by_folder">所在文件夹</string>
-    <plurals name="sf_star_count">
-        <item quantity="other">%1$s 星</item>
-    </plurals>
+    <string name="sf_star_count">%1$s 星</string>
     <string name="studio_rated">已评分</string>
     <string name="studio_empty">暂无记录</string>
     <string name="studio_paused">记录已关闭</string>

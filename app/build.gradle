@@ -16,8 +16,8 @@ android {
         applicationId 'com.animeshelf.app'
         minSdk 29
         targetSdk 35
-        versionCode 285
-        versionName '3.0.0-rc.4'
+        versionCode 286
+        versionName '3.0.0-rc.5'
         ndk { abiFilters targetAbi }
         manifestPlaceholders = [galleryLabel: '@string/app_name']
     }
@@ -34,10 +34,14 @@ android {
         }
     }
 
+    androidResources {
+        localeFilters.add('zh-rCN')
+    }
+
     bundle {
         abi { enableSplit = true }
         density { enableSplit = true }
-        language { enableSplit = true }
+        language { enableSplit = false }
     }
 
     buildTypes {

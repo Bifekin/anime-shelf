@@ -434,7 +434,7 @@ public class MainActivity extends BaseGalleryActivity {
                 if(!foreground||isDestroyed()||token!=metadataGeneration)return;
                 String text=getString(R.string.home_pending_metadata,count);
                 TextView badge=findViewById(R.id.metadataShortcutCount);
-                badge.setText(LocaleFormat.integer(this,count));
+                badge.setText(Ui.integer(count));
                 badge.setVisibility(count>0?View.VISIBLE:View.GONE);
                 findViewById(R.id.navTabMetadata).setContentDescription(getString(R.string.home_update_metadata)+" · "+text);
             });

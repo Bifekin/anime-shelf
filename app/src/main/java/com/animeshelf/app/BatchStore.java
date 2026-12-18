@@ -119,11 +119,11 @@ final class BatchStore {
         }finally{sql.endTransaction();}
         return batch;
     }
-    record Batch(String id,String state,boolean merge,int revision,JSONObject rule){}
+    record Batch(String id,String state,int revision,boolean quick){}
     Batch get(String batch)throws Exception{
-        try(Cursor c=sql.rawQuery("SELECT state,merge_files,revision,rule FROM review_batch WHERE id=? AND epoch=?",new String[]{batch,""+epoch})){
+        try(Cursor c=sql.rawQuery("SELECT state,revision,rule FROM review_batch WHERE id=? AND epoch=?",new String[]{batch,""+epoch})){
             check(c.moveToFirst()&&epoch==FileJobs.epoch(context));
-            return new Batch(batch,c.getString(0),c.getInt(1)!=0,c.getInt(2),new JSONObject(c.getString(3)));
+            return new Batch(batch,c.getString(0),c.getInt(1),new JSONObject(c.getString(2)).optBoolean("quick"));
         }
     }
     record Group(String batch,long leader,int revision,String state,String reason,JSONObject plan,int count,int visible){}
@@ -137,7 +137,7 @@ final class BatchStore {
     List<Long> members(Group g)throws Exception{
         // File jobs bind the members of a single group in one Android SQLite IN clause.
         if(g.count>128){
-            int limit=get(g.batch).rule.optBoolean("quick")?999:128;
+            int limit=get(g.batch).quick?999:128;
             if(g.count>limit)throw new IOException("单组超过 "+limit+" 张，请分段选择");
         }
         List<Long> ids=new ArrayList<>();
@@ -164,43 +164,22 @@ final class BatchStore {
         sql.beginTransactionNonExclusive();
         try{
             Batch b=get(g.batch);
-            check(b.state.equals("SCAN")||b.state.equals("DRAFT")
-                    ||b.state.equals("RUNNING")&&b.rule.optBoolean("quick")&&plan.doc.optBoolean("quick")
+            check("RUNNING".equals(b.state)&&b.quick&&plan.doc.optBoolean("quick")
                     &&"NEW".equals(g.state)&&"READY".equals(state));
-            sql.delete("review_resource","batch=? AND leader=?",new String[]{g.batch,""+g.leader});
-            if(state.equals("READY")){
-                try(SQLiteStatement add=sql.compileStatement("INSERT OR IGNORE INTO review_resource VALUES(?,?,?)")){
-                    add.bindString(1,g.batch);add.bindLong(2,g.leader);
-                    for(String key:plan.resources()){
-                        add.bindString(3,key);
-                        if(add.executeInsert()==-1)throw new IOException("批次内另一个组已使用相同的文件、堆叠或 XMP");
-                    }
+            try(SQLiteStatement add=sql.compileStatement("INSERT OR IGNORE INTO review_resource VALUES(?,?,?)")){
+                add.bindString(1,g.batch);add.bindLong(2,g.leader);
+                for(String key:plan.resources()){
+                    add.bindString(3,key);
+                    if(add.executeInsert()==-1)throw new IOException("批次内另一个组已使用相同的文件、堆叠或 XMP");
                 }
             }
             sql.execSQL("UPDATE review_group SET state=?,reason=?,[plan]=?,exact=?,offers=?,chosen=?,trash=?,stacks=?,moves=?,revision=revision+1 "
-                    +"WHERE batch=? AND leader=? AND revision=?",new Object[]{state,reason,json,plan.exact,plan.offers,plan.chosen,
+                    +"WHERE batch=? AND leader=? AND revision=? AND state='NEW'",new Object[]{state,reason,json,plan.exact,plan.offers,plan.chosen,
                     plan.trash,plan.stacks,plan.moves,g.batch,g.leader,g.revision});
             check(DatabaseUtils.longForQuery(sql,"SELECT changes()",null)==1);
             sql.execSQL("UPDATE review_batch SET revision=revision+1 WHERE id=?",new Object[]{g.batch});
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
-    }
-    // Retrying a blocked group requires a new decision, isolated from the original execution.
-    String retryBlocked(String original)throws Exception{
-        String next=UUID.randomUUID().toString();
-        sql.beginTransactionNonExclusive();
-        try{
-            check("PARTIAL".equals(get(original).state()));
-            sql.execSQL("INSERT INTO review_batch(id,epoch,created,[query],state,merge_files,rule,visible) "
-                    +"SELECT ?,epoch,?,[query],'SCAN',merge_files,rule,visible FROM review_batch WHERE id=?",
-                    new Object[]{next,System.currentTimeMillis(),original});
-            sql.execSQL("INSERT INTO review_scope SELECT ?,s.leader,s.media,s.run,s.visible FROM review_scope s JOIN review_group g "
-                    +"ON g.batch=s.batch AND g.leader=s.leader WHERE s.batch=? AND g.state='BLOCKED'",new Object[]{next,original});
-            check(DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM review_scope WHERE batch=?",new String[]{next})>0);
-            sql.execSQL("INSERT INTO review_group(batch,leader,count,visible) SELECT batch,leader,count(*),max(visible) FROM review_scope WHERE batch=? GROUP BY leader",new Object[]{next});
-            sql.setTransactionSuccessful();
-        }finally{sql.endTransaction();}
-        return next;
     }
     void release(Group g){
         sql.delete("review_claim","batch=? AND leader=?",new String[]{g.batch,""+g.leader});
@@ -216,15 +195,6 @@ final class BatchStore {
                         new String[]{key,g.batch,""+g.leader})!=1)throw new IOException("资源已由其他批次占用");
             }
             state(g,"CLAIMED","已认领");
-            sql.setTransactionSuccessful();
-        }finally{sql.endTransaction();}
-    }
-    void confirm(Batch b)throws Exception{
-        sql.beginTransactionNonExclusive();
-        try{
-            check(epoch==FileJobs.epoch(context)&&"DRAFT".equals(b.state));
-            sql.execSQL("UPDATE review_batch SET state='RUNNING' WHERE id=? AND revision=? AND state='DRAFT' AND epoch=?",new Object[]{b.id,b.revision,epoch});
-            check(DatabaseUtils.longForQuery(sql,"SELECT changes()",null)==1);
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
     }

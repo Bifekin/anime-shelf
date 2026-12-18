@@ -270,7 +270,7 @@ public final class FileTaskBanner {
                 label.setText("后台文件任务进行中（" + state.runningDone + " / " + state.runningTotal + "）");
             } else {
                 label.setText(activity.getString(R.string.file_banner_running,
-                        LocaleFormat.pendingTasks(activity, state.runningTaskCount)));
+                        Ui.integer(Math.max(0, state.runningTaskCount))));
             }
         }
         return banner;

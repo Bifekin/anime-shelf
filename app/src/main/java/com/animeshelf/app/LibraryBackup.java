@@ -806,7 +806,9 @@ public final class LibraryBackup {
 
     private static boolean includePreference(String group,String key){
         // The selected engine has its own normalized field in the manifest.
-        return !key.startsWith("asked")&&!("assist".equals(group)&&"model".equals(key));
+        return !key.startsWith("asked")
+                &&!("assist".equals(group)&&"model".equals(key))
+                &&!("display".equals(group)&&"language".equals(key));
     }
 
     private static JSONObject preferences(Context context,String group)throws JSONException{

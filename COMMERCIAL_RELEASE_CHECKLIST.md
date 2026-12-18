@@ -19,7 +19,7 @@
 ## 自动化和体验验收
 
 - [ ] 核心库与全功能应用单测通过。运行 `.\gradlew.bat :core-storage:testDebugUnitTest :core-media:testDebugUnitTest :core-ai:testDebugUnitTest :app:testDebugUnitTest`。列明缺少模型或设备导致的跳过项。
-- [ ] 通过 `:app:lintRelease` 和 R8 构建，复核三语资源与历史警告。导出诊断压缩包，核对无原始路径或隐私信息。
+- [ ] 通过 `:app:lintRelease` 和 R8 构建，复核中文界面、离线词典、标签翻译及历史警告。导出诊断压缩包，核对无原始路径或隐私信息。
 - [ ] `CommercialPerformanceGateTest` 通过。对照 1 万、5 万、10 万张合成数据和最多 300 万条标签关系的查询与分页，逐项核对 ID 顺序、堆叠和数量。详见 [性能基准](docs/性能基准.md)。
 - [ ] 编译并运行 `:app:assembleBenchmark` 与 `:benchmark:assembleBenchmark` 对应的专用测试包。目标真机验证冷／热启动、连续滑动、快速反向和混合任务。保留冷启动小于 350 ms、120 Hz 掉帧比例低于 1% 的历史目标，报告时必须写明设备、数据与测量口径，不使用模拟器代替真机成绩。
 - [ ] 在均衡、浏览优先、处理优先验证任务暂停、中断恢复、过热及低内存保护。备份还原中断、外部 XMP 冲突、文件移动和完全同图回收要单独复核。

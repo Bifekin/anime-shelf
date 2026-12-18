@@ -361,7 +361,7 @@ final class SearchEditors {
         TextView title=ui.text("",14,ui.ink,true);title.setGravity(Gravity.CENTER);
         nav.addView(title,new LinearLayout.LayoutParams(0,-2,1));
         ui.icon(nav,"left",str(R.string.sf_next),ui.ink,17,44,()->{month=month.plusMonths(1);refresh();}).setRotation(180);
-        Locale locale=host.getResources().getConfiguration().getLocales().get(0);
+        Locale locale=Locale.SIMPLIFIED_CHINESE;
         LinearLayout weeks=TagUi.column(host);box.addView(weeks);
         LinearLayout days=line(weeks);days.setTag("weekdays");
         for(DayOfWeek day:DayOfWeek.values()){
@@ -378,7 +378,7 @@ final class SearchEditors {
             }
         }
         bindings.add(()->{
-            title.setText(month.format(DateTimeFormatter.ofPattern(locale.getLanguage().equals("zh")?"uuuu 年 M 月":"uuuu MMMM",locale)));
+            title.setText(month.format(DateTimeFormatter.ofPattern("uuuu 年 M 月",locale)));
             LocalDate start=date("minDate"),end=date("maxDate");
             int first=month.atDay(1).getDayOfWeek().getValue()-1;
             for(int i=0;i<cells.size();i++){

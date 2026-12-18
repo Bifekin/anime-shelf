@@ -39,61 +39,13 @@ final class BatchRunner {
     private void transition(String state){
         s.sql.execSQL("UPDATE review_batch SET state=? WHERE id=? AND epoch=?",new Object[]{state,batch,s.epoch});
     }
-    void scan(boolean retry)throws Exception{
-        Batch b=s.get(batch);
-        check(b.state().equals("SCAN")||retry&&b.state().equals("DRAFT"));
-        if(retry){
-            transition("SCAN");
-            s.sql.execSQL("UPDATE review_group SET state='NEW' WHERE batch=? AND state='BLOCKED'",new Object[]{batch});
-        }
-        long total=DatabaseUtils.longForQuery(s.sql,"SELECT count(*) FROM review_group WHERE batch=?",new String[]{batch});
-        long last=0,n=0;
-        while(!stop&&(last=next(last,"'NEW'"))>0){
-            cancelPoint();
-            Group g=s.group(batch,last);
-            if(++n%10==1||n==total)progress.accept("预检 "+n+" / "+total+" 组");
-            try{
-                var plan=BatchPlan.inspect(s,g,b);
-                cancelPoint();
-                s.save(g,plan,"READY",plan.doc.optString("note"));
-            }catch(Exception error){
-                cancelPoint();
-                s.state(g,"BLOCKED",SidecarManager.message(error));
-            }
-        }
-        if(!stop)transition("DRAFT");
-    }
-    void rules(Batch b,JSONObject rule)throws Exception{
-        check("DRAFT".equals(b.state()));
-        long last=0;
-        s.sql.beginTransactionNonExclusive();
-        try{
-            check(s.get(batch).revision()==b.revision());
-            while((last=next(last,"'READY'"))>0){
-                cancelPoint();
-                Group g=s.group(batch,last);
-                BatchPlan p=new BatchPlan(g.plan());
-                p.rules(rule);
-                if(rule.has("excluded")){
-                    Set<Long> excluded=p.excluded();
-                    excluded.addAll(ids(rule.getJSONArray("excluded")));
-                    p.doc.put("excluded",new JSONArray(excluded));
-                }
-                s.save(g,p,"READY",g.reason());
-            }
-            s.sql.execSQL("UPDATE review_batch SET rule=?,revision=revision+1 WHERE id=?",new Object[]{rule.toString(),batch});
-            s.sql.setTransactionSuccessful();
-        }finally{s.sql.endTransaction();}
-    }
+    // Recovery is limited to already confirmed jobs. Drafts cannot grant file operations.
     void execute(Batch decision)throws Exception{
         if(!active.add(batch))throw new IOException("该批次正在执行");
         try{
-            if("DRAFT".equals(decision.state()))s.confirm(decision);
-            else{
-                Batch b=s.get(batch);
-                check(decision.revision()==b.revision()&&List.of("RUNNING","PAUSED","PARTIAL").contains(b.state()));
-                transition("RUNNING");
-            }
+            Batch current=s.get(batch);
+            check(current.equals(decision)&&List.of("RUNNING","PAUSED","PARTIAL").contains(current.state()));
+            transition("RUNNING");
             long last=0;
             while(!stop&&(last=next(last,"'READY','CLAIMED','FAILED','QUEUED','RUNNING'"))>0){
                 Group g=s.group(batch,last);

@@ -172,7 +172,7 @@ public class BatchFlowTest {
         assertEquals(4,p.units.get(0).getLong("keep"));assertEquals(4,p.target);
         assertEquals(1,p.moves);
         for(int i=0;i<images.length();i++)images.getJSONObject(i).put("modified",0);
-        p.calculate();
+        p=new BatchPlan(doc);
         assertEquals(1,p.units.get(0).getLong("keep"));assertEquals(1,p.target);
     }
 
@@ -188,36 +188,42 @@ public class BatchFlowTest {
         assertEquals(0,db.mediaState(copy.id));assertEquals(1,db.mediaState(keep.id));
     }
 
-    private BatchRunner draft(List<Long> ids,boolean merge)throws Exception{
-        BatchStore s=new BatchStore(context);
-        String id=s.freeze(SimilarImageClusters.gridQuery(),ids,null,"scan",merge);
-        BatchRunner r=new BatchRunner(s,id,t->{});
-        r.scan(false);
-
-        return r;
+    private BatchRunner confirmed(List<Long> ids,boolean merge)throws Exception{
+        return ConfirmedBatchFixture.create(new BatchStore(context),"scan",ids,merge,(leader,doc)->{});
     }
     private void finish(BatchRunner r)throws Exception{
         r.execute(r.s.get(r.batch));
         var g=r.s.group(r.batch,keep.id);
         assertEquals(g.reason(),"DONE",g.state());
     }
-    @Test public void manualKeeperSurvivesRulesAndSkipRestoration()throws Exception{
-        BatchRunner runner=draft(null,true);
-        var s=runner.s;
-        var g=s.group(runner.batch,keep.id);
-        var p=new BatchPlan(g.plan());
-        p.manual(List.of(keep.id,copy.id),copy.id);
-        s.save(g,p,"SKIP","");
-        runner.rules(s.get(runner.batch),new JSONObject().put("newest",true).put("fewest",true));
-        var skipped=s.group(runner.batch,keep.id);
-        assertEquals("SKIP",skipped.state());
-        p=new BatchPlan(skipped.plan());s.save(skipped,p,"READY","");
-        runner.rules(s.get(runner.batch),new JSONObject().put("stack",false));
-        finish(runner);
+    @Test public void confirmedManualKeeperAndSkippedGroupsSurviveRecovery()throws Exception{
+        var skipped=image("other",2,0);
+        var untouched=image("other-copy",2,skipped.id);
+        var r=ConfirmedBatchFixture.create(new BatchStore(context),"scan",null,true,(leader,doc)->{
+            if(leader==keep.id){
+                ConfirmedBatchFixture.manual(doc,copy.id,keep.id);
+                doc.put("stack",false).put("fewest",true).put("newest",true);
+            }
+        });
+        sql.execSQL("UPDATE review_group SET state='SKIP' WHERE batch=? AND leader=?",new Object[]{r.batch,skipped.id});
+        sql.execSQL("UPDATE review_batch SET state='PAUSED' WHERE id=?",new Object[]{r.batch});
+        finish(r);
         assertEquals(0,db.mediaState(copy.id));assertEquals(1,db.mediaState(keep.id));
+        assertEquals("SKIP",r.s.group(r.batch,skipped.id).state());
+        assertEquals(0,db.mediaState(untouched.id));assertEquals(0,db.mediaState(skipped.id));
+    }
+    @Test public void unconfirmedStatesCanNeverAuthorizeRecovery()throws Exception{
+        var r=confirmed(null,true);
+        for(String state:List.of("SCAN","DRAFT","DONE")){
+            sql.execSQL("UPDATE review_batch SET state=? WHERE id=?",new Object[]{state,r.batch});
+            assertThrows(IOException.class,()->r.execute(r.s.get(r.batch)));
+        }
+        assertEquals(0,db.mediaState(copy.id));
+        assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT count(*) FROM review_action",null));
+        assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT count(*) FROM review_claim",null));
     }
     @Test public void externalSidecarChangeBlocksWithoutReplacingKeeper()throws Exception{
-        var r=draft(null,true);
+        var r=confirmed(null,true);
         File companion=new File(new File(copy.path).getParentFile(),SidecarManager.canonicalName(copy));
         Files.write(companion.toPath(),new byte[]{1,2,3});
         r.execute(r.s.get(r.batch));
@@ -261,7 +267,7 @@ public class BatchFlowTest {
     }
 
     @Test public void resumeAfterPhysicalCommitReusesTheOriginalRequest()throws Exception{
-        var r=draft(null,true);
+        var r=confirmed(null,true);
         String request=prepared(r);
         jobs.deliver(request,r.payload(request));
         jobs.run(request,text->{});
@@ -291,7 +297,6 @@ public class BatchFlowTest {
     private String prepared(BatchRunner r)throws Exception{
         var g=r.s.group(r.batch,keep.id);
         var p=new BatchPlan(g.plan());
-        r.s.confirm(r.s.get(r.batch));
         r.s.claim(g,p);
         String id=BatchRunner.request(g,0);
         BatchMerge.prepare(r.s,g,p,0,id);
@@ -299,7 +304,7 @@ public class BatchFlowTest {
     }
     @Test public void disabledOrMissingReceiptNeverDeliversAndPreparationRollsBack()throws Exception{
         db.addTagToMedia(copy.id,"测试","MANUAL",1);
-        BatchRunner r=draft(null,true);
+        BatchRunner r=confirmed(null,true);
         sql.execSQL("CREATE TEMP TRIGGER inject BEFORE INSERT ON review_action BEGIN SELECT RAISE(ABORT,'fault'); END");
         assertThrows(Exception.class,()->prepared(r));
         assertTrue(db.getTagsForMedia(keep.id).isEmpty());
@@ -315,7 +320,7 @@ public class BatchFlowTest {
     }
     @Test public void deletingInheritedTagOrAddingDonorInfoStopsQueuedWork()throws Exception{
         db.addTagToMedia(copy.id,"继承","MANUAL",1);
-        BatchRunner r=draft(null,true);String request=prepared(r);
+        BatchRunner r=confirmed(null,true);String request=prepared(r);
         jobs.deliver(request,r.payload(request));
         String proof=jobs.items(request).get(0).sourceProof;
         var files=new FileOperations(context);
@@ -334,7 +339,7 @@ public class BatchFlowTest {
         db.addTagToMedia(copy.id,"来源测试","MANUAL",1);
         assertTrue(new SidecarManager(context,db).exportById(copy.id));
         sql.execSQL("INSERT INTO media_origin VALUES(?, 'pixiv',1,'manual',1,42)",new Object[]{copy.id});
-        BatchRunner r=draft(null,true);finish(r);
+        BatchRunner r=confirmed(null,true);finish(r);
         String request=BatchRunner.request(r.s.group(r.batch,keep.id),0);
         // Use portable volume-relative paths when simulating an Android restore on a Windows host.
         org.robolectric.shadows.ShadowEnvironment.setExternalStorageDirectory(root.toPath());
@@ -355,12 +360,14 @@ public class BatchFlowTest {
         }finally{LibraryBackup.discardStage(context,stage);}
     }
     @Test public void pausedOverlappingBatchesCannotClaimTwiceOrRewriteDecision()throws Exception{
-        BatchRunner r=draft(null,true),other=draft(null,true);
+        BatchRunner r=confirmed(null,true),other=confirmed(null,true);
         var g=r.s.group(r.batch,keep.id);
         var plan=new BatchPlan(g.plan());var old=r.s.get(r.batch);
-        plan.doc.put("keepAll",true);plan.calculate();r.s.save(g,plan,"READY","");
-        assertThrows(IOException.class,()->r.s.confirm(old));
-        assertEquals(0,new BatchPlan(r.s.group(r.batch,keep.id).plan()).trash);
+        plan.doc.put("keepAll",true);
+        assertThrows(IOException.class,()->r.s.save(g,plan,"READY",""));
+        assertEquals(1,new BatchPlan(r.s.group(r.batch,keep.id).plan()).trash);
+        sql.execSQL("UPDATE review_batch SET revision=revision+1 WHERE id=?",new Object[]{r.batch});
+        assertThrows(IOException.class,()->r.execute(old));
         String id=prepared(other);
         assertThrows(IOException.class,()->plan.preflight(r.s,r.s.group(r.batch,keep.id)));
         other.pause();other.dispatch(other.s.group(other.batch,keep.id),id);
@@ -377,18 +384,14 @@ public class BatchFlowTest {
         db.setFavorite(copy.id,true);db.setRating(copy.id,5);
         long album=db.createAlbum("甲",null,false,null);db.addToAlbum(album,List.of(copy.id));
         assertTrue(new SidecarManager(context,db).exportById(copy.id));
-        BatchRunner r=draft(List.of(keep.id,copy.id),true);
+        BatchRunner r=ConfirmedBatchFixture.create(new BatchStore(context),"scan",List.of(keep.id,copy.id),true,
+                (leader,doc)->doc.put("excluded",new JSONArray(List.of(tag))));
         BatchStore s=r.s;
         var g=s.group(r.batch,keep.id);
         assertEquals(g.reason(),"READY",g.state());
         assertEquals(3,g.visible());assertEquals(2,g.count());
         var p=new BatchPlan(g.plan());
-        p.doc.put("excluded",new JSONArray(List.of(tag)));
-        s.save(g,p,"READY","");
-        g=s.group(r.batch,keep.id);
-        var b=s.get(r.batch);
-        s.confirm(b);
-        assertThrows(IOException.class,()->s.confirm(b));
+        assertEquals(Set.of(tag),p.excluded());
         s.claim(g,p);
         String request=BatchRunner.request(g,0);
         BatchMerge.prepare(s,g,p,0,request);
@@ -420,7 +423,7 @@ public class BatchFlowTest {
         var c=image("first","c.jpg",3,keep.id);
         db.addTagToMedia(copy.id,"甲","MANUAL",1);
         db.addTagToMedia(b2.id,"乙","MANUAL",1);
-        var r=draft(null,true);
+        var r=confirmed(null,true);
         var g=r.s.group(r.batch,keep.id);
         assertEquals(g.reason(),"READY",g.state());
         var plan=new BatchPlan(g.plan());
@@ -432,24 +435,25 @@ public class BatchFlowTest {
         assertTrue(db.getMedia(c.id).stackId>0);
         assertEquals(db.getMedia(c.id).stackId,db.getMedia(b.id).stackId);
     }
-    @Test public void visualDefaultIsKeepAndExplicitPairUsesDifferentHashes()throws Exception{
+    @Test public void onlyConfirmedLegacyManualPairMayUseDifferentHashes()throws Exception{
         var small=image("first","small.jpg",2,keep.id);
         db.addTagToMedia(small.id,"继承","MANUAL",1);
-        var r=draft(List.of(keep.id,small.id),true);
+        var r=ConfirmedBatchFixture.create(new BatchStore(context),"scan",List.of(keep.id,small.id),true,
+                (leader,doc)->ConfirmedBatchFixture.manual(doc,keep.id,small.id));
         var g=r.s.group(r.batch,keep.id);
         assertEquals(g.reason(),"READY",g.state());
         var p=new BatchPlan(g.plan());
-        assertEquals(0,p.trash);
-        p.manual(List.of(keep.id,small.id),keep.id);
         assertEquals(1,p.chosen);
-        r.s.save(g,p,"READY","");
+        assertEquals(BatchPlan.FRAME,p.units.get(0).getString("mode"));
+        var quick=new JSONObject(g.plan().toString()).put("quick",true);
+        assertThrows(IOException.class,()->new BatchPlan(quick));
         finish(r);
         assertEquals(1,db.mediaState(small.id));
         assertEquals(1,db.getTagsForMedia(keep.id).size());
         assertEquals(keep.hash,StorageAccess.hash(Files.readAllBytes(new File(keep.path).toPath())));
     }
     @Test public void changedHashWithSameSizeAndTimeCannotPass()throws Exception{
-        var r=draft(null,true);
+        var r=confirmed(null,true);
         File file=new File(keep.path);
         FileTime mtime=Files.getLastModifiedTime(file.toPath());
         Files.write(file.toPath(),new byte[]{9,8,7,6});Files.setLastModifiedTime(file.toPath(),mtime);
@@ -459,7 +463,7 @@ public class BatchFlowTest {
     }
     @Test public void stackOnlyRetainsBothMetadataSetsAndNumbersMoves()throws Exception{
         db.addTagToMedia(copy.id,"副本独有","MANUAL",1);
-        BatchRunner r=draft(null,false);
+        BatchRunner r=confirmed(null,false);
         var g=r.s.group(r.batch,keep.id);
         assertEquals("READY",g.state());
         var plan=new BatchPlan(g.plan());
@@ -502,8 +506,12 @@ public class BatchFlowTest {
         assertEquals(List.of(third.id),store.members(store.group(id,keep.id)));
         var unselected=image("first","outside.jpg",1,keep.id);
         new StackRepository(db).group(List.of(third.id,unselected.id),null);
-        BatchRunner r=draft(List.of(keep.id,third.id),false);
-        assertEquals("BLOCKED",r.s.group(r.batch,keep.id).state());
+        BatchRunner r=confirmed(List.of(keep.id,third.id),false);
+        r.execute(r.s.get(r.batch));
+        assertEquals("FAILED",r.s.group(r.batch,keep.id).state());
+        assertEquals(0,db.getMedia(keep.id).stackId);
+        assertEquals(db.getMedia(third.id).stackId,db.getMedia(unselected.id).stackId);
+        assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT count(*) FROM review_action",null));
         assertEquals(List.of(third.id),store.members(store.group(id,keep.id)));
     }
 }

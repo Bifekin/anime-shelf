@@ -317,7 +317,7 @@ public class SearchFilterUiTest {
             assertFalse((boolean)ReflectionHelpers.getField(a,"dispatched"));
         }
     }
-    @Test @Config(qualifiers="w360dp-h780dp")
+    @Test @Config(qualifiers="en-rUS-w360dp-h780dp")
     public void sharedRangeHasTwoIndependentThumbsAndCalendarFitsWithoutScrolling(){
         try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
             var a=host.get();a.apply(sample());
@@ -339,6 +339,8 @@ public class SearchFilterUiTest {
             find(p,"row:Date").performClick();
             LinearLayout week=(LinearLayout)find(p,"weekdays");
             assertEquals(7,week.getChildCount());
+            assertTrue(((TextView)week.getChildAt(0)).getText().toString().contains("一"));
+            assertTrue(((TextView)week.getChildAt(6)).getText().toString().contains("日"));
             for(android.view.ViewParent v=week.getParent();v!=null;v=v.getParent())assertFalse(v instanceof HorizontalScrollView);
             find(p,"row:Tags").performClick();
             assertSame(find(p,"slider:minTags").getParent(),find(p,"slider:maxTags").getParent());

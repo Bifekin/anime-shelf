@@ -277,6 +277,25 @@ public class LibraryBackupV4Test {
         assertNotNull(new AssistStore(f.db).cachedScore(fixture.item.id));
     }
 
+    @Test public void displayPreferencesIgnoreRetiredLanguageOnExportAndRestore() throws Exception {
+        var display=f.c.getSharedPreferences("display",0);
+        display.edit().putString("language","en").putString("theme","light").apply();
+        File archive=new File(f.dir,"display.zip");
+        LibraryBackup.export(f.c,Uri.fromFile(archive));
+        JSONObject stage=LibraryBackup.inspect(f.c,Uri.fromFile(archive));
+        try{
+            JSONObject preferences=new JSONObject(stage.getString("display"));
+            assertFalse(preferences.has("language"));
+            assertEquals("light",preferences.getString("theme"));
+            stage.put("display",preferences.put("language","ja").toString());
+            display.edit().putString("theme","dark").apply();
+            BackupMedia.resolve(f.c,stage,null);
+            LibraryBackup.restore(f.c,stage);
+            assertFalse(display.contains("language"));
+            assertEquals("light",display.getString("theme",""));
+        }finally{LibraryBackup.discardStage(f.c,stage);}
+    }
+
     @Test public void backupFromBeforeSimilarIgnoreTableStillRestores() throws Exception {
         File archive=new File(f.dir,"current.zip");
         LibraryBackup.export(f.c,Uri.fromFile(archive),new LibraryBackup.Options(false,false,false),null);

@@ -60,8 +60,22 @@ public class BatchVisualTest {
         store.sql.execSQL("INSERT INTO similar_image_members VALUES('visual',?,?)",new Object[]{id,leader==0?id:leader});
         return id;
     }
+    private static Bitmap scene(){
+        Bitmap bitmap=Bitmap.createBitmap(768,768,Bitmap.Config.ARGB_8888);
+        bitmap.setHasAlpha(false);
+        Canvas c=new Canvas(bitmap);Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+        c.drawColor(0xfff6f1ec);
+        for(int k=0;k<22;k++){
+            p.setColor(Color.rgb(60,78+k*6,119+k*4));
+            c.drawCircle(390,368,340-k*14,p);
+        }
+        p.setColor(Color.BLACK);
+        c.drawOval(255,298,325,332,p);c.drawOval(450,298,520,332,p);
+        c.drawRoundRect(325,448,444,466,8,8,p);
+        return bitmap;
+    }
     private long[] pair(String name,boolean reduced)throws Exception{
-        Bitmap original=FrameReviewTest.scene(1);
+        Bitmap original=scene();
         long high=image(name+"-原图.jpg",original,97,0);
         Bitmap resized=reduced?Bitmap.createScaledBitmap(original,384,384,true):original;
         long low=image(name+"-副本.jpg",resized,reduced?90:65,high);
@@ -71,15 +85,26 @@ public class BatchVisualTest {
         original.recycle();
         return new long[]{high,low};
     }
-    private BatchRunner scan()throws Exception{
-        String id=store.freeze(SimilarImageClusters.gridQuery(),null,null,"visual",true);
-        var r=new BatchRunner(store,id,x->{});
-        r.scan(false);
-        return r;
+    @Test public void quickReviewNeverOffersToRecycleRecompressedOrResizedImages()throws Exception{
+        var a=pair("旅行",true);var b=pair("夜景",false);
+        var quick=new QuickStack(store,SimilarImageClusters.gridQuery(),"visual",null,null,p->{});
+        assertNull(quick.advance(null));
+        quick.finish(0);
+        assertNull(quick.error);
+        assertEquals(2,quick.stacked);
+        assertEquals(0,quick.trashed);
+        for(var ids:List.of(a,b)){
+            assertEquals(0,store.db.mediaState(ids[0]));
+            assertEquals(0,store.db.mediaState(ids[1]));
+            assertTrue(store.db.getMedia(ids[0]).stackId>0);
+            assertEquals(store.db.getMedia(ids[0]).stackId,store.db.getMedia(ids[1]).stackId);
+        }
     }
     @Test public void genericConfirmationNeverGrantsVisualAuthority()throws Exception{
         var ids=pair("海边",true);
-        var r=scan();var g=store.group(r.batch,ids[0]);var p=new BatchPlan(g.plan());
+        var r=ConfirmedBatchFixture.create(store,"visual",null,true,
+                (leader,doc)->ConfirmedBatchFixture.offer(doc,ids[0],ids[1],false));
+        var g=store.group(r.batch,ids[0]);var p=new BatchPlan(g.plan());
         assertEquals(g.reason(),1,p.offers);assertEquals(0,p.chosen);assertEquals(0,p.trash);
         r.execute(store.get(r.batch));
         assertEquals("DONE",store.group(r.batch,ids[0]).state());
@@ -89,13 +114,13 @@ public class BatchVisualTest {
     }
     @Test public void explicitMultiplePairsKeepHighAndArchiveSources()throws Exception{
         var a=pair("旅行",true);var b=pair("夜景",false);
-        var runner=scan();
+        var runner=ConfirmedBatchFixture.create(store,"visual",null,true,
+                (leader,doc)->ConfirmedBatchFixture.offer(doc,leader,leader==a[0]?a[1]:b[1],true));
         for(var ids:List.of(a,b)){
             var g=store.group(runner.batch,ids[0]);var p=new BatchPlan(g.plan());
             assertEquals(g.reason(),1,p.offers);
-            p.doc.getJSONArray("offers").getJSONObject(0).put("selected",true);
-            p.calculate();assertEquals(List.of(ids[0]),p.survivors);
-            store.save(g,p,"READY","");
+            assertEquals(List.of(ids[0]),p.survivors);
+            assertThrows(IOException.class,()->new BatchPlan(g.plan().put("quick",true)));
         }
         assertEquals(2,android.database.DatabaseUtils.longForQuery(store.sql,
                 "SELECT SUM(chosen) FROM review_group WHERE batch=?",new String[]{runner.batch}));
@@ -110,16 +135,14 @@ public class BatchVisualTest {
         }
     }
     @Test public void historicalUrlsAndPngParametersSurviveDonorPurge()throws Exception{
-        Bitmap original=FrameReviewTest.scene(1);
+        Bitmap original=scene();
         long keeper=image("master.jpg",original,97,0);
         long donor=image("112233445_p0_master1200.png",original,100,keeper);
         original.recycle();
-        var r=scan();var g=store.group(r.batch,keeper);
-        BatchPlan p=new BatchPlan(g.plan());
-        p.manual(List.of(keeper,donor),keeper);
-        store.save(g,p,"READY","");
+        var r=ConfirmedBatchFixture.create(store,"visual",null,true,
+                (leader,doc)->ConfirmedBatchFixture.manual(doc,keeper,donor));
         r.execute(store.get(r.batch));
-        g=store.group(r.batch,keeper);
+        var g=store.group(r.batch,keeper);
         assertEquals(g.reason(),"DONE",g.state());
         String task=BatchRunner.request(g,0);
         var jobs=FileJobs.get(store.context);

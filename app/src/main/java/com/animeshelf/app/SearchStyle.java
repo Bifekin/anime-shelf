@@ -255,7 +255,7 @@ final class SearchStyle {
     String rating(String v){
         if(v.equals("0"))return str(R.string.sf_unrated);
         if(v.length()!=1||v.charAt(0)<'1'||v.charAt(0)>'5')return v;
-        return a.getResources().getQuantityString(R.plurals.sf_star_count,Integer.parseInt(v),v);
+        return a.getString(R.string.sf_star_count,v);
     }
     String summary(SearchSpec spec){
         SearchDraft d=new SearchDraft(spec);
@@ -269,6 +269,6 @@ final class SearchStyle {
         return a.getString(R.string.live_search_count,number(raw),number(cards));
     }
     String number(int value){
-        return java.text.NumberFormat.getIntegerInstance(a.getResources().getConfiguration().getLocales().get(0)).format(value);
+        return Ui.integer(value);
     }
 }
