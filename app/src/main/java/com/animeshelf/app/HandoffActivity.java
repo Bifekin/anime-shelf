@@ -104,7 +104,7 @@ public class HandoffActivity extends Activity {
             runOnUiThread(() -> complete(report));
         } catch (Exception error) {
             // Never display source paths, PIN settings or untrusted provider errors.
-            String reason=stop.get()?"已停止，旧库不受影响。":"未迁入。请检查剩余空间、配套版本及旧版未完成的任务。"
+            String reason=stop.get()?"已停止，旧库不受影响。":"未迁入。请检查剩余空间、配套版本及旧版未完成的任务，包括隐藏或取消隐藏。"
                     + "正式版有数据时不会覆盖。请从旧版重新发起。";
             runOnUiThread(() -> failure(reason));
         } finally {

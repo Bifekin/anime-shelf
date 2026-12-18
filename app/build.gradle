@@ -2,6 +2,36 @@ plugins {
     id 'com.android.application'
 }
 
+// Public signer pins are shared with the migration handshake. Never substitute a local debug key.
+def releasePin = '0f05fb83956e50e1f9709abcfe35d70fe931c31a3c1415c9e88d97162dd33a2d'
+def migrationPin = '1c9e8e252b4b2a2744b795170e3c275a3f15ecdcc9c41fe0f41040bbff9058f3'
+def verifySigner = { File apk, String pin ->
+    def result = new com.android.apksig.ApkVerifier.Builder(apk).build().verify()
+    if (!result.verified || result.signerCertificates.size() != 1) {
+        throw new GradleException("APK signature failed verification for ${apk.name}")
+    }
+    def signer = java.security.MessageDigest.getInstance('SHA-256')
+            .digest(result.signerCertificates[0].encoded).encodeHex().toString()
+    if (signer != pin) {
+        throw new GradleException("Unexpected signing certificate for ${apk.name}. Check signing setup. Keep installed data.")
+    }
+    logger.lifecycle("Verified signing certificate for ${apk.name} SHA-256 ${signer}")
+}
+
+// Verify pre-existing local APKs without access to private signing material.
+tasks.register('verifyDistributionSigners') {
+    description = 'Check the public signer pins of a release or legacy migration APK.'
+    group = 'verification'
+    def releasePath = providers.gradleProperty('releaseApk')
+    def migrationPath = providers.gradleProperty('migrationApk')
+    doLast {
+        if (!releasePath.present && !migrationPath.present)
+            throw new GradleException('Specify -PreleaseApk=<path> or -PmigrationApk=<path>.')
+        if (releasePath.present) verifySigner(rootProject.file(releasePath.get()), releasePin)
+        if (migrationPath.present) verifySigner(rootProject.file(migrationPath.get()), migrationPin)
+    }
+}
+
 def vectorTrial = providers.gradleProperty('vectorTrial').map { it.toBoolean() }.getOrElse(false)
 def emulator = providers.gradleProperty('emulatorX86').map { it.toBoolean() }.getOrElse(false)
 def legacyMigration = providers.gradleProperty('legacyMigration').map { it.toBoolean() }.getOrElse(false)
@@ -17,9 +47,11 @@ android {
         applicationId 'com.animeshelf.app'
         minSdk 29
         targetSdk 35
-        versionCode 275
-        versionName '2.0.138'
+        versionCode 276
+        versionName '2.0.139'
         ndk { abiFilters targetAbi }
+        buildConfigField 'String', 'RELEASE_CERT_SHA256', '"'+releasePin+'"'
+        buildConfigField 'String', 'LEGACY_CERT_SHA256', '"'+migrationPin+'"'
         manifestPlaceholders = [galleryLabel: '@string/app_name']
     }
 
@@ -114,6 +146,12 @@ android {
         variant.outputs.all { output -> outputFileName = archiveName }
         def apk = layout.buildDirectory.file("outputs/apk/${variant.name}/${archiveName}")
         def archive = rootProject.layout.buildDirectory.file("delivery/${archiveName}")
+        if (variant.name in ['migration', 'release']) {
+            def pin = variant.name == 'migration' ? migrationPin : releasePin
+            variant.assembleProvider.configure {
+                doLast { verifySigner(apk.get().asFile, pin) }
+            }
+        }
         tasks.register("archive${variant.name.capitalize()}Apk") {
             dependsOn variant.assembleProvider
             doLast {

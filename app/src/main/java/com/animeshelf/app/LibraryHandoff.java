@@ -19,8 +19,8 @@ final class LibraryHandoff {
     static final int REQUEST = 3109;
     static final String PREFS = "library_handoff";
     static final AtomicBoolean RECEIVING = new AtomicBoolean();
-    private static final String RELEASE_CERT = "0f05fb83956e50e1f9709abcfe35d70fe931c31a3c1415c9e88d97162dd33a2d";
-    private static final String LEGACY_CERT = "1c9e8e252b4b2a2744b795170e3c275a3f15ecdcc9c41fe0f41040bbff9058f3";
+    private static final String RELEASE_CERT = BuildConfig.RELEASE_CERT_SHA256;
+    private static final String LEGACY_CERT = BuildConfig.LEGACY_CERT_SHA256;
     private static final long TIMEOUT = 10 * 60_000L;
     private static Uri offer;
     private static long expires;
@@ -69,7 +69,7 @@ final class LibraryHandoff {
         }
         Ui.confirm(activity,"迁往正式版",
                 "将通过本机私有通道复制图库、标签、相册、堆叠、历史任务、回收站、模型与设置。原图和 XMP 留在原处。\n\n"
-                + "请先结束批量任务。正式版需要重新授权。保险箱和其密码不迁移。核对完成前请保留旧应用及所有文件，勿在两边同时整理。", () -> {
+                + "请先结束批量任务，包括隐藏或取消隐藏。正式版需要重新授权。保险箱和其密码不迁移。核对完成前请保留旧应用及所有文件，勿在两边同时整理。", () -> {
             if (AppLockManager.needsUnlock(activity) || !checkPair(activity)) {
                 Ui.toast(activity,"请先解锁并确认配套版本已安装");
                 return;

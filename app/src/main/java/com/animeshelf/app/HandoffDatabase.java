@@ -78,6 +78,7 @@ final class HandoffDatabase {
 
     private static void requireSettled(SQLiteDatabase db) throws IOException {
         try (Cursor q = db.rawQuery("SELECT 1 FROM file_journal WHERE status IN ('STAGING','COMMITTED','PURGING')"
+                + " UNION ALL SELECT 1 FROM hidden_records WHERE state<>1"
                 + " UNION ALL SELECT 1 FROM library_settings WHERE key='folderRename' LIMIT 1",null)) {
             if (q.moveToFirst()) throw busy();
         }

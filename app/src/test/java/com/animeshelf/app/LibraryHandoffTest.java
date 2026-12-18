@@ -183,6 +183,25 @@ public class LibraryHandoffTest {
         try (var db=open(AppDatabase.DB_NAME)) { assertEquals(1,DatabaseUtils.queryNumEntries(db,"media")); }
     }
 
+    @Test public void unfinishedHiddenMoveBlocksSnapshotButCompletedHiddenRecordIsRetained() throws Exception {
+        var media=f.media("temporary.jpg");
+        var db=f.db.getWritableDatabase();
+        db.execSQL("INSERT INTO hidden_records(media_id,orig_uri,orig_path,orig_dir,orig_name,hidden_path,"
+                +"hidden_sidecar_path,volume_key,hidden_at,state,image_key) VALUES(?,'u','p','a','n','h','h.xmp','primary',0,0,'k')",
+                new Object[]{media.id});
+        assertThrows(IOException.class,this::send);
+        db.execSQL("UPDATE hidden_records SET state=2 WHERE media_id="+media.id);
+        assertThrows(IOException.class,this::send);
+        db.execSQL("UPDATE hidden_records SET state=1 WHERE media_id="+media.id);
+        db.execSQL("UPDATE media SET hidden=1,path='/unavailable/h',uri='file:///unavailable/h' WHERE id="+media.id);
+        prepare(send());
+        HandoffStore.finish(target);
+        try(var next=open(AppDatabase.DB_NAME)){
+            assertEquals(1,DatabaseUtils.queryNumEntries(next,"hidden_records","state=1 AND media_id="+media.id));
+            assertEquals(1,DatabaseUtils.queryNumEntries(next,"media","hidden=1 AND id="+media.id));
+        }
+    }
+
     @Test public void activeJournalAndExistingTargetAreRejected() throws Exception {
         f.media("old.jpg");
         byte[] bytes=send();

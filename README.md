@@ -199,6 +199,12 @@ v107 已通过 366 项定向回归测试、工作包构建和静态检查，安�
 
 APK 输出到 `app/build/outputs/apk/<buildType>`。显式运行归档任务才复制到 `build/delivery`，遇到同名不同内容的文件会拒绝覆盖。旧安装一次性兼容构建需显式指定 `-PlegacyMigration=true :app:archiveMigrationApk`，必须核对旧版签名指纹。不要卸载旧应用来解决冲突。具体步骤以对应版本的验收记录为准。
 
+从 2.0.139 起，两个分发构建会在组装完成时验证实际 APK 的签名和公开证书指纹。单独检查已有 APK 可使用下面的命令，路径相对项目根目录，可只传一项，不需要私钥。此命令只核对签名，仍需另外核对安装 ID、版本和文件摘要。
+
+```powershell
+.\gradlew.bat --offline :app:verifyDistributionSigners "-PreleaseApk=<正式包路径>" "-PmigrationApk=<迁出包路径>"
+```
+
 ## 测试与当前边界
 
 在独立测试包内复现 1 万至 10 万张媒体、最高 300 万条标签关系的查询、启动与滚动测试，见[性能基准](docs/性能基准.md)。正式发布前按[本地发布检查](COMMERCIAL_RELEASE_CHECKLIST.md)核对签名、迁移、模型与真机表现。
