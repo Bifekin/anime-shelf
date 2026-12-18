@@ -16,16 +16,13 @@ import android.net.Uri;
 import android.os.PowerManager;
 import com.animeshelf.app.AutoTagRank;
 import com.animeshelf.app.ImageSearchIndex;
-import com.animeshelf.app.StorageAccess;
+import com.animeshelf.app.ModelFiles;
 import com.animeshelf.app.VisualFingerprint;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
-import java.security.MessageDigest;
 import java.util.Collections;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
@@ -61,6 +58,9 @@ public final class ImageSearchModel implements AutoCloseable {
     private int[] scratchPixels;
     private float[] scratchTensor;
     private float[] scratchPooled;
+    private BatchBuffers batchBuffers;
+    private boolean legacyOutput;
+    private boolean closed;
 
     public enum Kind {
         SSCD("SSCD","sscd-mixup-224.onnx",98146620,"9e05731228993b47935908d63a22c87bdd12eb753a5b71e1a11cae525fc689f4"),
@@ -107,47 +107,14 @@ public final class ImageSearchModel implements AutoCloseable {
     }
 
     public static boolean install(Context context, Kind model, Uri importUri, BooleanSupplier stop, IntConsumer progress) throws Exception {
-        if (model.installed(context)) return true;
-        File destination=model.file(context);
-        if (importUri != null) {
-            try (InputStream input = context.getContentResolver().openInputStream(importUri)) {
-                return copy(input,destination,model,stop,progress);
-            }
+        if (importUri==null && model.installed(context)) return true;
+        boolean ready=ModelFiles.install(context,model.file(context),model.bytes,model.sha,
+                model==Kind.DINO?DINO_URL:null,importUri,false,stop,progress);
+        if (ready) {
+            // encode() holds the same lock. Never close an ONNX session during an active run.
+            synchronized (runtimeLock) { closeSessionsLocked(); }
         }
-        if (model!=Kind.DINO) throw new IOException("请导入 "+model.filename);
-        HttpURLConnection connection=(HttpURLConnection)new URL(DINO_URL).openConnection();
-        connection.setConnectTimeout(15000);
-        connection.setReadTimeout(15000);
-        try (InputStream input = connection.getInputStream()) {
-            return copy(input,destination,model,stop,progress);
-        } finally { connection.disconnect(); }
-    }
-
-    private static boolean copy(InputStream input, File destination, Kind model,
-                                BooleanSupplier stop, IntConsumer progress) throws Exception {
-        if (input == null) throw new IOException("无法读取 "+model.label+" 模型");
-        File partial = new File(destination.getPath()+".part");
-        try {
-            MessageDigest sha=MessageDigest.getInstance("SHA-256");
-            int last=-1;
-            long bytes=0;
-            byte[] buffer=new byte[128*1024];
-            try (FileOutputStream output=new FileOutputStream(partial)) {
-                for (int count; (count=input.read(buffer))!=-1;) {
-                    if (stop.getAsBoolean()) return false;
-                    bytes+=count;
-                    if (bytes>model.bytes) throw new IOException(model.label+" 模型文件大小不符");
-                    output.write(buffer,0,count);
-                    sha.update(buffer,0,count);
-                    int percent=(int)(100*bytes/model.bytes);
-                    if (percent!=last) { progress.accept(percent); last=percent; }
-                }
-            }
-            if (stop.getAsBoolean()) return false;
-            if (bytes!=model.bytes || !model.sha.equals(StorageAccess.hex(sha.digest())))
-                throw new IOException(model.label+" 模型校验失败");
-            return partial.renameTo(destination);
-        } finally { if (partial.exists()) partial.delete(); }
+        return ready;
     }
 
     public static int recommendedThreads(int cores, boolean conserve, boolean backgroundBatch) {
@@ -214,6 +181,7 @@ public final class ImageSearchModel implements AutoCloseable {
         Kind missing=missing(app);
         if (missing!=null) throw new IOException("请先准备 "+missing.label+" 模型");
         synchronized (runtimeLock) {
+            if (closed) throw new IllegalStateException("Model is closed");
             updateThreadPolicyLocked();
             ensureScratchLocked();
             float ratio=EDGE/(float)Math.max(bitmap.getWidth(),bitmap.getHeight());
@@ -244,7 +212,45 @@ public final class ImageSearchModel implements AutoCloseable {
         }
     }
 
-    private static Object infer(OrtSession session, Bitmap bitmap, String name,
+    // All tensor wrappers are closed before the next invocation. Only the direct buffers and
+    // row arrays survive, owned by one batch and protected by runtimeLock. Keep interactive
+    // queries on the original path so a one-shot lookup does not retain a batch workspace.
+    private static final class BatchBuffers {
+        private static final int TOKENS=1+PATCHES*PATCHES;
+        private final FloatBuffer input=floats(3*EDGE*EDGE);
+        private final FloatBuffer output=floats(TOKENS*DIMS);
+        private final float[][][] semantic=new float[1][TOKENS][DIMS];
+        private final float[][] copies=new float[1][ImageSearchIndex.SSCD_DIMS];
+        private static final long[] IMAGE={1,3,EDGE,EDGE};
+        private static final long[] DINO_SHAPE={1,TOKENS,DIMS};
+        private static final long[] COPY_SHAPE={1,ImageSearchIndex.SSCD_DIMS};
+
+        private static FloatBuffer floats(int count) {
+            return ByteBuffer.allocateDirect(count*Float.BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer();
+        }
+
+        Object run(OrtSession session,String name,float[] values) throws OrtException {
+            boolean copy="image_embeds".equals(name);
+            input.clear();
+            input.put(values);
+            input.flip();
+            output.clear();
+            if (copy) output.limit(ImageSearchIndex.SSCD_DIMS);
+            try (var pixels=OnnxTensor.createTensor(environment,input,IMAGE);
+                 var sink=OnnxTensor.createTensor(environment,output,copy?COPY_SHAPE:DINO_SHAPE);
+                 var result=session.run(Collections.singletonMap("pixel_values",pixels),Collections.singletonMap(name,sink))) {
+                output.rewind();
+                if (copy) {
+                    output.get(copies[0]);
+                    return copies;
+                }
+                for (float[] row:semantic[0]) output.get(row);
+                return semantic;
+            }
+        }
+    }
+
+    private Object infer(OrtSession session, Bitmap bitmap, String name,
                                 int[] rgb, float[] values) throws OrtException {
         int size=EDGE*EDGE;
         bitmap.getPixels(rgb,0,EDGE,0,0,EDGE,EDGE);
@@ -254,6 +260,16 @@ public final class ImageSearchModel implements AutoCloseable {
             float mean=MEAN[c], invStd=1f/STD[c];
             for (int i=0;i<size;i++) {
                 values[cOff+i]=(((rgb[i] >>> shift) & 255)/255f-mean)*invStd;
+            }
+        }
+        if (backgroundBatch && !legacyOutput) {
+            try {
+                if (batchBuffers==null) batchBuffers=new BatchBuffers();
+                return batchBuffers.run(session,name,values);
+            } catch (OrtException | IllegalArgumentException | UnsupportedOperationException unavailable) {
+                batchBuffers=null;
+                legacyOutput=true;
+                android.util.Log.w("ImageSearch","Batch output binding unavailable, retrying with standard output");
             }
         }
         try (OnnxTensor tensor=OnnxTensor.createTensor(environment,FloatBuffer.wrap(values),new long[]{1,3,EDGE,EDGE});
@@ -312,6 +328,9 @@ public final class ImageSearchModel implements AutoCloseable {
 
     @Override public void close() {
         synchronized (runtimeLock) {
+            if (closed) return;
+            closed=true;
+            batchBuffers=null;
             if (scratchBitmap != null && !scratchBitmap.isRecycled()) scratchBitmap.recycle();
             scratchBitmap = null;
             scratchCanvas = null;

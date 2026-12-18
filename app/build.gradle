@@ -17,8 +17,8 @@ android {
         applicationId 'com.animeshelf.app'
         minSdk 29
         targetSdk 35
-        versionCode 274
-        versionName '2.0.137'
+        versionCode 275
+        versionName '2.0.138'
         ndk { abiFilters targetAbi }
         manifestPlaceholders = [galleryLabel: '@string/app_name']
     }

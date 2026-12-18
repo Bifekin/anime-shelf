@@ -21,7 +21,7 @@ public final class AssistModel implements TagInference {
     static int size(AssistEngine engine){return switch(engine){case PIXAI->PIXAI_SIZE;case HARUKA->HARUKA_SIZE;};}
     public static boolean installed(Context c,AssistEngine engine){return file(c,engine).length()==size(engine);}
     static boolean install(Context c,AssistEngine engine,Uri uri,boolean mirror,BooleanSupplier stop,IntConsumer progress)throws Exception{
-        return AutoTagModel.install(c,file(c,engine),size(engine),
+        return ModelFiles.install(c,file(c,engine),size(engine),
                 switch(engine){case PIXAI->PIXAI_SHA;case HARUKA->HARUKA_SHA;},
                 switch(engine){case PIXAI->PIXAI_URL;case HARUKA->HARUKA_URL;},uri,mirror,stop,progress);
     }

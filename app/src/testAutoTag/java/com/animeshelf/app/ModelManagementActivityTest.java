@@ -230,6 +230,10 @@ public class ModelManagementActivityTest {
             AlertDialog importAgain = ShadowAlertDialog.getLatestAlertDialog();
             assertTrue(dialogItems(importAgain).contains("重新导入并校验模型"));
             importAgain.dismiss();
+            activity.body.findViewWithTag("model_dino").performClick();
+            AlertDialog repairDino=ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(dialogItems(repairDino).contains("重新导入并校验模型"));
+            repairDino.dismiss();
 
             // Switch default recommendation model to PixAI
             pixaiRow.performClick();

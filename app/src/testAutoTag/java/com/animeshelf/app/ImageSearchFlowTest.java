@@ -180,6 +180,41 @@ public class ImageSearchFlowTest {
         assertEquals(sscd,ImageSearchModel.missing(context));
     }
 
+    @Test public void closingSearchTwiceDoesNotReleaseAnotherScannersSessions() {
+        int before=ReflectionHelpers.getStaticField(ImageSearchModel.class,"users");
+        int batches=ReflectionHelpers.getStaticField(ImageSearchModel.class,"backgroundUsers");
+        try(var active=new ImageSearchModel(context,true);var finished=new ImageSearchModel(context,true)) {
+            finished.close();
+            finished.close();
+            assertEquals(before+1,(int)ReflectionHelpers.getStaticField(ImageSearchModel.class,"users"));
+            assertEquals(batches+1,(int)ReflectionHelpers.getStaticField(ImageSearchModel.class,"backgroundUsers"));
+            ImageSearchModel.releaseIdle();
+        }
+        assertEquals(before,(int)ReflectionHelpers.getStaticField(ImageSearchModel.class,"users"));
+        assertEquals(batches,(int)ReflectionHelpers.getStaticField(ImageSearchModel.class,"backgroundUsers"));
+        ImageSearchModel.releaseIdle();
+    }
+
+    @Test public void imageModelReimportRejectsWrongFileAndLeavesOldFileOnCancel() throws Exception {
+        var kind=ImageSearchModel.Kind.DINO;
+        File old=kind.file(context);
+        try(var out=new java.io.RandomAccessFile(old,"rw")) {
+            out.setLength(kind.bytes);
+            out.write(61);
+        }
+        File incoming=new File(context.getCacheDir(),"incoming-dino.onnx");
+        try(var out=new java.io.RandomAccessFile(incoming,"rw")) { out.setLength(kind.bytes); }
+        Uri uri=Uri.fromFile(incoming);
+        assertTrue(kind.installed(context));
+        assertThrows(java.io.IOException.class,()->ImageSearchModel.install(context,kind,uri,()->false,n->{}));
+        var cancelled=new java.util.concurrent.atomic.AtomicBoolean();
+        assertFalse(ImageSearchModel.install(context,kind,uri,cancelled::get,n->cancelled.set(true)));
+        assertTrue(cancelled.get());
+        assertEquals(kind.bytes,old.length());
+        try(var in=new java.io.FileInputStream(old)) { assertEquals(61,in.read()); }
+        assertEquals(0,old.getParentFile().listFiles((dir,name)->name.endsWith(".partial")).length);
+    }
+
     @Test public void bothVerifiedModelsCanBeImportedWithoutNetworkAndReused() throws Exception {
         String modelDir=System.getenv("IMAGE_SEARCH_MODEL_FIXTURES");
         org.junit.Assume.assumeNotNull(modelDir);
@@ -187,7 +222,9 @@ public class ImageSearchFlowTest {
         assertEquals(sscd,ImageSearchModel.missing(context));
         assertTrue(ImageSearchModel.install(context,sscd,Uri.fromFile(new File(modelDir,sscd.filename)),()->false,n->{}));
         assertEquals(dino,ImageSearchModel.missing(context));
+        try(var out=new java.io.RandomAccessFile(dino.file(context),"rw")) { out.setLength(dino.bytes); }
         assertTrue(ImageSearchModel.install(context,dino,Uri.fromFile(new File(modelDir,"dinov2-small-q8.onnx")),()->false,n->{}));
+        assertEquals(dino.sha,StorageAccess.hash(context,Uri.fromFile(dino.file(context)),()->false,new byte[65536]));
         assertNull(ImageSearchModel.missing(context));
         assertTrue(ImageSearchModel.install(context,sscd,null,()->false,n->fail("Already installed")));
         assertTrue(ImageSearchModel.install(context,dino,null,()->false,n->fail("Already installed")));

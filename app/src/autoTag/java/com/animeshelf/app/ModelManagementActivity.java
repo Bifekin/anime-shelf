@@ -443,10 +443,8 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
             actions.add(() -> selectDefault(slot.assistEngine));
         }
         if (installed) {
-            if(slot.assistEngine!=null||slot==ModelSlot.CLIP){
-                labels.add("重新导入并校验模型");
-                actions.add(()->startImport(slot));
-            }
+            labels.add("重新导入并校验模型");
+            actions.add(()->startImport(slot));
             labels.add("删除本地模型");
             actions.add(() -> confirmDelete(slot));
         }

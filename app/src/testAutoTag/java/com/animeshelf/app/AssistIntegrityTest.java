@@ -42,13 +42,13 @@ public class AssistIntegrityTest {
         byte[] bad={3,2,1,0},good={0,1,2,3};
         String sha=StorageAccess.hash(good);
         Files.write(target.toPath(),bad);Files.write(input.toPath(),good);
-        assertTrue(AutoTagModel.install(f.context,target,4,sha,null,Uri.fromFile(input),false,()->false,n->{}));
+        assertTrue(ModelFiles.install(f.context,target,4,sha,null,Uri.fromFile(input),false,()->false,n->{}));
         assertArrayEquals(good,Files.readAllBytes(target.toPath()));
         Files.write(input.toPath(),bad);
-        assertThrows(IOException.class,()->AutoTagModel.install(f.context,target,4,sha,null,Uri.fromFile(input),false,()->false,n->{}));
+        assertThrows(IOException.class,()->ModelFiles.install(f.context,target,4,sha,null,Uri.fromFile(input),false,()->false,n->{}));
         assertArrayEquals(good,Files.readAllBytes(target.toPath()));
         AtomicBoolean stop=new AtomicBoolean();
-        assertFalse(AutoTagModel.install(f.context,target,4,StorageAccess.hash(bad),null,Uri.fromFile(input),
+        assertFalse(ModelFiles.install(f.context,target,4,StorageAccess.hash(bad),null,Uri.fromFile(input),
                 false,stop::get,n->stop.set(true)));
         assertArrayEquals(good,Files.readAllBytes(target.toPath()));
         assertEquals(0,f.directory.listFiles((dir,name)->name.endsWith(".partial")).length);
