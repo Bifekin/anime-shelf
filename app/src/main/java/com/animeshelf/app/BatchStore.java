@@ -14,6 +14,8 @@ import static com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision;
 
 /** Library-local work. Only MergeArchive tables are portable. */
 final class BatchStore {
+    // Only the foreground quick workflow may issue or resume file requests.
+    static final String QUICK_RULE="{\"quick\":true}";
     final Context context;
     final AppDatabase db;
     final SQLiteDatabase sql;
@@ -29,12 +31,11 @@ final class BatchStore {
     }
     static void install(SQLiteDatabase s){
         MergeArchive.install(s);
-        s.execSQL("CREATE TABLE IF NOT EXISTS review_batch(id TEXT PRIMARY KEY,epoch INTEGER,created INTEGER,[query] TEXT,state TEXT,merge_files INTEGER,revision INTEGER DEFAULT 0,rule TEXT,visible INTEGER)");
+        s.execSQL("CREATE TABLE IF NOT EXISTS review_batch(id TEXT PRIMARY KEY,epoch INTEGER,created INTEGER,state TEXT,revision INTEGER DEFAULT 0,rule TEXT)");
         String owner="batch TEXT REFERENCES review_batch(id) ON DELETE CASCADE,leader INTEGER,";
         s.execSQL("CREATE TABLE IF NOT EXISTS review_scope("+owner+"media INTEGER,run TEXT,visible INTEGER,PRIMARY KEY(batch,leader,media))");
         s.execSQL("CREATE TABLE IF NOT EXISTS review_group("+owner+"state TEXT DEFAULT 'NEW',revision INTEGER DEFAULT 0,reason TEXT DEFAULT '',"
-                +"[plan] TEXT,count INTEGER,visible INTEGER,exact INTEGER DEFAULT 0,offers INTEGER DEFAULT 0,chosen INTEGER DEFAULT 0,trash INTEGER DEFAULT 0,"
-                +"stacks INTEGER DEFAULT 0,moves INTEGER DEFAULT 0,PRIMARY KEY(batch,leader))");
+                +"[plan] TEXT,count INTEGER,visible INTEGER,trash INTEGER DEFAULT 0,moves INTEGER DEFAULT 0,PRIMARY KEY(batch,leader))");
         s.execSQL("CREATE INDEX IF NOT EXISTS review_work ON review_group(batch,state,leader)");
         s.execSQL("CREATE TABLE IF NOT EXISTS review_action("+owner+"request TEXT PRIMARY KEY,state TEXT,payload TEXT,detail TEXT,revision INTEGER)");
         s.execSQL("CREATE INDEX IF NOT EXISTS review_result ON review_action(batch,leader,state)");
@@ -43,6 +44,17 @@ final class BatchStore {
         s.execSQL("CREATE INDEX IF NOT EXISTS review_resource_group ON review_resource(batch,leader)");
         s.execSQL("CREATE INDEX IF NOT EXISTS review_claim_owner ON review_claim(batch,leader)");
     }
+    // Only disposable review state is compacted. Do not break references to requests
+    // held in the separate file-job database, or touch merge receipts and user stacks.
+    static void compactIdleSchema(SQLiteDatabase sql){
+        if(DatabaseUtils.longForQuery(sql,"SELECT EXISTS(SELECT 1 FROM review_claim)"
+                +" OR EXISTS(SELECT 1 FROM review_action WHERE state<>'DONE')"
+                +" OR EXISTS(SELECT 1 FROM review_group WHERE state NOT IN ('NEW','SKIP','DONE'))",null)!=0)return;
+        for(String table:List.of("review_resource","review_claim","review_action","review_scope","review_group","review_batch"))
+            sql.execSQL("DROP TABLE "+table);
+        install(sql);
+    }
+
     static List<Long> ids(JSONArray a)throws Exception{
         List<Long> out=new ArrayList<>(a.length());
         for(int i=0;i<a.length();i++)out.add(a.getLong(i));
@@ -72,7 +84,7 @@ final class BatchStore {
         }
     }
     // null selection means the caller explicitly chose all filtered hits. Empty never means all.
-    String freeze(LibraryQuery scope,List<Long> selection,Long leader,String expectedRun,boolean merge)throws Exception{
+    String freeze(LibraryQuery scope,List<Long> selection,Long leader,String expectedRun)throws Exception{
         check(scope.similarClusters()&&(selection==null||!selection.isEmpty()));
         String batch=UUID.randomUUID().toString();
         long visibility=visibilityRevision();
@@ -84,8 +96,8 @@ final class BatchStore {
         try{
             String current=run(sql);
             check(!current.isEmpty()&&current.equals(expectedRun)&&epoch==FileJobs.epoch(context));
-            sql.execSQL("INSERT INTO review_batch(id,epoch,created,[query],state,merge_files,rule,visible) VALUES(?,?,?,?,'SCAN',?,'{}',?)",
-                    new Object[]{batch,epoch,System.currentTimeMillis(),scope.json(),merge?1:0,visibility});
+            sql.execSQL("INSERT INTO review_batch(id,epoch,created,state,rule) VALUES(?,?,?,'RUNNING',?)",
+                    new Object[]{batch,epoch,System.currentTimeMillis(),QUICK_RULE});
             List<Long> leaders=leader==null?new ArrayList<>():List.of(leader);
             if(selection!=null){
                 sql.execSQL("CREATE TEMP TABLE IF NOT EXISTS batch_picks(id INTEGER PRIMARY KEY)");
@@ -119,11 +131,12 @@ final class BatchStore {
         }finally{sql.endTransaction();}
         return batch;
     }
-    record Batch(String id,String state,int revision,boolean quick){}
+    record Batch(String id,String state,int revision){}
     Batch get(String batch)throws Exception{
-        try(Cursor c=sql.rawQuery("SELECT state,revision,rule FROM review_batch WHERE id=? AND epoch=?",new String[]{batch,""+epoch})){
+        try(Cursor c=sql.rawQuery("SELECT state,revision FROM review_batch WHERE id=? AND epoch=? AND rule=?",
+                new String[]{batch,""+epoch,QUICK_RULE})){
             check(c.moveToFirst()&&epoch==FileJobs.epoch(context));
-            return new Batch(batch,c.getString(0),c.getInt(1),new JSONObject(c.getString(2)).optBoolean("quick"));
+            return new Batch(batch,c.getString(0),c.getInt(1));
         }
     }
     record Group(String batch,long leader,int revision,String state,String reason,JSONObject plan,int count,int visible){}
@@ -136,10 +149,7 @@ final class BatchStore {
     }
     List<Long> members(Group g)throws Exception{
         // File jobs bind the members of a single group in one Android SQLite IN clause.
-        if(g.count>128){
-            int limit=get(g.batch).quick?999:128;
-            if(g.count>limit)throw new IOException("单组超过 "+limit+" 张，请分段选择");
-        }
+        if(g.count>999)throw new IOException("单组超过 999 张，请分段选择");
         List<Long> ids=new ArrayList<>();
         try(Cursor c=sql.rawQuery("SELECT media FROM review_scope WHERE batch=? AND leader=? ORDER BY media",new String[]{g.batch,""+g.leader})){
             while(c.moveToNext())ids.add(c.getLong(0));
@@ -158,24 +168,30 @@ final class BatchStore {
         sql.execSQL("UPDATE review_group SET state=?,reason=? WHERE batch=? AND leader=? AND revision=?",
                 new Object[]{state,reason,g.batch,g.leader,g.revision});
     }
-    void save(Group g,BatchPlan plan,String state,String reason)throws Exception{
+    void save(Group g,BatchPlan plan)throws Exception{
         String json=plan.doc.toString();
         if(json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>700000)throw new IOException("单组数据过多，请分段选择");
         sql.beginTransactionNonExclusive();
         try{
             Batch b=get(g.batch);
-            check("RUNNING".equals(b.state)&&b.quick&&plan.doc.optBoolean("quick")
-                    &&"NEW".equals(g.state)&&"READY".equals(state));
-            try(SQLiteStatement add=sql.compileStatement("INSERT OR IGNORE INTO review_resource VALUES(?,?,?)")){
-                add.bindString(1,g.batch);add.bindLong(2,g.leader);
-                for(String key:plan.resources()){
-                    add.bindString(3,key);
-                    if(add.executeInsert()==-1)throw new IOException("批次内另一个组已使用相同的文件、堆叠或 XMP");
+            check("RUNNING".equals(b.state)&&"NEW".equals(g.state));
+            List<String> resources=new ArrayList<>(plan.resources());
+            for(int start=0;start<resources.size();start+=128){
+                int count=Math.min(128,resources.size()-start);
+                Object[] args=new Object[count*3];
+                for(int i=0;i<count;i++){
+                    args[3*i]=g.batch;
+                    args[3*i+1]=g.leader;
+                    args[3*i+2]=resources.get(start+i);
                 }
+                sql.execSQL("INSERT OR IGNORE INTO review_resource(batch,leader,resource) VALUES "
+                        +String.join(",",Collections.nCopies(count,"(?,?,?)")),args);
+                if(DatabaseUtils.longForQuery(sql,"SELECT changes()",null)!=count)
+                    throw new IOException("批次内另一个组已使用相同的文件、堆叠或 XMP");
             }
-            sql.execSQL("UPDATE review_group SET state=?,reason=?,[plan]=?,exact=?,offers=?,chosen=?,trash=?,stacks=?,moves=?,revision=revision+1 "
-                    +"WHERE batch=? AND leader=? AND revision=? AND state='NEW'",new Object[]{state,reason,json,plan.exact,plan.offers,plan.chosen,
-                    plan.trash,plan.stacks,plan.moves,g.batch,g.leader,g.revision});
+            sql.execSQL("UPDATE review_group SET state='READY',[plan]=?,trash=?,moves=?,revision=revision+1 "
+                    +"WHERE batch=? AND leader=? AND revision=? AND state='NEW'",
+                    new Object[]{json,plan.trash,plan.moves,g.batch,g.leader,g.revision});
             check(DatabaseUtils.longForQuery(sql,"SELECT changes()",null)==1);
             sql.execSQL("UPDATE review_batch SET revision=revision+1 WHERE id=?",new Object[]{g.batch});
             sql.setTransactionSuccessful();
@@ -184,16 +200,30 @@ final class BatchStore {
     void release(Group g){
         sql.delete("review_claim","batch=? AND leader=?",new String[]{g.batch,""+g.leader});
     }
+    void complete(Group g,String reason){
+        sql.beginTransactionNonExclusive();
+        try{
+            state(g,"DONE",reason);
+            release(g);
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+    }
     void claim(Group g,BatchPlan plan)throws Exception{
         sql.beginTransactionNonExclusive();
         try{
             check(get(g.batch).state.equals("RUNNING"));
-            check(group(g.batch,g.leader).revision==g.revision);
-            for(String key:plan.resources()){
-                sql.execSQL("INSERT OR IGNORE INTO review_claim VALUES(?,?,?)",new Object[]{g.batch,g.leader,key});
-                if(DatabaseUtils.longForQuery(sql,"SELECT 1 FROM review_claim WHERE resource=? AND batch=? AND leader=? UNION ALL SELECT 0 LIMIT 1",
-                        new String[]{key,g.batch,""+g.leader})!=1)throw new IOException("资源已由其他批次占用");
+            Group saved=group(g.batch,g.leader);
+            check(saved.revision==g.revision&&saved.plan.toString().equals(plan.doc.toString()));
+            // Claim all keys in the transaction. Check actual keys, not just their
+            // count: a partial replay or a different owner must roll back the group.
+            String[] args={g.batch,""+g.leader};
+            sql.execSQL("INSERT OR IGNORE INTO review_claim(batch,leader,resource) "
+                    +"SELECT batch,leader,resource FROM review_resource WHERE batch=? AND leader=?",args);
+            Set<String> needed=plan.resources();
+            try(Cursor c=sql.rawQuery("SELECT resource FROM review_claim WHERE batch=? AND leader=?",args)){
+                while(c.moveToNext())check(needed.remove(c.getString(0)));
             }
+            if(!needed.isEmpty())throw new IOException("文件、堆叠或 XMP 已变化或被其他批次占用");
             state(g,"CLAIMED","已认领");
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}

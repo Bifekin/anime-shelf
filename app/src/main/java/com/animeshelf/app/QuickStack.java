@@ -49,7 +49,7 @@ final class QuickStack {
         this.progress=progress;
         this.run=run;
         visibility=visibilityRevision();
-        String id=s.freeze(query,selection,leader,run,false);
+        String id=s.freeze(query,selection,leader,run);
         runner=new BatchRunner(s,id,this::report);
         try(var c=s.sql.rawQuery("SELECT COUNT(*),SUM(count),SUM(CASE WHEN count<2 THEN 1 ELSE 0 END) "
                 +"FROM review_group WHERE batch=?",new String[]{id})){
@@ -59,8 +59,6 @@ final class QuickStack {
             singletons=c.getInt(2);
         }
         multiple=leader==null&&total>1;
-        s.sql.execSQL("UPDATE review_batch SET state='RUNNING',rule=? WHERE id=?",
-                new Object[]{"{\"quick\":true}",id});
     }
 
     // The mode applies only to this frozen selection. Opting in enables checks, not recycling.
@@ -301,7 +299,7 @@ final class QuickStack {
                     }
                     if(stop)break;
                     checkLibrary();
-                    store.save(current,plan,"READY","");
+                    store.save(current,plan);
                     if(!runner.executeGroup(store.group(runner.batch,last),()->stop)){
                         countPartialFiles();
                         break;

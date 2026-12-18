@@ -24,7 +24,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     private volatile int generation;
     private int page,totalCandidates,exampleCount;
     private long exclusionAfter;
-    private boolean registered,busy,morePage,resultsVisible,refreshing,artistResults;
+    private boolean registered,busy,morePage,resultsVisible,refreshing,refreshQueued,artistResults;
     private record Found(List<Models.MediaItem> images,int examples,boolean artist) {}
     private String mode="results",scopeName="全库";
     private String pickerFilename="";
@@ -35,7 +35,9 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     private Button apply,reject,skip,more,scan,search,undo,filter;
     private final BroadcastReceiver changes=new BroadcastReceiver(){
         @Override public void onReceive(Context c,Intent intent){
-            if(!ModelTasks.IMAGE_SEARCH.equals(intent.getStringExtra(ModelTasks.EXTRA_SOURCE)))refresh();
+            if(ModelTasks.IMAGE_SEARCH.equals(intent.getStringExtra(ModelTasks.EXTRA_SOURCE)))return;
+            scheduleTick();
+            refresh();
         }
     };
 
@@ -84,7 +86,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         apply=rowButton(actions,"批量应用",this::apply);
         reject=rowButton(actions,"不符合",this::reject);
         skip=rowButton(actions,"跳过",this::skip);
-        render();refresh();
+        render();
     }
     private Button rowButton(LinearLayout row,String title,Runnable action){
         Button button=Ui.button(this,title);button.setAllCaps(false);button.setMinWidth(0);button.setMinimumWidth(0);
@@ -209,8 +211,19 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         if(code==IMPORT_MODEL&&result==RESULT_OK&&data!=null&&data.getData()!=null)
             AssistScanService.launch(this,modelRequest(),data.getData(),false);
     }
+    private boolean finishRefresh(LibraryQuery requested){
+        refreshing=false;
+        if(!registered||!alive())return false;
+        if(refreshQueued||requested!=scope){
+            refreshQueued=false;
+            refresh();
+            return false;
+        }
+        return true;
+    }
     private void refresh(){
-        if(!alive()||refreshing)return;
+        if(!registered||!alive())return;
+        if(refreshing){refreshQueued=true;return;}
         refreshing=true;
         LibraryQuery current=scope;
         worker.execute(()->{
@@ -220,9 +233,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
                 int[] counts=assist.counts(current);
                 AutoTagStore.Scan recognition=assist.scan(engine.request(AssistScanService.scope(current.json(),tag)));
                 runOnUiThread(()->{
-                    refreshing=false;
-                    if(!alive())return;
-                    if(current!=scope){refresh();return;}
+                    if(!finishRefresh(current))return;
                     lastBatch=batch;
                     String note=AssistScanService.running?" · "+(AssistScanService.pausing?"正在暂停":"正在识别"):
                             recognition!=null&&!recognition.message.isEmpty()?" · "+recognition.message:"";
@@ -230,7 +241,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
                     scan.setText(AssistScanService.running?"暂停识别":recognition!=null&&ModelTasks.unfinished(recognition.state)?"继续识别":"识别图片");
                     render();
                 });
-            }catch(Exception e){runOnUiThread(()->{refreshing=false;if(alive())status.setText(SidecarManager.message(e));});}
+            }catch(Exception e){runOnUiThread(()->{if(finishRefresh(current))status.setText(SidecarManager.message(e));});}
         });
     }
     private void find(){
@@ -368,12 +379,19 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         super.onStart();if(status==null)return;
         IntentFilter filter=new IntentFilter(getPackageName()+ModelTasks.CHANGED);
         if(android.os.Build.VERSION.SDK_INT>=33)registerReceiver(changes,filter,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(changes,filter);
-        registered=true;refresh();status.postDelayed(tick,1400);
+        registered=true;refresh();scheduleTick();
     }
-    private final Runnable tick=new Runnable(){
-        @Override public void run(){if(registered){if(AssistScanService.running)refresh();status.postDelayed(this,1400);}}
+    private void scheduleTick(){
+        status.removeCallbacks(tick);
+        if(registered&&AssistScanService.running)status.postDelayed(tick,1400);
+    }
+    private final Runnable tick=()->{
+        if(!registered||!AssistScanService.running)return;
+        if(!refreshing)refresh();
+        scheduleTick();
     };
     @Override protected void onStop(){
+        refreshQueued=false;
         if(registered){registered=false;unregisterReceiver(changes);status.removeCallbacks(tick);}
         super.onStop();
     }

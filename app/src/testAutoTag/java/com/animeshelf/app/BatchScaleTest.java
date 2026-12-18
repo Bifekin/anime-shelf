@@ -73,7 +73,7 @@ public class BatchScaleTest {
             }finally{sql.endTransaction();}
             previous=n;
             long start=System.nanoTime();
-            String batch=store.freeze(SimilarImageClusters.gridQuery(),null,null,"scale",false);
+            String batch=store.freeze(SimilarImageClusters.gridQuery(),null,null,"scale");
             long elapsed=(System.nanoTime()-start)/1000000;
             long groups=DatabaseUtils.longForQuery(sql,"SELECT count(*) FROM review_group WHERE batch=?",new String[]{batch});
             assertEquals(n/10,groups);

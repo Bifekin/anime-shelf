@@ -106,9 +106,17 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             if ((getPackageName() + CHANGED).equals(intent.getAction())) {
                 renderStatus();
                 if (!running) reload(true);
-            } else if (!running && !indexReloadScheduled) {
-                indexReloadScheduled = true;
-                status.postDelayed(reloadAfterIndexChange, 1000);
+            } else if (!running) {
+                String source=intent.getStringExtra(ModelTasks.EXTRA_SOURCE);
+                if(ModelTasks.ASSIST.equals(source))return;
+                var progress=ImageSearchService.progress();
+                if(ModelTasks.IMAGE_SEARCH.equals(source)&&saved!=null&&progress!=null&&scope.json().equals(progress.scope())){
+                    saved=new SimilarImageClusters.Status(saved.compared(),progress.coverage());
+                    renderStatus();
+                }else if(!indexReloadScheduled){
+                    indexReloadScheduled=true;
+                    status.postDelayed(reloadAfterIndexChange,1000);
+                }
             }
         }
     };
@@ -403,6 +411,10 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
 
     private void reload(boolean results) {
         if (!active || isDestroyed()) return;
+        if(indexReloadScheduled){
+            status.removeCallbacks(reloadAfterIndexChange);
+            indexReloadScheduled=false;
+        }
         if (results) {
             LibraryQuery q = currentQuery();
             if (pager.hasLoadedOrPending() && pager.activeQuery().json().equals(q.json())) {

@@ -36,6 +36,21 @@ public class ModelBadgeRefreshTest {
         assertEquals(128,chip.alpha);
     }
 
+    @Test public void recognitionCommitOnlyRefreshesVisibleMediaOnce(){
+        try(var controller=Robolectric.buildActivity(CountingGallery.class).setup()){
+            CountingGallery activity=controller.get();
+            var main=Shadows.shadowOf(Looper.getMainLooper());
+            send(activity,ModelTasks.ASSIST);
+            main.idleFor(Duration.ofMillis(300));
+            activity.sendBroadcast(new Intent(activity.getPackageName()+".FILES_CHANGED").setPackage(activity.getPackageName()));
+            main.idleFor(Duration.ofSeconds(1));
+            assertEquals(1,activity.fileRefreshes);
+            assertEquals(0,activity.modelRefreshes);
+            send(activity,ModelTasks.ASSIST);
+            main.idleFor(Duration.ofSeconds(1));
+            assertEquals(1,activity.modelRefreshes);
+        }
+    }
     @Test public void coalescesRecognitionEventsAndIgnoresImageIndexEvents() {
 
         try (var controller = Robolectric.buildActivity(CountingGallery.class).setup()) {

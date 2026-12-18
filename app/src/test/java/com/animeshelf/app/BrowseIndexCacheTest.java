@@ -63,6 +63,49 @@ public class BrowseIndexCacheTest {
         return index;
     }
 
+    @Test public void unrelatedEditsReuseOnlyOrderWhileKeepingTheFullSelectionRevision() throws Exception {
+        var all = new LibraryQuery();
+        var index = load(all);
+        var sorted = new LibraryQuery(); sorted.sort = "rating";
+        var byRating = load(sorted);
+        db.setRating(first, 5);
+        var refreshed = load(all);
+        assertSame(index.ids, refreshed.ids);
+        assertNotEquals(index.browseRevision, refreshed.browseRevision);
+        assertEquals(BrowseIndexCache.revision(db), refreshed.browseRevision);
+        assertNull(BrowseIndexCache.get(db, all, index.browseRevision));
+        assertNotSame(byRating.ids, load(sorted).ids);
+
+        db.setFavorite(second, true);
+        var favorites = new LibraryQuery(); favorites.filter = "favorites";
+        assertEquals(List.of(second), load(favorites).idList());
+        db.setFavorite(first, true);
+        var favoriteIndex = load(favorites);
+        assertEquals(List.of(first), favoriteIndex.idList());
+        assertEquals(new StackSelection.Card(stack, 2), favoriteIndex.stacks.get(first));
+        assertSame(index.ids, load(all).ids);
+    }
+
+    @Test public void tagMembershipAndVisibilityOnlyReuseSafeFoldedIndexes() throws Exception {
+        var all = new LibraryQuery();
+        var before = load(all);
+        var untagged = new LibraryQuery(); untagged.filter = "untagged";
+        assertEquals(new StackSelection.Card(stack, 2), load(untagged).stacks.get(first));
+        long tag = db.createTag("测试标签");
+        db.addTagToMedia(second, tag, "MANUAL", 1);
+        var tagged = new LibraryQuery(); tagged.mode = "tag"; tagged.id = tag;
+        assertEquals(List.of(second), load(tagged).idList());
+        assertTrue(load(untagged).stacks.isEmpty());
+        db.addTagToMedia(first, tag, "MANUAL", 1);
+        assertEquals(List.of(first), load(tagged).idList());
+        assertSame(before.ids, load(all).ids);
+        db.getWritableDatabase().execSQL("UPDATE media SET hidden=1 WHERE id=?", new Object[]{first});
+        var hidden = load(all);
+        assertNotSame(before.ids, hidden.ids);
+        assertFalse(hidden.idList().contains(first));
+        assertTrue(hidden.idList().contains(second));
+    }
+
     @Test public void repeatedAlbumLoadReusesOrderButNotUiStateAndInvalidatesBothRevisions() throws Exception {
         LibraryQuery query = new LibraryQuery();
         query.mode = "album";

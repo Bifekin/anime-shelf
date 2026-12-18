@@ -9,7 +9,7 @@ import java.util.*;
 
 import static com.animeshelf.app.BatchStore.*;
 
-/** The only writer of a batch TRASH intent. Exact and explicit visual decisions remain separate. */
+/** Only verified byte-identical copies can enter the batch recycle path. */
 final class BatchMerge {
     static void match(FileOperations files,Models.MediaItem m,JSONObject frozen)throws Exception{
         check(m.name.equals(frozen.getString("name"))&&m.uri.equals(frozen.getString("uri"))
@@ -25,11 +25,10 @@ final class BatchMerge {
         check(BatchRunner.request(group,index).equals(request));
         List<Long> members=ids(unit.getJSONArray("ids"));
         check(members.contains(keep)&&members.size()>=2&&new HashSet<>(members).size()==members.size());
-        check(BatchPlan.EXACT.equals(mode)||BatchPlan.FRAME.equals(mode)&&unit.getBoolean("explicit"));
+        check(BatchPlan.EXACT.equals(mode));
         store.checkScope(group,members);
         var rows=MediaMetadataMerger.ordinaryRows(store.db,members);
         check(rows.size()==members.size());
-        Set<Long> excluded=plan.excluded();
         SQLiteDatabase db=store.sql;
         FileOperations files=new FileOperations(store.context);
         String keeperHash=plan.members.get(keep).getString("sha");
@@ -44,10 +43,10 @@ final class BatchMerge {
             check(m.stackId==frozen.getLong("oldStack"));
             match(files,m,frozen);
             String sha=frozen.getString("sha");
-            check(MediaMetadataMerger.isValidSha256(sha)&&(!BatchPlan.EXACT.equals(mode)||sha.equals(keeperHash)));
-            MediaMetadataMerger.verifyImage(files,m,owners,sha,null);
+            check(MediaMetadataMerger.isValidSha256(sha)&&sha.equals(keeperHash));
+            MediaMetadataMerger.verifyImage(files,m,owners,sha);
             if(m.id==keep)continue;
-            var source=MergeArchive.capture(files,m,frozen,excluded);
+            var source=MergeArchive.capture(files,m,frozen);
             budget+=source.xmp().length+source.info().toString().length()*3L;
             if(budget>6L*1024*1024)throw new IOException("单元附件超出预算，原文件已保留");
             archives.put(m.id,source);
@@ -88,11 +87,11 @@ final class BatchMerge {
                 db.execSQL("DELETE FROM merge_members");
                 for(long id:members)db.execSQL("INSERT INTO merge_members VALUES(?)",new Object[]{id});
                 for(var e:archives.entrySet())MergeArchive.save(db,request,keep,e.getKey(),e.getValue());
-                MediaMetadataMerger.applyUnion(db,keep,excluded);
+                MediaMetadataMerger.applyUnion(db,keep);
                 db.execSQL("DELETE FROM merge_members");
                 AssistRecommendationCache.endBulkTags(db);
                 db.execSQL("UPDATE library_settings SET value='0' WHERE [key]='sync_import'");
-                for(long donor:archives.keySet())MediaMetadataMerger.requireCoverage(files,donor,keep,excluded);
+                for(long donor:archives.keySet())MediaMetadataMerger.requireCoverage(files,donor,keep);
                 LibrarySchema.bumpLibraryRevision(db);
                 enqueue(db,group,request,payload);
                 db.setTransactionSuccessful();
@@ -129,8 +128,7 @@ final class BatchMerge {
             check(unit.toString().equals(payload.getJSONObject("unit").toString()));
             String mode=proof.getString("dedupMode");
             check(mode.equals(unit.getString("mode"))&&keep==unit.getLong("keep")&&keep!=donor.id&&ids(unit.getJSONArray("ids")).contains(donor.id));
-            check(BatchPlan.EXACT.equals(mode)?proof.getString("dedupHash").equals(proof.getString("keeperHash")):
-                    BatchPlan.FRAME.equals(mode)&&unit.getBoolean("explicit"));
+            check(BatchPlan.EXACT.equals(mode)&&proof.getString("dedupHash").equals(proof.getString("keeperHash")));
             s.checkScope(g,List.of(keep,donor.id));
             var rows=MediaMetadataMerger.ordinaryRows(files.db,List.of(keep,donor.id));
             check(rows.size()==2);
@@ -142,17 +140,16 @@ final class BatchMerge {
                 check(m.stackId==0||m.stackId==frozen.getLong("oldStack"));
                 String hash=frozen.getString("sha");
                 check(hash.equals(proof.getString(m.id==keep?"keeperHash":"dedupHash")));
-                MediaMetadataMerger.verifyImage(files,m,owners,hash,null);
+                MediaMetadataMerger.verifyImage(files,m,owners,hash);
                 var ref=MediaMetadataMerger.checkXmp(files,m);
                 if(m.id!=keep){
                     check(frozen.getString("xmp").equals(ref==null?"":files.digest(ref)));
                     JSONObject receipt=MergeArchive.verified(s.sql,request,keep,m.id);
                     check(receipt.getString("sha256").equals(hash));
                     check(receipt.getJSONObject("annotations").toString().equals(MergeArchive.annotations(s.sql,m.id).toString()));
-                    check(ids(receipt.getJSONArray("archiveOnlyTags")).equals(new ArrayList<>(p.excluded())));
                 }
             }
-            MediaMetadataMerger.requireCoverage(files,donor.id,keep,p.excluded());
+            MediaMetadataMerger.requireCoverage(files,donor.id,keep);
         }
     }
 }

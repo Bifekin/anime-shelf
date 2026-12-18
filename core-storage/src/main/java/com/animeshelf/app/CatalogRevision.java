@@ -41,13 +41,23 @@ record CatalogRevision(long library, long ratings, long favorites, long tags, lo
 
     static CatalogRevision read(SQLiteDatabase db) {
         try (Cursor c = db.rawQuery(READ, null)) {
-            if (c.moveToFirst()) {
-                for (int i = 0; i < KEYS.length; i++) if (c.isNull(i)) return invalid();
-                return new CatalogRevision(c.getLong(0), c.getLong(1), c.getLong(2),
-                        c.getLong(3), c.getLong(4), c.getLong(5));
-            }
+            return c.moveToFirst() ? read(c) : invalid();
         }
-        return invalid();
+    }
+
+    private static CatalogRevision read(Cursor c) {
+        for (int i = 0; i < KEYS.length; i++) if (c.isNull(i)) return invalid();
+        return new CatalogRevision(c.getLong(0), c.getLong(1), c.getLong(2),
+                c.getLong(3), c.getLong(4), c.getLong(5));
+    }
+
+    // The selection token and the dependency counters must come from the same snapshot.
+    record Browse(long library, long stacks, CatalogRevision catalog) {}
+    static Browse browse(SQLiteDatabase db) {
+        try (Cursor c = db.rawQuery(READ + ",(SELECT value FROM library_settings WHERE key='stack_rev')", null)) {
+            if (!c.moveToFirst()) throw new IllegalStateException("无法读取图库版本");
+            return new Browse(c.getLong(0), c.getLong(KEYS.length), read(c));
+        }
     }
 
     private static CatalogRevision invalid() {

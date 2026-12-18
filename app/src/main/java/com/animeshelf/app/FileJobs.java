@@ -845,7 +845,7 @@ public final class FileJobs extends SQLiteOpenHelper {
             }
             boolean anyRemaining=failed||hasIncompleteItems(task);
             state(task,taskEpoch!=epoch(context)?"LIBRARY_CHANGED":(p.cancelled||stopRequested(task))?"PAUSED":anyRemaining?"PARTIAL":"COMPLETE");
-            AppDatabase.get(context).getWritableDatabase().execSQL("UPDATE sidecar_jobs SET status='PENDING' WHERE status='WAITING_FILE' AND media_id NOT IN(SELECT media_id FROM file_journal WHERE status IN('STAGING','COMMITTED','PURGING'))");
+            MetadataQueue.changed(context);
         }finally{
             if(purger!=null&&pendingViewPositions!=null&&!pendingViewPositions.isEmpty()){
                 try{purger.flushViewPositions(pendingViewPositions);}

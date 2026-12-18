@@ -8,6 +8,7 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import androidx.recyclerview.widget.RecyclerView;
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.util.List;
 import org.junit.Before;
@@ -92,11 +93,7 @@ public class StackConflictWorkbenchTest {
         }
     }
 
-    private SameFolderCopies.Plan scan(Activity a,List<Long> ids,LibraryQuery query)throws Exception{
-        return SameFolderCopies.scan(a,ids,query,SameFolderCopies.Scope.capture(a,query),()->false,text->{});
-    }
-
-    @Test public void localCompleteCollapsedStackAndStackPageProtectUnselectedMembers()throws Exception{
+    @Test public void collapsedAndExpandedStackMenusNeverOfferLocalDeduplication()throws Exception{
         long a=add("V/",1700000000000L,7,"first.jpg"),b=add("V/",1700000001000L,7,"second.jpg");
         var query=new LibraryQuery();
         query.foldStacks=true;
@@ -111,8 +108,12 @@ public class StackConflictWorkbenchTest {
             menu.dismiss();
             StackUi.setWholeGroupEnabled(owner,true);
             var page=new LibraryQuery();page.mode="stack";page.id=stack;
-            assertEquals(1,scan(owner,List.of(a,b),page).groups().size());
-            assertTrue(scan(owner,List.of(a),page).groups().isEmpty());
+            for(var selection:List.of(List.of(a),List.of(a,b))){
+                menu=SelectionActions.show(owner,anchor,selection,page,null);
+                drain();
+                assertNull(menu.getMenu().findItem(49));
+                menu.dismiss();
+            }
             menu=SelectionActions.show(owner,anchor,cards,query,null);
             assertNull(menu.getMenu().findItem(49));
             menu.dismiss();
@@ -120,79 +121,83 @@ public class StackConflictWorkbenchTest {
         }
     }
 
-    @Test public void localScopeAndByteChecksRejectUnselectedVersionsVolumesAndHiddenImages()throws Exception{
-        long a=add("One/",1700000000000L,1,"one.jpg"),b=add("One/",1700000001000L,1,"two.jpg");
-        long c=add("One/",1700000002000L,2,"other.jpg"),d=add("One/",1700000003000L,1,"more.jpg");
-        var ids=List.of(a,b,c,d);
-        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
-            var owner=host.get();var query=new LibraryQuery();
-            long album=db.createAlbum("Subset",null,false,null);
-            db.addToAlbum(album,List.of(a,c));
-            var subset=new LibraryQuery();subset.mode="album";subset.id=album;
-            assertTrue(scan(owner,ids,subset).groups().isEmpty());
-            db.addToAlbum(album,List.of(b));
-            assertEquals(List.of(a,b),scan(owner,ids,subset).groups().get(0).members());
-            query.filename="one.jpg";
-            assertTrue(scan(owner,ids,query).groups().isEmpty());
-            query.filename="";
-            var sql=db.getWritableDatabase();
-            sql.execSQL("UPDATE media SET volume='externalOther' WHERE id="+d);
-            assertEquals(List.of(a,b),scan(owner,ids,query).groups().get(0).members());
-            sql.execSQL("UPDATE media SET hidden=1 WHERE id="+b);
-            assertTrue(scan(owner,ids,query).groups().isEmpty());
-            sql.execSQL("UPDATE media SET hidden=0 WHERE id="+b);
-            for(String flag:List.of("offline","is_video","excluded")){
-                sql.execSQL("UPDATE media SET "+flag+"=1 WHERE id="+b);
-                assertTrue(scan(owner,ids,query).groups().isEmpty());
-                sql.execSQL("UPDATE media SET "+flag+"=0 WHERE id="+b);
-            }
-            new StackRepository(db).group(List.of(a,b,c),query);
-            assertTrue(scan(owner,ids,query).groups().isEmpty());
-            assertTrue(scan(owner,List.of(a,b),query).groups().isEmpty());
-            assertTrue(jobs.list().isEmpty());
+    private MediaMetadataMerger.Choice ordinaryChoice(long keeper,long donor,LibraryQuery scope)throws Exception{
+        var review=new SimilarReview(fixture.context);
+        var selection=review.singleCrossDirectoryGroup(List.of(keeper,donor),scope);
+        String digest=review.commonDigest(selection.items(),()->false);
+        assertNotNull(digest);
+        var rows=new java.util.ArrayList<Models.MediaItem>();
+        for(var item:selection.items()){
+            item.image().hash=digest;
+            rows.add(item.image());
         }
+        return new MediaMetadataMerger.Choice(selection.group(),keeper,rows);
     }
 
-    @Test public void localRevalidatesAlbumBeforeWriteAndDoesNotTrustRecordedHash()throws Exception{
-        long a=add("Art/",1700000000000L,1,"first.jpg"),b=add("Art/",1700000001000L,1,"second.jpg");
-        long other=add("Art/",1700000002000L,9,"other.jpg");
+    @Test public void ordinaryConflictChecksAlbumMembershipAndRejectsUnavailableFiles()throws Exception{
+        long first=add("First/",1700000000000L,1),second=add("Second/",1700000001000L,1);
+        var ids=List.of(first,second);
+        var scope=new LibraryQuery();
+        scope.mode="album";
+        scope.id=db.createAlbum("待核对",null,false,null);
+        db.addToAlbum(scope.id,ids);
+        var choice=ordinaryChoice(first,second,scope);
+        long epoch=FileJobs.epoch(fixture.context);
         var sql=db.getWritableDatabase();
-        sql.execSQL("UPDATE media SET hash=printf('%064d',4) WHERE id IN("+a+","+other+")");
-        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
-            var owner=host.get();
-            var selection=List.of(a,b,other);
-            long album=db.createAlbum("待核对",null,false,null);
-            db.addToAlbum(album,selection);
-            var query=new LibraryQuery();query.mode="album";query.id=album;
-            var plan=scan(owner,selection,query);
-            assertEquals(List.of(a,b),plan.groups().get(0).members());
-            sql.execSQL("DELETE FROM album_items WHERE album_id="+album+" AND media_id="+b);
-            assertThrows(java.io.IOException.class,()->plan.requireScope(owner,db,java.util.Set.of(a,b)));
-            assertTrue(jobs.list().isEmpty());
+        for(String flag:List.of("hidden","offline","is_video","excluded")){
+            sql.execSQL("UPDATE media SET "+flag+"=1 WHERE id=?",new Object[]{second});
+            assertThrows(IOException.class,()->MediaMetadataMerger.mergeUnion(fixture.context,List.of(choice),epoch));
+            sql.execSQL("UPDATE media SET "+flag+"=0 WHERE id=?",new Object[]{second});
         }
+        sql.execSQL("DELETE FROM album_items WHERE album_id=? AND media_id=?",new Object[]{scope.id,second});
+        var review=new SimilarReview(fixture.context);
+        assertThrows(IOException.class,()->review.singleCrossDirectoryGroup(ids,scope));
+        assertTrue(jobs.list().isEmpty());
     }
 
-    @Test @Config(sdk=34) public void localLargeSelectionHashesOnlyPossibleCopies()throws Exception{
+    @Test public void ordinaryMergeRechecksBytesAfterApprovalEvenWhenSizeAndTimeMatch()throws Exception{
+        long first=add("First/",1700000000000L,1),second=add("Second/",1700000001000L,1);
+        db.addTagToMedia(second,"副本","MANUAL",1);
+        var choice=ordinaryChoice(first,second,new LibraryQuery());
+        File copy=new File(db.getMedia(second).path);
+        long modified=copy.lastModified();
+        Files.write(copy.toPath(),new byte[]{3,1,4,9});
+        assertTrue(copy.setLastModified(modified));
+        assertThrows(IOException.class,()->MediaMetadataMerger.mergeUnion(
+                fixture.context,List.of(choice),FileJobs.epoch(fixture.context)));
+        assertTrue(db.getTagsForMedia(first).isEmpty());
+        assertTrue(jobs.list().isEmpty());
+        assertTrue(copy.isFile());
+    }
+
+    @Test public void ordinaryRecycleRequiresEveryInheritedTagToRemainOnKeeper()throws Exception{
+        long first=add("First/",1700000000000L,1),second=add("Second/",1700000001000L,1);
+        db.addTagToMedia(second,"背景","MANUAL",1);
+        long removed=db.addTagToMedia(second,"角色","MANUAL",1);
+        var choice=ordinaryChoice(first,second,new LibraryQuery());
+        String task=MediaMetadataMerger.mergeUnion(fixture.context,List.of(choice),FileJobs.epoch(fixture.context));
+        assertEquals(2,db.getTagsForMedia(first).size());
+        db.removeTagFromMedia(first,removed);
+        jobs.run(task,ignored->{});
+        assertEquals("PARTIAL",jobs.summary(task).status);
+        assertEquals(0,db.mediaState(second));
+        assertTrue(new File(db.getMedia(second).path).isFile());
+    }
+
+    @Test @Config(sdk=34) public void ordinaryEligibilityChecksVisibilityAcrossPageBoundary(){
         var ids=new java.util.ArrayList<Long>();
-        db.getWritableDatabase().beginTransaction();
+        var sql=db.getWritableDatabase();
+        sql.beginTransaction();
         try{
-            for(int i=0;i<202;i++){
-                ids.add(add("Bulk/",1700000000000L+i*1000L,i,"a"+i+".jpg"));
-                ids.add(add("Bulk/",1700000000000L+i*1000L,i,"b"+i+".jpg"));
-            }
-            for(int i=0;i<25;i++)ids.add(add("Solo"+i+"/",1700000000000L,1,"other.jpg"));
-            db.getWritableDatabase().setTransactionSuccessful();
-        }finally{db.getWritableDatabase().endTransaction();}
-        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
-            long started=System.nanoTime();
-            var plan=scan(host.get(),ids,new LibraryQuery());
-            System.out.println("MERGE105 selected="+ids.size()+" hashed="+plan.hashed()+" groups="+plan.groups().size()
-                    +" ms="+((System.nanoTime()-started)/1_000_000));
-            assertEquals(202,plan.groups().size());
-            assertEquals(404,plan.hashed());
-            assertEquals(1,plan.directories());
-            assertTrue(jobs.list().isEmpty());
-        }
+            for(int i=0;i<405;i++)ids.add(fixture.image("pic-"+i+".jpg","Bulk/",1700000000000L+i,20,20,4).id);
+            sql.execSQL("UPDATE media SET hidden=1 WHERE id IN (?,?)",new Object[]{ids.get(399),ids.get(400)});
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+        var rows=MediaMetadataMerger.ordinaryRows(db,ids);
+        assertEquals(403,rows.size());
+        assertTrue(rows.stream().noneMatch(row->row.hidden));
+        assertTrue(rows.stream().anyMatch(row->row.id==ids.get(404)));
+        assertTrue(jobs.list().isEmpty());
     }
 
     private View open(Activity a,List<Long> ids,LibraryQuery query) throws Exception {

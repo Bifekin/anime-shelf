@@ -78,6 +78,27 @@ public class AutoTagFlowTest {
     private List<Long> tagIds(Models.MediaItem media){
         List<Long> ids=new ArrayList<>();for(Models.Tag t:db.getTagsForMedia(media.id))ids.add(t.id);return ids;
     }
+    @Test public void recognitionPollingOnlyRunsWhileActiveAndStopsOnCompletion(){
+        long tag=db.createTag("后台标注");
+        boolean old=AssistScanService.running;
+        AssistScanService.running=false;
+        try(var host=Robolectric.buildActivity(AutoTagActivity.class,
+                new Intent(context,AutoTagActivity.class).putExtra("tag",tag)).setup().visible()){
+            var activity=host.get();
+            Runnable tick=org.robolectric.util.ReflectionHelpers.getField(activity,"tick");
+            View status=org.robolectric.util.ReflectionHelpers.getField(activity,"status");
+            var main=Shadows.shadowOf(Looper.getMainLooper());
+            assertFalse(status.getHandler().hasCallbacks(tick));
+            AssistScanService.running=true;
+            ModelTasks.changed(activity,ModelTasks.ASSIST);
+            main.idle();
+            assertTrue(status.getHandler().hasCallbacks(tick));
+            AssistScanService.running=false;
+            ModelTasks.changed(activity,ModelTasks.ASSIST);
+            main.idle();
+            assertFalse(status.getHandler().hasCallbacks(tick));
+        }finally{AssistScanService.running=old;}
+    }
     @Test public void tagEntryUsesRecognitionWithoutAnIndependentVisualIndex()throws Exception{
         long tag=db.createTag("新建空标签");
         try(ActivityController<AutoTagActivity> controller=Robolectric.buildActivity(AutoTagActivity.class,

@@ -102,45 +102,38 @@ public class BatchVisualTest {
     }
     @Test public void genericConfirmationNeverGrantsVisualAuthority()throws Exception{
         var ids=pair("海边",true);
-        var r=ConfirmedBatchFixture.create(store,"visual",null,true,
-                (leader,doc)->ConfirmedBatchFixture.offer(doc,ids[0],ids[1],false));
+        var r=ConfirmedBatchFixture.create(store,"visual",null,true);
         var g=store.group(r.batch,ids[0]);var p=new BatchPlan(g.plan());
-        assertEquals(g.reason(),1,p.offers);assertEquals(0,p.chosen);assertEquals(0,p.trash);
+        assertTrue(p.units.isEmpty());assertEquals(0,p.trash);
         r.execute(store.get(r.batch));
         assertEquals("DONE",store.group(r.batch,ids[0]).state());
         assertEquals(0,store.db.mediaState(ids[1]));
         assertTrue(store.db.getTagsForMedia(ids[0]).isEmpty());
         assertTrue(store.db.getMedia(ids[0]).stackId>0);
     }
-    @Test public void explicitMultiplePairsKeepHighAndArchiveSources()throws Exception{
-        var a=pair("旅行",true);var b=pair("夜景",false);
-        var runner=ConfirmedBatchFixture.create(store,"visual",null,true,
-                (leader,doc)->ConfirmedBatchFixture.offer(doc,leader,leader==a[0]?a[1]:b[1],true));
-        for(var ids:List.of(a,b)){
-            var g=store.group(runner.batch,ids[0]);var p=new BatchPlan(g.plan());
-            assertEquals(g.reason(),1,p.offers);
-            assertEquals(List.of(ids[0]),p.survivors);
-            assertThrows(IOException.class,()->new BatchPlan(g.plan().put("quick",true)));
-        }
-        assertEquals(2,android.database.DatabaseUtils.longForQuery(store.sql,
-                "SELECT SUM(chosen) FROM review_group WHERE batch=?",new String[]{runner.batch}));
+    @Test public void restoredVisualChoicesNeverAuthorizeDifferentBytes()throws Exception{
+        var ids=pair("旅行",true);
+        var runner=ConfirmedBatchFixture.create(store,"visual",null,true);
+        var g=store.group(runner.batch,ids[0]);
+        var historical=new org.json.JSONObject().put("keep",ids[0]).put("donor",ids[1]).put("selected",true);
+        var plan=g.plan();
+        assertThrows(IOException.class,()->new BatchPlan(plan.put("manualUnit",historical)));
+        plan.remove("manualUnit");
+        plan.put("offers",new org.json.JSONArray().put(historical));
+        store.sql.execSQL("UPDATE review_group SET [plan]=? WHERE batch=?",new Object[]{plan.toString(),runner.batch});
         runner.execute(store.get(runner.batch));
-        for(var ids:List.of(a,b)){
-            var g=store.group(runner.batch,ids[0]);
-            assertEquals(g.reason(),"DONE",g.state());
-            assertEquals(0,store.db.mediaState(ids[0]));
-            assertEquals(1,store.db.mediaState(ids[1]));
-            assertEquals(5,store.db.getMedia(ids[0]).rating);
-            assertEquals(1,store.db.getTagsForMedia(ids[0]).size());
-        }
+        assertEquals("FAILED",store.group(runner.batch,ids[0]).state());
+        assertEquals(0,store.db.mediaState(ids[0]));
+        assertEquals(0,store.db.mediaState(ids[1]));
+        assertTrue(store.db.getTagsForMedia(ids[0]).isEmpty());
+        assertEquals(0,android.database.DatabaseUtils.longForQuery(store.sql,"SELECT COUNT(*) FROM review_action",null));
     }
     @Test public void historicalUrlsAndPngParametersSurviveDonorPurge()throws Exception{
         Bitmap original=scene();
-        long keeper=image("master.jpg",original,97,0);
+        long keeper=image("master.png",original,100,0);
         long donor=image("112233445_p0_master1200.png",original,100,keeper);
         original.recycle();
-        var r=ConfirmedBatchFixture.create(store,"visual",null,true,
-                (leader,doc)->ConfirmedBatchFixture.manual(doc,keeper,donor));
+        var r=ConfirmedBatchFixture.create(store,"visual",null,true);
         r.execute(store.get(r.batch));
         var g=store.group(r.batch,keeper);
         assertEquals(g.reason(),"DONE",g.state());

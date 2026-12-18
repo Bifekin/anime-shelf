@@ -50,7 +50,7 @@ final class MergeArchive {
     }
 
     record Source(JSONObject info,byte[] xmp){}
-    static Source capture(FileOperations files,Models.MediaItem item,JSONObject frozen,Set<Long> excluded)throws Exception{
+    static Source capture(FileOperations files,Models.MediaItem item,JSONObject frozen)throws Exception{
         SQLiteDatabase sql=files.db.getReadableDatabase();
         JSONObject metadata=annotations(sql,item.id);
         if(!hash(metadata.toString()).equals(frozen.getString("meta")))throw new IOException("标注或来源已变化，请重新预检");
@@ -80,7 +80,7 @@ final class MergeArchive {
         }
         JSONObject info=new JSONObject().put("version",1).put("name",item.name).put("path",item.path).put("uri",item.uri)
                 .put("sha256",frozen.getString("sha")).put("xmp",frozen.getString("xmp"))
-                .put("annotations",metadata).put("archiveOnlyTags",new JSONArray(excluded))
+                .put("annotations",metadata)
                 .put("oldStack",rows(sql,"SELECT x.stack_id,x.sort_order,x.role,s.cover_media_id FROM media_stack_items x JOIN media_stacks s ON s.id=x.stack_id WHERE media_id=?",item.id))
                 .put("sourceUrls",new JSONArray(new LinkedHashSet<>(AiMetadataParser.extractSourceUrls(item.name,item.path,raw))))
                 .put("ai",raw).put("exif",extra);

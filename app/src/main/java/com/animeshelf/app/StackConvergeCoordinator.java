@@ -129,7 +129,12 @@ final class StackConvergeCoordinator {
         return ids;
     }
 
+    private static void checkBatchAction(JSONObject action)throws IOException{
+        if(action.has("batchUnit")&&!action.optBoolean("directoryOnly"))
+            throw new IOException("此批次的移动授权已停用，请重新选择图片");
+    }
     private static void requirePrimary(FileOperations files,JSONObject action)throws Exception{
+        checkBatchAction(action);
         long primary=action.getLong("primaryId");
         var rows=new StackRepository(files.db).selected(List.of(primary),new LibraryQuery());
         StorageAccess storage=files.storage;
@@ -199,6 +204,7 @@ final class StackConvergeCoordinator {
 
     static int finish(Context context,String post)throws Exception{
         JSONObject action=new JSONObject(post);
+        checkBatchAction(action);
         if(!"CONVERGE_STACK".equals(action.getString("action")))throw new IOException("未知文件任务后置操作");
         List<Long> ids=members(action);
         long primary=action.optLong("primaryId");
@@ -231,8 +237,8 @@ final class StackConvergeCoordinator {
         sql.beginTransactionNonExclusive();
         try{
             stack=leader>0?repository.groupSimilar(readyIds,leader):repository.group(readyIds,null);
-            // The quick review anchor proves the destination only. Older jobs explicitly chose a cover.
-            if(primary>0&&!action.optBoolean("directoryOnly"))repository.covers(Map.of(stack,primary),null);
+            // The anchor in a quick batch determines only the destination directory.
+            if(primary>0&&!action.has("batchUnit"))repository.covers(Map.of(stack,primary),null);
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
         StackRepository.changed(context);

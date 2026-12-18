@@ -159,13 +159,13 @@ public class BatchFlowTest {
     }
 
     @Test public void quickOldestTiesIgnoreInvalidTimesAndRespectId()throws Exception{
-        var doc=new JSONObject().put("quick",true).put("stack",true).put("merge",true)
-                .put("offers",new org.json.JSONArray());
+        var doc=new JSONObject().put("quick",true).put("stack",true).put("merge",true);
+        String digest=StorageAccess.hash(new byte[]{1,2,3,4});
         var images=new org.json.JSONArray();
         for(long id:new long[]{6,4,1,9}){
             var item=new JSONObject().put("id",id).put("dir","dir"+id)
                     .put("modified",id==1?0:12);
-            if(id!=9)item.put("sha","same");
+            if(id!=9)item.put("sha",digest);
             images.put(item);
         }
         var p=new BatchPlan(doc.put("images",images));
@@ -189,22 +189,18 @@ public class BatchFlowTest {
     }
 
     private BatchRunner confirmed(List<Long> ids,boolean merge)throws Exception{
-        return ConfirmedBatchFixture.create(new BatchStore(context),"scan",ids,merge,(leader,doc)->{});
+        return ConfirmedBatchFixture.create(new BatchStore(context),"scan",ids,merge);
     }
     private void finish(BatchRunner r)throws Exception{
         r.execute(r.s.get(r.batch));
         var g=r.s.group(r.batch,keep.id);
         assertEquals(g.reason(),"DONE",g.state());
     }
-    @Test public void confirmedManualKeeperAndSkippedGroupsSurviveRecovery()throws Exception{
+    @Test public void confirmedExactCopiesAndSkippedGroupsSurviveRecovery()throws Exception{
         var skipped=image("other",2,0);
         var untouched=image("other-copy",2,skipped.id);
-        var r=ConfirmedBatchFixture.create(new BatchStore(context),"scan",null,true,(leader,doc)->{
-            if(leader==keep.id){
-                ConfirmedBatchFixture.manual(doc,copy.id,keep.id);
-                doc.put("stack",false).put("fewest",true).put("newest",true);
-            }
-        });
+        time(copy,1000000000000L);time(keep,1500000000000L);
+        var r=confirmed(null,true);
         sql.execSQL("UPDATE review_group SET state='SKIP' WHERE batch=? AND leader=?",new Object[]{r.batch,skipped.id});
         sql.execSQL("UPDATE review_batch SET state='PAUSED' WHERE id=?",new Object[]{r.batch});
         finish(r);
@@ -365,16 +361,47 @@ public class BatchFlowTest {
         var g=r.s.group(r.batch,keep.id);
         var plan=new BatchPlan(g.plan());var old=r.s.get(r.batch);
         plan.doc.put("keepAll",true);
-        assertThrows(IOException.class,()->r.s.save(g,plan,"READY",""));
+        assertThrows(IOException.class,()->r.s.save(g,plan));
         assertEquals(1,new BatchPlan(r.s.group(r.batch,keep.id).plan()).trash);
         sql.execSQL("UPDATE review_batch SET revision=revision+1 WHERE id=?",new Object[]{r.batch});
         assertThrows(IOException.class,()->r.execute(old));
         String id=prepared(other);
         assertThrows(IOException.class,()->plan.preflight(r.s,r.s.group(r.batch,keep.id)));
-        other.pause();other.dispatch(other.s.group(other.batch,keep.id),id);
+        other.execute(other.s.get(other.batch),()->true);
+        assertEquals("PAUSED",other.s.get(other.batch).state());
         assertNull(jobs.summary(id));
         assertEquals(0,db.mediaState(copy.id));
         finish(new BatchRunner(other.s,other.batch,x->{}));
+    }
+
+    @Test public void missingOrSubstitutedResourceRollsBackTheEntireClaim()throws Exception{
+        var runner=confirmed(null,true);
+        var g=runner.s.group(runner.batch,keep.id);
+        var plan=new BatchPlan(g.plan());
+        sql.execSQL("UPDATE review_resource SET resource='media:invalid' WHERE batch=? AND resource=?",
+                new Object[]{runner.batch,"media:"+copy.id});
+        assertThrows(IOException.class,()->runner.s.claim(g,plan));
+        assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM review_claim",null));
+        assertEquals("READY",runner.s.group(runner.batch,keep.id).state());
+        assertEquals(0,db.mediaState(copy.id));
+    }
+
+    @Test public void resourcePagesVerifyAllKeysAndRetainInterruptionLocks()throws Exception{
+        for(int i=0;i<50;i++)image("first","other"+i+".jpg",i+2,keep.id);
+        var runner=confirmed(null,false);
+        var g=runner.s.group(runner.batch,keep.id);
+        var plan=new BatchPlan(g.plan());
+        assertTrue(plan.resources().size()>128);
+        runner.s.claim(g,plan);
+        runner.s.claim(g,plan);
+        assertEquals(plan.resources().size(),DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM review_claim",null));
+        sql.execSQL("CREATE TEMP TRIGGER fail_release BEFORE DELETE ON review_claim BEGIN SELECT RAISE(ABORT,'fault'); END");
+        assertThrows(android.database.SQLException.class,()->runner.s.complete(g,"完成"));
+        assertEquals("CLAIMED",runner.s.group(runner.batch,keep.id).state());
+        assertEquals(plan.resources().size(),DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM review_claim",null));
+        sql.execSQL("DROP TRIGGER fail_release");
+        runner.s.complete(g,"完成");
+        assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM review_claim",null));
     }
 
     @Test public void exactSubsetAndArchiveSurviveCrashAndTaskCleanup()throws Exception{
@@ -385,20 +412,19 @@ public class BatchFlowTest {
         db.setFavorite(copy.id,true);db.setRating(copy.id,5);
         long album=db.createAlbum("甲",null,false,null);db.addToAlbum(album,List.of(copy.id));
         assertTrue(new SidecarManager(context,db).exportById(copy.id));
-        BatchRunner r=ConfirmedBatchFixture.create(new BatchStore(context),"scan",List.of(keep.id,copy.id),true,
-                (leader,doc)->doc.put("excluded",new JSONArray(List.of(tag))));
+        BatchRunner r=confirmed(List.of(keep.id,copy.id),true);
         BatchStore s=r.s;
         var g=s.group(r.batch,keep.id);
         assertEquals(g.reason(),"READY",g.state());
         assertEquals(3,g.visible());assertEquals(2,g.count());
         var p=new BatchPlan(g.plan());
-        assertEquals(Set.of(tag),p.excluded());
+        assertEquals(1,p.units.size());
         s.claim(g,p);
         String request=BatchRunner.request(g,0);
         BatchMerge.prepare(s,g,p,0,request);
         String payload=r.payload(request);
         assertEquals(0,db.mediaState(copy.id));
-        assertEquals(1,db.getTagsForMedia(keep.id).size());
+        assertEquals(2,db.getTagsForMedia(keep.id).size());
         assertEquals(0,db.getTagsForMedia(other.id).size());
         assertTrue(db.getMedia(keep.id).favorite);
         assertEquals(5,db.getMedia(keep.id).rating);
@@ -413,10 +439,10 @@ public class BatchFlowTest {
         jobs.deleteCompleted();
         JSONObject receipt=MergeArchive.verified(sql,request,keep.id,copy.id);
         assertEquals(copy.name,receipt.getString("name"));
-        assertEquals(tag,receipt.getJSONArray("archiveOnlyTags").getLong(0));
+        assertEquals(2,receipt.getJSONObject("annotations").getJSONArray("tags").length());
         assertTrue(receipt.getString("xmp").length()>0);
         new FileOperations(context).restore(db.getMedia(copy.id),null);
-        assertEquals(1,db.getTagsForMedia(keep.id).size());
+        assertEquals(2,db.getTagsForMedia(keep.id).size());
     }
     @Test public void mixedGroupKeepsDistinctUnitsAndStacksOnlySurvivors()throws Exception{
         var b=image("first","b.jpg",2,keep.id);
@@ -428,7 +454,7 @@ public class BatchFlowTest {
         var g=r.s.group(r.batch,keep.id);
         assertEquals(g.reason(),"READY",g.state());
         var plan=new BatchPlan(g.plan());
-        assertEquals(2,plan.exact);assertEquals(2,plan.trash);assertEquals(3,plan.survivors.size());
+        assertEquals(2,plan.units.size());assertEquals(2,plan.trash);assertEquals(3,plan.survivors.size());
         finish(r);
         assertEquals(1,db.getTagsForMedia(keep.id).size());
         assertEquals(1,db.getTagsForMedia(b.id).size());
@@ -436,22 +462,38 @@ public class BatchFlowTest {
         assertTrue(db.getMedia(c.id).stackId>0);
         assertEquals(db.getMedia(c.id).stackId,db.getMedia(b.id).stackId);
     }
-    @Test public void onlyConfirmedLegacyManualPairMayUseDifferentHashes()throws Exception{
-        var small=image("first","small.jpg",2,keep.id);
-        db.addTagToMedia(small.id,"继承","MANUAL",1);
-        var r=ConfirmedBatchFixture.create(new BatchStore(context),"scan",List.of(keep.id,small.id),true,
-                (leader,doc)->ConfirmedBatchFixture.manual(doc,keep.id,small.id));
+    @Test public void retiredAuthorizationsCannotBeReplayedOrRedelivered()throws Exception{
+        var r=confirmed(null,true);
         var g=r.s.group(r.batch,keep.id);
-        assertEquals(g.reason(),"READY",g.state());
-        var p=new BatchPlan(g.plan());
-        assertEquals(1,p.chosen);
-        assertEquals(BatchPlan.FRAME,p.units.get(0).getString("mode"));
-        var quick=new JSONObject(g.plan().toString()).put("quick",true);
-        assertThrows(IOException.class,()->new BatchPlan(quick));
-        finish(r);
-        assertEquals(1,db.mediaState(small.id));
-        assertEquals(1,db.getTagsForMedia(keep.id).size());
-        assertEquals(keep.hash,StorageAccess.hash(Files.readAllBytes(new File(keep.path).toPath())));
+        var ticket=r.s.get(r.batch);
+        String request=prepared(r);
+        String payload=r.payload(request);
+        JSONObject old=new JSONObject(payload);
+        JSONObject proofs=old.getJSONObject("proofs");
+        JSONObject proof=new JSONObject(proofs.getString(""+copy.id));
+        proof.put("dedupMode","USER_CONFIRMED_SAME_FRAME");
+        proofs.put(""+copy.id,proof.toString());
+        sql.execSQL("UPDATE review_action SET payload=? WHERE request=?",new Object[]{old.toString(),request});
+        assertThrows(IOException.class,()->r.dispatch(g,request));
+        sql.execSQL("UPDATE review_action SET payload=? WHERE request=?",new Object[]{payload,request});
+        sql.execSQL("UPDATE review_batch SET rule='{}' WHERE id=?",new Object[]{r.batch});
+        assertThrows(IOException.class,()->r.execute(ticket));
+        assertThrows(IOException.class,()->r.dispatch(g,request));
+        assertNull(jobs.summary(request));
+        assertEquals(0,db.mediaState(copy.id));
+        assertTrue(new File(copy.path).isFile());
+        assertTrue(new File(keep.path).isFile());
+    }
+    @Test public void upgradeWithAnOutstandingQuickRequestKeepsItsRecoveryProof()throws Exception{
+        var r=confirmed(null,true);
+        String request=prepared(r);
+        jobs.deliver(request,r.payload(request));
+        BatchStore.compactIdleSchema(sql);
+        assertFalse(jobs.deleteTask(request));
+        finish(new BatchRunner(new BatchStore(context),r.batch,t->{}));
+        assertEquals(1,db.mediaState(copy.id));
+        assertEquals(0,db.mediaState(keep.id));
+        assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM review_claim",null));
     }
     @Test public void changedHashWithSameSizeAndTimeCannotPass()throws Exception{
         var r=confirmed(null,true);
@@ -484,7 +526,7 @@ public class BatchFlowTest {
         var query=SimilarImageClusters.gridQuery();
         query.groupFilters(LibraryQuery.EXACT);
         // A and its copy are identical, but their complete group also contains a variation.
-        assertThrows(IOException.class,()->s.freeze(query,List.of(keep.id,copy.id),null,"scan",false));
+        assertThrows(IOException.class,()->s.freeze(query,List.of(keep.id,copy.id),null,"scan"));
         query.groupFilters(LibraryQuery.CROSS|LibraryQuery.NAMED);
         // The two picks have different names and are local. The complete group qualifies.
         var q=new QuickStack(s,query,"scan",null,List.of(keep.id,diff.id),v->{});
@@ -502,8 +544,8 @@ public class BatchFlowTest {
         BatchStore store=new BatchStore(context);
         var q=SimilarImageClusters.gridQuery();
         q.filename="extra";
-        assertThrows(IOException.class,()->store.freeze(q,List.of(),null,"scan",true));
-        var id=store.freeze(q,null,keep.id,"scan",true);
+        assertThrows(IOException.class,()->store.freeze(q,List.of(),null,"scan"));
+        var id=store.freeze(q,null,keep.id,"scan");
         assertEquals(List.of(third.id),store.members(store.group(id,keep.id)));
         var unselected=image("first","outside.jpg",1,keep.id);
         new StackRepository(db).group(List.of(third.id,unselected.id),null);

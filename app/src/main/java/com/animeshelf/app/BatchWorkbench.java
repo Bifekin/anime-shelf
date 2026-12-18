@@ -32,8 +32,10 @@ public final class BatchWorkbench {
     private BatchProgressView panel;
     private record Result(String message,QuickStack.Undo undo,boolean changed){}
     private Result result;
-    private record Pending(String id,String label){}
+    private record Pending(BatchStore.Batch decision,String label){}
     private List<Pending> pending=List.of();
+    private volatile int recoveryGeneration;
+    private boolean recoveryQueued;
 
     public BatchWorkbench(Activity activity,long source,Runnable refresh){
         app=activity.getApplicationContext();
@@ -60,6 +62,8 @@ public final class BatchWorkbench {
     }
 
     public void detach(boolean changingConfigurations){
+        recoveryGeneration++;
+        recoveryQueued=false;
         if(!changingConfigurations)stopForeground();
         keepScreen(false);
         dismiss();
@@ -303,6 +307,7 @@ public final class BatchWorkbench {
             keepScreen(false);
             QuickStack q=work;
             busy=false;work=null;bulk=false;question=null;confirmation=null;
+            if(q==null||q.error!=null||stopped)checkRecovery();
             if(closed)return;
             result=new Result(text,q==null?null:q.undo,q==null||q.stacked+q.trashed+q.moved>0||q.error!=null);
             if(alive())showResult();
@@ -312,7 +317,6 @@ public final class BatchWorkbench {
     private void showResult(){
         var done=result;
         result=null;
-        checkRecovery();
         if(done.changed())refresh.run();
         var undo=done.undo();
         if(undo==null)Ui.toast(a,done.message());
@@ -331,20 +335,33 @@ public final class BatchWorkbench {
         result=null;
     }
 
-    // Only confirmed groups can be resumed. Untouched NEW rows and legacy drafts are not executable.
+    // Never rescan the whole review scope on every successful single-group action.
     public void checkRecovery(){
+        if(!alive()||busy||recoveryQueued)return;
+        recoveryQueued=true;
+        int token=++recoveryGeneration;
         BatchRunner.lane.execute(()->{
+            if(token!=recoveryGeneration)return;
             var list=new ArrayList<Pending>();
-            var s=new BatchStore(app);
-            try(Cursor c=s.sql.rawQuery("SELECT b.id,b.created,COUNT(*),SUM(g.trash),SUM(g.moves) FROM review_batch b "
-                    +"JOIN review_group g ON b.id=g.batch WHERE b.epoch=? AND b.state IN ('RUNNING','PARTIAL','PAUSED') "
-                    +"AND g.state IN ('READY','CLAIMED','FAILED','QUEUED','RUNNING') GROUP BY b.id ORDER BY b.created DESC",
-                    new String[]{""+s.epoch})){
-                while(c.moveToNext())list.add(new Pending(c.getString(0),
-                        android.text.format.DateFormat.format("MM-dd HH:mm",c.getLong(1))+" · "+c.getInt(2)
-                                +" 组 · 原计划回收 "+c.getInt(3)+" 张，移动 "+c.getInt(4)+" 张"));
+            try{
+                var s=new BatchStore(app);
+                try(Cursor c=s.sql.rawQuery("SELECT b.id,b.created,COUNT(*),SUM(g.trash),SUM(g.moves),b.state,b.revision "
+                        +"FROM review_batch b JOIN review_group g ON b.id=g.batch "
+                        +"WHERE b.epoch=? AND b.rule=? AND b.state IN ('RUNNING','PARTIAL','PAUSED') "
+                        +"AND g.state IN ('READY','CLAIMED','FAILED','QUEUED','RUNNING') GROUP BY b.id ORDER BY b.created DESC",
+                        new String[]{""+s.epoch,BatchStore.QUICK_RULE})){
+                    while(c.moveToNext())list.add(new Pending(new BatchStore.Batch(c.getString(0),c.getString(5),c.getInt(6)),
+                            android.text.format.DateFormat.format("MM-dd HH:mm",c.getLong(1))+" · "+c.getInt(2)
+                                    +" 组 · 原计划回收 "+c.getInt(3)+" 张，移动 "+c.getInt(4)+" 张"));
+                }
+            }catch(android.database.SQLException unavailable){
+                android.util.Log.w("BatchWorkbench","Cannot list pending file tasks",unavailable);
             }
-            main.post(()->{if(alive())pending=list;});
+            main.post(()->{
+                if(token!=recoveryGeneration)return;
+                recoveryQueued=false;
+                if(alive())pending=list;
+            });
         });
     }
 
@@ -359,17 +376,25 @@ public final class BatchWorkbench {
 
     private void confirm(Pending record){
         dialog=new GalleryDialogBuilder(a).setTitle("继续已确认的操作？")
-                .setMessage(record.label()+"\n仅继续之前已确认的文件任务，旧版任务可能包含手动确认的不同画质副本。")
+                .setMessage(record.label()+"\n仅继续已确认的跨目录移动或完全同图合并。文件和标注会再次核对。")
                 .setNegativeButton("取消",null).setPositiveButton("继续",(d,i)->{
-                    if(busy)return;
-                    busy=true;
+                    if(busy||!alive()||!pending.contains(record))return;
+                    busy=true;bulk=true;stopped=false;latest=null;
+                    dismiss();
+                    keepScreen(true);
+                    waiting();
                     BatchRunner.lane.execute(()->{
                         try{
                             BatchStore s=new BatchStore(app);
-                            var runner=new BatchRunner(s,record.id(),v->{});
-                            runner.execute(s.get(record.id()));
-                            complete("DONE".equals(s.get(record.id()).state())?"文件任务已完成":"部分任务未完成，请核对文件");
+                            String id=record.decision().id();
+                            var runner=new BatchRunner(s,id,v->{});
+                            runner.execute(record.decision(),()->stopped);
+                            boolean done="DONE".equals(s.get(id).state());
+                            if(done)s.sql.delete("review_batch","id=? AND state='DONE' AND rule=?",
+                                    new String[]{id,BatchStore.QUICK_RULE});
+                            complete(done?"文件任务已完成":stopped?"已停止，未完成的任务可继续":"部分任务未完成，请核对文件");
                         }catch(Exception e){complete(SidecarManager.message(e));}
+                        finally{StackRepository.changed(app,source);}
                     });
                 }).show();
         ui.dialog(dialog);

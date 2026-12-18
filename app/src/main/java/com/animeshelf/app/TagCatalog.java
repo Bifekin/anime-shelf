@@ -17,11 +17,17 @@ import java.util.concurrent.Future;
 /** Shared tag counts, persistent stats cache, ordering, and batched cover resolution. */
 public final class TagCatalog {
     static final int COVER_BATCH_SIZE = 16;
-    // Only non-hidden counts and URIs are persisted. Discard pre-filter cache rows
-    // even when upgrading the app leaves library_rev unchanged.
-    static final String STICKY_COVER_SORT_KEY = "sticky_visible_v2";
+    // v2 used the global revision, whose numeric values can collide with the narrower
+    // stats revision. Reuse old sticky IDs only after checking membership and visibility.
+    static final String STICKY_COVER_SORT_KEY = "sticky_visible_v3";
     private static final String CACHE_JOIN = " LEFT JOIN tag_stats_cache c ON c.tag_id=t.id"
             + " AND c.sort_key='" + STICKY_COVER_SORT_KEY + "'";
+
+    private static long statsRevision(SQLiteDatabase sql) {
+        // Counts and covers ignore ratings, favorites and album membership. Keep all
+        // tag changes, annotation imports and broad changes (including visibility).
+        return CatalogRevision.read(sql).forMask(CatalogRevision.TAGS);
+    }
 
     private static String visible(String alias, boolean showHidden) {
         return alias + ".deleted=0 AND " + alias + ".excluded=0 AND " + alias + ".offline=0"
@@ -149,14 +155,14 @@ public final class TagCatalog {
 
     /**
      * Reads tag catalog using persistent tag_stats_cache.
-     * - When cache matches current library_rev: 0 media_tags scan, returns cached counts and covers.
+     * - When cache matches the stats revision: 0 media_tags scan, returns cached counts and covers.
      * - When cache is stale and allowStale is true: returns cached rows immediately (stale=true) for SWR.
      * - When cache is empty or allowStale is false: runs CTE-pushdown aggregation and backfills cache.
      */
     static CatalogResult readCatalogFast(AppDatabase db, long group, boolean untagged,
                                          TagCatalogCache.Snapshot snap, boolean allowStale) {
         SQLiteDatabase sql = db.getReadableDatabase();
-        long currentRev = LibrarySchema.readLibraryRevision(sql);
+        long currentRev = statsRevision(sql);
         String sortKey = STICKY_COVER_SORT_KEY;
         if (HiddenPrefs.showHiddenInApp()) {
             return computeCountsAndCache(db, group, untagged, snap, sortKey, currentRev);
@@ -254,7 +260,7 @@ public final class TagCatalog {
     static CatalogResult computeCountsAndCache(AppDatabase db, long group, boolean untagged,
                                                TagCatalogCache.Snapshot snap, String sortKey) {
         return computeCountsAndCache(db, group, untagged, snap, sortKey,
-                LibrarySchema.readLibraryRevision(db.getReadableDatabase()));
+                statsRevision(db.getReadableDatabase()));
     }
 
     private static CatalogResult computeCountsAndCache(AppDatabase db, long group, boolean untagged,
@@ -365,10 +371,10 @@ public final class TagCatalog {
         synchronized (CACHE_WRITE_LOCK) {
             try {
                 SQLiteDatabase wdb = db.getWritableDatabase();
-                if (LibrarySchema.readLibraryRevision(wdb) != expectedRev) return;
+                if (statsRevision(wdb) != expectedRev) return;
                 wdb.beginTransactionNonExclusive();
                 try {
-                    if (LibrarySchema.readLibraryRevision(wdb) != expectedRev) return;
+                    if (statsRevision(wdb) != expectedRev) return;
                     // Multi-row INSERT OR REPLACE (100 rows * 6 params = 600 <= 999 SQLite limit)
                     final int chunkSize = 100;
                     for (int start = 0, total = entries.size(); start < total; start += chunkSize) {
@@ -551,14 +557,9 @@ public final class TagCatalog {
      * 1) Manual cover overrides (tags.cover_media_id);
      * 2) Surviving sticky defaults (tag_stats_cache.cover_media_id);
      * 3) Highest visible media id via a descending index seek per unresolved tag;
-     * 4) Persists resolved (cover_media_id, cover_uri) to tag_stats_cache when library_rev is unchanged.
+     * 4) Persists resolved (cover_media_id, cover_uri) when the stats revision is unchanged.
      */
     static Map<Long, String> resolveCoversBatch(AppDatabase db, List<Long> tagIds) {
-        return resolveCoversBatch(db, tagIds, null, null);
-    }
-
-    static Map<Long, String> resolveCoversBatch(AppDatabase db, List<Long> tagIds, String sortKey,
-                                                Map<Long, Integer> counts) {
         if (tagIds == null || tagIds.isEmpty()) return Collections.emptyMap();
 
         Map<Long, String> resolved = new HashMap<>(tagIds.size() * 2);
@@ -580,7 +581,7 @@ public final class TagCatalog {
         if (positive.isEmpty()) return resolved;
 
         SQLiteDatabase sql = db.getReadableDatabase();
-        long revBefore = LibrarySchema.readLibraryRevision(sql);
+        long revBefore = statsRevision(sql);
         String effectiveSortKey = STICKY_COVER_SORT_KEY;
         boolean showHidden = HiddenPrefs.showHiddenInApp();
         String visible = visible("m", showHidden);
@@ -658,9 +659,8 @@ public final class TagCatalog {
             }
         }
 
-        // 4. Writeback resolved covers to tag_stats_cache asynchronously when library_rev is still current
+        // 4. Write back only to rows with the same stats revision and cache format.
         if (!showHidden && revBefore >= 0 && !resolvedMediaIds.isEmpty()) {
-            Map<Long, Integer> countLookup = counts;
             final int dbId = System.identityHashCode(db);
             final Map<Long, String> toPersist = new HashMap<>(resolved);
             final Map<Long, Long> toPersistIds = new HashMap<>(resolvedMediaIds);
@@ -677,14 +677,10 @@ public final class TagCatalog {
                     if (tagId <= 0L || uri == null) continue;
                     long coverId = toPersistIds.getOrDefault(tagId, 0L);
                     PendingEntry prev = PENDING_CACHE.get(tagId);
-                    Integer knownCount = countLookup != null ? countLookup.get(tagId) : null;
-                    if (prev != null && prev.libraryRev == rev && prev.count >= 0) {
-                        PENDING_CACHE.put(tagId, new PendingEntry(tagId, prev.count, coverId, uri, rev, key));
-                    } else if (knownCount != null) {
-                        PENDING_CACHE.put(tagId, new PendingEntry(tagId, knownCount, coverId, uri, rev, key));
-                    } else {
-                        PENDING_CACHE.put(tagId, new PendingEntry(tagId, -1, coverId, uri, rev, key));
-                    }
+                    // A visible UI count can predate a hide or an import. Only trust a
+                    // count already computed for this revision, or overlay the URI alone.
+                    int count = prev != null && prev.libraryRev == rev ? prev.count : -1;
+                    PENDING_CACHE.put(tagId, new PendingEntry(tagId, count, coverId, uri, rev, key));
                 }
             }
             CACHE_WRITER.execute(() -> {
@@ -713,12 +709,12 @@ public final class TagCatalog {
         synchronized (CACHE_WRITE_LOCK) {
             try {
                 SQLiteDatabase wdb = db.getWritableDatabase();
-                if (LibrarySchema.readLibraryRevision(wdb) != expectedRev) return;
+                if (statsRevision(wdb) != expectedRev) return;
                 wdb.beginTransactionNonExclusive();
                 try {
-                    if (LibrarySchema.readLibraryRevision(wdb) != expectedRev) return;
+                    if (statsRevision(wdb) != expectedRev) return;
                     try (SQLiteStatement st = wdb.compileStatement(
-                            "UPDATE tag_stats_cache SET cover_media_id=?,cover_uri=?,sort_key=? WHERE tag_id=? AND library_rev=?")) {
+                            "UPDATE tag_stats_cache SET cover_media_id=?,cover_uri=? WHERE sort_key=? AND tag_id=? AND library_rev=?")) {
                         for (Map.Entry<Long, String> entry : resolved.entrySet()) {
                             long tagId = entry.getKey();
                             String uri = entry.getValue();
@@ -902,8 +898,8 @@ public final class TagCatalog {
                 sql.execSQL("UPDATE tag_stats_cache SET cover_media_id=0,cover_uri=NULL,sort_key='' WHERE tag_id=?",
                         new Object[]{tag});
             } else {
-                sql.execSQL("UPDATE tag_stats_cache SET cover_media_id=?,cover_uri=?,sort_key=? WHERE tag_id=?",
-                        new Object[]{media, manualUri, STICKY_COVER_SORT_KEY, tag});
+                sql.execSQL("UPDATE tag_stats_cache SET cover_media_id=?,cover_uri=? WHERE tag_id=?",
+                        new Object[]{media, manualUri, tag});
             }
             LibrarySchema.bumpLibraryRevision(sql);
             sql.setTransactionSuccessful();

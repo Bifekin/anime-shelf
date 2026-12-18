@@ -221,7 +221,7 @@ public class SimilarSessionTest {
                 assertEquals(matches.stream().limit(2).toList(),saved.page(db,0,2).stream().map(m->m.id).toList());
                 if(!matches.isEmpty()){
                     var store=new BatchStore(db.context());
-                    String batch=store.freeze(saved,null,null,"order",false);
+                    String batch=store.freeze(saved,null,null,"order");
                     assertEquals(matches.size(),android.database.DatabaseUtils.longForQuery(sql,
                             "SELECT count(*) FROM review_scope WHERE batch=?",new String[]{batch}));
                 }
@@ -326,7 +326,7 @@ public class SimilarSessionTest {
         viewer.mode="similarImages";viewer.id=1;viewer.rule="order";
         assertEquals(five,viewer.ids(db));
         var s=new BatchStore(db.context());
-        String batch=s.freeze(q,null,1L,"order",false);
+        String batch=s.freeze(q,null,1L,"order");
         assertEquals(five,s.members(s.group(batch,1)));
         var review=new SimilarReview(db.context());
         assertTrue(review.ignoreSelection(List.of(1L),five,q,"order",s.epoch).isEmpty());

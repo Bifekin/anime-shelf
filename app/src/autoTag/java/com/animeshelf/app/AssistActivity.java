@@ -69,17 +69,19 @@ public final class AssistActivity extends BaseGalleryActivity {
                 if (alive() && presenter != null) presenter.updateScanAction(readFailed);
                 return;
             }
+            scheduleProgress();
             if (AssistScanService.running && !AssistScanService.pausing) progress();
             else refresh();
         }
     };
-    private final Runnable tick = new Runnable() {
-        @Override public void run() {
-            if (registered) {
-                if (AssistScanService.running) progress();
-                rows.postDelayed(this, 1800);
-            }
-        }
+    private void scheduleProgress() {
+        rows.removeCallbacks(tick);
+        if (registered && AssistScanService.running) rows.postDelayed(tick, 1800);
+    }
+    private final Runnable tick = () -> {
+        if (!registered || !AssistScanService.running) return;
+        progress();
+        scheduleProgress();
     };
 
     static void modelDialog(Activity a, AssistEngine engine, Runnable official, Runnable mirror, Runnable local) {
@@ -295,7 +297,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         else registerReceiver(changes, filter);
         registered = true;
         foreground = null;
-        rows.postDelayed(tick, 1800);
+        scheduleProgress();
         refresh();
         presenter.loadTranslations();
     }

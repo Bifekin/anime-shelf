@@ -307,11 +307,6 @@ final class LibrarySchema {
     static void bumpStackRevision(SQLiteDatabase db){
         bumpRevisionKey(db,"stack_rev");
     }
-    static String browseRevision(SQLiteDatabase db){
-        return android.database.DatabaseUtils.stringForQuery(db,
-                "SELECT COALESCE((SELECT value FROM library_settings WHERE [key]='library_rev'),'0')"
-                +"||'/'||COALESCE((SELECT value FROM library_settings WHERE [key]='stack_rev'),'0')",null);
-    }
     static long readAlbumDefRevision(SQLiteDatabase db){
         return readRevisionKey(db,"album_def_rev");
     }

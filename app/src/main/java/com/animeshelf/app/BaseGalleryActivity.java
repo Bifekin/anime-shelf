@@ -25,6 +25,8 @@ public abstract class BaseGalleryActivity extends Activity {
             if (!filesRegistered || isFinishing() || isDestroyed()) return;
             String action = intent.getAction();
             if ((getPackageName() + ".FILES_CHANGED").equals(action)) {
+                // A full file refresh also reloads the visible model badges.
+                modelChangeHandler.removeCallbacks(modelChangeTask);
                 onFilesChanged(intent.getLongExtra(StackRepository.EXTRA_CHANGE_SOURCE, 0L));
             } else if ((getPackageName() + ModelTasks.CHANGED).equals(action)) {
                 String source = intent.getStringExtra(ModelTasks.EXTRA_SOURCE);

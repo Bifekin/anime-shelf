@@ -8,28 +8,30 @@ import static com.animeshelf.app.BatchStore.*;
 
 /** One bounded, explicit slice of the frozen scope. Never a synthetic SimilarReview.Group. */
 final class BatchPlan {
-    static final String EXACT="EXACT_BYTES", FRAME="USER_CONFIRMED_SAME_FRAME";
+    static final String EXACT="EXACT_BYTES";
     final JSONObject doc;
     final Map<Long,JSONObject> members=new LinkedHashMap<>();
     final List<JSONObject> units=new ArrayList<>();
     final List<Long> survivors=new ArrayList<>();
-    int exact,offers,chosen,trash,stacks,moves;
+    int trash,stacks,moves;
     long target;
     BatchPlan(JSONObject doc)throws Exception{
+        // Never reinterpret historical visual choices as approval to recycle.
+        check(doc.optBoolean("quick")&&doc.optBoolean("stack")&& !doc.has("manualUnit")
+                && !doc.has("offers")&& !doc.has("keepAll")&& !doc.has("manual")
+                && (!doc.has("excluded")||doc.getJSONArray("excluded").length()==0));
         this.doc=doc;
-        JSONArray images=doc.optJSONArray("images");
-        if(images!=null)for(int i=0;i<images.length();i++){
+        JSONArray images=doc.getJSONArray("images");
+        check(images.length()>=2&&images.length()<=999);
+        for(int i=0;i<images.length();i++){
             JSONObject m=images.getJSONObject(i);
             check(members.put(m.getLong("id"),m)==null);
         }
         calculate();
     }
-    Set<Long> excluded()throws Exception{
-        return new LinkedHashSet<>(ids(doc.getJSONArray("excluded")));
-    }
     // Only the exact subset approved in QuickStack can request a new merge.
     static BatchPlan inspect(BatchStore store,Group group,Batch batch,Map<Long,String> copies)throws Exception{
-        check(copies!=null&&batch.quick()&&"RUNNING".equals(batch.state())&&group.batch().equals(batch.id()));
+        check(copies!=null&&"RUNNING".equals(batch.state())&&group.batch().equals(batch.id()));
         if(group.count()<2)throw new IOException("仅命中 1 张，保留原件");
         List<Long> list=store.members(group);
         store.checkScope(group,list);
@@ -38,8 +40,7 @@ final class BatchPlan {
         check(rows.size()==list.size());
         rows.sort(Comparator.comparingLong(m->m.id));
         FileOperations files=new FileOperations(store.context);
-        JSONObject doc=new JSONObject().put("merge",!copies.isEmpty()).put("stack",true)
-                .put("quick",true).put("excluded",new JSONArray());
+        JSONObject doc=new JSONObject().put("merge",!copies.isEmpty()).put("stack",true).put("quick",true);
         JSONArray images=new JSONArray();doc.put("images",images);
         Set<String> owners=new HashSet<>();
         long metadataSize=0;
@@ -55,10 +56,9 @@ final class BatchPlan {
             if(!owners.add(identity))throw new IOException("同一物理文件存在多个记录");
             String directory=StackConvergeCoordinator.key(dir);
             JSONObject data=new JSONObject().put("id",m.id).put("name",m.name).put("uri",m.uri)
-                    .put("path",m.path).put("dir",directory).put("label",StackConvergeCoordinator.label(dir))
-                    .put("token",dir.token()).put("identity",identity).put("snapshot",snap)
-                    .put("width",m.width).put("height",m.height).put("mime",m.mime)
-                    .put("size",m.size).put("modified",m.dateModified).put("oldStack",m.stackId);
+                    .put("path",m.path).put("dir",directory).put("token",dir.token())
+                    .put("identity",identity).put("snapshot",snap).put("size",m.size)
+                    .put("modified",m.dateModified).put("oldStack",m.stackId);
             images.put(data);
             if(copies.containsKey(m.id)){
                 var ref=MediaMetadataMerger.checkXmp(files,m);
@@ -74,9 +74,7 @@ final class BatchPlan {
                 JSONObject annotations=MergeArchive.annotations(store.sql,m.id);
                 metadataSize+=annotations.toString().length()*3L;
                 if(metadataSize>4L*1024*1024)throw new IOException("单组标注超出预算，请分段选择");
-                data.put("meta",MergeArchive.hash(annotations.toString())).put("tags",annotations.getJSONArray("tags"))
-                        .put("albums",annotations.getJSONArray("albums")).put("ratings",annotations.getJSONArray("media"))
-                        .put("xmp",ref==null?"":files.digest(ref));
+                data.put("meta",MergeArchive.hash(annotations.toString())).put("xmp",ref==null?"":files.digest(ref));
                 String sha=files.proof(file).getString("sha256");
                 FileOperations.compareProof(snap,files.sourceSnapshot(m));
                 data.put("sha",sha);
@@ -103,10 +101,10 @@ final class BatchPlan {
             StorageAccess storage=new StorageAccess(store.context);
             StackConvergeCoordinator.writable(storage,storage.fromToken(members.get(target).getString("token")));
         }
-        for(String key:resources()){
-            if(DatabaseUtils.longForQuery(store.sql,"SELECT count(*) FROM review_claim WHERE resource=? AND (batch<>? OR leader<>?)",
-                    new String[]{key,group.batch(),""+group.leader()})>0)throw new IOException("另一批次占用文件或 XMP");
-        }
+        if(DatabaseUtils.longForQuery(store.sql,"SELECT EXISTS(SELECT 1 FROM review_resource r "
+                +"JOIN review_claim c ON c.resource=r.resource WHERE r.batch=? AND r.leader=? "
+                +"AND (c.batch<>r.batch OR c.leader<>r.leader))",new String[]{group.batch(),""+group.leader()})!=0)
+            throw new IOException("另一批次占用文件或 XMP");
     }
     Set<String> resources()throws Exception{
         Set<String> keys=new HashSet<>();
@@ -121,75 +119,37 @@ final class BatchPlan {
         }
         return keys;
     }
-    private void unit(List<Long> list,long keep,String reason,boolean selected)throws Exception{
-        check(list.size()>1&&list.contains(keep)&&survivors.containsAll(list));
-        String hash=members.get(keep).getString("sha");
-        boolean exactBytes=true;
-        for(long id:list)if(!hash.equals(members.get(id).getString("sha")))exactBytes=false;
-        check(exactBytes||selected);
-        if(!exactBytes)chosen++;
-        units.add(new JSONObject().put("ids",new JSONArray(list)).put("keep",keep).put("reason",reason)
-                .put("mode",exactBytes?EXACT:FRAME).put("explicit",selected));
-        for(long id:list)if(id!=keep)survivors.remove(Long.valueOf(id));
-        trash+=list.size()-1;
-    }
     private long oldest(List<Long> list){
         return list.stream().min(Comparator.<Long>comparingLong(id->{
             long time=members.get(id).optLong("modified");
             return time>0?time:Long.MAX_VALUE;
         }).thenComparingLong(Long::longValue)).orElseThrow();
     }
-    private long prefer(List<Long> list){
-        if(doc.optBoolean("quick"))return oldest(list);
-        return list.stream().max(Comparator.<Long>comparingLong(id->doc.optBoolean("newest")?members.get(id).optLong("modified"):0)
-                .thenComparingLong(id->members.get(id).optLong("oldStack")>0?1:0).thenComparingLong(id->-id)).orElseThrow();
-    }
-    // Decode choices already made in older, confirmed batches. New quick plans never supply these.
-    private void confirmedOffers(Map<String,List<Long>> bins,boolean manual)throws Exception{
-        JSONArray suggestions=doc.getJSONArray("offers");
-        offers=suggestions.length();
-        Map<Long,List<Long>> picked=new LinkedHashMap<>();
-        Map<Long,String> reasons=new HashMap<>();
-        for(int i=0;i<suggestions.length();i++){
-            JSONObject o=suggestions.getJSONObject(i);
-            if(!o.optBoolean("selected"))continue;
-            check(!manual);
-            long k=o.getLong("keep"),d=o.getLong("donor");
-            picked.computeIfAbsent(k,h->new ArrayList<>()).add(d);
-            reasons.put(k,o.getString("reason"));
-        }
-        for(var e:picked.entrySet()){
-            List<Long> list=new ArrayList<>(bins.remove(members.get(e.getKey()).getString("sha")));
-            for(long d:e.getValue())list.addAll(bins.remove(members.get(d).getString("sha")));
-            unit(list,e.getKey(),reasons.get(e.getKey()),true);
-        }
-    }
     private void calculate()throws Exception{
-        survivors.addAll(members.keySet());
-        boolean quick=doc.optBoolean("quick");
-        if(quick)check(!doc.has("manualUnit")&&(!doc.has("offers")||doc.getJSONArray("offers").length()==0));
-        if(doc.optBoolean("merge")&&!doc.optBoolean("keepAll")){
-            Map<String,List<Long>> bins=new LinkedHashMap<>();
-            var manual=doc.optJSONObject("manualUnit");
-            Set<Long> taken=Collections.emptySet();
-            if(manual!=null){
-                List<Long> list=ids(manual.getJSONArray("ids"));
-                unit(list,manual.getLong("keep"),manual.getString("reason"),true);
-                taken=new HashSet<>(list);
+        Map<String,List<Long>> copies=new LinkedHashMap<>();
+        if(doc.getBoolean("merge")){
+            for(var entry:members.entrySet()){
+                if(!entry.getValue().has("sha"))continue;
+                String hash=entry.getValue().getString("sha");
+                check(MediaMetadataMerger.isValidSha256(hash));
+                copies.computeIfAbsent(hash,k->new ArrayList<>()).add(entry.getKey());
             }
-            for(long id:members.keySet())if(!taken.contains(id)&&(!quick||members.get(id).has("sha")))
-                bins.computeIfAbsent(members.get(id).getString("sha"),h->new ArrayList<>()).add(id);
-            for(var ids:bins.values())if(ids.size()>1)exact++;
-            if(!quick)confirmedOffers(bins,manual!=null);
-            for(var list:bins.values())if(list.size()>1)unit(list,prefer(list),"文件内容完全相同",false);
         }
-        if(doc.optBoolean("stack")&&survivors.size()>1){
+        Set<Long> donors=new HashSet<>();
+        for(List<Long> group:copies.values()){
+            if(group.size()<2)continue;
+            long keep=oldest(group);
+            units.add(new JSONObject().put("ids",new JSONArray(group)).put("keep",keep)
+                    .put("reason","文件内容完全相同").put("mode",EXACT).put("explicit",false));
+            for(long id:group)if(id!=keep)donors.add(id);
+        }
+        trash=donors.size();
+        for(long id:members.keySet())if(!donors.contains(id))survivors.add(id);
+        if(survivors.size()>1){
             stacks=1;
-            Map<String,Integer> counts=new HashMap<>();
-            for(long id:survivors)counts.merge(members.get(id).getString("dir"),1,Integer::sum);
-            target=doc.optBoolean("quick")?oldest(survivors):survivors.stream().max(Comparator.<Long>comparingInt(id->doc.optBoolean("fewest")?counts.get(members.get(id).optString("dir")):0)
-                    .thenComparingLong(id->members.get(id).optLong("modified")).thenComparingLong(id->-id)).orElseThrow();
-            moves=survivors.size()-counts.get(members.get(target).getString("dir"));
+            target=oldest(survivors);
+            String directory=members.get(target).getString("dir");
+            for(long id:survivors)if(!directory.equals(members.get(id).getString("dir")))moves++;
         }
     }
 }

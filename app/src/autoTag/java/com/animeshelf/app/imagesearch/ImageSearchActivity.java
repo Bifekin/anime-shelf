@@ -107,6 +107,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private volatile int previewGeneration;
     private final BroadcastReceiver changes=new BroadcastReceiver() {
         @Override public void onReceive(Context context,Intent intent) {
+            if(ModelTasks.ASSIST.equals(intent.getStringExtra(ModelTasks.EXTRA_SOURCE)))return;
             if (!main.hasCallbacks(refreshCoverage)) main.postDelayed(refreshCoverage,180);
         }
     };
@@ -346,6 +347,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     @Override protected void onStop() {
         if (active) unregisterReceiver(changes);
         active=false;
+        coveragePending=false;
         scopeGeneration++;
         if (scopeDialog!=null) {
             scopeDialog.dismiss();
@@ -694,6 +696,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
 
     private void updateCoverage() {
         if (!active || isDestroyed()) return;
+        main.removeCallbacks(refreshCoverage);
         if (coverageRunning) { coveragePending=true; return; }
         coverageRunning=true;
         LibraryQuery requested=scope;

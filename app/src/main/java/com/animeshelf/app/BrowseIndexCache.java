@@ -20,13 +20,27 @@ final class BrowseIndexCache {
     private static final Set<String> SORTS = Set.of("date", "oldest", "modified", "taken", "takenModified",
             "rating", "size", "name", "path", "manual");
 
-    private record Entry(PagedGrid.ScrollIndex index, long images, long bytes) {}
+    private record Entry(PagedGrid.ScrollIndex index, long images, long bytes, int dependencies) {}
+
+    // Only the order/section index can be reused. Page hydration and selection checks
+    // always see the current global revision and reload current media attributes.
+    private static int dependencies(LibraryQuery spec) {
+        int mask = 0;
+        if ("rating".equals(spec.sort) || "rated".equals(spec.filter) || spec.ratingBucket >= 0)
+            mask |= CatalogRevision.RATING;
+        if ("favorites".equals(spec.filter)) mask |= CatalogRevision.FAVORITE;
+        if ("tag".equals(spec.mode) || "untagged".equals(spec.filter)) mask |= CatalogRevision.TAGS;
+        if ("album".equals(spec.mode)) mask |= CatalogRevision.MEMBERS;
+        return mask;
+    }
 
     private static final Object LOCK = new Object();
     private static final LinkedHashMap<String, Entry> CACHE = new LinkedHashMap<>(8, 0.75f, true);
     private static WeakReference<SQLiteDatabase> owner = new WeakReference<>(null);
     private static long handleGeneration;
     private static String activeRevision;
+    private static String activeEnvironment;
+    private static CatalogRevision.Browse previous;
 
     private BrowseIndexCache() {}
 
@@ -34,15 +48,26 @@ final class BrowseIndexCache {
     // counter detects even a show/hide cycle that happens entirely inside one background read.
     static String revision(AppDatabase db) {
         SQLiteDatabase sql = db.getReadableDatabase();
-        String data = LibrarySchema.browseRevision(sql);
+        CatalogRevision.Browse stamp = CatalogRevision.browse(sql);
+        boolean inTransaction = sql.inTransaction();
         synchronized (LOCK) {
             if (owner.get() != sql) {
                 owner = new WeakReference<>(sql);
                 handleGeneration++;
             }
-            String token = environment() + data;
+            String environment = environment();
+            String token = environment + stamp.library() + "/" + stamp.stacks();
             if (!token.equals(activeRevision)) {
-                CACHE.clear();
+                if (previous == null || !environment.equals(activeEnvironment) || inTransaction
+                        || stamp.stacks() != previous.stacks() || stamp.library() <= previous.library()
+                        || previous.catalog().library() < 0 || stamp.catalog().library() < 0) {
+                    CACHE.clear();
+                } else {
+                    CACHE.values().removeIf(entry -> previous.catalog().forMask(entry.dependencies)
+                            != stamp.catalog().forMask(entry.dependencies));
+                }
+                previous = stamp;
+                activeEnvironment = environment;
                 activeRevision = token;
             }
             return token;
@@ -75,7 +100,10 @@ final class BrowseIndexCache {
         synchronized (LOCK) {
             if (stale(sql, revision)) return null;
             Entry hit = CACHE.get(key);
-            return hit != null ? hit.index.freshView() : null;
+            if (hit == null) return null;
+            PagedGrid.ScrollIndex view = hit.index.freshView();
+            view.browseRevision = revision;
+            return view;
         }
     }
 
@@ -91,7 +119,7 @@ final class BrowseIndexCache {
         if (bytes > MAX_BYTES) return;
         synchronized (LOCK) {
             if (stale(sql, revision)) return;
-            CACHE.put(key, new Entry(index.freshView(), images, bytes));
+            CACHE.put(key, new Entry(index.freshView(), images, bytes, dependencies(spec)));
             var oldest = CACHE.values().iterator();
             while (overBudget()) {
                 oldest.next();

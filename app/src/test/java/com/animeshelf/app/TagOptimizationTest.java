@@ -257,6 +257,71 @@ public class TagOptimizationTest {
         assertEquals(tagA, afterUntag.get(0).id);
     }
 
+    @Test public void tagStatsIgnoreRatingFavoriteAndAlbumEditsButTrackMembershipAndUri() throws Exception {
+        db = AppDatabase.get(ctx);
+        SQLiteDatabase sql = db.getWritableDatabase();
+        long tag = db.createTag("人物");
+        long album = db.createAlbum("收藏集", null, false, null);
+        long a = seedMedia("a.png", 1), b = seedMedia("b.png", 2);
+        db.addTagToMedia(a, tag, "MANUAL", 1);
+        var snap = TagCatalogCache.snapshot(db);
+        var first = TagCatalog.readCatalogFast(db, TagGroups.ALL, true, snap, false);
+        TagCatalog.flushPendingCacheWrites();
+        long before = LibrarySchema.readLibraryRevision(sql);
+        db.setRating(a, 4);
+        db.setFavorite(a, true);
+        db.addToAlbum(album, List.of(a, b));
+        assertTrue(LibrarySchema.readLibraryRevision(sql) > before);
+        var warm = TagCatalog.readCatalogFast(db, TagGroups.ALL, true, snap, true);
+        assertEquals(first.libraryRev, warm.libraryRev);
+        assertFalse(warm.stale);
+        assertEquals(2, warm.rows.size()); // 人物 + 无标签
+        assertEquals("content://tag-opt/a.png", warm.rows.get(0).coverUri);
+
+        BulkMetadataEdit.tags(db, List.of(b), List.of(tag), List.of(), null);
+        var changed = TagCatalog.readCatalogFast(db, TagGroups.ALL, true, snap, false);
+        assertTrue(changed.libraryRev > warm.libraryRev);
+        assertEquals(1, changed.rows.size());
+        assertEquals(2, changed.rows.get(0).count);
+        TagCatalog.flushPendingCacheWrites();
+        sql.execSQL("UPDATE media SET uri='content://tag-opt/moved.png' WHERE id=?", new Object[]{a});
+        assertEquals("content://tag-opt/moved.png", TagCatalog.readCatalog(db, TagGroups.ALL, true).get(0).coverUri);
+        TagCatalog.flushPendingCacheWrites();
+
+        sql.beginTransaction();
+        try {
+            sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
+            sql.execSQL("DELETE FROM media_tags WHERE media_id=?", new Object[]{a});
+            SidecarManager.endImport(sql, true);
+            sql.setTransactionSuccessful();
+        } finally {
+            sql.endTransaction();
+        }
+        var imported = TagCatalog.readCatalog(db, TagGroups.ALL, true);
+        assertEquals(2, imported.size());
+        assertEquals(1, imported.get(0).count);
+        assertEquals("content://tag-opt/b.png", imported.get(0).coverUri);
+        assertEquals("content://tag-opt/moved.png", imported.get(1).coverUri);
+        TagCatalog.flushPendingCacheWrites();
+    }
+
+    @Test public void coverWriteCannotPromoteLegacyGlobalRevisionIntoTagStats() {
+        db = AppDatabase.get(ctx);
+        SQLiteDatabase sql = db.getWritableDatabase();
+        long tag = db.createTag("旧统计");
+        long media = seedMedia("only.png", 1);
+        db.addTagToMedia(media, tag, "MANUAL", 1);
+        db.setRating(media, 4);
+        long revision = CatalogRevision.read(sql).forMask(CatalogRevision.TAGS);
+        sql.execSQL("INSERT OR REPLACE INTO tag_stats_cache(tag_id,media_count,library_rev,sort_key)"
+                + " VALUES(?,42,?,'sticky_visible_v2')", new Object[]{tag, revision});
+        assertEquals("content://tag-opt/only.png", TagCatalog.resolveCoversBatch(db, List.of(tag)).get(tag));
+        TagCatalog.flushPendingCacheWrites();
+        var rows = TagCatalog.readCatalog(db, TagGroups.ALL, false);
+        assertEquals(1, rows.get(0).count);
+        TagCatalog.flushPendingCacheWrites();
+    }
+
     @Test public void batchFallbackSelectsHighestVisibleMemberForEachRequestedTag() {
         db = AppDatabase.get(ctx);
         SQLiteDatabase sql = db.getWritableDatabase();

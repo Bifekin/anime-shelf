@@ -466,6 +466,60 @@ public class SimilarConflictWorkbenchTest {
         }
     }
 
+    @Test public void reviewSkipsRecognitionHeartbeatsAndRechecksWhenIndexingFinishes()throws Exception{
+        try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup()){
+            var a=host.get();idle(a);
+            android.content.BroadcastReceiver receiver=ReflectionHelpers.getField(a,"changes");
+            var event=new android.content.Intent(a.getPackageName()+ModelTasks.CHANGED);
+            receiver.onReceive(a,event.putExtra(ModelTasks.EXTRA_SOURCE,ModelTasks.ASSIST));
+            assertFalse((boolean)ReflectionHelpers.getField(a,"indexReloadScheduled"));
+            var type=com.animeshelf.app.imagesearch.ImageSearchService.class;
+            String token=ReflectionHelpers.getStaticField(type,"liveToken");
+            Object previous=ReflectionHelpers.getStaticField(type,"liveProgress");
+            try{
+                ReflectionHelpers.setStaticField(type,"liveToken","scan");
+                var status=new com.animeshelf.app.imagesearch.ImageSearchService.Progress(
+                        "scan",new LibraryQuery().json(),new ImageSearchIndex.Coverage(20,11),11,0);
+                ReflectionHelpers.setStaticField(type,"liveProgress",status);
+                receiver.onReceive(a,event.putExtra(ModelTasks.EXTRA_SOURCE,ModelTasks.IMAGE_SEARCH));
+                SimilarImageClusters.Status saved=ReflectionHelpers.getField(a,"saved");
+                assertEquals(11,saved.coverage().ready());
+                assertFalse((boolean)ReflectionHelpers.getField(a,"indexReloadScheduled"));
+                ReflectionHelpers.setStaticField(type,"liveProgress",null);
+                receiver.onReceive(a,event);
+                assertTrue((boolean)ReflectionHelpers.getField(a,"indexReloadScheduled"));
+            }finally{
+                ReflectionHelpers.setStaticField(type,"liveProgress",previous);
+                ReflectionHelpers.setStaticField(type,"liveToken",token);
+            }
+        }
+    }
+
+    @Test public void recoveryMenuHidesRetiredRulesAndOnlyResumesCurrentProofs()throws Exception{
+        long keep=add("resume","a.jpg",1,0);
+        long copy=add("resume","b.jpg",1,keep);
+        var runner=ConfirmedBatchFixture.create(new BatchStore(context),"demo",null,true);
+        sql.execSQL("UPDATE review_batch SET rule='{}' WHERE id=?",new Object[]{runner.batch});
+        try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup()){
+            var a=host.get();idle(a);
+            BatchWorkbench work=ReflectionHelpers.getField(a,"batches");
+            assertFalse(work.canRecover());
+            sql.execSQL("UPDATE review_batch SET rule=? WHERE id=?",new Object[]{BatchStore.QUICK_RULE,runner.batch});
+            work.checkRecovery();idle(a);assertTrue(work.canRecover());
+            work.recover();
+            var list=ShadowAlertDialog.getLatestAlertDialog();
+            Shadows.shadowOf(list).clickOnItem(0);
+            var confirm=ShadowAlertDialog.getLatestAlertDialog();
+            confirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            idle(a);
+            assertFalse(work.busy());
+            assertFalse(work.canRecover());
+            assertEquals(0,db.mediaState(keep));assertEquals(1,db.mediaState(copy));
+            assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM review_batch",null));
+            assertEquals(1,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM merge_receipt",null));
+        }
+    }
+
     @Test public void stopDuringExactMergeLeavesNextUnitUntouchedAndCanFinishOnce()throws Exception{
         long a=add("Pairs","a.jpg",1,0),aa=add("Pairs","aCopy.jpg",1,a);
         long b=add("Pairs","b.jpg",2,a),bb=add("Pairs","bCopy.jpg",2,a);

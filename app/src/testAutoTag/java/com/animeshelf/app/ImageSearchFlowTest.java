@@ -76,6 +76,22 @@ public class ImageSearchFlowTest {
         return new ImageSearchIndex.Features(digest,fingerprint.summary(),fingerprint.local(),dino,new byte[ImageSearchIndex.SSCD_DIMS]);
     }
 
+    @Test public void recognitionProgressDoesNotEnqueueImageIndexCoverage(){
+        try(var host=Robolectric.buildActivity(ImageSearchActivity.class).setup()){
+            var activity=host.get();
+            android.os.Handler main=ReflectionHelpers.getField(activity,"main");
+            Runnable refresh=ReflectionHelpers.getField(activity,"refreshCoverage");
+            android.content.BroadcastReceiver receiver=ReflectionHelpers.getField(activity,"changes");
+            var event=new Intent(activity.getPackageName()+ModelTasks.CHANGED);
+            receiver.onReceive(activity,event.putExtra(ModelTasks.EXTRA_SOURCE,ModelTasks.ASSIST));
+            assertFalse(main.hasCallbacks(refresh));
+            receiver.onReceive(activity,event.putExtra(ModelTasks.EXTRA_SOURCE,ModelTasks.IMAGE_SEARCH));
+            assertTrue(main.hasCallbacks(refresh));
+            host.pause().stop();
+            assertFalse(main.hasCallbacks(refresh));
+        }
+    }
+
     @Test public void folderAndAlbumRespectLiveMediaAndNestPolicy() {
         Models.MediaItem parent=image("parent","Pictures/A/");
         Models.MediaItem child=image("child","Pictures/A/B/");

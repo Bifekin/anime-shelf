@@ -48,6 +48,13 @@ public class ModelTasksTest {
         item.name="blue.png";item.uri="content://upgrade/blue.png";item.relativePath="Pictures/";
         item.width=100;item.height=100;item.dateModified=20;item.size=900;
         long id=db.upsertMedia(item);
+        Models.MediaItem other=new Models.MediaItem();
+        other.name="variant.png";other.uri="content://upgrade/variant.png";other.relativePath=item.relativePath;
+        other.width=100;other.height=100;other.dateModified=21;other.size=910;
+        long member=db.upsertMedia(other);
+        var stacks=new StackRepository(db);
+        long stack=stacks.group(List.of(id,member),null);
+        stacks.covers(Map.of(stack,member),null);
         long tag=db.createTag("蓝天"),excluded=db.createTag("草原");
         db.addTagToMedia(id,tag,"MANUAL",1);
         new AssistStore(db).map("blue_sky",tag);
@@ -64,6 +71,12 @@ public class ModelTasksTest {
         sql.execSQL("INSERT INTO model_tasks(kind,token,scope,state,created,updated) VALUES"
                 +"('visual','v','{}','PAUSED',1,1),('recognition','p','pixai:selection:old','RUNNING',2,2),"
                 +"('recognition','h','haruka:selection:active','PAUSED',3,3),('image_search','s','{}','PARTIAL',4,4)");
+        // rc.2 had extra review columns, independent from Haruka and saved library stacks.
+        sql.execSQL("ALTER TABLE review_group ADD COLUMN offers INTEGER DEFAULT 0");
+        sql.execSQL("ALTER TABLE review_group ADD COLUMN chosen INTEGER DEFAULT 0");
+        sql.execSQL("ALTER TABLE review_batch ADD COLUMN merge_files INTEGER");
+        sql.execSQL("INSERT INTO review_batch(id,state,rule) VALUES('draft','SCAN','{}')");
+        sql.execSQL("INSERT INTO review_group(batch,leader,state) VALUES('draft',1,'NEW')");
         sql.setVersion(34);
         db.close();
         sql=db.getWritableDatabase();
@@ -76,6 +89,17 @@ public class ModelTasksTest {
         assertEquals("PARTIAL",tasks.attempt(ModelTasks.IMAGE_SEARCH,"s").state);
         assertEquals(1,NavigationMenu.scalar(db,"SELECT COUNT(*) FROM image_search_features"));
         assertEquals(1,NavigationMenu.scalar(db,"SELECT COUNT(*) FROM "+AssistEngine.HARUKA.table));
+        try(var c=sql.rawQuery("SELECT scores FROM "+AssistEngine.HARUKA.table+" WHERE media_id=?",new String[]{""+id})){
+            assertTrue(c.moveToFirst());assertArrayEquals(new byte[]{1,2},c.getBlob(0));
+        }
+        assertEquals(stack,db.getMedia(id).stackId);
+        assertEquals(stack,db.getMedia(member).stackId);
+        assertEquals(member,android.database.DatabaseUtils.longForQuery(sql,"SELECT cover_media_id FROM media_stacks WHERE id=?",new String[]{""+stack}));
+        assertEquals(2,NavigationMenu.scalar(db,"SELECT COUNT(*) FROM media_stack_items"));
+        assertEquals(0,NavigationMenu.scalar(db,"SELECT COUNT(*) FROM review_batch"));
+        try(var cols=sql.rawQuery("PRAGMA table_info(review_group)",null)){
+            while(cols.moveToNext())assertFalse(Set.of("offers","chosen","exact","stacks").contains(cols.getString(1)));
+        }
         assertEquals(tag,db.getTagsForMedia(id).get(0).id);
         assertEquals(Long.valueOf(tag),new AssistStore(db).mappings().get("blue_sky"));
         assertEquals(id,new AutoTagStore(db).excluded(excluded,0).get(0).id);

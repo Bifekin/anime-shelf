@@ -199,9 +199,8 @@ public class MainActivity extends BaseGalleryActivity {
                 deferredStartupState=null;
                 if(result!=null)Ui.toast(this,result);
                 if(foreground){
-                    scheduleMetadataCount();
                     AutoScan.resume(this);
-                    resumeLibrary();
+                    resumeLibrary(false);
                 }
             });
         });
@@ -229,9 +228,8 @@ public class MainActivity extends BaseGalleryActivity {
                 deferredStartupState=null;
                 if(result!=null)Ui.toast(this,result);
                 if(foreground){
-                    scheduleMetadataCount();
                     AutoScan.resume(this);
-                    resumeLibrary();
+                    resumeLibrary(false);
                 }
             });
         });
@@ -273,17 +271,15 @@ public class MainActivity extends BaseGalleryActivity {
         boolean showHeaders=DisplayOptions.showGroupHeaders(this);
         boolean headerPrefChanged=showHeaders!=lastShowGroupHeaders;
         lastShowGroupHeaders=showHeaders;
-        boolean wasFirstResume=firstResume;
-        if(!recoveringStartup){
-            scheduleMetadataCount();
-            resumeLibrary();
-            if(headerPrefChanged&&!wasFirstResume&&tab==0)loadPhotos();
-        }
+        if(!recoveringStartup)resumeLibrary(headerPrefChanged&&tab==0);
     }
 
     private static final int SEARCH_REQUEST=5301;
     private String searchRevision;
-    private void resumeLibrary(){
+    private volatile int libraryGeneration;
+    private void resumeLibrary(boolean reloadPhotoOptions){
+        int token=++libraryGeneration;
+        scheduleMetadataCount();
         StartupView.home(this,selectedNavigation());
         checkInterruptedTasks();
         View rootView=((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);
@@ -293,16 +289,22 @@ public class MainActivity extends BaseGalleryActivity {
             try{MetadataQueue.changed(app);}
             catch(Exception error){android.util.Log.w("AnimeShelf","Cannot refresh pending metadata",error);}
         });
-        if(!firstResume&&searchRevision!=null){
-            String before=searchRevision;
-            searchRevision=null;
-            TaskUi.worker.execute(()->{
-                boolean changed=true;
-                try{changed=!before.equals(BrowseIndexCache.revision(AppDatabase.get(app)));}
-                finally{if(changed)runOnUiThread(()->{if(foreground&&!isDestroyed())onFilesChanged();});}
-            });
-        }else if(!firstResume)onFilesChanged();
-        else com.animeshelf.app.hidden.HiddenRecovery.request(AppDatabase.get(app));
+        String before=searchRevision;
+        searchRevision=null;
+        // Banner and pending count were already requested above. Rebuild the active view once.
+        if(firstResume)com.animeshelf.app.hidden.HiddenRecovery.request(AppDatabase.get(app));
+        else if(reloadPhotoOptions)filterPhotos();
+        else if(before==null)refreshSection();
+        else TaskUi.worker.execute(()->{
+            if(token!=libraryGeneration)return;
+            boolean changed=true;
+            try{changed=!before.equals(BrowseIndexCache.revision(AppDatabase.get(app)));}
+            finally{
+                if(changed)runOnUiThread(()->{
+                    if(token==libraryGeneration&&foreground&&!isDestroyed())refreshSection();
+                });
+            }
+        });
         firstResume=false;
         if(startupGallery!=null){
             Intent last=startupGallery;
@@ -310,7 +312,7 @@ public class MainActivity extends BaseGalleryActivity {
             startActivity(last);
         }
     }
-    @Override protected void onPause(){metadataGeneration++;searchHandler.removeCallbacks(refreshMetadataCount);foreground=false;backMenuOpenedAt=-1;super.onPause();}
+    @Override protected void onPause(){libraryGeneration++;metadataGeneration++;searchHandler.removeCallbacks(refreshMetadataCount);foreground=false;backMenuOpenedAt=-1;super.onPause();}
 
     private void checkInterruptedTasks(){
         FileJobs jobs=FileJobs.get(this);
@@ -342,7 +344,19 @@ public class MainActivity extends BaseGalleryActivity {
     @Override protected void onFilesChanged(){
         View rootView=((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);
         if(rootView instanceof ViewGroup)FileTaskBanner.refresh(this,(ViewGroup)rootView,1);
-        scheduleMetadataCount();if(recoveringStartup)return;if(tab==0&&photosPager!=null)photosPager.refreshVisible(photosGrid);else if(albumBrowser!=null)albumBrowser.reload();else if(folderBrowser!=null)folderBrowser.reload();else if(tagBrowser!=null)tagBrowser.reload();else if(ratingBrowser!=null)ratingBrowser.reload();else if(modelRecommendations!=null)modelRecommendations.reload();else showSection(tab);
+        libraryGeneration++;
+        scheduleMetadataCount();
+        if(!recoveringStartup)refreshSection();
+    }
+
+    private void refreshSection(){
+        if(tab==0&&photosPager!=null)photosPager.refreshVisible(photosGrid);
+        else if(albumBrowser!=null)albumBrowser.reload();
+        else if(folderBrowser!=null)folderBrowser.reload();
+        else if(tagBrowser!=null)tagBrowser.reload();
+        else if(ratingBrowser!=null)ratingBrowser.reload();
+        else if(modelRecommendations!=null)modelRecommendations.reload();
+        else showSection(tab);
     }
 
     @Override protected void onModelStateChanged() {
@@ -586,7 +600,7 @@ public class MainActivity extends BaseGalleryActivity {
         root.setClipToPadding(false);
         root.setBackgroundColor(GalleryTone.of(this).page);
 
-        browseUi=new MediaBrowseUi(this,title,findViewById(R.id.btnSearch),query,mediaFilterExpanded||!query.isEmpty(),value->{query=value;loadPhotos();});
+        browseUi=new MediaBrowseUi(this,title,findViewById(R.id.btnSearch),query,mediaFilterExpanded||!query.isEmpty(),value->{query=value;filterPhotos();});
         search=browseUi.input;
 
         PullScanLayout frame = new PullScanLayout(this);
@@ -715,6 +729,11 @@ public class MainActivity extends BaseGalleryActivity {
         if(request==Bookmarks.OPEN_REQUEST){navigation();return;}if(result!=RESULT_OK)return;if(request==93&&tab==0){photosAdapter.setSelectionMode(false);loadPhotos();}else if(request==BatchRenameActivity.REQUEST&&tab==0)completeFileSelection();else if(request==CategoryOrderEditor.REQUEST){if(tagBrowser!=null)tagBrowser.reload();if(folderBrowser!=null)folderBrowser.reload();}}
     private void loadPhotos() {
         scheduleMetadataCount();
+        filterPhotos();
+    }
+
+    // Filename edits do not change the library-wide pending metadata count.
+    private void filterPhotos() {
         if(photosGrid==null)return;
         if(photosPager==null){
             photosPager=new PagedGrid(this,photosGrid,photosAdapter,count->{

@@ -855,21 +855,13 @@ public final class TagBrowser extends LinearLayout {
         pendingCoverIds.clear();
         if (prioritized.isEmpty()) return;
 
-        String sortKey = coverSortKey;
-        Map<Long, Integer> counts = new HashMap<>(prioritized.size() * 2);
-        for (int i = 0; i < prioritized.size(); i++) {
-            long id = prioritized.get(i);
-            Models.Tag tag = catalogById.get(id);
-            if (tag != null) counts.put(id, tag.count);
-        }
-
         for (int start = 0; start < prioritized.size(); start += TagCatalog.COVER_BATCH_SIZE) {
             List<Long> batch = new ArrayList<>(prioritized.subList(
                     start, Math.min(start + TagCatalog.COVER_BATCH_SIZE, prioritized.size())));
             coverWorker.execute(() -> {
                 if (disposed || token != generation) return;
                 try {
-                    Map<Long, String> resolved = TagCatalog.resolveCoversBatch(db, batch, sortKey, counts);
+                    Map<Long, String> resolved = TagCatalog.resolveCoversBatch(db, batch);
                     if (resolved.isEmpty()) return;
                     activity.runOnUiThread(() -> {
                         if (disposed || token != generation || activity.isFinishing()) return;

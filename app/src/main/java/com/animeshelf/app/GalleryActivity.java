@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class GalleryActivity extends BaseGalleryActivity {
     public static final String EXTRA_ORIGINAL_ID="imageSearchOriginalId";
@@ -47,6 +48,8 @@ public class GalleryActivity extends BaseGalleryActivity {
     private SidecarManager sidecar;
     private PagedGrid pager;private LinearLayout selectionTop;
     private volatile int childrenGeneration;
+    private boolean childrenStopped;
+    private final AtomicReference<Runnable> nextChildRead=new AtomicReference<>();
     private String childrenFolder;
     private boolean checkingDuplicates,readingDuplicateCache;
     private int unreadableDuplicates;
@@ -191,10 +194,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         boolean showHeaders=DisplayOptions.showGroupHeaders(this);
         boolean headerPrefChanged=showHeaders!=lastShowGroupHeaders;
         lastShowGroupHeaders=showHeaders;
-        if(!firstResume){
-            if(headerPrefChanged&&!duplicateResults())load();
-            else refreshGallery();
-        }
+        if(!firstResume)refreshGallery(headerPrefChanged&&!duplicateResults());
         firstResume=false;
     }
     @Override protected void clearSubmittedSelection(java.util.Set<Long> ids){
@@ -204,7 +204,7 @@ public class GalleryActivity extends BaseGalleryActivity {
     @Override protected void onFilesChanged(){
         View rootView=((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);
         if(rootView instanceof ViewGroup)FileTaskBanner.refresh(this,(ViewGroup)rootView,1);
-        refreshGallery();
+        refreshGallery(false);
     }
     @Override protected void onModelStateChanged() {
         if (pager != null && !duplicateResults()) pager.refreshAt(pager.position());
@@ -214,13 +214,18 @@ public class GalleryActivity extends BaseGalleryActivity {
         if("smart".equals(mode)&&pager!=null)
             OriginUi.refreshIfAffected(this,browseQuery(),()->pager.refreshVisible(grid));
     }
-    private void refreshGallery(){
+    private void refreshGallery(boolean reloadOptions){
         if(adapter==null)return;
         PagedGrid.Position anchor=pager==null?null:pager.position();
         boolean visibility = com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp();
-        boolean hideNow = showHidden && !visibility && ("smart".equals(mode) || "album".equals(mode));
+        boolean hideNow = showHidden && !visibility && ("smart".equals(mode) || "album".equals(mode) || nestedFolder);
         showHidden = visibility;
         if(hideNow)grid.setPrefix(null);
+        if(reloadOptions&&!hideNow){
+            if(nestedFolder||"album".equals(mode)||"smart".equals(mode))showChildren();
+            load();
+            return;
+        }
         showChildren();
         if(pager!=null){
             if(managing())pager.reorder(effectiveQuery());
@@ -284,7 +289,30 @@ public class GalleryActivity extends BaseGalleryActivity {
         SessionSort.copyView(view,sessionView);
         pager.reorder(effectiveQuery());
     }
+    @Override protected void onStart(){
+        childrenStopped=false;
+        super.onStart();
+    }
+    @Override protected void onStop(){
+        childrenStopped=true;
+        childrenGeneration++;
+        nextChildRead.set(null);
+        super.onStop();
+    }
+
+    // Keep only the latest request while the shared interaction worker is busy.
+    private void readChildren(int token,Runnable read){
+        if(nextChildRead.getAndSet(()->{
+            if(token==childrenGeneration&&!isDestroyed()&&!isFinishing())read.run();
+        })!=null)return;
+        TaskUi.interactionWorker.execute(()->{
+            Runnable latest=nextChildRead.getAndSet(null);
+            if(latest!=null)latest.run();
+        });
+    }
+
     private void showChildren() {
+        if(childrenStopped)return;
         int token=++childrenGeneration;findViewById(R.id.childScroll).setVisibility(View.GONE);
         ((LinearLayout)findViewById(R.id.childRow)).removeAllViews();
         if("folder".equals(mode)){
@@ -293,9 +321,10 @@ public class GalleryActivity extends BaseGalleryActivity {
             return;
         }
         if((!"album".equals(mode)&&!"smart".equals(mode))||id<=0){grid.setPrefix(null);return;}
-        TaskUi.interactionWorker.execute(()->{
+        readChildren(token,()->{
             try{
                 List<Models.Album> children=db.getChildAlbumDefinitions(id);
+                if(token!=childrenGeneration)return;
                 CategoryOrder.albums(this,children);
                 runOnUiThread(()->{
                     if(isDestroyed()||isFinishing()||token!=childrenGeneration)return;
@@ -373,10 +402,10 @@ public class GalleryActivity extends BaseGalleryActivity {
             if(folderSelection!=null)folderSelection.rows(java.util.Collections.emptyList());
             grid.setPrefix(null);
         }
-        TaskUi.interactionWorker.execute(()->{
-            if(isDestroyed()||isFinishing()||token!=childrenGeneration)return;
+        readChildren(token,()->{
             try{
                 List<Models.FolderNode> folders=db.getChildFolderDefinitions(path);
+                if(token!=childrenGeneration)return;
                 runOnUiThread(()->applyChildFolders(token,folders,changedFolder));
             }catch(Exception error){
                 runOnUiThread(()->{
@@ -409,21 +438,26 @@ public class GalleryActivity extends BaseGalleryActivity {
         }
         if(needsCover.isEmpty())return;
         String sortKey=CategoryCovers.folderSortKey(this,db);
-        for(int start=0;start<needsCover.size();start+=CategoryCovers.COVER_BATCH_SIZE){
-            List<Models.FolderNode> batch=new ArrayList<>(needsCover.subList(
-                    start,Math.min(start+CategoryCovers.COVER_BATCH_SIZE,needsCover.size())));
-            TaskUi.albumReadWorker.execute(()->{
-                if(isDestroyed()||isFinishing()||token!=childrenGeneration)return;
+        // Queue at most two batches per page. Yield to newly visible pages between batches.
+        int size=CategoryCovers.COVER_BATCH_SIZE;
+        class CoverReader implements Runnable {
+            int start;
+            CoverReader(int start){this.start=start;}
+            @Override public void run(){
+                if(token!=childrenGeneration||isDestroyed()||isFinishing())return;
                 try{
-                    java.util.Map<String,String> resolved=CategoryCovers.resolveFolderCoversBatch(this,db,batch,sortKey,true);
-                    if(resolved.isEmpty())return;
-                    runOnUiThread(()->{
-                        if(isDestroyed()||isFinishing()||token!=childrenGeneration)return;
-                        prefix.updateCovers(resolved);
+                    var batch=needsCover.subList(start,Math.min(start+size,needsCover.size()));
+                    var resolved=CategoryCovers.resolveFolderCoversBatch(GalleryActivity.this,db,batch,sortKey,true);
+                    if(!resolved.isEmpty()&&token==childrenGeneration)runOnUiThread(()->{
+                        if(token==childrenGeneration&&!isDestroyed()&&!isFinishing())prefix.updateCovers(resolved);
                     });
                 }catch(Exception ignored){}
-            });
+                start+=2*size;
+                if(start<needsCover.size()&&token==childrenGeneration)TaskUi.albumReadWorker.execute(this);
+            }
         }
+        TaskUi.albumReadWorker.execute(new CoverReader(0));
+        if(needsCover.size()>size)TaskUi.albumReadWorker.execute(new CoverReader(size));
     }
 
     private void viewMenu(){
