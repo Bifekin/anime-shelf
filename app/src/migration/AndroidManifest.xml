@@ -1,0 +1,12 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries><package android:name="com.animeshelf.app" /></queries>
+    <application>
+        <provider
+            android:name=".HandoffProvider"
+            android:authorities="${applicationId}.transfer"
+            android:exported="false"
+            android:grantUriPermissions="false">
+            <grant-uri-permission android:pathPrefix="/transfer/" />
+        </provider>
+    </application>
+</manifest>

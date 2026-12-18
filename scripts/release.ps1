@@ -3,6 +3,7 @@ param(
     [switch]$Offline,
     [switch]$Emulator,
     [switch]$Archive,
+    [switch]$WithMigration,
     [string]$SigningDirectory = (Join-Path $HOME "AnimeShelf-Signing")
 )
 $ErrorActionPreference = "Stop"
@@ -29,6 +30,10 @@ try {
     $arguments = @("-p", $project, "--no-daemon", "--no-configuration-cache", "--console=plain", "--no-parallel", "--max-workers=3")
     if ($Offline) { $arguments += "--offline" }
     if ($Emulator) { $arguments += "-PemulatorX86=true" }
+    if ($WithMigration) {
+        $arguments += "-PlegacyMigration=true"
+        $arguments += if ($Archive) { ":app:archiveMigrationApk" } else { ":app:assembleMigration" }
+    }
     $arguments += if ($Archive) { ":app:archiveReleaseApk" } else { ":app:assembleRelease" }
     & (Join-Path $project "gradlew.bat") @arguments
     if ($LASTEXITCODE -ne 0) { throw "Release build failed." }
