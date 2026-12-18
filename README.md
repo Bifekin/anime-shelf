@@ -197,6 +197,14 @@ v107 已通过 366 项定向回归测试、工作包构建和静态检查，安�
 
 默认输出 ARM64 包。加 `-PemulatorX86=true` 可单独生成 x86_64 验收包。模型权重按需导入或下载。加速器运行于独立进程，设备不支持或执行失败时回退 CPU。签名构建示例为 `.\scripts\release.ps1 -Offline -Archive`，需要当前账户下已配置的正式密钥和已缓存的依赖。签名密码和私钥不得入库。发布后始终复用首次签名身份，切勿重新生成替换。仅在私人屏幕上使用 `.\scripts\release.ps1 -RevealPassword` 查看密码，离线分开保存密钥库和密码。
 
+本地安装的正式更新需保留首次签名，相关说明见 [Android 应用签名](https://developer.android.com/studio/publish/app-signing)。请将 `animeshelf.p12` 与密码分开离线保管。当前 Windows 账户可使用 `.\scripts\release.ps1 -CheckOnly` 执行本机验签。更换电脑、系统或账户后，把离线介质的目录传给下列命令，用 JDK 17 验证密钥可用性和公开指纹。使用 [Read-Host 的受保护输入](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/read-host) 时不要把密码写入命令行或仓库。检查本身不运行 Gradle，不复制或导入密钥。私钥原件不得放入项目目录。
+
+```powershell
+.\scripts\release.ps1 -PromptPassword -CheckOnly -SigningDirectory 'X:\AnimeShelf-Signing'
+```
+
+校验成功后，需要签名构建时将 `-CheckOnly` 换为 `-Offline -Archive`。若仍在兼容升级期间，额外加 `-WithMigration`，并在保有原图搜版签名的环境执行。正式密钥与旧图搜版密钥分属不同应用。常规更新无需迁出包。对照 [第三方组件及模型](THIRD_PARTY_NOTICES.md) 核查本次分发内容。
+
 APK 输出到 `app/build/outputs/apk/<buildType>`。显式运行归档任务才复制到 `build/delivery`，遇到同名不同内容的文件会拒绝覆盖。旧安装一次性兼容构建需显式指定 `-PlegacyMigration=true :app:archiveMigrationApk`，必须核对旧版签名指纹。不要卸载旧应用来解决冲突。具体步骤以对应版本的验收记录为准。
 
 从 2.0.139 起，两个分发构建会在组装完成时验证实际 APK 的签名和公开证书指纹。单独检查已有 APK 可使用下面的命令，路径相对项目根目录，可只传一项，不需要私钥。此命令只核对签名，仍需另外核对安装 ID、版本和文件摘要。

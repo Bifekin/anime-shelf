@@ -12,6 +12,7 @@
 !/app/
 /app/*
 !/app/build.gradle
+!/app/distribution-certificates.properties
 !/app/proguard-rules.pro
 !/app/src/
 !/core-storage/
@@ -47,6 +48,7 @@
 !/scripts/
 /scripts/*
 !/scripts/ReleaseKey.java
+!/scripts/VerifyReleaseKey.java
 !/scripts/release.ps1
 !/scripts/build-handoff.ps1
 !/scripts/generate_release_keystore.ps1

@@ -9,6 +9,7 @@ android {
 
     defaultConfig {
         minSdk 29
+        ndk { abiFilters rootProject.ext.animeShelfTargetAbi }
         consumerProguardFiles 'consumer-rules.pro'
     }
 

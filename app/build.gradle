@@ -3,8 +3,13 @@ plugins {
 }
 
 // Public signer pins are shared with the migration handshake. Never substitute a local debug key.
-def releasePin = '0f05fb83956e50e1f9709abcfe35d70fe931c31a3c1415c9e88d97162dd33a2d'
-def migrationPin = '1c9e8e252b4b2a2744b795170e3c275a3f15ecdcc9c41fe0f41040bbff9058f3'
+def signerPins = new Properties()
+file("distribution-certificates.properties").withInputStream { signerPins.load(it) }
+def releasePin = signerPins.getProperty('release')
+def migrationPin = signerPins.getProperty('migration')
+if (!(releasePin ==~ /[0-9a-f]{64}/) || !(migrationPin ==~ /[0-9a-f]{64}/) || releasePin == migrationPin) {
+    throw new GradleException('Check public distribution certificate pins')
+}
 def verifySigner = { File apk, String pin ->
     def result = new com.android.apksig.ApkVerifier.Builder(apk).build().verify()
     if (!result.verified || result.signerCertificates.size() != 1) {
@@ -33,10 +38,55 @@ tasks.register('verifyDistributionSigners') {
 }
 
 def vectorTrial = providers.gradleProperty('vectorTrial').map { it.toBoolean() }.getOrElse(false)
-def emulator = providers.gradleProperty('emulatorX86').map { it.toBoolean() }.getOrElse(false)
 def legacyMigration = providers.gradleProperty('legacyMigration').map { it.toBoolean() }.getOrElse(false)
-def targetAbi = emulator ? 'x86_64' : 'arm64-v8a'
+def targetAbi = rootProject.ext.animeShelfTargetAbi
+def fullReleaseChecks = providers.gradleProperty('fullReleaseChecks').map { it.toBoolean() }.getOrElse(false)
 def allQnnSocs = providers.gradleProperty('includeAllQnnSocs').map { it.toBoolean() }.getOrElse(false)
+
+// Inspect the packaged files rather than assuming every configured asset was merged.
+def verifyDistributionContents = { File apk ->
+    new java.util.zip.ZipFile(apk).withCloseable { zip ->
+        def required = ['assets/dexopt/baseline.prof', 'assets/notices/THIRD_PARTY_NOTICES.md',
+                        'assets/notices/licenses/Apache-2.0.txt', 'assets/notices/licenses/bouncycastle-LICENSE.txt',
+                        'assets/notices/licenses/exifinterface-LICENSE.txt',
+                        'assets/notices/licenses/metadata-extractor-source-notice.txt',
+                        'assets/notices/licenses/xmpcore-BSD-3-Clause.txt',
+                        'assets/haruka-qnn.onnx', 'assets/haruka-qnn.json', 'assets/haruka-tags.tsv',
+                        'assets/haruka-zh-reference.tsv', 'assets/pixai-tags.tsv', 'assets/image-search/SSCD-LICENSE.txt',
+                        'assets/accelerated-onnxruntime-LICENSE.txt', 'assets/onnxruntime-qnn-LICENSE.txt',
+                        'assets/qualcomm-qnn-runtime-LICENSE.pdf']
+        def nativeLibraries = ['libanimeshelf_fileops.so', 'libonnxruntime.so', 'libonnxruntime4j_jni.so']
+        if (targetAbi == 'arm64-v8a') {
+            nativeLibraries.addAll(['libQnnGpu.so', 'libQnnHtp.so', 'libQnnHtpV79Skel.so',
+                                     'libQnnHtpV79Stub.so', 'libonnxruntime_providers_qnn.so'])
+        }
+        required += nativeLibraries.collect { "lib/${targetAbi}/${it}".toString() }
+        required.each { name ->
+            if ((zip.getEntry(name)?.size ?: 0) <= 0)
+                throw new GradleException("Missing distribution asset: ${name}")
+        }
+        zip.entries().each { entry ->
+            String path = entry.name
+            if (path.endsWith('/libvector_trial.so') ||
+                    (path.startsWith('lib/') && path.endsWith('.so') && !path.startsWith("lib/${targetAbi}/")) ||
+                    (path.endsWith('.onnx') && path != 'assets/haruka-qnn.onnx') ||
+                    path ==~ /(?i).*\.(p12|jks|keystore|dpapi|db|sqlite|pfx)/)
+                throw new GradleException('Unexpected binary, data file or ABI in distribution APK')
+        }
+    }
+}
+
+def noticesDir = layout.buildDirectory.dir('generated/assets/runtimeNotices')
+def bundleNotices = tasks.register('bundleRuntimeNotices', Sync) {
+    from(rootProject.file('THIRD_PARTY_NOTICES.md')) { into 'notices' }
+    from(rootProject.file('licenses')) {
+        into 'notices/licenses'
+        include 'Apache-2.0.txt', 'bouncycastle-LICENSE.txt', 'exifinterface-LICENSE.txt',
+                'metadata-extractor-source-notice.txt', 'xmpcore-BSD-3-Clause.txt'
+    }
+    into noticesDir
+}
+tasks.named('preBuild').configure { dependsOn(bundleNotices) }
 
 android {
     namespace 'com.animeshelf.app'
@@ -47,8 +97,8 @@ android {
         applicationId 'com.animeshelf.app'
         minSdk 29
         targetSdk 35
-        versionCode 278
-        versionName '2.0.141'
+        versionCode 279
+        versionName '2.0.142'
         ndk { abiFilters targetAbi }
         buildConfigField 'String', 'RELEASE_CERT_SHA256', '"'+releasePin+'"'
         buildConfigField 'String', 'LEGACY_CERT_SHA256', '"'+migrationPin+'"'
@@ -123,6 +173,7 @@ android {
         main {
             java.srcDirs += ['src/autoTag/java', 'src/autoTagGpu/java']
             res.srcDirs += 'src/autoTag/res'
+            assets.srcDir(noticesDir)
             assets.srcDirs += ['src/autoTag/assets', 'src/autoTagGpu/assets', 'src/imageSearch/assets']
         }
         test { java.srcDirs += ['src/testAutoTag/java', 'src/testAutoTagGpu/java'] }
@@ -137,7 +188,21 @@ android {
                 systemProperty 'robolectric.offline', 'true'
                 systemProperty 'robolectric.dependency.dir', System.getenv('ROBOLECTRIC_JAR_DIR')
             }
-            maxHeapSize = '2048m'
+            maxHeapSize = fullReleaseChecks ? '3072m' : '2048m'
+            if (fullReleaseChecks) {
+                maxParallelForks = 1
+                forkEvery = 32
+                systemProperty 'quickFullScale', 'true'
+                environment 'IMAGE_SEARCH_SCALE_PROBE', '1'
+                environment 'ANIMESHELF_SCALE_HANDOFF', 'true'
+                def fixtureDir = System.getenv('IMAGE_SEARCH_MODEL_FIXTURES')
+                outputs.upToDateWhen { false }
+                doFirst {
+                    if (!fixtureDir || !['sscd-mixup-224.onnx', 'dinov2-small-q8.onnx'].every {
+                        new File(fixtureDir, it).isFile()
+                    }) throw new GradleException('Set IMAGE_SEARCH_MODEL_FIXTURES to the verified SSCD and DINOv2 model directory before full release checks.')
+                }
+            }
         }
     }
     applicationVariants.all { variant ->
@@ -149,7 +214,10 @@ android {
         if (variant.name in ['migration', 'release']) {
             def pin = variant.name == 'migration' ? migrationPin : releasePin
             variant.assembleProvider.configure {
-                doLast { verifySigner(apk.get().asFile, pin) }
+                doLast {
+                    verifySigner(apk.get().asFile, pin)
+                    verifyDistributionContents(apk.get().asFile)
+                }
             }
         }
         tasks.register("archive${variant.name.capitalize()}Apk") {

@@ -1,7 +1,7 @@
 // Only loaded with -PvectorTrial=true. Release, migration and preview have no
 // Rust dependency or additional JNI entry points. The standard benchmark also
 // builds without a Rust toolchain.
-def abi = providers.gradleProperty('emulatorX86').map { it.toBoolean() }.getOrElse(false) ? 'x86_64' : 'arm64-v8a'
+def abi = rootProject.ext.animeShelfTargetAbi
 def triple = abi == 'x86_64' ? 'x86_64-linux-android' : 'aarch64-linux-android'
 def os = System.getProperty('os.name').toLowerCase(Locale.ROOT)
 def host = os.startsWith('windows') ? 'windows-x86_64' : os.startsWith('mac') ? 'darwin-x86_64' : 'linux-x86_64'
