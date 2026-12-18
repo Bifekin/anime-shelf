@@ -73,14 +73,19 @@ final class SearchSpec {
         args.addAll(part.args);
     }
     SmartRule.Sql compile(AppDatabase db,CancellationSignal signal){
+        return compile(db,signal,false);
+    }
+    SmartRule.Sql compile(AppDatabase db,CancellationSignal signal,boolean preview){
         if(!active())return new SmartRule.Sql("0",List.of());
         if(signal==null)signal=new CancellationSignal();
         signal.throwIfCanceled();
         if(legacy)return compileLegacy(db,signal);
         SmartRule tree=rule(db,true);
         SmartRule resolved=AlbumRules.draft(db,tree,parent>0?Long.valueOf(parent):null,0,signal);
-        SmartRule.Sql part=QueryDefinition.compile(resolved,QueryDefinition.now());
-        return term.trim().isEmpty()?part:new GlobalSearch.IdFilter(part.where,part.args);
+        var at=QueryDefinition.now();
+        SmartRule.Sql part=QueryDefinition.compile(resolved,at);
+        if(!term.trim().isEmpty())return new GlobalSearch.IdFilter(part.where,part.args);
+        return preview?SearchPrefix.plan(resolved,part,at):part;
     }
     SmartRule.Sql compileLegacy(AppDatabase db,CancellationSignal signal){
         SQLiteDatabase sql=db.getReadableDatabase();

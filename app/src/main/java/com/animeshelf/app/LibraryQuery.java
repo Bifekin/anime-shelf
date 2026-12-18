@@ -61,6 +61,7 @@ public final class LibraryQuery {
     }
     SmartRule.Sql where(){return where(null);}
     SmartRule.Sql where(AppDatabase db){return where(db,false,false,false);}
+    SmartRule.Sql indexScope(AppDatabase db,boolean preview){return where(db,false,false,false,preview);}
     SmartRule.Sql whereForIds(AppDatabase db){return where(db,false,false,true);}
     SmartRule.Sql whereForSource(boolean inheritState){return where(null,inheritState,true,false);}
 
@@ -93,11 +94,32 @@ public final class LibraryQuery {
         if (!folded) return new Browse(browseFrom(scope), scope.where, scope.args, false);
         // Aggregate only narrow fields. Fetch the representative by rowid before applying
         // the display order, group key or page boundary. Bind the user's scope just once.
-        return new Browse("(" + foldedCards(scope, false) + ") cards CROSS JOIN " + from(),
+        return foldedSource(scope,false);
+    }
+
+    private Browse foldedSource(SmartRule.Sql scope,boolean membersOnly) {
+        return new Browse("(" + foldedCards(scope, false, membersOnly) + ") cards CROSS JOIN " + from(),
                 "m.id=cards.representative", scope.args, true);
     }
 
-    private String foldedCards(SmartRule.Sql scope, boolean countOnly) {
+    /** Split only the plain all-media date index. All other projections and scopes use the common query. */
+    String orderedIndexSql(SmartRule.Sql scope,Browse source,String columns) {
+        if (source.folded && "filter".equals(mode) && "all".equals(filter) && scope.args.isEmpty()
+                && "m.id,m.date_modified,m.stack_id,cards.visible_count".equals(columns)
+                && ("modified".equals(sort) || "date".equals(sort) || "oldest".equals(sort))) {
+            // Derive both sides from media.stack_id, including rows awaiting reconciliation.
+            // Only the positive side needs the representative rules and per-stack counts.
+            String singles="SELECT m.id,m.date_modified,0,1 FROM media m WHERE ("+scope.where+")"
+                    +" AND m.id NOT IN(SELECT id FROM media WHERE stack_id>0)";
+            var stacked=new SmartRule.Sql("("+scope.where+") AND m.stack_id>0",scope.args);
+            String direction=isAscending()?" ASC":" DESC";
+            return singles+" UNION ALL "+foldedSource(stacked,true).select(columns)
+                    +" ORDER BY 2"+direction+",1"+direction;
+        }
+        return source.select(columns)+" ORDER BY "+order();
+    }
+
+    private String foldedCards(SmartRule.Sql scope, boolean countOnly, boolean membersOnly) {
         // Match the historical temporary-cover order, including nullable and pre-epoch dates.
         // Fixed-width decimal fields keep full 64-bit precision on SQLite without window functions.
         // SQLite MIN sorts an integer before any text. A visible cover can return
@@ -110,7 +132,8 @@ public final class LibraryQuery {
         // positive singletons. Keep non-positive legacy media IDs in the text namespace.
         // An album already supplies a set of rowids. Do not scan the much larger live
         // media index first. Folder queries keep their volume/path indexes.
-        String table="album".equals(mode)?"media m NOT INDEXED":GlobalSearch.mediaSource(scope);
+        String table=membersOnly?"media m INDEXED BY idx_media_stack"
+                :"album".equals(mode)?"media m NOT INDEXED":GlobalSearch.mediaSource(scope);
         String columns = countOnly ? "1" : "CAST(substr(MIN(CASE WHEN own.id IS NULL OR m.id=own.cover_media_id THEN m.id ELSE " + rank
                 + " END),-20) AS INTEGER) AS representative,COUNT(*) AS visible_count";
         return "SELECT " + columns + " FROM " + table + " LEFT JOIN media_stacks own ON own.id=m.stack_id AND m.stack_id>0"
@@ -147,8 +170,13 @@ public final class LibraryQuery {
     }
 
     private SmartRule.Sql where(AppDatabase db,boolean inheritState,boolean compilingSource,boolean byId){
+        return where(db,inheritState,compilingSource,byId,false);
+    }
+
+    private SmartRule.Sql where(AppDatabase db,boolean inheritState,boolean compilingSource,boolean byId,boolean preview){
         List<String> a=new ArrayList<>();
         String w;
+        boolean bySearchIds=false;
         if("smart".equals(mode)){
             SmartRule.Sql r;
             if(searchSignal!=null&&db!=null){
@@ -157,6 +185,7 @@ public final class LibraryQuery {
                 SmartRule tree=SmartRule.fromJson(album==null?rule:album.ruleJson);
                 r=QueryDefinition.compile(AlbumRules.draft(db,tree,album==null?null:album.parentId,id,searchSignal),QueryDefinition.now());
             }else r=db==null?SmartRule.fromJson(rule).toLibrarySql():id>0?AlbumRules.sql(db,id):AlbumRules.sql(db,SmartRule.fromJson(rule));
+            bySearchIds=r instanceof GlobalSearch.IdFilter;
             w="("+r.where+")";a.addAll(r.args);
             if(!"all".equals(filter))w+=" AND "+visibleMedia(filter);
         }else if("globalSearch".equals(mode))w=rule.startsWith("live:")&&!SearchSpec.parse(rule.substring(5)).legacy?"1=1":"m.deleted=0 AND m.excluded=0";
@@ -230,9 +259,10 @@ public final class LibraryQuery {
             case "globalSearch":
                 if(rule.startsWith("live:")){
                     if(db==null)throw new IllegalArgumentException("实时搜索需要图库");
-                    SmartRule.Sql search=SearchSpec.parse(rule.substring(5)).compile(db,searchSignal);
-                    w+=" AND ("+search.where+")";
+                    SmartRule.Sql search=SearchSpec.parse(rule.substring(5)).compile(db,searchSignal,preview);
                     a.addAll(search.args);
+                    if(search instanceof SearchPrefix prefix)return prefix.withVisibility(w,a);
+                    w+=" AND ("+search.where+")";
                     return search instanceof GlobalSearch.IdFilter?new GlobalSearch.IdFilter(w,a):new SmartRule.Sql(w,a);
                 }
                 w+=" AND m.offline=0";
@@ -259,12 +289,11 @@ public final class LibraryQuery {
         String ftsText=db!=null&&hasText?GlobalSearch.ftsTrigramQuery(trimmedText):null;
         String ftsFile=db!=null&&hasFilename?GlobalSearch.ftsTrigramQuery(filename):null;
         boolean ftsReady=db!=null&&(ftsText!=null||ftsFile!=null)&&GlobalSearch.hasFts5(db.getReadableDatabase());
-        boolean bySearchIds=false;
         if(hasText){
             SmartRule.Sql textFilter=textFilterSql(db,trimmedText,ftsReady?ftsText:null);
             w+=" AND "+textFilter.where;
             a.addAll(textFilter.args);
-            bySearchIds=textFilter instanceof GlobalSearch.IdFilter;
+            bySearchIds|=textFilter instanceof GlobalSearch.IdFilter;
         }
         if(hasFilename){
             if(ftsReady&&ftsFile!=null){
@@ -563,9 +592,17 @@ public final class LibraryQuery {
         Browse source=browse(db);
         return readPage(db,source,null,new ArrayList<>(source.args),size,offset);
     }
+    /** The home badge has no extra filters. Walk jobs and look up their visible media by ID. */
+    static long pendingHomeCount(AppDatabase db){
+        SmartRule.Sql visible=new LibraryQuery().where(db);
+        return android.database.DatabaseUtils.longForQuery(db.getReadableDatabase(),
+                "SELECT COUNT(*) FROM sidecar_jobs j CROSS JOIN media m WHERE j.status<>'SAVED'"
+                        +" AND m.id=j.media_id AND ("+visible.where+")",visible.args.toArray(new String[0]));
+    }
+
     public int count(AppDatabase db){
         SmartRule.Sql scope=where(db);
-        String sql=folds(db)?"SELECT COUNT(*) FROM ("+foldedCards(scope,true)+")"
+        String sql=folds(db)?"SELECT COUNT(*) FROM ("+foldedCards(scope,true,false)+")"
                 :"SELECT COUNT(*) FROM "+browseFrom(scope)+" WHERE "+scope.where;
         try(Cursor c=db.getReadableDatabase().rawQuery(sql,scope.args.toArray(new String[0]))){
             c.moveToFirst();return c.getInt(0);
@@ -584,8 +621,8 @@ public final class LibraryQuery {
         Browse source=browse(db);
         List<Long> ids=new ArrayList<>();
         String sql=source.select("m.id")+(images?" AND m.is_video=0":"")+" ORDER BY "+order();
-        try(Cursor c=db.getReadableDatabase().rawQuery(sql,source.args.toArray(new String[0]))){
-            while(c.moveToNext())ids.add(c.getLong(0));
+        try(IndexWindow scan=IndexWindow.open(db,sql,source.args.toArray(new String[0]),searchSignal)){
+            while(scan.rows.moveToNext())ids.add(scan.rows.getLong(0));
         }
         return ids;
     }

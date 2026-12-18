@@ -40,7 +40,7 @@ final class QueryDefinition {
             SmartRule.Sql sql=resolved.toLibrarySql();
             if("0=1".equals(sql.where)||sql.args.size()>900||sql.where.length()>250000)
                 throw new IllegalArgumentException("条件无法执行或引用展开过多，请精简条件");
-            return sql;
+            return TagQueryPlan.source(resolved,sql);
         }finally{clock.remove();}
     }
     static String interval(SmartRule.Condition c,String expr,List<String> args){

@@ -48,7 +48,7 @@ public final class SyntheticLibrary extends Instrumentation {
             if ("seed".equals(run)) {
                 if (existing>requested) throw new IOException("Removing existing rows is not supported");
                 if (existing<requested) seed(db,root,existing);
-            } else if (!"query".equals(run)) throw new IllegalArgumentException("Unknown mode");
+            } else if (!Set.of("query","alternatives").contains(run)) throw new IllegalArgumentException("Unknown mode");
             if (verifyOwner(db,root)!=requested) throw new IOException("Incomplete data");
             if (DatabaseUtils.queryNumEntries(db,"media_tags")!=30L*requested
                     || DatabaseUtils.queryNumEntries(db,"media_stacks")!=requested/10
@@ -57,7 +57,8 @@ public final class SyntheticLibrary extends Instrumentation {
             try (var rows=db.rawQuery("PRAGMA foreign_key_check",null)) {
                 if (rows.moveToFirst()) throw new IOException("Orphan relationship");
             }
-            query(library);
+            if ("alternatives".equals(run)) new QueryAlternatives(library,requested,this::report).run();
+            else query(library);
             finish(Activity.RESULT_OK,output("OK rows="+requested+" tags="+(requested*30)+" stacks="+(requested/10)));
         } catch (Exception | AssertionError error) {
             finish(Activity.RESULT_CANCELED,output("FAILED "+error));

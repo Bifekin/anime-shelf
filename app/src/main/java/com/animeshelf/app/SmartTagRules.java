@@ -22,6 +22,10 @@ final class SmartTagRules {
   if("noTags".equals(c.op)){
    return new SmartRule.Sql("NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id IN("+marks+"))",args);
   }
+  if("allTags".equals(c.op)||tagIds.size()==1){
+   SmartRule.Sql planned=TagQueryPlan.all(tagIds,c.anchorTag,args);
+   if(planned!=null)return planned;
+  }
   if("allTags".equals(c.op)&&tagIds.size()>=2){
    return new SmartRule.Sql("m.id IN(SELECT mt.media_id FROM media_tags mt WHERE mt.tag_id IN("+marks+") GROUP BY mt.media_id HAVING COUNT(*)="+tagIds.size()+")",args);
   }

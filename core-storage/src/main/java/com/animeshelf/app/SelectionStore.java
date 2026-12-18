@@ -37,9 +37,13 @@ public final class SelectionStore {
     }
 
     public static String save(Context c,long[] ids){
+        return save(c,ids,ids==null?0:ids.length);
+    }
+
+    static String save(Context c,long[] ids,int n){
+        if(n<0||n>(ids==null?0:ids.length))throw new IllegalArgumentException("无效的选集长度");
         cleanup(c,System.currentTimeMillis());
         String key=UUID.randomUUID().toString();File dir=new File(c.getCacheDir(),"selections");dir.mkdirs();
-        int n=ids==null?0:ids.length;
         try(OutputStream out=new BufferedOutputStream(new FileOutputStream(new File(dir,key)),65536)){
             byte[] buf=new byte[Math.min(CHUNK_LONGS,Math.max(1,n))*8+4];
             ByteBuffer bb=ByteBuffer.wrap(buf);

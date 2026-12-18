@@ -206,6 +206,7 @@ final class AlbumRules {
             signal.throwIfCanceled();
             result.validate();
             QueryDefinition.checkReferences(db.getReadableDatabase(),result,signal);
+            TagQueryPlan.choose(db.getReadableDatabase(),result,signal);
             return result;
         }
         SmartRule album(long id){

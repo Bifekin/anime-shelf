@@ -213,6 +213,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         if(!db.isReadOnly() && !openedOnce){
             openedOnce=true;
             LibrarySchema.ensureCacheCoverColumns(db);
+            LibrarySchema.ensureBrowseIndexes(db);
             db.execSQL("CREATE INDEX IF NOT EXISTS media_missing_folder_key ON media(folder_key) WHERE folder_key IS NULL OR folder_key=''");
             DuplicateFiles.ensure(db);
             GlobalSearch.ensure(db);

@@ -50,6 +50,15 @@ public class SelectionStoreTest {
     }
 
     @Test
+    public void onlyThePopulatedPrefixIsSaved() throws Exception {
+        long[] ids={19L,12L,30L,88L,0L,0L,0L,0L};
+        String key=SelectionStore.save(context,ids,3);
+        assertArrayEquals(new long[]{19L,12L,30L},SelectionStore.readArray(context,key));
+        assertArrayEquals(new long[0],SelectionStore.readArray(context,SelectionStore.save(context,ids,0)));
+        assertThrows(IllegalArgumentException.class,()->SelectionStore.save(context,ids,ids.length+1));
+    }
+
+    @Test
     public void listAndPrimitiveArrayApisAreBinaryCompatible() throws Exception {
         List<Long> list = new ArrayList<>();
         for (long i = 10; i < 20_010; i++) list.add(i * 7L);

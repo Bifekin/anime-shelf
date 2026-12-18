@@ -4,6 +4,39 @@ import android.database.sqlite.SQLiteDatabase;
 import java.util.*;
 
 final class LibrarySchema {
+    private static final String CHRONO_DDL="CREATE INDEX idx_media_live_modified"
+            +" ON media(deleted,excluded,offline,date_modified DESC,id DESC,hidden)";
+    private static final String STACK_DDL="CREATE INDEX idx_media_stack"
+            +" ON media(stack_id,deleted,excluded,offline,hidden,date_modified) WHERE stack_id>0";
+
+    // Both columns are installed after the original schema. Reuse existing index names so
+    // a library upgraded in place or received via handoff never maintains redundant copies.
+    static void ensureBrowseIndexes(SQLiteDatabase db) {
+        if (hasBrowseIndexes(db)) return;
+        try {
+            db.beginTransactionNonExclusive();
+            try {
+                if (!hasBrowseIndexes(db)) {
+                    db.execSQL("DROP INDEX IF EXISTS idx_media_live_modified");
+                    db.execSQL("DROP INDEX IF EXISTS idx_media_stack");
+                    db.execSQL(CHRONO_DDL);
+                    db.execSQL(STACK_DDL);
+                }
+                db.setTransactionSuccessful();
+            } finally { db.endTransaction(); }
+        } catch (android.database.sqlite.SQLiteFullException | android.database.sqlite.SQLiteDatabaseLockedException retryLater) {
+            // Rollback retains both original indexes and the original media records.
+            android.util.Log.w("AnimeShelf","Postponing optional gallery index update");
+        }
+    }
+
+    private static boolean hasBrowseIndexes(SQLiteDatabase db) {
+        try (Cursor row=db.rawQuery("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND sql IN (?,?)",
+                new String[]{CHRONO_DDL,STACK_DDL})) {
+            return row.moveToFirst() && row.getInt(0)==2;
+        }
+    }
+
     static void install(SQLiteDatabase db){
         Set<String> tagColumns=new HashSet<>();try(Cursor q=db.rawQuery("PRAGMA table_info(tags)",null)){while(q.moveToNext())tagColumns.add(q.getString(1));}
         if(!tagColumns.contains("cover_media_id"))db.execSQL("ALTER TABLE tags ADD COLUMN cover_media_id INTEGER DEFAULT 0");

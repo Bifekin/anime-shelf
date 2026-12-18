@@ -21,6 +21,7 @@ public class SmartRule {
     public static class Condition {
         public String field,op,value;
         transient Sql resolvedText;
+        transient long anchorTag;
         public Condition(){}
         public Condition(String f,String o,String v){field=f;op=o;value=v==null?"":v;}
     }
@@ -297,7 +298,7 @@ public class SmartRule {
         if("tag".equals(f)||"tagId".equals(f)){
             if("none".equals(op))return "m.tag_count=0";
             boolean neg=Arrays.asList("notHas","neq","notContains","notStartsWith","notEndsWith").contains(op);
-            if("tagId".equals(f)){a.add(v);return neg?"NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id=?)":"m.id IN(SELECT mt.media_id FROM media_tags mt WHERE mt.tag_id=?)";}
+            if("tagId".equals(f)){a.add(v);return neg?"NOT EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id=?)":TagQueryPlan.positive(c.anchorTag,Long.parseLong(v));}
             if(Arrays.asList("contains","startsWith","endsWith","notContains","notStartsWith","notEndsWith").contains(op)){
                 String q=text("t.name",op.replace("notContains","contains").replace("notStartsWith","startsWith").replace("notEndsWith","endsWith"),v,a);
                 return (neg?"NOT ":"")+"EXISTS(SELECT 1 FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.media_id=m.id AND "+q+")";

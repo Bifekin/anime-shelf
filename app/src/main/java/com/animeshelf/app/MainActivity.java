@@ -58,6 +58,7 @@ public class MainActivity extends BaseGalleryActivity {
     private final android.os.Handler searchHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable refreshSearch=this::loadPhotos;
     private final Runnable refreshMetadataCount=this::readMetadataCount;
+    private volatile int metadataGeneration;
     private boolean firstResume = true;
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -310,7 +311,7 @@ public class MainActivity extends BaseGalleryActivity {
             startActivity(last);
         }
     }
-    @Override protected void onPause(){searchHandler.removeCallbacks(refreshMetadataCount);foreground=false;backMenuOpenedAt=-1;super.onPause();}
+    @Override protected void onPause(){metadataGeneration++;searchHandler.removeCallbacks(refreshMetadataCount);foreground=false;backMenuOpenedAt=-1;super.onPause();}
 
     private void checkInterruptedTasks(){
         FileJobs jobs=FileJobs.get(this);
@@ -414,23 +415,24 @@ public class MainActivity extends BaseGalleryActivity {
 
     private void scheduleMetadataCount(){
         if(!foreground||findViewById(R.id.bottomNav).getVisibility()!=View.VISIBLE)return;
+        metadataGeneration++;
         searchHandler.removeCallbacks(refreshMetadataCount);
         searchHandler.post(refreshMetadataCount);
     }
 
     private void readMetadataCount(){
+        int token=metadataGeneration;
         io.execute(()->{
+            if(token!=metadataGeneration)return;
             long count;
             try {
-                LibraryQuery pending=new LibraryQuery();
-                pending.filter="pending";
-                count=pending.count(db);
+                count=LibraryQuery.pendingHomeCount(db);
             } catch(android.database.sqlite.SQLiteException error) {
                 android.util.Log.w("AnimeShelf","Cannot read pending metadata count",error);
                 return;
             }
             runOnUiThread(()->{
-                if(!foreground||isDestroyed())return;
+                if(!foreground||isDestroyed()||token!=metadataGeneration)return;
                 String text=getString(R.string.home_pending_metadata,count);
                 TextView badge=findViewById(R.id.metadataShortcutCount);
                 badge.setText(LocaleFormat.integer(this,count));

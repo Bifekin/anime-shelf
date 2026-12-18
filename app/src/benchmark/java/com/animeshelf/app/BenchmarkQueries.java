@@ -25,6 +25,9 @@ final class BenchmarkQueries {
         var folded=new LibraryQuery();
         folded.foldStacks=true;
         suite.measure("folded",folded,count*3/5);
+        var denseFolded=suite.rules(1);
+        denseFolded.foldStacks=true;
+        suite.measure("denseFolded",denseFolded,count*3/5);
     }
 
     private LibraryQuery rules(int... tags) {
@@ -46,6 +49,7 @@ final class BenchmarkQueries {
         query.grouping="none";
         var db=library.getReadableDatabase();
         long[] first=new long[RUNS],page=new long[RUNS],full=new long[RUNS];
+        long[] grid=new long[RUNS],preview=new long[RUNS];
         long hash=0;
         for (int pass=-1;pass<RUNS;pass++) {
             long start=SystemClock.elapsedRealtimeNanos();
@@ -74,16 +78,56 @@ final class BenchmarkQueries {
             if (actual.size()!=prefix.length) throw new AssertionError("Missing first page");
             for (int i=0;i<prefix.length;i++) if (actual.get(i).id!=prefix[i])
                 throw new AssertionError(name+" order "+i);
+            long gridTime=readGrid(query,expected,current);
+            long previewTime=readLead(query,prefix);
             if (pass>=0) {
+                grid[pass]=gridTime;
+                preview[pass]=previewTime;
                 first[pass]=firstNanos;
                 full[pass]=elapsed;
                 page[pass]=pageNanos;
             }
         }
         output.accept("scale="+count+" query="+name+" matches="+expected+" hash="+Long.toUnsignedString(hash,16)
-                +" cursorPrefixUs="+summary(first)+" cursorFullUs="+summary(full)+" hydratedLimitUs="+summary(page));
+                +" cursorPrefixUs="+summary(first)+" cursorFullUs="+summary(full)+" hydratedLimitUs="+summary(page)
+                +" gridUs="+summary(grid)+" previewIdsUs="+(preview[0]<0?"fallback":summary(preview)));
     }
-    private static String summary(long[] values) {
+    private long readGrid(LibraryQuery query,int expected,long hash) {
+        long start=SystemClock.elapsedRealtimeNanos();
+        SmartRule.Sql scope=query.indexScope(library,false);
+        var source=query.indexBrowse(scope,query.folds(library));
+        String fields="m.id,m.date_modified"+(source.folded()?",m.stack_id,cards.visible_count"
+                :"globalSearch".equals(query.mode)?",m.stack_id":"");
+        String sql=query.orderedIndexSql(scope,source,fields);
+        long current=0xcbf29ce484222325L;
+        try (var scan=IndexWindow.open(library,sql,source.args().toArray(new String[0]),null)) {
+            if(scan.rows.getCount()!=expected) throw new AssertionError("Grid count");
+            while(scan.rows.moveToNext()) {
+                current=(current^scan.rows.getLong(0))*0x100000001b3L;
+                if (source.folded() && scan.rows.getInt(3)!=(scan.rows.getLong(2)>0?5:1))
+                    throw new AssertionError("Stack member count");
+            }
+        }
+        if (current!=hash) throw new AssertionError("Grid order differs");
+        return SystemClock.elapsedRealtimeNanos()-start;
+    }
+
+    private long readLead(LibraryQuery query,long[] prefix) {
+        long start=SystemClock.elapsedRealtimeNanos();
+        if (!(query.indexScope(library,true) instanceof SearchPrefix trial)) return -1;
+        var preview=trial.read(library,query,query.folds(library),PAGE);
+        long elapsed=SystemClock.elapsedRealtimeNanos()-start;
+        if(preview==null)return -1;
+        if(!Arrays.equals(prefix,preview.ids()))throw new AssertionError("Unexpected preview");
+        if(query.foldStacks) for(long id:prefix) {
+            var card=preview.cards().get(id);
+            if (id%10==5 ? card==null || card.count()!=5 || card.stack()!=1+(id-1)/10 : card!=null)
+                throw new AssertionError("Preview stack differs");
+        }
+        return elapsed;
+    }
+
+    static String summary(long[] values) {
         Arrays.sort(values);
         return values[RUNS/2]/1000+"["+values[0]/1000+","+values[RUNS-1]/1000+"]";
     }

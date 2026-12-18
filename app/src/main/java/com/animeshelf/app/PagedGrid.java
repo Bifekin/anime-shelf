@@ -939,6 +939,8 @@ public final class PagedGrid implements AutoCloseable {
     }
 
     private void reload(LibraryQuery source,Position position,boolean retryInterrupt){
+        final boolean measuring="benchmark".equals(BuildConfig.BUILD_TYPE);
+        final long started=measuring?android.os.SystemClock.elapsedRealtimeNanos():0L;
         int token=++generation;
         boolean hadInline=!expandedStacks.isEmpty();
         LibraryQuery spec=LibraryQuery.parse(source.json());
@@ -989,8 +991,10 @@ public final class PagedGrid implements AutoCloseable {
                     if(!"globalSearch".equals(spec.mode)&&spec.foldStacks)new StackRepository(db).reconcile();
                     String run=spec.similarClusters()?android.database.DatabaseUtils.stringForQuery(
                             db.getReadableDatabase(),"SELECT COALESCE("+ImageSearchIndex.SIMILAR_RUN+",'')",null):"";
+                    long beforeIndex=measuring?android.os.SystemClock.elapsedRealtimeNanos():0L;
                     ScrollIndex loaded=readIndex(spec,token,live&&position==null&&firstSearchPage!=null?previewSize:0);
                     if(loaded==null||token!=generation)return;
+                    long afterIndex=measuring?android.os.SystemClock.elapsedRealtimeNanos():0L;
                     if(allInline&&oversized(loaded)){
                         activity.runOnUiThread(()->{if(current(token))oversizedFallback();});
                         return;
@@ -1025,8 +1029,10 @@ public final class PagedGrid implements AutoCloseable {
                     else sectionTotals=loaded.isEmpty()?Map.of():MediaSections.counts(db,spec);
                     if(token!=generation)return;
                     if(spec.searchSignal!=null&&!java.util.Objects.equals(loaded.browseRevision,BrowseIndexCache.revision(db)))continue;
+                    long beforeSave=measuring?android.os.SystemClock.elapsedRealtimeNanos():0L;
                     String saved=live?null:(prevToken!=null&&count==prevCount&&loaded.idsHash==prevHash)
-                            ?prevToken:SelectionStore.save(activity,loaded.idList());
+                            ?prevToken:SelectionStore.save(activity,loaded.ids,loaded.size);
+                    long afterSave=measuring?android.os.SystemClock.elapsedRealtimeNanos():0L;
                     final int limit=end;
                     final int fallback=location;
                     activity.runOnUiThread(()->{
@@ -1073,6 +1079,12 @@ public final class PagedGrid implements AutoCloseable {
                         else if(grid.hasPrefix()||!page.isEmpty())grid.setSelectionFromTop(0,0);
                         busy=false;initialized=true;
                         changed.accept(total);
+                        if(measuring)android.util.Log.i("ShelfBench","cards="+count
+                                +" prepareUs="+(beforeIndex-started)/1000
+                                +" indexUs="+(afterIndex-beforeIndex)/1000
+                                +" pageUs="+(beforeSave-afterIndex)/1000
+                                +" selectionUs="+(afterSave-beforeSave)/1000
+                                +" dispatchUs="+(android.os.SystemClock.elapsedRealtimeNanos()-afterSave)/1000);
                     });
                     return;
                 }
@@ -1101,6 +1113,20 @@ public final class PagedGrid implements AutoCloseable {
         return groups;
     }
 
+    private boolean postSearchPrefix(LibraryQuery spec,int token,String revision,long[] ids,
+                                     Map<Long,StackSelection.Card> cards){
+        if(token!=generation||revision==null)return false;
+        ScrollIndex prefix=new ScrollIndex(ids,ids.length,new LongIntMap(ids.length),
+                0,new long[0],null,null,null,null,0,null,0);
+        prefix.stacks=cards;prefix.browseRevision=revision;
+        var page=readPageByIds(spec,prefix,0,ids.length);
+        if(page.size()!=ids.length||!revision.equals(BrowseIndexCache.revision(db)))return false;
+        activity.runOnUiThread(()->{
+            if(current(token)&&!initialized&&firstSearchPage!=null)firstSearchPage.accept(page);
+        });
+        return true;
+    }
+
     private ScrollIndex readIndex(LibraryQuery spec,int token,int firstPage){
         boolean numericSort;
         String selectCols;
@@ -1120,7 +1146,14 @@ public final class PagedGrid implements AutoCloseable {
         String revision=indexedStacks||spec.searchSignal!=null||"globalSearch".equals(spec.mode)?BrowseIndexCache.revision(db):null;
         ScrollIndex cached=BrowseIndexCache.get(db,spec,revision);
         if(cached!=null)return cached;
-        LibraryQuery.Browse source=spec.indexBrowse(spec.where(db),indexedStacks);
+        SmartRule.Sql scope=spec.indexScope(db,firstPage>0);
+        if(token!=generation)return null;
+        if(scope instanceof SearchPrefix plan) {
+            SearchPrefix.Page lead=plan.read(db,spec,indexedStacks,firstPage);
+            if(token!=generation)return null;
+            if(lead!=null&&postSearchPrefix(spec,token,revision,lead.ids(),lead.cards()))firstPage=0;
+        }
+        LibraryQuery.Browse source=spec.indexBrowse(scope,indexedStacks);
         if(token!=generation)return null;
         Map<Long,StackSelection.Card> stackCards=indexedStacks?new HashMap<>():Map.of();
         Map<Long,Integer> stackSizes=indexedStacks?new HashMap<>():Map.of();
@@ -1150,8 +1183,9 @@ public final class PagedGrid implements AutoCloseable {
         long lastNumeric=0L;
         long lastId=0L;
         long hash=0xcbf29ce484222325L;
-        String sql=source.select(selectCols)+" ORDER BY "+spec.order();
-        try(Cursor rows=db.getReadableDatabase().rawQuery(sql,source.args().toArray(new String[0]),spec.searchSignal)){
+        String sql=spec.orderedIndexSql(scope,source,selectCols);
+        try(IndexWindow scan=IndexWindow.open(db,sql,source.args().toArray(new String[0]),spec.searchSignal)){
+            Cursor rows=scan.rows;
             int expected=Math.max(16,rows.getCount());
             int sectionColumn=rows.getColumnCount()-1;
             int countColumn=collectSections?sectionColumn-1:sectionColumn;
@@ -1193,18 +1227,9 @@ public final class PagedGrid implements AutoCloseable {
                 }
                 ids[n]=id;
                 positions.put(id,n);
-                // Deliver a read-only prefix of the very same ordered cursor, never a second LIMIT query.
-                if(firstPage>0&&n+1==firstPage&&expected>PAGE*4){
-                    ScrollIndex prefix=new ScrollIndex(Arrays.copyOf(ids,firstPage),firstPage,new LongIntMap(firstPage),
-                            0,new long[0],null,null,null,null,0,null,0);
-                    prefix.stacks=stackCards;prefix.browseRevision=revision;
-                    var page=readPageByIds(spec,prefix,0,firstPage);
-                    if(page.size()==firstPage&&revision.equals(BrowseIndexCache.revision(db))){
-                        activity.runOnUiThread(()->{
-                            if(current(token)&&!initialized&&firstSearchPage!=null)firstSearchPage.accept(page);
-                        });
-                    }
-                }
+                // Unsupported or sparse scopes reuse the full ordered cursor for their preview.
+                if(firstPage>0&&n+1==firstPage&&expected>PAGE*4)
+                    postSearchPrefix(spec,token,revision,Arrays.copyOf(ids,firstPage),stackCards);
                 hash=(hash^id)*0x100000001b3L;
                 lastId=id;
                 if(numericSort){
