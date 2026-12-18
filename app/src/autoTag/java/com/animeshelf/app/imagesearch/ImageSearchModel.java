@@ -181,6 +181,9 @@ public final class ImageSearchModel implements AutoCloseable {
         if (missing!=null) throw new IOException("请先准备 "+missing.label+" 模型");
         synchronized (runtimeLock) {
             if (closed) throw new IllegalStateException("Model is closed");
+            // Cached queries never enter encode. The same lock guards the benchmark's idle check.
+            if (com.animeshelf.app.TagInference.benchmarkRunning())
+                throw new IOException("正在进行模型测速，请结束测速后重试");
             updateThreadPolicyLocked();
             ensureScratchLocked();
             float ratio=EDGE/(float)Math.max(bitmap.getWidth(),bitmap.getHeight());
@@ -312,14 +315,15 @@ public final class ImageSearchModel implements AutoCloseable {
         return result;
     }
 
-    public static void releaseIdle() {
+    public static boolean releaseIdle() {
         synchronized (runtimeLock) {
             if (pendingRelease != null) {
                 pendingRelease.cancel(false);
                 pendingRelease = null;
             }
-            if (users != 0) return;
+            if (users != 0) return false;
             closeSessionsLocked();
+            return true;
         }
     }
 

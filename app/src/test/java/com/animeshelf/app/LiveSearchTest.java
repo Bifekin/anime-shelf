@@ -181,6 +181,117 @@ public class LiveSearchTest {
             assertEquals(121,spec.query().ids(db).size());
         }
     }
+    private void settle(java.util.concurrent.ExecutorService worker)throws Exception{
+        worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    private PagedGrid showPrefix(GlobalSearchActivity screen)throws Exception{
+        db.getWritableDatabase().execSQL("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<120)"
+                +" INSERT INTO media(id,uri,name,date_modified,folder_key,relative_path,width,height,mime,rating)"
+                +" SELECT n,'content://test/'||n,'p'||n||'.jpg',1700000000000+n,'Pictures','Pictures/',800,600,'image/jpeg',4 FROM seq");
+        SearchSpec spec=new SearchSpec();spec.filters.put("rating","4");
+        screen.apply(spec);
+        PagedGrid pager=ReflectionHelpers.getField(screen,"pager");
+        settle(pager.worker);
+        assertFalse(pager.ready());
+        assertNotNull(pager.firstSearchRevision);
+        assertEquals(120,pager.adapter.getItem(0).id);
+        assertTrue(pager.adapter.getCount()<=96);
+        return pager;
+    }
+
+    private void press(PagedGrid pager,boolean select){
+        ReflectionHelpers.callInstanceMethod(pager.grid,select?"dispatchLongClick":"dispatchClick",
+                ReflectionHelpers.ClassParameter.from(int.class,0));
+    }
+
+    @Test public void prefixOnlyOpensOneReadOnlyPhotoAndNeverBuildsASelection()throws Exception{
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var screen=host.get();
+            PagedGrid pager=showPrefix(screen);
+            press(pager,false);
+            settle(TaskUi.interactionWorker);
+            var intent=Shadows.shadowOf(screen).getNextStartedActivity();
+            assertNotNull(intent);
+            assertTrue(intent.getBooleanExtra(ViewerActivity.SEARCH_PREVIEW,false));
+            assertTrue(intent.getBooleanExtra("readOnlyReview",false));
+            assertFalse(intent.hasExtra("selection"));assertFalse(intent.hasExtra("ids"));
+            long id=intent.getLongExtra("selectedId",0);
+            assertEquals(120,id);
+            assertNull(pager.selectionToken);
+            host.pause().stop();
+            try(var viewer=Robolectric.buildActivity(ViewerActivity.class,intent).setup()){
+                ViewerActivity photo=viewer.get();
+                settle(ReflectionHelpers.getField(photo,"filesWorker"));
+                assertTrue(photo.viewing(id));
+                assertTrue(photo.readOnly());
+                assertArrayEquals(new long[]{id},(long[])ReflectionHelpers.getField(photo,"ids"));
+                photo.quickRating(1);
+                assertEquals(4,db.getMedia(id).rating);
+                db.getWritableDatabase().execSQL("UPDATE media SET hidden=1 WHERE id=?",new Object[]{id});
+                photo.onFilesChanged();
+                settle(ReflectionHelpers.getField(photo,"filesWorker"));
+                assertTrue(photo.isFinishing());
+            }
+        }
+    }
+    @Test public void prefixLongPressExpeditesFullScopeBeforeSelecting()throws Exception{
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var screen=host.get();
+            PagedGrid pager=showPrefix(screen);
+            press(pager,true);
+            assertNull(Shadows.shadowOf(screen).getNextStartedActivity());
+            settle(pager.worker);
+            settle(pager.worker);
+            var intent=Shadows.shadowOf(screen).getNextStartedActivity();
+            assertNotNull(intent);
+            assertEquals(120,intent.getLongExtra("searchPick",0));
+            LibraryQuery q=LibraryQuery.parse(intent.getStringExtra("query"));
+            assertEquals(120,q.ids(db).size());
+            assertFalse(pager.adapter.isSelectionMode());
+        }
+    }
+    @Test public void changedInputDropsPendingPrefixSelection()throws Exception{
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var screen=host.get();
+            PagedGrid pager=showPrefix(screen);
+            press(pager,true);
+            ((EditText)ReflectionHelpers.getField(screen,"input")).setText("different");
+            assertEquals(0L,(long)ReflectionHelpers.getField(screen,"pendingPick"));
+            settle(pager.worker);
+            assertNull(Shadows.shadowOf(screen).getNextStartedActivity());
+            assertNull(pager.firstSearchRevision);
+        }
+    }
+    @Test public void matchingRevisionCannotAuthorizeOtherResultsOrPendingHiddenItems(){
+        long a=add("permitted.jpg"),b=add("excluded.jpg");
+        SearchSpec s=new SearchSpec();s.term="permitted";
+        String json=s.query().json(),revision=BrowseIndexCache.revision(db);
+        assertTrue(ViewerActivity.canPreviewSearch(db,json,a,revision,signal));
+        assertFalse(ViewerActivity.canPreviewSearch(db,json,b,revision,signal));
+        db.getWritableDatabase().execSQL("INSERT INTO hidden_records(media_id,orig_uri,orig_path,orig_dir,orig_name,"
+                +"hidden_path,hidden_sidecar_path,volume_key,hidden_at,image_key)"
+                +" VALUES(?,'uri','path','dir','file','hidden','xmp','primary',1,'key')",new Object[]{a});
+        assertFalse(ViewerActivity.canPreviewSearch(db,json,a,BrowseIndexCache.revision(db),signal));
+        assertFalse(ViewerActivity.canPreviewSearch(db,json,a,revision,signal));
+    }
+    @Test public void overviewDefersSmartWitnessesAndCancelsStaleRequests(){
+        long id=add("witness.jpg");
+        db.addTagToMedia(id,"matchTag","MANUAL",1);
+        var rule=new SearchSpec();rule.term="witness";
+        long album=rule.saveAlbum(db,"matchAlbum",signal);
+        var s=new SearchSpec();s.term="match";
+        var lookup=new SearchCandidates(db,s,signal,4);
+        var initial=lookup.initialHints(s.fields);
+        assertTrue(initial.stream().anyMatch(h->h.key().startsWith("tag:")));
+        assertFalse(initial.stream().anyMatch(h->h.key().startsWith("album:")));
+        assertTrue(lookup.hasSmartHints());
+        assertEquals("album:"+album,lookup.checkedSmartHints().get(0).key());
+        assertEquals("album:"+album,new SearchCandidates(db,s,signal,4).get(3,s.fields).get(0).key());
+        signal.cancel();
+        assertThrows(OperationCanceledException.class,lookup::checkedSmartHints);
+    }
     @Test public void composingTextDoesNotStartSearch(){
         try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
             EditText input=ReflectionHelpers.getField(host.get(),"input");
@@ -205,6 +316,7 @@ public class LiveSearchTest {
                 input.setText("search"+i);
                 main.idleFor(java.time.Duration.ofMillis(60));
                 assertFalse((boolean)ReflectionHelpers.getField(screen,"dispatched"));
+                assertFalse((boolean)ReflectionHelpers.getField(screen,"suggested"));
             }
             main.idleFor(java.time.Duration.ofMillis(125));
             pager.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);main.idle();

@@ -17,6 +17,7 @@ public class ToolsActivity extends BaseGalleryActivity {
     static final int CREATE_DIAGNOSTICS = 3111;
     private SettingsScroll scroll;
     private Bundle homePosition,backupPosition;
+    private BackupStats backupStats;
 
     private void rememberPage(){
         if(scroll==null)return;
@@ -26,6 +27,8 @@ public class ToolsActivity extends BaseGalleryActivity {
 
     private void startPage(LinearLayout page,boolean backup){
         rememberPage();
+        if(backupStats!=null)backupStats.invalidate();
+        backupStats=null;
         backupPage=backup;
         scroll=new SettingsScroll(this);
         scroll.restorePosition(backup?backupPosition:homePosition);
@@ -73,7 +76,11 @@ public class ToolsActivity extends BaseGalleryActivity {
             if(m!=null)resolve(id,m.name);
         }
     }
-    @Override protected void onResume(){super.onResume();if(!backupPage)refreshModelSummary();}
+    @Override protected void onResume(){
+        super.onResume();
+        if(backupStats!=null)backupStats.load();
+        else if(!backupPage)refreshModelSummary();
+    }
     void section(String text){if(body.getChildCount()>0)SettingsUi.divider(body);body.addView(SettingsUi.section(this,text));}
     private LinearLayout button(int title,String hint,Runnable action){
         return button("res:"+title,getString(title),hint,action);
@@ -90,7 +97,11 @@ public class ToolsActivity extends BaseGalleryActivity {
     private final com.animeshelf.app.security.AppLockSettings appLock =
             new com.animeshelf.app.security.AppLockSettings(this,this::home);
 
-    @Override protected void onStop(){appLock.stop();super.onStop();}
+    @Override protected void onStop(){
+        if(backupStats!=null)backupStats.invalidate();
+        appLock.stop();
+        super.onStop();
+    }
 
     private void privacySettings(){
         boolean enabled=AppLockManager.isEnabled(this);
@@ -147,7 +158,7 @@ public class ToolsActivity extends BaseGalleryActivity {
                 ()->startActivity(new Intent(this,com.animeshelf.app.HarukaDictionaryActivity.class)));
         privacySettings();
         section(getString(R.string.settings_section_backup));
-        LinearLayout backupRow=button(R.string.settings_backup,getString(R.string.settings_backup_hint),this::backupHome);
+        button(R.string.settings_backup,getString(R.string.settings_backup_hint),this::backupHome);
         section(getString(R.string.settings_section_display));
         button(R.string.settings_startup_view,StartupView.LABELS[StartupView.choice(this)],()->DisplayOptions.choose(this,getString(R.string.settings_startup_view),
                 StartupView.LABELS,StartupView.choice(this),index->{StartupView.choose(this,index);home();}));
@@ -171,18 +182,6 @@ public class ToolsActivity extends BaseGalleryActivity {
         body.addView(SettingsUi.note(this,getString(R.string.settings_footer_note,BuildConfig.VERSION_NAME)));
         setContentView(page);SettingsUi.chrome(this,page);
 
-        TaskUi.worker.execute(()->{
-            CacheStats stats=computeCacheStats();
-            runOnUiThread(()->{
-                if(isFinishing()||isDestroyed()||backupPage||backupRow.getParent()!=body)return;
-                if(backupRow.getChildCount()>1&&backupRow.getChildAt(1) instanceof TextView){
-                    String summary="缩略图 "+Ui.size(stats.thumbBytes)
-                            +" · 模型推荐 "+Ui.size(stats.modelBytes)
-                            +" · 以图识图 "+Ui.size(stats.imageSearchDbBytes);
-                    ((TextView)backupRow.getChildAt(1)).setText(summary);
-                }
-            });
-        });
         refreshModelSummary();
     }
     private void refreshModelSummary(){
@@ -411,6 +410,70 @@ public class ToolsActivity extends BaseGalleryActivity {
         });
     }
 
+    // 卡片和勾选项只共享本次进入备份页的统计。诊断和实际导出始终读取当前数据。
+    private final class BackupStats {
+        final TextView summary,refresh;
+        CacheStats result;
+        Runnable updateOptions;
+        private volatile int generation;
+        private boolean started;
+
+        BackupStats(TextView summary){
+            this.summary=summary;
+            refresh=SettingsUi.actionPill(ToolsActivity.this,"重新统计",0,false,this::retry);
+        }
+        void retry(){
+            if(refresh.isEnabled())reload();
+        }
+        void invalidate(){
+            generation++;
+            result=null;
+            started=false;
+        }
+        void reload(){
+            if(!started)return;
+            invalidate();
+            load();
+        }
+        void load(){
+            if(backupStats!=this||started)return;
+            started=true;
+            int request=generation;
+            refresh.setEnabled(false);
+            summary.setText(R.string.backup_cache_calculating);
+            if(updateOptions!=null)updateOptions.run();
+            TaskUi.worker.execute(()->{
+                if(request!=generation)return;
+                CacheStats stats;
+                try{stats=computeCacheStats();}
+                catch(RuntimeException unavailable){stats=null;}
+                CacheStats value=stats;
+                runOnUiThread(()->{
+                    if(request!=generation||backupStats!=this||isFinishing()||isDestroyed())return;
+                    result=value;
+                    refresh.setEnabled(true);
+                    summary.setText(value==null?"暂时无法统计，请重试":formatCacheBreakdown(value));
+                    if(updateOptions!=null)updateOptions.run();
+                });
+            });
+        }
+        String amount(long bytes,long count){
+            return Ui.size(bytes)+" · "+Ui.integer(count)+" 项";
+        }
+        void showOptions(AlertDialog dialog,CheckBox thumbs,CheckBox models,CheckBox index){
+            Runnable update=()->{
+                if(!dialog.isShowing())return;
+                String pending=refresh.isEnabled()?"暂时无法统计":"计算中…";
+                thumbs.setText("备份缩略图（"+(result==null?pending:amount(result.thumbBytes,result.thumbCount))+"）");
+                models.setText("备份模型推荐标签（"+(result==null?pending:amount(result.modelBytes,result.modelCount))+"）");
+                index.setText("备份以图搜图索引（"+(result==null?pending:amount(result.imageSearchDbBytes,result.imageSearchCount))+"）");
+            };
+            updateOptions=update;
+            dialog.setOnDismissListener(d->{if(updateOptions==update)updateOptions=null;});
+            update.run();
+        }
+    }
+
     void backupHome(){
         LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);page.setFitsSystemWindows(true);LinearLayout bar=SettingsUi.toolbar(this,"备份和还原");bar.getChildAt(0).setOnClickListener(v->home());page.addView(bar);
         startPage(page,true);
@@ -426,8 +489,13 @@ public class ToolsActivity extends BaseGalleryActivity {
         cacheCard.setBackground(cacheBg);
         TextView cacheTitle=Ui.title(this,getString(R.string.backup_cache_title),13);
         cacheTitle.setTextColor(GalleryPalette.accent(this));
-        cacheCard.addView(cacheTitle);
         TextView cacheBody=Ui.muted(this,getString(R.string.backup_cache_calculating));
+        backupStats=new BackupStats(cacheBody);
+        LinearLayout heading=new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        heading.addView(cacheTitle,new LinearLayout.LayoutParams(0,-2,1));
+        heading.addView(backupStats.refresh);
+        cacheCard.addView(heading);
         cacheBody.setTextColor(getColor(R.color.text));
         cacheBody.setTextSize(13);
         cacheBody.setLineSpacing(Ui.dp(this,4),1f);
@@ -441,13 +509,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         section("迁移");button("准备文件夹","在包含图片或视频的目录写入隐藏迁移记录",()->DisplayOptions.plain(new GalleryDialogBuilder(this).setTitle("准备文件夹").setMessage("将固定目录标识写入隐藏的 .AnimeShelf.ini，并校验文件内容。目录整体迁移时，请将隐藏记录、媒体和 XMP 一起复制。新设备还原时勾选「执行文件夹迁移」，应用可按原目录身份直接定位文件。").setPositiveButton("确定",(d,n)->TaskUi.run(this,"准备文件夹",p->FolderMigration.prepare(this,p),null)).setNegativeButton("取消",null).show()));
         section("还原");button("还原","自动还原备份中的数据，可使用目录记录加快匹配",()->showRestore());setContentView(page);SettingsUi.chrome(this,page);
 
-        TaskUi.worker.execute(()->{
-            CacheStats stats=computeCacheStats();
-            runOnUiThread(()->{
-                if(isFinishing()||isDestroyed()||!backupPage||cacheCard.getParent()!=body)return;
-                cacheBody.setText(formatCacheBreakdown(stats));
-            });
-        });
+        backupStats.load();
     }
     private String formatCacheBreakdown(CacheStats stats){
         String thumbLine=getString(R.string.backup_cache_thumbs,
@@ -468,6 +530,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         return thumbLine+"\n"+modelLine+"\n"+searchLine;
     }
     void backupDialog(){
+        if(backupStats==null)return;
         LinearLayout form=TagUi.column(this);
         form.setPadding(Ui.dp(this,24),0,Ui.dp(this,24),0);
         EditText name=new EditText(this);
@@ -475,12 +538,10 @@ public class ToolsActivity extends BaseGalleryActivity {
         name.setText(new java.text.SimpleDateFormat("yyyy-MM-dd_HH_mm_ss",Locale.ROOT).format(new Date()));
         form.addView(name);
         CheckBox thumbs=new CheckBox(this);
-        thumbs.setText("备份缩略图（计算中…）");thumbs.setChecked(backupThumbnails);form.addView(thumbs);
+        thumbs.setChecked(backupThumbnails);form.addView(thumbs);
         CheckBox models=new CheckBox(this);
-        models.setText("备份模型推荐标签（计算中…）");
         models.setChecked(backupModels);form.addView(models);
         CheckBox index=new CheckBox(this);
-        index.setText("备份以图搜图索引（计算中…）");
         index.setChecked(backupIndex);form.addView(index);
         AlertDialog dialog=DisplayOptions.plain(new GalleryDialogBuilder(this).setTitle("备份")
                 .setMessage("图库数据和设置会随包保存。标签映射、全局忽略和不符合记录也会备份。"
@@ -492,17 +553,7 @@ public class ToolsActivity extends BaseGalleryActivity {
                     startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip")
                             .putExtra(Intent.EXTRA_TITLE,filename+".zip"),3);
                 }).setNegativeButton("取消",null).show());
-        TaskUi.worker.execute(()->{
-            CacheStats stats=computeCacheStats();
-            runOnUiThread(()->{
-                if(isFinishing()||isDestroyed()||!dialog.isShowing())return;
-                thumbs.setText("备份缩略图（"+Ui.size(stats.thumbBytes)+" · "+Ui.integer(stats.thumbCount)+" 项）");
-                String modelDetail=Ui.size(stats.modelBytes)+" · "+Ui.integer(stats.modelCount)+" 项";
-                models.setText("备份模型推荐标签（"+modelDetail+"）");
-                String indexDetail=Ui.size(stats.imageSearchDbBytes)+" · "+Ui.integer(stats.imageSearchCount)+" 项";
-                index.setText("备份以图搜图索引（"+indexDetail+"）");
-            });
-        });
+        backupStats.showOptions(dialog,thumbs,models,index);
     }
     void showRestore(){
         if(restoreDialog!=null&&restoreDialog.isShowing())return;restoreOpen=true;
@@ -531,6 +582,7 @@ public class ToolsActivity extends BaseGalleryActivity {
     private void restore(Uri selected,boolean migration){
         TaskUi.result(this,"还原图库",
                 progress->LibraryBackup.restoreFromArchive(this,selected,migration,progress),backup->{
+            if(backupStats!=null)backupStats.reload();
             String result="图库数据库已还原。";
             if(backup.has("migrationMatched"))result+="\n已核对并关联 "+backup.optInt("migrationMatched")
                     +" 项，"+backup.optInt("migrationMissing")+" 项保留为离线记录。";

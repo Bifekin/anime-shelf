@@ -13,7 +13,9 @@ import com.animeshelf.app.GalleryDialogBuilder;
 import com.animeshelf.app.PerformanceBudget;
 import com.animeshelf.app.TagInference;
 import com.animeshelf.app.Ui;
+import com.animeshelf.app.imagesearch.ImageSearchModel;
 import com.animeshelf.app.imagesearch.ImageSearchService;
+import com.animeshelf.app.accel.AcceleratedTagModel.Comparison;
 import java.lang.ref.WeakReference;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
@@ -29,6 +31,7 @@ final class AccelerationBenchmark implements Runnable {
     private volatile AcceleratedTagModel active;
 
     static boolean running(){return running.get();}
+    static boolean reserve(){return !ImageSearchService.modelBusy()&&running.compareAndSet(false,true);}
 
     static void offer(Activity a,AccelerationPolicy policy){
         if(policy.mode==3){Ui.toast(a,"仅使用 CPU 时无需测速");return;}
@@ -41,7 +44,7 @@ final class AccelerationBenchmark implements Runnable {
     }
 
     private static void start(Activity a,AccelerationPolicy policy){
-        if(ImageSearchService.modelBusy()||!running.compareAndSet(false,true)){
+        if(!reserve()){
             Ui.toast(a,"请先暂停正在运行的模型任务");return;
         }
         try{
@@ -75,45 +78,61 @@ final class AccelerationBenchmark implements Runnable {
         }
     }
 
-    private AccelerationBenchmark(Activity owner,AccelerationPolicy policy,AlertDialog progress){
+    AccelerationBenchmark(Activity owner,AccelerationPolicy policy,AlertDialog progress){
         context=owner.getApplicationContext();
         this.policy=policy;
         dialog=new WeakReference<>(progress);
     }
 
-    private void cancel(){
+    void cancel(){
         cancelled=true;
         AcceleratedTagModel model=active;
         if(model!=null)model.cancel();
     }
 
-    private void update(String text,boolean done){
+    private void update(String text){
         main.post(()->{
             AlertDialog view=dialog.get();
-            if(cancelled||view==null||!view.isShowing())return;
-            view.setMessage(text);
-            if(done)view.getButton(AlertDialog.BUTTON_NEGATIVE).setText("关闭");
+            if(!cancelled&&view!=null&&view.isShowing())view.setMessage(text);
+        });
+    }
+
+    // Publish and change the button in a single main-thread event. A cancellation or
+    // dismissal queued ahead of this event always preserves the previous selection.
+    void finish(Comparison result){
+        main.post(()->{
+            try{
+                AlertDialog view=dialog.get();
+                if(cancelled||result==null||view==null||!view.isShowing())return;
+                if(result.backend()!=null)policy.publish(result.backend(),result.report());
+                view.setMessage(result.report());
+                view.getButton(AlertDialog.BUTTON_NEGATIVE).setText("关闭");
+            }finally{running.set(false);}
         });
     }
 
     @Override public void run(){
+        Comparison result=null;
         try(var budget=PerformanceBudget.batch(context)){
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
             if(cancelled)return;
             if(AccelerationPolicy.constrained(context)){
-                update("省电、低电量、温度偏高或内存紧张时暂缓测速。原有选择已保留。",true);return;
+                result=new Comparison("省电、低电量、温度偏高或内存紧张时暂缓测速。原有选择已保留。");return;
             }
-            update("正在准备 CPU 基准…",false);
-            try(AcceleratedTagModel model=AcceleratedTagModel.forBenchmark(context,policy,text->update(text,false))){
+            if(!ImageSearchModel.releaseIdle()){
+                result=new Comparison("正在以图搜图，请稍后再测速。原有选择已保留。");return;
+            }
+            if(cancelled)return;
+            update("正在准备 CPU 基准…");
+            try(AcceleratedTagModel model=AcceleratedTagModel.forBenchmark(context,policy,this::update)){
                 active=model;
-                String report=model.benchmark(()->cancelled);
-                update(report,true);
+                result=model.benchmark(()->cancelled);
             }
         }catch(Exception|LinkageError|OutOfMemoryError error){
-            update("未完成测速。"+AccelerationPolicy.message(error),true);
+            result=new Comparison("未完成测速。"+AccelerationPolicy.message(error));
         }finally{
             active=null;
-            running.set(false);
+            finish(result);
         }
     }
 

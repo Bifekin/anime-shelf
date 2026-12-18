@@ -15,6 +15,24 @@ final class SearchCandidates {
     private final List<String> args;
     private final int limit;
     private final List<Hit> hits=new ArrayList<>();
+    private List<Hit> smartHints;
+
+    // Only overview hints are split. Dedicated pickers always return the complete ranked page.
+    List<Hit> initialHints(Set<Category> fields){
+        smartHints=new ArrayList<>();
+        return get(0,fields);
+    }
+    boolean hasSmartHints(){return smartHints!=null&&!smartHints.isEmpty();}
+    List<Hit> checkedSmartHints(){
+        List<Hit> visible=new ArrayList<>();
+        for(Hit hit:smartHints)if(matchesSmart(hit.gallery().id))visible.add(hit);
+        return visible;
+    }
+    private boolean matchesSmart(long id){
+        signal.throwIfCanceled();
+        try{return exists(AlbumRules.sql(db,id));}
+        catch(IllegalArgumentException invalid){return false;}
+    }
 
     SearchCandidates(AppDatabase db,SearchSpec request,CancellationSignal signal,int limit){
         this.db=db;this.signal=signal;this.limit=limit;
@@ -51,9 +69,12 @@ final class SearchCandidates {
                 else q.id=c.getLong(0);
                 if(mode.equals("album")&&c.getInt(2)!=0){
                     q.mode="smart";
-                    try{if(!exists(AlbumRules.sql(db,q.id)))continue;}
-                    catch(IllegalArgumentException invalid){continue;}
                     label="智能 · "+label;
+                    if(smartHints!=null){
+                        smartHints.add(new Hit("album:"+q.id,label,q));
+                        continue;
+                    }
+                    if(!matchesSmart(q.id))continue;
                 }
                 if(alias!=null&&!c.isNull(2))label+="（别名 "+c.getString(2)+"）";
                 hits.add(new Hit(mode+":"+c.getString(0),label,q));

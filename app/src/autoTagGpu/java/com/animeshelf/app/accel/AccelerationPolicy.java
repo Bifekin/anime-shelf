@@ -58,10 +58,12 @@ public final class AccelerationPolicy {
         if(backend.equals(saved()))edit.remove(key+"/backend");
         edit.commit();
     }
-    public void save(String backend,String summary){
-        prefs.edit().putString(key+"/backend",backend).putString(key+"/summary",summary)
-                .remove(key+"/blocked/"+backend).remove(key+"/pending").commit();
+    private SharedPreferences.Editor result(String backend,String summary){
+        return prefs.edit().putString(key+"/backend",backend).putString(key+"/summary",summary)
+                .remove(key+"/blocked/"+backend).remove(key+"/pending");
     }
+    public void save(String backend,String summary){result(backend,summary).commit();}
+    void publish(String backend,String summary){result(backend,summary).apply();}
     public List<String> order(){return mode==1?List.of("NPU"):mode==2?List.of("GPU"):List.of("NPU","GPU");}
     public static boolean faster(long cpu,long candidate){return cpu>0&&candidate>0&&candidate<cpu*.9;}
     static String message(Throwable error){

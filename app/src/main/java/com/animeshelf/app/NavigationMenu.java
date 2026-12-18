@@ -21,11 +21,14 @@ public final class NavigationMenu {
     static final String[] ICONS={"search","bookmark","album","folder","nested","tag","photos","metadataUpdate","trash","star","offline","video","heart","tag","sync","settings","lock","metadataTasks","fileTasks","modelTasks","modelRecommendations","imageSearch","hidden","imageStacks"};
     static final int[] IDS={R.id.navigationSearch,R.id.navigationBookmarks,R.id.navigationAlbums,R.id.navigationFolders,R.id.navigationNested,R.id.navigationTags,R.id.navigationAll,R.id.navigationPending,R.id.navigationTrash,R.id.navigationRatings,R.id.navigationOffline,R.id.navigationVideos,R.id.navigationFavorites,R.id.navigationUntagged,R.id.navigationImport,R.id.navigationSettings,R.id.navigationProtection,R.id.navigationMetadataTasks,R.id.navigationFileTasks,R.id.navigationModelTasks,R.id.navigationModelRecommendations,R.id.navigationImageSearch,R.id.navigationHidden,R.id.navigationImageStacks};
     static int scalar(AppDatabase db,String sql){try(Cursor c=db.getReadableDatabase().rawQuery(sql,null)){return c.moveToFirst()?c.getInt(0):0;}}
+    // Full counts for non-drawer consumers. The actual drawer has its own bookmark
+    // panel and no "untagged" tile, so it never requests these two lookups.
     public static Map<Integer,Integer> counts(AppDatabase db){
-        Map<Integer,Integer> result=new HashMap<>();String[] filters={"all","pending","trash","rated","offline","videos","favorites","untagged","hidden"};int[] destinations={ALL,PENDING,TRASH,RATINGS,OFFLINE,VIDEOS,FAVORITES,UNTAGGED,HIDDEN};
-        for(int i=0;i<filters.length;i++){LibraryQuery q=new LibraryQuery();q.filter=filters[i];result.put(destinations[i],q.count(db));}
-        result.put(ALBUMS,scalar(db,"SELECT COUNT(*) FROM albums WHERE parent_id IS NULL"));result.put(TAGS,scalar(db,"SELECT COUNT(DISTINCT mt.tag_id) FROM media_tags mt JOIN media m ON m.id=mt.media_id WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0"));result.put(FOLDERS,scalar(db,"SELECT COUNT(*) FROM (SELECT volume,folder_key FROM media WHERE deleted=0 AND excluded=0 GROUP BY volume,folder_key)"));result.put(BOOKMARKS,Bookmarks.rows(db.getReadableDatabase()).size());
-        result.put(IMAGE_STACKS,SimilarReview.pendingGroupCount(db));
+        Map<Integer,Integer> result=new HashMap<>(db.menuCounts.read(db,()->false));
+        LibraryQuery q=new LibraryQuery();
+        q.filter="untagged";
+        result.put(UNTAGGED,q.count(db));
+        result.put(BOOKMARKS,Bookmarks.rows(db.getReadableDatabase()).size());
         return result;
     }
     static final int TILE_LABEL_SP=12;
@@ -85,27 +88,54 @@ public final class NavigationMenu {
         dialog.show();
         if(window!=null)window.setLayout(drawerWidth,-1);
 
+        var revision = new java.util.concurrent.atomic.AtomicInteger();
+        var taskRevision = new java.util.concurrent.atomic.AtomicInteger();
+        Runnable refresh = () -> {
+            int token = revision.incrementAndGet();
+            int tasks = taskRevision.incrementAndGet();
+            long privacy = com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision();
+            TaskUi.worker.execute(() -> {
+                if (token != revision.get()) return;
+                try {
+                    AppDatabase db = AppDatabase.get(activity);
+                    Map<Integer,Integer> values = db.menuCounts.read(db, () -> token != revision.get());
+                    if (values.isEmpty() || token != revision.get()) return;
+                    int jobs = FileJobs.get(activity).countLogs(true);
+                    int models = new ModelTasks(db).count();
+                    activity.runOnUiThread(() -> {
+                        if (token != revision.get() || !dialog.isShowing() || activity.isFinishing()) return;
+                        if (privacy != com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision()) return;
+                        for (var item : badges.entrySet()) {
+                            Integer count = values.get(item.getKey());
+                            if (count != null) showCount(activity,dialog,item.getValue(),item.getKey(),count);
+                        }
+                        showCount(activity,dialog,badges.get(FILE_TASKS),FILE_TASKS,jobs);
+                        if (tasks == taskRevision.get()) showCount(activity,dialog,badges.get(MODEL_TASKS),MODEL_TASKS,models);
+                    });
+                } catch (android.database.SQLException error) {
+                    android.util.Log.w("NavigationMenu","Could not update counters",error);
+                }
+            });
+        };
         BroadcastReceiver changes=new BroadcastReceiver(){@Override public void onReceive(Context context,Intent intent){
-            if((activity.getPackageName()+Bookmarks.CHANGED).equals(intent.getAction())){
+            if ((activity.getPackageName()+Bookmarks.CHANGED).equals(intent.getAction())) {
                 bookmarks.reload();
-            }else if((activity.getPackageName()+".FILES_CHANGED").equals(intent.getAction())
-                    ||(activity.getPackageName()+SimilarReview.CHANGED).equals(intent.getAction())){
-                boolean filesChanged=(activity.getPackageName()+".FILES_CHANGED").equals(intent.getAction());
-                if(!filesChanged&&intent.getBooleanExtra("running",false))return;
-                TaskUi.worker.execute(()->{
-                    AppDatabase db=AppDatabase.get(activity);
-                    if(filesChanged){
-                        LibraryQuery hidden=new LibraryQuery();
-                        hidden.filter="hidden";
-                        int value=hidden.count(db);
-                        activity.runOnUiThread(()->showCount(activity,dialog,badges.get(HIDDEN),HIDDEN,value));
+            } else if ((activity.getPackageName()+ModelTasks.CHANGED).equals(intent.getAction())) {
+                int tasks = taskRevision.incrementAndGet();
+                TaskUi.worker.execute(() -> {
+                    if (tasks != taskRevision.get()) return;
+                    int count;
+                    try { count = new ModelTasks(AppDatabase.get(activity)).count(); }
+                    catch (android.database.SQLException error) {
+                        android.util.Log.w("NavigationMenu","Could not update task count",error);
+                        return;
                     }
-                    int groups=SimilarReview.pendingGroupCount(db);
-                    activity.runOnUiThread(()->showCount(activity,dialog,badges.get(IMAGE_STACKS),IMAGE_STACKS,groups));
+                    activity.runOnUiThread(() -> {
+                        if (tasks == taskRevision.get()) showCount(activity,dialog,badges.get(MODEL_TASKS),MODEL_TASKS,count);
+                    });
                 });
-            }else{
-                TaskUi.worker.execute(()->{try{int count=new ModelTasks(AppDatabase.get(activity)).count();
-                    activity.runOnUiThread(()->showCount(activity,dialog,badges.get(MODEL_TASKS),MODEL_TASKS,count));}catch(Exception ignored){}});
+            } else if (!intent.getBooleanExtra("running",false)) {
+                refresh.run();
             }
         }};
         IntentFilter changesFilter=new IntentFilter(activity.getPackageName()+Bookmarks.CHANGED);
@@ -114,24 +144,13 @@ public final class NavigationMenu {
         changesFilter.addAction(activity.getPackageName()+ModelTasks.CHANGED);
         if(android.os.Build.VERSION.SDK_INT>=33)activity.registerReceiver(changes,changesFilter,Context.RECEIVER_NOT_EXPORTED);
         else activity.registerReceiver(changes,changesFilter);
-        dialog.setOnDismissListener(d->activity.unregisterReceiver(changes));
-        bookmarks.reload();
-
-        TaskUi.worker.execute(()->{
-            try{
-                Map<Integer,Integer> values=counts(AppDatabase.get(activity));
-                values.put(FILE_TASKS,FileJobs.get(activity).countLogs(true));
-                values.put(MODEL_TASKS,new ModelTasks(AppDatabase.get(activity)).count());
-                activity.runOnUiThread(()->{
-                    if(!dialog.isShowing()||activity.isFinishing())return;
-                    for(Map.Entry<Integer,TextView> item:badges.entrySet()){
-                        Integer count=values.get(item.getKey());
-                        if(count==null)continue;
-                        showCount(activity,dialog,item.getValue(),item.getKey(),count);
-                    }
-                });
-            }catch(Exception ignored){}
+        dialog.setOnDismissListener(d -> {
+            revision.incrementAndGet();
+            taskRevision.incrementAndGet();
+            activity.unregisterReceiver(changes);
         });
+        bookmarks.reload();
+        refresh.run();
     }
     private static void showCount(Activity activity,Dialog dialog,TextView badge,int index,int count){
         if(!dialog.isShowing()||activity.isFinishing()||activity.isDestroyed())return;

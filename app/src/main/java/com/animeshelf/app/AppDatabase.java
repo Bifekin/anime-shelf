@@ -21,6 +21,7 @@ public class AppDatabase extends SQLiteOpenHelper {
 
     static final String DB_NAME = "anime_shelf.db";
     static final int DB_VERSION = 35;
+    final MenuCounts menuCounts = new MenuCounts();
     private static final byte[] SQLITE_MAGIC = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
     private volatile boolean openedOnce;
     private final Object upgradePrepLock = new Object();
@@ -223,6 +224,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             AssistRecommendationCache.install(db);
             ImageSearchIndex.install(db);
             ImageSearchIndex.installSimilarGroups(db);
+            MenuCounts.install(db);
         }
         try(Cursor row=db.rawQuery("SELECT value FROM library_settings WHERE key='file_epoch'",null)){
             fileEpoch=row.moveToFirst()?Long.parseLong(row.getString(0)):

@@ -50,6 +50,10 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     private long lastViewed;
     private String initialRevision,viewerToken;
     private final Runnable dispatch=this::dispatch;
+    private final Runnable resumeIndex=this::resumeIndex;
+    private Runnable deferredIndex;
+    private long pendingPick;
+    private String pendingRevision;
 
     private Button button(LinearLayout parent,String title,Runnable action){
         return ui.action(parent,title,action);
@@ -201,21 +205,37 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             open.setEnabled(count>0&&opening==null);
             grid.setVisibility(View.VISIBLE);
             if(lastViewed>0){pager.returnToImage(lastViewed);lastViewed=0;}
+            if(pendingPick>0){
+                long id=pendingPick;
+                String revision=pendingRevision;
+                clearPick();
+                if(Objects.equals(revision,pager.searchRevision())&&pager.hasSearchId(id))manage(id);
+                else Ui.toast(this,"匹配范围已变化，请重新选择");
+            }
         });
+        pager.deferSearchIndex=resume->{
+            if(stopped)return;
+            if(ready||pendingPick>0){resume.run();return;}
+            deferredIndex=resume;
+            handler.postDelayed(resumeIndex,96);
+        };
         pager.firstSearchPage=pageItems->{
             if(stopped||ready||tab>1)return;
             adapter.setItems(pageItems);grid.setVisibility(View.VISIBLE);
-            status.setText("已显示前 "+pageItems.size()+" 项 · 统计中");
+            if(pendingPick==0)status.setText("前 "+pageItems.size()+" 项 · 可点按预览");
         };
-        pager.onLoadError(error->{grid.setVisibility(View.GONE);ready=false;open.setEnabled(false);
+        pager.onLoadError(error->{clearPick();grid.setVisibility(View.GONE);ready=false;open.setEnabled(false);
             status.setText((error instanceof IllegalArgumentException?"条件失效 · ":"查询失败 · ")+SidecarManager.message(error));});
-        status.setOnClickListener(v->{if(!ready){changed();dispatch();}});
-        grid.setOnMediaClickListener(pos->{if(ready)view(pos);});
+        status.setOnClickListener(v->{
+            if(!ready&&pager.firstSearchRevision!=null)resumeIndex();
+            else if(!ready){changed();dispatch();}
+        });
+        grid.setOnMediaClickListener(pos->openResult(pos,false));
         grid.setSelectOnLongPress(false);
-        grid.setOnMediaLongClickListener(pos->{if(ready)manage(adapter.getItem(pos).id);});
+        grid.setOnMediaLongClickListener(pos->openResult(pos,true));
         grid.addOnScrollListener(new RecyclerView.OnScrollListener(){
             @Override public void onScrollStateChanged(RecyclerView view,int state){
-                if(state==RecyclerView.SCROLL_STATE_DRAGGING){scrolled=true;MediaBrowseUi.hideSearchKeyboard(input);}
+                if(state==RecyclerView.SCROLL_STATE_DRAGGING){scrolled=true;resumeIndex();MediaBrowseUi.hideSearchKeyboard(input);}
             }
         });
         focus=state==null&&!spec.active();
@@ -264,6 +284,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     private boolean valid(int n){return generation==n&&!stopped&&!isFinishing()&&!isDestroyed();}
     private void cancel(){
         ++generation;handler.removeCallbacksAndMessages(null);
+        deferredIndex=null;clearPick();
         if(signal!=null)signal.cancel();
         if(opening!=null)opening.cancel();
         opening=null;
@@ -298,10 +319,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         if(!textOnly||active!=(tabs.getChildCount()>0)||!spec.advanced.isEmpty()&&chips.getChildCount()==0)controls();
         if(!active){home();return;}
         status.setText(getString(R.string.live_search_loading));
-        if(!stopped){
-            if(!composing())suggest();
-            handler.postDelayed(dispatch,180);
-        }
+        if(!stopped)handler.postDelayed(dispatch,180);
     }
     private void controls(){
         Set<String> items=SearchDraft.items(spec);
@@ -400,12 +418,14 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         hints.execute(()->{
             try{
                 String revision=BrowseIndexCache.revision(db);
-                var hits=new SearchCandidates(db,request,token,category==0?4:80).get(category,request.fields);
+                var lookup=new SearchCandidates(db,request,token,category==0?4:80);
+                var hits=category==0?lookup.initialHints(request.fields):lookup.get(category,request.fields);
                 if(!revision.equals(BrowseIndexCache.revision(db)))return;
                 runOnUiThread(()->{
                     if(!valid(n)||scrolled)return;
                     if(category>1)status.setText(hits.isEmpty()?getString(R.string.live_search_no_hits):"候选 "+hits.size());
                     for(var hit:hits)showHit(hit);
+                    if(lookup.hasSmartHints())deferSmartHints(lookup,n,revision);
                     if(category==5)for(var field:List.of(GlobalSearch.Category.METADATA,GlobalSearch.Category.STATUS,GlobalSearch.Category.MODELS))
                         if(request.fields.contains(field))button(list,"按"+field.label+"查看图片",()->{
                             spec.fields.clear();spec.fields.add(field);apply(spec);
@@ -413,6 +433,21 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
                 });
             }catch(Exception ex){runOnUiThread(()->{if(valid(n)&&category>1)status.setText(SidecarManager.message(ex));});}
         });
+    }
+    private void deferSmartHints(SearchCandidates lookup,int request,String revision){
+        handler.postDelayed(()->{
+            if(!valid(request)||scrolled||pendingPick>0||opening!=null)return;
+            hints.execute(()->{
+                try{
+                    if(!revision.equals(BrowseIndexCache.revision(db)))return;
+                    var hits=lookup.checkedSmartHints();
+                    if(!revision.equals(BrowseIndexCache.revision(db)))return;
+                    runOnUiThread(()->{
+                        if(valid(request)&&!scrolled)for(var hit:hits)showHit(hit);
+                    });
+                }catch(Exception ignored){/* Optional hints never block the image results. */}
+            });
+        },180);
     }
     private void showHit(SearchCandidates.Hit hit){
         LinearLayout row=tab==0?ui.pill(suggestions):ui.row();
@@ -757,6 +792,44 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         cancel.throwIfCanceled();
         if(!Objects.equals(revision,BrowseIndexCache.revision(db)))throw new IllegalStateException("图库已变化，请重新核对");
     }
+    private void resumeIndex(){
+        Runnable resume=deferredIndex;
+        if(resume==null)return;
+        deferredIndex=null;
+        handler.removeCallbacks(resumeIndex);
+        resume.run();
+    }
+    private void clearPick(){pendingPick=0;pendingRevision=null;}
+    private void openResult(int pos,boolean select){
+        if(stopped||opening!=null||pendingPick>0||grid.getVisibility()!=View.VISIBLE
+                ||pos<0||pos>=adapter.getCount())return;
+        long id=adapter.getItem(pos).id;
+        if(ready){
+            if(select)manage(id);else view(pos);
+            return;
+        }
+        String revision=pager.firstSearchRevision;
+        if(revision==null)return;
+        if(select){
+            pendingPick=id;pendingRevision=revision;
+            status.setText("正在核对全部结果…");
+            resumeIndex();
+            return;
+        }
+
+        // A prefix grants only a single, read-only preview. It never becomes a selection.
+        String query=pager.query.json();
+        runAction(TaskUi.interactionWorker,cancel->{
+            if(!ViewerActivity.canPreviewSearch(db,query,id,revision,cancel))
+                throw new IllegalStateException("匹配范围已变化，请重新选择");
+            return ()->{
+                record();
+                startActivityForResult(new Intent(this,ViewerActivity.class).putExtra("fromSearch",true)
+                        .putExtra(ViewerActivity.SEARCH_PREVIEW,true).putExtra("readOnlyReview",true)
+                        .putExtra("query",query).putExtra("selectedId",id).putExtra("searchRevision",revision),53);
+            };
+        });
+    }
     private void view(int pos){
         if(!ready||opening!=null)return;
         var item=adapter.getItem(pos);
@@ -802,6 +875,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         });
     }
     @Override public void onBackPressed(){
+        if(pendingPick>0){clearPick();status.setText("正在统计…");return;}
         if(opening!=null){opening.cancel();finishAction();return;}
         if(tab!=0){tab=0;changed();return;}
         if((owner>0||returnDraft)&&baseline!=null&&!baseline.equals(spec.json())){

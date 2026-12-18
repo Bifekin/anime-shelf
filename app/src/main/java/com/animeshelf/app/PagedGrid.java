@@ -348,6 +348,8 @@ public final class PagedGrid implements AutoCloseable {
     void albumView(boolean flat){albumFlat=flat;}
     private static final int INLINE_GROUP_LIMIT=480;
     java.util.function.Consumer<List<Models.MediaItem>> firstSearchPage;
+    java.util.function.Consumer<Runnable> deferSearchIndex;
+    String firstSearchRevision;
     private boolean oversized(ScrollIndex loaded){
         for(int size:loaded.stackSizes.values())if(size>INLINE_GROUP_LIMIT)return true;
         return false;
@@ -503,6 +505,7 @@ public final class PagedGrid implements AutoCloseable {
     private android.os.CancellationSignal searchSignal;
 
     void cancelSearch(){
+        firstSearchRevision=null;
         ++generation;
         if(searchSignal!=null)searchSignal.cancel();
         worker.getQueue().clear();
@@ -939,6 +942,10 @@ public final class PagedGrid implements AutoCloseable {
     }
 
     private void reload(LibraryQuery source,Position position,boolean retryInterrupt){
+        reload(source,position,retryInterrupt,true);
+    }
+
+    private void reload(LibraryQuery source,Position position,boolean retryInterrupt,boolean allowPreview){
         final boolean measuring="benchmark".equals(BuildConfig.BUILD_TYPE);
         final long started=measuring?android.os.SystemClock.elapsedRealtimeNanos():0L;
         int token=++generation;
@@ -972,13 +979,23 @@ public final class PagedGrid implements AutoCloseable {
         pendingQuery=spec;
         pendingPosition=position;
         int previewSize=live?Math.max(48,Math.min(96,grid.mediaColumns()*18)):PAGE;
+        boolean lead=allowPreview&&live&&position==null&&firstSearchPage!=null;
+        Runnable resume=lead&&deferSearchIndex!=null?()->{
+            if(current(token))reload(spec,null,retryInterrupt,false);
+        }:null;
         int previousStart=windowStart;
         String previousRun=similarRun.isEmpty()?restoringRun:similarRun;
         String prevToken=selectionToken;
         long prevHash=selectionHash;
         int prevCount=selectionCount;
         worker.execute(()->{
+            // The exact index may be expensive. Yield CPU to direct taps and visible thumbnails,
+            // then restore this serial worker for the next interactive request.
+            Thread thread=Thread.currentThread();
+            int priority=thread.getPriority();
+            boolean background=live&&!allowPreview&&priority>Thread.NORM_PRIORITY-2;
             try{
+                if(background)thread.setPriority(Thread.NORM_PRIORITY-2);
                 Set<Long> reselect=new LinkedHashSet<>();
                 if(small!=null)for(long id:small)reselect.add(id);
                 if(savedSelection!=null){
@@ -992,7 +1009,7 @@ public final class PagedGrid implements AutoCloseable {
                     String run=spec.similarClusters()?android.database.DatabaseUtils.stringForQuery(
                             db.getReadableDatabase(),"SELECT COALESCE("+ImageSearchIndex.SIMILAR_RUN+",'')",null):"";
                     long beforeIndex=measuring?android.os.SystemClock.elapsedRealtimeNanos():0L;
-                    ScrollIndex loaded=readIndex(spec,token,live&&position==null&&firstSearchPage!=null?previewSize:0);
+                    ScrollIndex loaded=readIndex(spec,token,lead?previewSize:0,resume);
                     if(loaded==null||token!=generation)return;
                     long afterIndex=measuring?android.os.SystemClock.elapsedRealtimeNanos():0L;
                     if(allInline&&oversized(loaded)){
@@ -1081,6 +1098,7 @@ public final class PagedGrid implements AutoCloseable {
                             grid.restoreAnchor(new long[]{top,anchor.offset()});
                         }
                         else if(grid.hasPrefix()||!page.isEmpty())grid.setSelectionFromTop(0,0);
+                        firstSearchRevision=null;
                         busy=false;initialized=true;
                         changed.accept(total);
                         if(measuring)android.util.Log.i("ShelfBench","cards="+count
@@ -1106,9 +1124,11 @@ public final class PagedGrid implements AutoCloseable {
                         &&String.valueOf(error.getMessage()).contains("SQLITE_INTERRUPT");
                 if(retryInterrupt&&interrupted&&spec.searchSignal!=null&&!spec.searchSignal.isCanceled()){
                     activity.runOnUiThread(()->{
-                        if(current(token)&&!spec.searchSignal.isCanceled())reload(spec,position,false);
+                        if(current(token)&&!spec.searchSignal.isCanceled())reload(spec,position,false,allowPreview);
                     });
                 }else failed(token,error);
+            }finally{
+                if(background)thread.setPriority(priority);
             }
         });
     }
@@ -1123,7 +1143,7 @@ public final class PagedGrid implements AutoCloseable {
     }
 
     private boolean postSearchPrefix(LibraryQuery spec,int token,String revision,long[] ids,
-                                     Map<Long,StackSelection.Card> cards){
+                                     Map<Long,StackSelection.Card> cards,Runnable resume){
         if(token!=generation||revision==null)return false;
         ScrollIndex prefix=new ScrollIndex(ids,ids.length,new LongIntMap(ids.length),
                 0,new long[0],null,null,null,null,0,null,0);
@@ -1131,12 +1151,15 @@ public final class PagedGrid implements AutoCloseable {
         var page=readPageByIds(spec,prefix,0,ids.length);
         if(page.size()!=ids.length||!revision.equals(BrowseIndexCache.revision(db)))return false;
         activity.runOnUiThread(()->{
-            if(current(token)&&!initialized&&firstSearchPage!=null)firstSearchPage.accept(page);
+            if(!current(token)||initialized||firstSearchPage==null)return;
+            firstSearchRevision=revision;
+            firstSearchPage.accept(page);
+            if(resume!=null&&current(token))deferSearchIndex.accept(resume);
         });
         return true;
     }
 
-    private ScrollIndex readIndex(LibraryQuery spec,int token,int firstPage){
+    private ScrollIndex readIndex(LibraryQuery spec,int token,int firstPage,Runnable resume){
         boolean numericSort;
         String selectCols;
         boolean keysetName="name".equals(spec.sort)&&spec.supportsKeyset();
@@ -1162,7 +1185,11 @@ public final class PagedGrid implements AutoCloseable {
         if(scope instanceof SearchPrefix plan) {
             SearchPrefix.Page lead=plan.read(db,spec,indexedStacks,firstPage);
             if(token!=generation)return null;
-            if(lead!=null&&postSearchPrefix(spec,token,revision,lead.ids(),lead.cards()))firstPage=0;
+            if(lead!=null&&postSearchPrefix(spec,token,revision,lead.ids(),lead.cards(),resume)){
+                // The short probe is closed. No cursor, lock or sleeping worker survives the delay.
+                if(resume!=null)return null;
+                firstPage=0;
+            }
         }
         LibraryQuery.Browse source=spec.indexBrowse(scope,indexedStacks);
         if(token!=generation)return null;
@@ -1242,7 +1269,7 @@ public final class PagedGrid implements AutoCloseable {
                 positions.put(id,n);
                 // Unsupported or sparse scopes reuse the full ordered cursor for their preview.
                 if(firstPage>0&&n+1==firstPage&&expected>PAGE*4)
-                    postSearchPrefix(spec,token,revision,Arrays.copyOf(ids,firstPage),stackCards);
+                    postSearchPrefix(spec,token,revision,Arrays.copyOf(ids,firstPage),stackCards,null);
                 hash=(hash^id)*0x100000001b3L;
                 lastId=id;
                 if(numericSort){
@@ -1773,7 +1800,7 @@ public final class PagedGrid implements AutoCloseable {
     private void failed(int token,Exception error){
         activity.runOnUiThread(()->{
             if(!current(token))return;
-            busy=false;pendingSeek=-1;
+            busy=false;pendingSeek=-1;firstSearchRevision=null;
             pendingQuery=null;pendingPosition=null;
             initialized=selectionToken!=null;
             if(loadError==null)Ui.toast(activity,SidecarManager.message(error));else loadError.accept(error);

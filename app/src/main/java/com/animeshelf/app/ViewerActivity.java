@@ -48,6 +48,9 @@ public class ViewerActivity extends BaseGalleryActivity {
     private TextView counter;
     private android.widget.CheckBox reviewCheck;
     private String reviewSelection;
+    static final String SEARCH_PREVIEW="searchSinglePreview";
+    private boolean searchPreview;
+    private android.os.CancellationSignal previewCheck;
     private java.util.Set<Long> reviewPicks;
     private boolean reviewDirty;
     private Button fav;
@@ -96,12 +99,13 @@ public class ViewerActivity extends BaseGalleryActivity {
         }
         setContentView(R.layout.activity_viewer);
         barColor=GalleryTone.viewerBar(this);
-        ids = getIntent().getLongArrayExtra("ids");
+        searchPreview=getIntent().getBooleanExtra(SEARCH_PREVIEW,false);
+        ids = searchPreview?null:getIntent().getLongArrayExtra("ids");
         LibraryQuery stackScope = LibraryQuery.parse(getIntent().getStringExtra("query"));
         compareGroup="similarImages".equals(stackScope.mode);
         stackGrid="stack".equals(stackScope.mode);
         if(savedInstanceState==null)inlineOrder=getIntent().getLongArrayExtra("stackOrder");
-        if ((stackScope.canFoldStacks() || stackGrid || compareGroup) && getIntent().hasExtra("query")
+        if (!searchPreview && (stackScope.canFoldStacks() || stackGrid || compareGroup) && getIntent().hasExtra("query")
                 && getIntent().getStringExtra(REVIEW_SELECTION)==null && !getIntent().getBooleanExtra("readOnlyReview",false)) {
             versionScope = stackScope;
         }
@@ -157,7 +161,10 @@ public class ViewerActivity extends BaseGalleryActivity {
 
         findViewById(R.id.btnMoreViewer).setOnClickListener(v->more());
         title.setOnLongClickListener(v->{more();return true;});
-        if(savedInstanceState!=null&&savedInstanceState.getBoolean("emptyViewer")){ids=new long[0];advanceAfterDelete();}
+        if(searchPreview){
+            // onStart verifies the id against the live scope, including after recreation.
+            counter.setText("正在核对图片…");
+        }else if(savedInstanceState!=null&&savedInstanceState.getBoolean("emptyViewer")){ids=new long[0];advanceAfterDelete();}
         else if(ids==null&&(getIntent().hasExtra("query")||getIntent().hasExtra("selection"))){
             counter.setText("正在加载…");
             io.execute(()->{
@@ -263,6 +270,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         if (videoPlayer != null) videoPlayer.close();
         loadGeneration++;slideshow=false;clearPendingFull();slideHandler.removeCallbacksAndMessages(null);
         if(image!=null)releaseImage();if(previews!=null)previews.close();io.shutdownNow();
+        if(previewCheck!=null)previewCheck.cancel();
         filesGeneration++;filesWorker.shutdownNow();
     }
 
@@ -283,7 +291,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         return names;
     }
     boolean viewing(long id){return media!=null&&media.id==id;}
-    boolean readOnly(){return media!=null&&(getIntent().getBooleanExtra("readOnlyReview",false)||db.mediaState(media.id)!=0);}
+    boolean readOnly(){return searchPreview||media!=null&&(getIntent().getBooleanExtra("readOnlyReview",false)||db.mediaState(media.id)!=0);}
     private record PendingPage(Models.MediaItem item,int index,int version){}
     private PendingPage awaiting;
     private boolean comparisonSwitch,requireSharpPreview;
@@ -467,7 +475,8 @@ public class ViewerActivity extends BaseGalleryActivity {
 
     private void load(){ load(-1); }
 
-    private void load(int versionPosition){
+    private void load(int versionPosition){load(versionPosition,null);}
+    private void load(int versionPosition,Models.MediaItem checked){
         PerformanceBudget.interaction();
         // A swipe supersedes a slower strip request, even if its preview arrives later.
         if(lastIndex!=index&&!comparisonSwitch)cancelComparison();
@@ -478,7 +487,7 @@ public class ViewerActivity extends BaseGalleryActivity {
             stackVersion=0;
         }
         lastIndex=index;
-        Models.MediaItem representative=viewerItem(ids[index]);
+        Models.MediaItem representative=checked!=null?checked:viewerItem(ids[index]);
         Models.MediaItem alternate=stackVersion==0||stackVersion==ids[index]?null:viewerItem(stackVersion);
         media=alternate!=null&&representative!=null&&alternate.stackId>0&&alternate.stackId==representative.stackId
                 ?alternate:representative;
@@ -514,7 +523,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         findViewById(R.id.btnInfo).setContentDescription(media.video?"视频详情":"图片详情");
         findViewById(R.id.btnPrev).setContentDescription(media.video?"上一个媒体":getString(R.string.compare_previous));
         findViewById(R.id.btnNext).setContentDescription(media.video?"下一个媒体":getString(R.string.compare_next));
-        counter.setText((index + 1) + " / " + ids.length);
+        counter.setText(searchPreview?"单图预览":(index + 1) + " / " + ids.length);
         if(reviewCheck!=null&&reviewPicks!=null){
             reviewCheck.setChecked(reviewPicks.contains(media.id));
             reviewCheck.setVisibility(View.VISIBLE);
@@ -727,7 +736,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
 
     private void info(){
-        if(media!=null)MediaDetails.show(this,media.id);
+        if(media!=null&&!searchPreview)MediaDetails.show(this,media.id);
     }
 
     private void share() {
@@ -912,8 +921,50 @@ public class ViewerActivity extends BaseGalleryActivity {
         refreshFiles(true);
     }
 
+    static boolean canPreviewSearch(AppDatabase db,String query,long id,String revision,android.os.CancellationSignal cancel){
+        cancel.throwIfCanceled();
+        if(id<=0||revision==null||!revision.equals(BrowseIndexCache.revision(db)))return false;
+        LibraryQuery source=LibraryQuery.parse(query);
+        if(!"globalSearch".equals(source.mode)||!source.rule.startsWith("live:"))return false;
+        source.searchSignal=cancel;
+        // Check the selected member, not the folded order or all ids. Reuse the live hidden/pending predicates.
+        SmartRule.Sql scope=source.whereForIds(db);
+        try(var cursor=db.getReadableDatabase().rawQuery("SELECT 1 FROM media m NOT INDEXED WHERE m.id="+id+
+                " AND m.deleted=0 AND ("+scope.where+")",scope.args.toArray(new String[0]),cancel)){
+            return cursor.moveToFirst()&&revision.equals(BrowseIndexCache.revision(db));
+        }
+    }
+
+    private void refreshSearchPreview(){
+        if(stopped||isFinishing())return;
+        if(previewCheck!=null)previewCheck.cancel();
+        android.os.CancellationSignal cancel=previewCheck=new android.os.CancellationSignal();
+        long id=getIntent().getLongExtra("selectedId",0);
+        String revision=getIntent().getStringExtra("searchRevision"),query=getIntent().getStringExtra("query");
+        filesWorker.getQueue().clear();
+        filesWorker.execute(()->{
+            Models.MediaItem item=null;
+            try{
+                if(canPreviewSearch(db,query,id,revision,cancel)){
+                    item=db.getMedia(id);
+                    if(!revision.equals(BrowseIndexCache.revision(db)))item=null;
+                }
+            }catch(Exception invalid){/* Fail closed. Never substitute another result. */}
+            Models.MediaItem checked=item;
+            runOnUiThread(()->{
+                if(stopped||isFinishing()||isDestroyed()||cancel.isCanceled()||cancel!=previewCheck)return;
+                if(checked==null||checked.hidden&&!com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp()){
+                    Ui.toast(this,"图片已不可用，请重新选择");finish();return;
+                }
+                findViewById(android.R.id.content).setVisibility(View.VISIBLE);
+                if(media==null){ids=new long[]{id};index=0;load(-1,checked);}
+            });
+        });
+    }
+
     @Override protected void onFilesChanged(){
-        if(media!=null)refreshFiles(false);
+        if(searchPreview)refreshSearchPreview();
+        else if(media!=null)refreshFiles(false);
     }
 
     private void refreshFiles(boolean forcePrune){
@@ -1067,5 +1118,10 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(videoPlayer!=null&&!isFinishing())videoPlayer.onResume();
     }
     @Override protected void onPause(){if(videoPlayer!=null)videoPlayer.onPause();super.onPause();}
-    @Override protected void onStop(){stopped=true;slideshow=false;slideHandler.removeCallbacks(advance);slideHandler.removeCallbacks(upgrade);if(decodeRequest!=null)slideHandler.removeCallbacks(decodeRequest);if(videoPlayer!=null)videoPlayer.onStop();super.onStop();}
+    @Override protected void onStop(){
+        if(searchPreview){
+            if(previewCheck!=null)previewCheck.cancel();
+            findViewById(android.R.id.content).setVisibility(View.INVISIBLE);
+        }
+        stopped=true;slideshow=false;slideHandler.removeCallbacks(advance);slideHandler.removeCallbacks(upgrade);if(decodeRequest!=null)slideHandler.removeCallbacks(decodeRequest);if(videoPlayer!=null)videoPlayer.onStop();super.onStop();}
 }

@@ -306,6 +306,84 @@ public class UiPolishAndBackupStatsTest {
         }
     }
 
+    public static final class CountingTools extends ToolsActivity {
+        final java.util.concurrent.atomic.AtomicInteger scans = new java.util.concurrent.atomic.AtomicInteger();
+        volatile boolean fail;
+        @Override CacheStats computeCacheStats() {
+            int n = scans.incrementAndGet();
+            if (fail) throw new IllegalStateException("stats unavailable");
+            return new CacheStats(1024, n, 2048, n, 4096, n, 0);
+        }
+    }
+
+    @Test public void backupPageAndOptionsShareOneScanPerVisit() throws Exception {
+        try (ActivityController<CountingTools> host = Robolectric.buildActivity(CountingTools.class).setup()) {
+            CountingTools tools = host.get();
+            SettingsLayoutTest.settle();
+            assertEquals(0, tools.scans.get());
+            tools.backupHome();
+            View retry = SettingsLayoutTest.text(tools.body, "重新统计");
+            assertNotNull(retry);
+            assertFalse(retry.isEnabled());
+            tools.backupDialog();
+            SettingsLayoutTest.settle();
+            AlertDialog first = ShadowAlertDialog.getLatestAlertDialog();
+            List<CheckBox> boxes = findAll(first.getWindow().getDecorView(), CheckBox.class);
+            assertEquals(3, boxes.size());
+            for (CheckBox box : boxes) assertTrue(box.getText().toString().contains("1 项"));
+            assertEquals(1, tools.scans.get());
+            first.dismiss();
+            tools.backupDialog();
+            AlertDialog second = ShadowAlertDialog.getLatestAlertDialog();
+            boxes = findAll(second.getWindow().getDecorView(), CheckBox.class);
+            assertTrue(boxes.get(0).getText().toString().contains("1 项"));
+            second.dismiss();
+            SettingsLayoutTest.settle();
+            assertEquals(1, tools.scans.get());
+            retry.performClick();
+            assertFalse(retry.isEnabled());
+            SettingsLayoutTest.settle();
+            assertTrue(retry.isEnabled());
+            assertEquals(2, tools.scans.get());
+            tools.onBackPressed();
+            SettingsLayoutTest.settle();
+            assertEquals(2, tools.scans.get());
+            tools.backupHome();
+            SettingsLayoutTest.settle();
+            assertEquals(3, tools.scans.get());
+        }
+    }
+
+    @Test public void abandonedScanIsSkippedAndFailureCanBeRetried() throws Exception {
+        try (ActivityController<CountingTools> host = Robolectric.buildActivity(CountingTools.class).setup()) {
+            CountingTools tools = host.get();
+            SettingsLayoutTest.settle();
+            java.util.concurrent.CountDownLatch gate = new java.util.concurrent.CountDownLatch(1);
+            TaskUi.worker.execute(() -> {
+                try { gate.await(10, java.util.concurrent.TimeUnit.SECONDS); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+            });
+            try {
+                tools.backupHome();
+                tools.onBackPressed();
+            } finally { gate.countDown(); }
+            SettingsLayoutTest.settle();
+            assertEquals(0, tools.scans.get());
+            tools.fail = true;
+            tools.backupHome();
+            SettingsLayoutTest.settle();
+            assertNotNull(SettingsLayoutTest.text(tools.body, "暂时无法统计，请重试"));
+            tools.fail = false;
+            SettingsLayoutTest.text(tools.body, "重新统计").performClick();
+            SettingsLayoutTest.settle();
+            assertEquals(2, tools.scans.get());
+            assertNull(SettingsLayoutTest.text(tools.body, "暂时无法统计，请重试"));
+            host.pause().stop().restart().start().resume();
+            SettingsLayoutTest.settle();
+            assertEquals(3, tools.scans.get());
+        }
+    }
+
     private static <T extends View> T findFirst(View root, Class<T> type) {
         if (type.isInstance(root)) return type.cast(root);
         if (root instanceof ViewGroup) {

@@ -108,15 +108,18 @@ public final class AcceleratedTagModel implements TagInference {
         return stop.getAsBoolean()?null:res;
     }
     static String usage(String backend){return "本次使用 "+backend+("CPU".equals(backend)?"":"＋CPU");}
-    String benchmark(BooleanSupplier stopped)throws Exception{
+    record Comparison(String backend,String report){
+        Comparison(String message){this(null,message);}
+    }
+    Comparison benchmark(BooleanSupplier stopped)throws Exception{
         if(!manual)throw new IllegalStateException();
         BooleanSupplier stop=()->cancelled||stopped.getAsBoolean();
         status.accept("正在测量 CPU…");
         for(int i=-1;i<2;i++){
-            if(stop.getAsBoolean()||AccelerationPolicy.constrained(context))return "已停止测速，保留原选择";
+            if(stop.getAsBoolean()||AccelerationPolicy.constrained(context))return new Comparison("已停止测速，保留原选择");
             long start=System.nanoTime();
             Result result=AccelerationBenchmark.inferSample(cpu,context,Math.max(i,0),stop);
-            if(result==null||stop.getAsBoolean())return "已取消测速";
+            if(result==null||stop.getAsBoolean())return new Comparison("已取消测速");
             if(i>=0){cpuNs+=System.nanoTime()-start;baseline.add(result.scores());}
         }
         return compare(stop);
@@ -128,7 +131,7 @@ public final class AcceleratedTagModel implements TagInference {
 
     // Keep cancellation and resource pressure separate from hardware failures. A partial
     // comparison may not replace a previously validated result or block a working backend.
-    private String compare(BooleanSupplier stop)throws Exception{
+    private Comparison compare(BooleanSupplier stop)throws Exception{
         decided=true;
         cpu.close();cpu=null;
         long best=cpuNs;
@@ -173,23 +176,23 @@ public final class AcceleratedTagModel implements TagInference {
         if(interrupted.getAsBoolean()){
             String reason=manual?"已停止测速，保留原选择":"设备资源受限，本次使用 CPU";
             if(!stop.getAsBoolean()&&!manual){status.accept(reason);cpu=cpuModel();}
-            return reason;
+            return new Comparison(reason);
         }
         selected=winner;
         if(!manual&&!"CPU".equals(winner))try{open(winner,false,stop);policy.clearPending();}
         catch(Exception|LinkageError|OutOfMemoryError error){
-            if(stop.getAsBoolean()){policy.clearPending();return "已取消测速";}
+            if(stop.getAsBoolean()){policy.clearPending();return new Comparison("已取消测速");}
             policy.block(winner);report.append("\n重新加载失败 · ").append(AccelerationPolicy.message(error));selected="CPU";
         }
-        if(stop.getAsBoolean())return "已取消测速";
+        if(stop.getAsBoolean())return new Comparison("已取消测速");
         report.append(manual?"\n下次识别使用 ":"\n本次使用 ").append(selected).append("CPU".equals(selected)?"":"＋CPU");
         String summary=report.toString();
-        policy.save(selected,summary);
         if(!manual){
+            policy.save(selected,summary);
             status.accept(summary);
             if("CPU".equals(selected))cpu=cpuModel();
         }
-        return summary;
+        return new Comparison(selected,summary);
     }
     private void fallback(String backend,Throwable error)throws Exception{
         AcceleratorClient client=remote;remote=null;if(client!=null)client.close();

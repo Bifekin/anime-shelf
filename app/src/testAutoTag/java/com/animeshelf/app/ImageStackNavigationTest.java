@@ -58,6 +58,23 @@ public class ImageStackNavigationTest {
         assertEquals(expected,NavigationMenu.counts(db).get(NavigationMenu.IMAGE_STACKS).intValue());
     }
 
+    @Test public void cachedDrawerReusesOnlyUnchangedVisibleCounts() throws Exception {
+        var first=db.menuCounts.read(db,()->false);
+        assertFalse(first.containsKey(NavigationMenu.BOOKMARKS));
+        assertFalse(first.containsKey(NavigationMenu.UNTAGGED));
+        assertSame(first,db.menuCounts.read(db,()->false));
+        db.setFavorite(1L,true);
+        var next=db.menuCounts.read(db,()->false);
+        assertEquals(Integer.valueOf(first.get(NavigationMenu.FAVORITES)+1),next.get(NavigationMenu.FAVORITES));
+        assertEquals(first.get(NavigationMenu.ALL),next.get(NavigationMenu.ALL));
+        assertEquals(Integer.valueOf((int)LibraryQuery.pendingHomeCount(db)),next.get(NavigationMenu.PENDING));
+        db.getWritableDatabase().delete("sidecar_jobs","media_id=1",null);
+        var saved=db.menuCounts.read(db,()->false);
+        assertEquals(Integer.valueOf((int)LibraryQuery.pendingHomeCount(db)),saved.get(NavigationMenu.PENDING));
+        assertSame(saved,db.menuCounts.read(db,()->false));
+        assertTrue(db.menuCounts.read(db,()->true).isEmpty());
+    }
+
     @Test public void pendingCountsGroupsOnceAndIgnoresUnpublishedRows()throws Exception{
         var sql=db.getWritableDatabase();
         sql.execSQL("INSERT INTO similar_image_members SELECT 'building',id,1 FROM media");
