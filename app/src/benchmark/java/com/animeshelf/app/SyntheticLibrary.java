@@ -48,7 +48,7 @@ public final class SyntheticLibrary extends Instrumentation {
             if ("seed".equals(run)) {
                 if (existing>requested) throw new IOException("Removing existing rows is not supported");
                 if (existing<requested) seed(db,root,existing);
-            } else if (!Set.of("query","alternatives","guards","vectors").contains(run)) throw new IllegalArgumentException("Unknown mode");
+            } else if (!Set.of("query","alternatives","guards","vectors","mixed").contains(run)) throw new IllegalArgumentException("Unknown mode");
             if (verifyOwner(db,root)!=requested) throw new IOException("Incomplete data");
             if (DatabaseUtils.queryNumEntries(db,"media_tags")!=30L*requested
                     || DatabaseUtils.queryNumEntries(db,"media_stacks")!=requested/10
@@ -60,6 +60,7 @@ public final class SyntheticLibrary extends Instrumentation {
             if ("alternatives".equals(run)) new QueryAlternatives(library,requested,this::report).run();
             else if ("guards".equals(run)) report(VectorChecks.run());
             else if ("vectors".equals(run)) VectorTrial.run(context,requested,this::report);
+            else if ("mixed".equals(run)) new MixedTrial(this,library,root,requested,this::report).run();
             else query(library);
             finish(Activity.RESULT_OK,output("OK rows="+requested+" tags="+(requested*30)+" stacks="+(requested/10)));
         } catch (Exception | AssertionError error) {

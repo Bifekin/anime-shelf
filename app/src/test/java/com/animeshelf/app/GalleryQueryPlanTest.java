@@ -35,10 +35,36 @@ public class GalleryQueryPlanTest {
     private List<String> rows(String query,String[] args) {
         List<String> result=new ArrayList<>();
         try(IndexWindow index=IndexWindow.open(db,query,args,new CancellationSignal())) {
-            Cursor c=index.rows;
+            CursorRows c=new CursorRows(index.rows);
             while(c.moveToNext())result.add(c.getLong(0)+"/"+c.getString(1)+"/"+c.getLong(2)+"/"+c.getInt(3));
         }
         return result;
+    }
+
+    @Test public void cursorFallbackAndSqliteRowsAgreeOnNullsAndLongs() {
+        try (var cursor=new android.database.MatrixCursor(new String[]{"id","date","name"})) {
+            cursor.addRow(new Object[]{Long.MAX_VALUE,null,"动漫"});
+            cursor.addRow(new Object[]{2L,0L,null});
+            CursorRows rows=new CursorRows(cursor);
+            assertFalse(rows.singleWindow());
+            assertRows(rows);
+        }
+        try(Cursor c=sql.rawQuery("SELECT 9223372036854775807,NULL,'动漫' UNION ALL SELECT 2,0,NULL",null)) {
+            assertRows(new CursorRows(c));
+        }
+    }
+
+    private static void assertRows(CursorRows rows) {
+        assertEquals(2,rows.count);
+        assertTrue(rows.moveToNext());
+        assertEquals(Long.MAX_VALUE,rows.getLong(0));
+        assertTrue(rows.isNull(1));
+        assertEquals("动漫",rows.getString(2));
+        assertTrue(rows.moveToNext());
+        assertFalse(rows.isNull(1));
+        assertEquals(0,rows.getLong(1));
+        assertNull(rows.getString(2));
+        assertFalse(rows.moveToNext());
     }
 
     private List<String> compare(LibraryQuery q,boolean split) {

@@ -25,6 +25,7 @@ final class BenchmarkQueries {
         var folded=new LibraryQuery();
         folded.foldStacks=true;
         suite.measure("folded",folded,count*3/5);
+        suite.compareReader(folded,count*3/5);
         var denseFolded=suite.rules(1);
         denseFolded.foldStacks=true;
         suite.measure("denseFolded",denseFolded,count*3/5);
@@ -110,6 +111,43 @@ final class BenchmarkQueries {
         }
         if (current!=hash) throw new AssertionError("Grid order differs");
         return SystemClock.elapsedRealtimeNanos()-start;
+    }
+
+    private void compareReader(LibraryQuery query,int expected) {
+        var scope=query.indexScope(library,false);
+        var source=query.indexBrowse(scope,true);
+        String sql=query.orderedIndexSql(scope,source,"m.id,m.date_modified,m.stack_id,cards.visible_count");
+        try (var scan=IndexWindow.open(library,sql,source.args().toArray(new String[0]),null)) {
+            var c=scan.rows;
+            if(c.getCount()!=expected)throw new AssertionError("Wrong count");
+            if(!new CursorRows(c).singleWindow()) {
+                output.accept("reader rows="+expected+" refill=true");
+                return;
+            }
+            // Reuse the exact same populated window and alternate which reader goes first.
+            long[][] samples=new long[2][RUNS];
+            long expectedHash=0;
+            for(int pass=-1;pass<RUNS;pass++)for(int turn=0;turn<2;turn++) {
+                int mode=(pass+1+turn)%2;
+                c.moveToPosition(-1);
+                long hash=0;
+                long start=System.nanoTime();
+                if(mode==0) {
+                    while(c.moveToNext()) hash=hash*31+c.getLong(0)+c.getLong(1)
+                            +(c.isNull(1)?31:0)+(c.getInt(3)>1?c.getLong(2):0);
+                } else {
+                    var rows=new CursorRows(c);
+                    while(rows.moveToNext())hash=hash*31+rows.getLong(0)+rows.getLong(1)
+                            +(rows.isNull(1)?31:0)+(rows.getInt(3)>1?rows.getLong(2):0);
+                }
+                long ns=System.nanoTime()-start;
+                if(pass<0&&turn==0)expectedHash=hash;
+                if(hash!=expectedHash)throw new AssertionError("Row mismatch");
+                if(pass>=0)samples[mode][pass]=ns;
+            }
+            output.accept("reader rows="+expected+" hash="+Long.toHexString(expectedHash)
+                    +" cursorUs="+summary(samples[0])+" singleUs="+summary(samples[1]));
+        }
     }
 
     private long readLead(LibraryQuery query,long[] prefix) {

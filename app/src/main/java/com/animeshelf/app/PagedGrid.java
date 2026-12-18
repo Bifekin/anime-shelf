@@ -1142,6 +1142,8 @@ public final class PagedGrid implements AutoCloseable {
                 numericSort=false;
                 break;
         }
+        boolean benchmark="benchmark".equals(BuildConfig.BUILD_TYPE);
+        long begin=benchmark?android.os.SystemClock.elapsedRealtimeNanos():0L;
         boolean indexedStacks=spec.folds(db);
         String revision=indexedStacks||spec.searchSignal!=null||"globalSearch".equals(spec.mode)?BrowseIndexCache.revision(db):null;
         ScrollIndex cached=BrowseIndexCache.get(db,spec,revision);
@@ -1184,10 +1186,12 @@ public final class PagedGrid implements AutoCloseable {
         long lastId=0L;
         long hash=0xcbf29ce484222325L;
         String sql=spec.orderedIndexSql(scope,source,selectCols);
+        long beforeRead=benchmark?android.os.SystemClock.elapsedRealtimeNanos():0L;
         try(IndexWindow scan=IndexWindow.open(db,sql,source.args().toArray(new String[0]),spec.searchSignal)){
-            Cursor rows=scan.rows;
-            int expected=Math.max(16,rows.getCount());
-            int sectionColumn=rows.getColumnCount()-1;
+            CursorRows rows=new CursorRows(scan.rows);
+            long afterRead=benchmark?android.os.SystemClock.elapsedRealtimeNanos():0L;
+            int expected=Math.max(16,rows.count);
+            int sectionColumn=scan.rows.getColumnCount()-1;
             int countColumn=collectSections?sectionColumn-1:sectionColumn;
             int expectedAnchors=Math.max(4,((expected-1)>>>ANCHOR_SHIFT)+1);
             ids=new long[expected];
@@ -1221,7 +1225,7 @@ public final class PagedGrid implements AutoCloseable {
                     ids=Arrays.copyOf(ids,grow);
                 }
                 if(similar){
-                    long leader=rows.getLong(rows.getColumnCount()-1);
+                    long leader=rows.getLong(sectionColumn);
                     leaders.put(id,leader);
                     groupSizes.merge(leader,1,Integer::sum);
                 }
@@ -1268,6 +1272,9 @@ public final class PagedGrid implements AutoCloseable {
                 }
                 n++;
             }
+            if(benchmark)android.util.Log.i("ShelfBench","ordered="+n+" window="+rows.singleWindow()
+                    +" planUs="+(beforeRead-begin)/1000+" sqlUs="+(afterRead-beforeRead)/1000
+                    +" parseUs="+(android.os.SystemClock.elapsedRealtimeNanos()-afterRead)/1000);
         }
         if(n==0&&!"globalSearch".equals(spec.mode))return ScrollIndex.EMPTY;
         if(anchorIds.length!=anchorCount)anchorIds=Arrays.copyOf(anchorIds,anchorCount);

@@ -516,27 +516,6 @@ final class FolderStatsCache {
         return roots;
     }
 
-    /** Read a small result straight from its initial cursor window. Larger results and
-     * wrapped cursors keep the normal refill path. The cursor retains ownership. */
-    private static final class FolderRows {
-        private final Cursor rows;
-        private final android.database.CursorWindow window;
-        private final int count;
-        private int index = -1;
-
-        FolderRows(Cursor rows) {
-            this.rows = rows;
-            count = rows.getCount();
-            var first = rows instanceof android.database.sqlite.SQLiteCursor sql ? sql.getWindow() : null;
-            window = first != null && first.getStartPosition() == 0 && first.getNumRows() == count ? first : null;
-        }
-
-        boolean moveToNext() { return window != null ? ++index < count : rows.moveToNext(); }
-        String getString(int col) { return window != null ? window.getString(index,col) : rows.getString(col); }
-        long getLong(int col) { return window != null ? window.getLong(index,col) : rows.getLong(col); }
-        int getInt(int col) { return (int)getLong(col); }
-    }
-
     private static long readCacheRev(SQLiteDatabase sql) {
         try (Cursor c = sql.rawQuery("SELECT value FROM library_settings WHERE [key]=?", new String[]{SETTING_REV})) {
             if (c.moveToFirst()) {
@@ -556,7 +535,7 @@ final class FolderStatsCache {
                 "SELECT folder_path,direct_count,direct_modified,cover_media_id,"
                         + "CASE WHEN library_rev=? THEN cover_uri END,sort_key"
                         + " FROM folder_stats_cache" + scope + " ORDER BY folder_path",args)) {
-            FolderRows c = new FolderRows(raw);
+            CursorRows c = new CursorRows(raw);
             List<DirectRow> rows = new ArrayList<>(c.count);
             String volume = null;
             while (c.moveToNext()) {
@@ -705,7 +684,7 @@ final class FolderStatsCache {
         List<DirectRow> rows;
         Set<String> splitVolumes = new LinkedHashSet<>();
         try (Cursor raw = sql.rawQuery(directStatsSql(scope), args)) {
-            FolderRows c = new FolderRows(raw);
+            CursorRows c = new CursorRows(raw);
             rows = new ArrayList<>(c.count);
             while (c.moveToNext()) {
                 String volume = c.getString(0);
