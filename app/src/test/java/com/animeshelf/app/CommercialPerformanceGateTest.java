@@ -261,12 +261,9 @@ public class CommercialPerformanceGateTest {
         assertFalse(sanitized.contains("/storage/1234-ABCD"));
         assertFalse(sanitized.contains("Takashi"));
         assertFalse(sanitized.contains("alice"));
-        assertTrue(sanitized.contains("<storage>/Pictures/Private/hero.png"));
-        assertTrue(sanitized.contains("<storage>/DCIM/Camera/img.jpg"));
-        assertTrue(sanitized.contains("<storage>/Download/secret.xmp"));
-        assertTrue(sanitized.contains("<storage>/Anime/01.webp"));
-        assertTrue(sanitized.contains("<storage>\\Pictures\\art.png"));
-        assertTrue(sanitized.contains("<storage>/Desktop/a.png"));
+        assertTrue(sanitized.contains("<storage>"));
+        for (String name : new String[]{"Private","hero.png","Camera","img.jpg","secret.xmp",
+                "01.webp","art.png","Desktop","a.png"}) assertFalse(name,sanitized.contains(name));
         assertTrue(sanitized.contains("at com.animeshelf.app.ToolsActivity.showDiagnostics(ToolsActivity.java:96)"));
     }
 

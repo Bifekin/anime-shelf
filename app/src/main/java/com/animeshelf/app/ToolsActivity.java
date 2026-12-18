@@ -14,6 +14,7 @@ public class ToolsActivity extends BaseGalleryActivity {
     AppDatabase db;StorageAccess storage;LinearLayout body,modelRow;boolean backupThumbnails,backupModels,backupIndex;boolean restoreOpen,restoreMigrate,backupPage;
     String restoreUri,restoreName;AlertDialog restoreDialog;Button restoreFileButton;
 
+    static final int CREATE_DIAGNOSTICS = 3111;
     private SettingsScroll scroll;
     private Bundle homePosition,backupPosition;
 
@@ -273,46 +274,37 @@ public class ToolsActivity extends BaseGalleryActivity {
         long tags=queryCount(sql,"SELECT COUNT(*) FROM tags");
         long albums=queryCount(sql,"SELECT COUNT(*) FROM albums");
         String vaultTree=getSharedPreferences("vault",0).getString("tree","");
-        String vaultStatus=(vaultTree==null||vaultTree.trim().isEmpty())?"未配置":"已配置（加密锁定）";
+        boolean noVault=vaultTree==null || vaultTree.trim().isEmpty();
         CacheStats stats=computeCacheStats();
         int logCount=logs==null?0:logs.length;
         StringBuilder sb=new StringBuilder();
-        sb.append("应用版本：").append(BuildConfig.VERSION_NAME).append(" (").append(BuildConfig.VERSION_CODE).append(")\n");
-        sb.append("Schema 版本：").append(AppDatabase.DB_VERSION).append('\n');
-        sb.append("系统环境：Android SDK ").append(Build.VERSION.SDK_INT).append(" (").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(")\n");
-        sb.append("媒体计数：").append(media>=0?media:"未知");
-        if(trashed>0)sb.append("（回收站 ").append(trashed).append("）");
-        sb.append('\n');
-        sb.append("标签 / 相册：").append(tags>=0?tags:"未知").append(" / ").append(albums>=0?albums:"未知").append('\n');
-        sb.append("保险箱：").append(vaultStatus).append('\n');
-        sb.append("缩略图缓存：").append(Ui.size(stats.thumbBytes)).append("（").append(stats.thumbCount).append(" 项）\n");
-        sb.append("模型推荐数据缓存：").append(Ui.size(stats.modelBytes)).append("（").append(stats.modelCount).append(" 项）\n");
-        sb.append("以图识图数据缓存：").append(Ui.size(stats.imageSearchDbBytes)).append("（").append(stats.imageSearchCount).append(" 项");
-        if(stats.imageSearchMmapBytes>0){
-            sb.append("，本地加速缓存 ").append(Ui.size(stats.imageSearchMmapBytes));
-        }
-        sb.append("）\n");
-        sb.append("崩溃/ANR 日志：").append(logCount).append(" 份");
+        sb.append(getString(R.string.diag_app, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, AppDatabase.DB_VERSION))
+                .append("\nAndroid SDK ").append(Build.VERSION.SDK_INT).append(" · ")
+                .append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append('\n')
+                .append(getString(R.string.diag_media,diagnosticNumber(media),diagnosticNumber(trashed))).append('\n')
+                .append(getString(R.string.diag_labels,diagnosticNumber(tags),diagnosticNumber(albums))).append('\n')
+                .append(getString(noVault?R.string.diag_vault_off:R.string.diag_vault_on)).append("\n\n")
+                .append(formatCacheBreakdown(stats)).append('\n')
+                .append(getString(R.string.diag_logs,LocaleFormat.integer(this,logCount)));
         if(logCount>0){
-            sb.append("\n\n最近诊断日志 (").append(logs[0].getName()).append(")：\n");
+            sb.append("\n\n").append(getString(R.string.diag_latest,DiagnosticLogs.label(logs[0],0))).append('\n');
             try{
-                byte[] raw=java.nio.file.Files.readAllBytes(logs[0].toPath());
-                String text=GalleryApplication.sanitizeDiagnosticText(new String(raw,java.nio.charset.StandardCharsets.UTF_8));
+                String text=DiagnosticLogs.read(logs[0]);
                 sb.append(text.length()>1400?text.substring(0,1400)+"\n…":text);
             }catch(Exception e){
-                sb.append("无法读取日志: ").append(e.getMessage());
+                sb.append(getString(R.string.diag_unavailable));
             }
         }
         return GalleryApplication.sanitizeDiagnosticText(sb.toString());
     }
+
+    private String diagnosticNumber(long value) {
+        return value<0?"—":LocaleFormat.integer(this,value);
+    }
     void showDiagnostics(){
         TaskUi.worker.execute(()->{
-            java.io.File dir=new java.io.File(getFilesDir(),"crashes");
-            java.io.File[] logs=dir.listFiles((d,name)->name.endsWith(".log"));
-            boolean hasLogs=logs!=null&&logs.length>0;
-            if(hasLogs){
-                java.util.Arrays.sort(logs,java.util.Comparator.comparingLong(java.io.File::lastModified).reversed());
-            }
+            java.io.File[] logs=DiagnosticLogs.list(this);
+            boolean hasLogs=logs.length>0;
             String summary=buildDiagnosticSummary(logs);
             runOnUiThread(()->{
                 if(isFinishing()||isDestroyed())return;
@@ -321,7 +313,7 @@ public class ToolsActivity extends BaseGalleryActivity {
                 view.setPadding(pad,Ui.dp(this,8),pad,Ui.dp(this,12));
 
                 if(hasLogs){
-                    TextView logSubtitle=Ui.muted(this,logs[0].getName());
+                    TextView logSubtitle=Ui.muted(this,DiagnosticLogs.label(logs[0],0));
                     logSubtitle.setTextSize(12);
                     logSubtitle.setSingleLine(true);
                     logSubtitle.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
@@ -360,7 +352,7 @@ public class ToolsActivity extends BaseGalleryActivity {
                 actionRow.addView(copyBtn,new LinearLayout.LayoutParams(-2,-2));
 
                 Button exportBtn=dialogActionButton(getString(R.string.settings_diagnostics_export),true);
-                exportBtn.setOnClickListener(v->exportDiagnosticsBundle(summary));
+                exportBtn.setOnClickListener(v->chooseDiagnosticsDestination());
                 actionRow.addView(exportBtn,new LinearLayout.LayoutParams(-2,-2));
                 view.addView(actionRow,rowLp);
 
@@ -398,21 +390,39 @@ public class ToolsActivity extends BaseGalleryActivity {
             super.onMeasure(widthMeasureSpec,constrained);
         }
     }
-    private void exportDiagnosticsBundle(String summary){
+    private void chooseDiagnosticsDestination() {
+        String stamp=new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(new Date());
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/zip")
+                    .putExtra(Intent.EXTRA_TITLE,"animeshelf-diagnostics-"+stamp+".zip"),CREATE_DIAGNOSTICS);
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            Ui.toast(this,getString(R.string.settings_diagnostics_export_error));
+        }
+    }
+
+    private void exportDiagnosticsBundle(Uri destination) {
         TaskUi.worker.execute(()->{
-            try{
-                java.io.File zip=GalleryApplication.exportDiagnosticBundle(this,summary);
-                runOnUiThread(()->{
-                    if(isFinishing()||isDestroyed())return;
-                    Ui.toast(this,getString(R.string.settings_diagnostics_exported,zip.getName()));
-                });
-            }catch(Exception error){
-                runOnUiThread(()->{
-                    if(!isFinishing()&&!isDestroyed())Ui.toast(this,SidecarManager.message(error));
-                });
+            java.io.File zip=null;
+            int feedback;
+            try {
+                String summary=buildDiagnosticSummary(DiagnosticLogs.list(this));
+                zip=GalleryApplication.exportDiagnosticBundle(this,summary);
+                DiagnosticLogs.save(this,destination,zip);
+                feedback=R.string.settings_diagnostics_exported;
+            } catch(Exception error) {
+                feedback=R.string.settings_diagnostics_export_error;
+            } finally {
+                if(zip!=null)zip.delete();
             }
+            int result=feedback;
+            runOnUiThread(()->{
+                if(!isFinishing() && !isDestroyed())Ui.toast(this,getString(result));
+            });
         });
     }
+
     void backupHome(){
         LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);page.setFitsSystemWindows(true);LinearLayout bar=SettingsUi.toolbar(this,"备份和还原");bar.getChildAt(0).setOnClickListener(v->home());page.addView(bar);
         startPage(page,true);
@@ -576,6 +586,10 @@ public class ToolsActivity extends BaseGalleryActivity {
         out.putBoolean("backupThumbnails",backupThumbnails);out.putBoolean("backupModels",backupModels);out.putBoolean("backupIndex",backupIndex);out.putBoolean("backupPage",backupPage);out.putBoolean("restoreOpen",restoreOpen);out.putBoolean("restoreMigrate",restoreMigrate);out.putString("restoreUri",restoreUri);out.putString("restoreName",restoreName);super.onSaveInstanceState(out);}
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if (request == CREATE_DIAGNOSTICS) {
+            if(result==RESULT_OK && data!=null && data.getData()!=null)exportDiagnosticsBundle(data.getData());
+            return;
+        }
         if (request == HandoffAccess.TREE) {
             HandoffAccess.granted(this,result,data);
             return;

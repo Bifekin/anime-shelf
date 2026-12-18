@@ -197,6 +197,16 @@ public class LocalizationTest {
             assertNotNull(findText(tools.findViewById(android.R.id.content), expectedSettingsTitle));
             assertNotNull(findText(tools.body, expectedAllFilesRow));
             assertNotNull(findText(tools.body, tools.getString(R.string.settings_section_privacy)));
+            String summary=tools.buildDiagnosticSummary(null);
+            String expectedLabel=switch(expectedTabAll) {
+                case "All" -> "Media ";
+                case "すべて" -> "メディア ";
+                default -> "媒体 ";
+            };
+            assertTrue(summary,summary.contains(expectedLabel));
+            assertTrue(summary.contains(tools.getString(R.string.diag_vault_off)));
+            assertTrue(summary.contains(BuildConfig.VERSION_NAME));
+            assertTrue(summary.contains(tools.getString(R.string.diag_logs,"0")));
             View lock = findText(tools.body, tools.getString(R.string.settings_app_lock));
             assertNotNull(lock);
             assertTrue(((View) lock.getParent()).isClickable());

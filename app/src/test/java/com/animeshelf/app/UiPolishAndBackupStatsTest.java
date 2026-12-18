@@ -205,6 +205,49 @@ public class UiPolishAndBackupStatsTest {
     }
 
     @Test
+    public void diagnosticsCopiesOnlyStructuredLogsAndOpensNewZipDocumentPicker() throws Exception {
+        File logs=new File(fixture.context.getFilesDir(),"crashes");
+        assertTrue(logs.isDirectory() || logs.mkdirs());
+        File log=new File(logs,"crash-UnlistedArtist.log");
+        java.nio.file.Files.write(log.toPath(),("java.io.IOException: content://x/Secret/Name03.jpg\n"
+                +"  at com.animeshelf.app.Reader.read(Reader.java:90)\n"
+                +"<storage>/Copy Secret/UnlistedArtist.jpg\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        try (ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()) {
+            ToolsActivity tools=host.get();
+            SettingsLayoutTest.settle();
+            tools.showDiagnostics();
+            SettingsLayoutTest.settle();
+            AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
+            View root=dialog.getWindow().getDecorView();
+            assertNull(SettingsLayoutTest.text(root,log.getName()));
+            String summary=tools.buildDiagnosticSummary(new File[]{log});
+            DiagnosticPrivacyTest.noPrivateData(summary);
+            assertTrue(summary.contains("Reader.java:90"));
+            SettingsLayoutTest.text(root,"复制摘要").performClick();
+            var clipboard=tools.getSystemService(android.content.ClipboardManager.class);
+            String copied=clipboard.getPrimaryClip().getItemAt(0).getText().toString();
+            DiagnosticPrivacyTest.noPrivateData(copied);
+            assertTrue(copied.contains("java.io.IOException"));
+            SettingsLayoutTest.text(root,"导出诊断包").performClick();
+            var launch=org.robolectric.Shadows.shadowOf(tools).getNextStartedActivityForResult();
+            assertNotNull(launch);
+            assertEquals(ToolsActivity.CREATE_DIAGNOSTICS,launch.requestCode);
+            assertEquals(Intent.ACTION_CREATE_DOCUMENT,launch.intent.getAction());
+            assertEquals("application/zip",launch.intent.getType());
+            assertTrue(launch.intent.hasCategory(Intent.CATEGORY_OPENABLE));
+            assertTrue(launch.intent.getStringExtra(Intent.EXTRA_TITLE).endsWith(".zip"));
+            tools.onActivityResult(launch.requestCode,android.app.Activity.RESULT_CANCELED,
+                    new Intent().setData(android.net.Uri.fromFile(log)));
+            SettingsLayoutTest.settle();
+            assertTrue(log.length()>0);
+            assertTrue(dialog.isShowing());
+            dialog.dismiss();
+        } finally {
+            java.nio.file.Files.deleteIfExists(log.toPath());
+        }
+    }
+
+    @Test
     public void diagnosticsDialogWrapsContentCleanlyAndShowsCacheStatsInBackupUi() throws Exception {
         Models.MediaItem img = fixture.media("cache_test.png");
         SQLiteDatabase sql = fixture.db.getWritableDatabase();

@@ -18,11 +18,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.Date;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -32,18 +30,7 @@ public class GalleryApplication extends Application implements androidx.work.Con
         return new androidx.work.Configuration.Builder().build();
     }
 
-    private static final int MAX_CRASH_LOGS = 10;
     private static final long ANR_TIMEOUT_MS = 4_000L;
-    private static final Pattern STORAGE_EMULATED_PATH =
-            Pattern.compile("/storage/emulated/\\d+");
-    private static final Pattern STORAGE_VOLUME_PATH =
-            Pattern.compile("/storage/(?:self/primary|(?!emulated\\b|self\\b)[A-Za-z0-9._-]+)(?=/)");
-    private static final Pattern SDCARD_PATH =
-            Pattern.compile("(?<![A-Za-z0-9._-])/(?:mnt/)?sdcard(?=/|\\b)");
-    private static final Pattern WINDOWS_USER_PATH =
-            Pattern.compile("[A-Za-z]:[/\\\\]Users[/\\\\][^/\\\\\\s'\"()\\[\\],;:]+");
-    private static final Pattern UNIX_USER_PATH =
-            Pattern.compile("(?<![A-Za-z0-9._-])/(?:Users|home)/[^/\\s'\"()\\[\\],;:]+");
 
     final TaskFeedback taskFeedback = new TaskFeedback(this);
     private static volatile boolean crashLoggerInstalled;
@@ -51,23 +38,18 @@ public class GalleryApplication extends Application implements androidx.work.Con
     private Thread anrWatchdog;
 
     static String sanitizeDiagnosticText(String text) {
-        if (text == null || text.isEmpty()) return "";
-        String out = STORAGE_EMULATED_PATH.matcher(text).replaceAll("<storage>");
-        out = STORAGE_VOLUME_PATH.matcher(out).replaceAll("<storage>");
-        out = SDCARD_PATH.matcher(out).replaceAll("<storage>");
-        out = WINDOWS_USER_PATH.matcher(out).replaceAll("<storage>");
-        out = UNIX_USER_PATH.matcher(out).replaceAll("<storage>");
-        return out;
+        return DiagnosticLogs.summary(text);
     }
 
-    /** Exports a sanitized diagnostic ZIP bundle (summary, device info, crash/ANR logs) with zero PII. */
+    /** Build a bounded report with version, device, counts and diagnostic frames only. */
     public static File exportDiagnosticBundle(android.content.Context context, String summary) throws IOException {
         File outDir = new File(context.getCacheDir(), "diagnostics");
         if (!outDir.exists() && !outDir.mkdirs()) {
             throw new IOException("Cannot create diagnostics directory");
         }
         String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
-        File zipFile = new File(outDir, "animeshelf-diagnostics-" + stamp + ".zip");
+        if (Files.isSymbolicLink(outDir.toPath())) throw new IOException("Invalid diagnostics directory");
+        File zipFile = File.createTempFile("animeshelf-diagnostics-" + stamp + "-", ".zip", outDir);
         try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(zipFile))) {
             writeZipText(zos, "summary.txt", sanitizeDiagnosticText(summary == null ? "" : summary));
             String deviceInfo = "app=" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")\n"
@@ -77,15 +59,13 @@ public class GalleryApplication extends Application implements androidx.work.Con
                     + "abis=" + Arrays.toString(Build.SUPPORTED_ABIS) + "\n";
             writeZipText(zos, "device.txt", sanitizeDiagnosticText(deviceInfo));
 
-            File crashDir = new File(context.getFilesDir(), "crashes");
-            File[] logs = crashDir.listFiles((d, name) -> name.endsWith(".log"));
-            if (logs != null) {
-                Arrays.sort(logs, Comparator.comparingLong(File::lastModified).reversed());
-                for (File log : logs) {
-                    String raw = new String(Files.readAllBytes(log.toPath()), StandardCharsets.UTF_8);
-                    writeZipText(zos, "logs/" + log.getName(), sanitizeDiagnosticText(raw));
-                }
+            File[] logs=DiagnosticLogs.list(context);
+            for (int i=0; i<Math.min(logs.length,DiagnosticLogs.LIMIT); i++) {
+                writeZipText(zos,"logs/"+DiagnosticLogs.label(logs[i],i),DiagnosticLogs.read(logs[i]));
             }
+        } catch (IOException | RuntimeException e) {
+            zipFile.delete();
+            throw e;
         }
         return zipFile;
     }
@@ -219,18 +199,14 @@ public class GalleryApplication extends Application implements androidx.work.Con
                 + "\nschema=" + AppDatabase.DB_VERSION
                 + "\nsdk=" + Build.VERSION.SDK_INT + " (" + Build.MANUFACTURER + " " + Build.MODEL + ")"
                 + "\n" + body;
-        String sanitized = sanitizeDiagnosticText(report);
-        try (FileOutputStream fos = new FileOutputStream(out)) {
+        String sanitized = DiagnosticLogs.filter(report);
+        if (Files.isSymbolicLink(dir.toPath())) return;
+        try (var fos = Files.newOutputStream(out.toPath(),java.nio.file.StandardOpenOption.CREATE_NEW)) {
             fos.write(sanitized.getBytes(StandardCharsets.UTF_8));
         } catch (Exception ignored) {
         }
-        File[] logs = dir.listFiles((d, name) -> name.endsWith(".log"));
-        if (logs != null && logs.length > MAX_CRASH_LOGS) {
-            Arrays.sort(logs, Comparator.comparingLong(File::lastModified));
-            for (int i = 0; i < logs.length - MAX_CRASH_LOGS; i++) {
-                logs[i].delete();
-            }
-        }
+        File[] logs = DiagnosticLogs.list(this);
+        for (int i=DiagnosticLogs.LIMIT; i<logs.length; i++) logs[i].delete();
     }
 
     private void releaseIdleModels() {

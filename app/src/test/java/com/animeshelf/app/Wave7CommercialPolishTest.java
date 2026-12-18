@@ -162,11 +162,14 @@ public class Wave7CommercialPolishTest {
             }
             assertTrue(entries.containsKey("summary.txt"));
             assertTrue(entries.containsKey("device.txt"));
-            assertTrue(entries.containsKey("logs/crash-wave7-test.log"));
+            assertTrue(entries.containsKey("logs/history-1.log"));
+            assertFalse(entries.containsKey("logs/crash-wave7-test.log"));
             assertFalse("Summary must sanitize user home path", entries.get("summary.txt").contains("/Users/dev"));
-            assertTrue(entries.get("summary.txt").contains("<storage>/Desktop/private.png"));
+            assertTrue(entries.get("summary.txt").contains("<storage>"));
+            assertFalse(entries.get("summary.txt").contains("private.png"));
             assertFalse("Crash log must sanitize storage path",
-                    entries.get("logs/crash-wave7-test.log").contains("/storage/emulated/0"));
+                    entries.get("logs/history-1.log").contains("/storage/emulated/0"));
+            assertFalse(entries.get("logs/history-1.log").contains("Secret/a.png"));
         } finally {
             fakeLog.delete();
             zipFile.delete();
