@@ -81,20 +81,18 @@ public final class LibraryMaintenanceWorker extends Worker {
     @Override
     public Result doWork() {
         Context app = getApplicationContext();
-        if (LibraryHandoff.holdMaintenance(app)) return Result.success();
+        if (!AppDatabase.hasExistingDatabaseFile(app)) return Result.success();
         AppDatabase db = AppDatabase.get(app);
-        int purged = 0;
-        int warmed = 0;
 
         try {
             if (isStopped()) return Result.retry();
             optimizeDatabase(db);
 
             if (isStopped()) return Result.retry();
-            if (!HandoffAccess.holdTrash(app)) purged = purgeExpiredTrash(app, db);
+            int purged = purgeExpiredTrash(app, db);
 
             if (isStopped()) return Result.retry();
-            warmed = maintainThumbnails(app, db);
+            int warmed = maintainThumbnails(app, db);
 
             if (isStopped()) return Result.retry();
             compactImageSearchCache(app, db);

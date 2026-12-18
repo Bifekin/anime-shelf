@@ -12,6 +12,7 @@ import android.system.StructStat;
 
 import com.animeshelf.app.AppDatabase;
 import com.animeshelf.app.FileOperations;
+import com.animeshelf.app.LibraryBackup;
 import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.LocalFileMove;
 import com.animeshelf.app.Models;
@@ -141,6 +142,30 @@ public class HiddenMediaTest {
         assertArrayEquals(annotation,Files.readAllBytes(new File(pictures,"sample (1).xmp").toPath()));
         assertFalse(xmp.exists());
         assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM hidden_records",null));
+    }
+
+    @Test public void ordinaryBackupPreservesHiddenLocationAndUnhideAfterReopen() throws Exception {
+        Models.MediaItem original=image("private.jpg",42);
+        HiddenRepository repository=new HiddenRepository(library);
+        assertEquals(1,repository.hideMedia(List.of(original.id),null,()->false).succeeded());
+        String hiddenPath=library.getMedia(original.id).path;
+        library.setRating(original.id,4);
+        Context context=library.appContext();
+        Uri archive=Uri.fromFile(temporary.newFile("library.zip"));
+        LibraryBackup.export(context,archive);
+        library.setRating(original.id,1);
+        library.close();
+        LibraryBackup.restore(context,LibraryBackup.inspect(context,archive));
+
+        Models.MediaItem restored=library.getMedia(original.id);
+        assertTrue(restored.hidden);
+        assertEquals(4,restored.rating);
+        assertEquals(hiddenPath,restored.path);
+        assertEquals(0,new LibraryQuery().count(library));
+        assertFalse(new File(original.path).exists());
+        assertEquals(1,new HiddenRepository(library).unhideMedia(List.of(original.id),null,()->false).succeeded());
+        assertArrayEquals(new byte[]{42},Files.readAllBytes(new File(original.path).toPath()));
+        assertEquals(1,new LibraryQuery().count(library));
     }
 
     @Test public void customRulesAreUniqueAndOnlyCustomRulesCanBeDeleted() {

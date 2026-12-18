@@ -10,7 +10,7 @@ final class LibrarySchema {
             +" ON media(stack_id,deleted,excluded,offline,hidden,date_modified) WHERE stack_id>0";
 
     // Both columns are installed after the original schema. Reuse existing index names so
-    // a library upgraded in place or received via handoff never maintains redundant copies.
+    // upgrading an existing library never creates duplicate indexes.
     static void ensureBrowseIndexes(SQLiteDatabase db) {
         if (hasBrowseIndexes(db)) return;
         try {

@@ -1,0 +1,121 @@
+// Distribution policy belongs to the build. Runtime code needs no signing material.
+def targetAbi = rootProject.ext.animeShelfTargetAbi
+def signerPins = new Properties()
+file('distribution-certificates.properties').withInputStream { signerPins.load(it) }
+def releasePin = signerPins.getProperty('release')
+if (!(releasePin ==~ /[0-9a-f]{64}/)) {
+    throw new GradleException('Check the public release certificate pin')
+}
+
+def verifySigner = { File apk ->
+    def result = project.ext.verifyApkSignature(apk)
+    if (!result.verified || result.signerCertificates.size() != 1) {
+        throw new GradleException("APK signature failed verification for ${apk.name}")
+    }
+    def signer = java.security.MessageDigest.getInstance('SHA-256')
+            .digest(result.signerCertificates[0].encoded).encodeHex().toString()
+    if (signer != releasePin) {
+        throw new GradleException("Unexpected signing certificate for ${apk.name}. Check signing setup. Keep installed data.")
+    }
+    logger.lifecycle("Verified signing certificate for ${apk.name} SHA-256 ${signer}")
+}
+
+// Verify an existing APK without access to the private key.
+tasks.register('verifyDistributionSigners') {
+    description = 'Verify the release APK against the public release certificate.'
+    group = 'verification'
+    def releasePath = providers.gradleProperty('releaseApk')
+    doLast {
+        if (!releasePath.present) throw new GradleException('Specify -PreleaseApk=<path>.')
+        verifySigner(rootProject.file(releasePath.get()))
+    }
+}
+
+// Inspect the packaged files rather than assuming every configured asset was merged.
+def verifyDistributionContents = { File apk ->
+    new java.util.zip.ZipFile(apk).withCloseable { zip ->
+        def required = ['assets/dexopt/baseline.prof', 'assets/notices/THIRD_PARTY_NOTICES.md',
+                        'assets/notices/licenses/Apache-2.0.txt', 'assets/notices/licenses/bouncycastle-LICENSE.txt',
+                        'assets/notices/licenses/exifinterface-LICENSE.txt',
+                        'assets/notices/licenses/metadata-extractor-source-notice.txt',
+                        'assets/notices/licenses/xmpcore-BSD-3-Clause.txt',
+                        'assets/haruka-qnn.onnx', 'assets/haruka-qnn.json', 'assets/haruka-tags.tsv',
+                        'assets/haruka-zh-reference.tsv', 'assets/pixai-tags.tsv', 'assets/image-search/SSCD-LICENSE.txt',
+                        'assets/accelerated-onnxruntime-LICENSE.txt', 'assets/onnxruntime-qnn-LICENSE.txt',
+                        'assets/qualcomm-qnn-runtime-LICENSE.pdf']
+        def nativeLibraries = ['libanimeshelf_fileops.so', 'libonnxruntime.so', 'libonnxruntime4j_jni.so']
+        if (targetAbi == 'arm64-v8a') {
+            nativeLibraries.addAll(['libQnnGpu.so', 'libQnnHtp.so', 'libQnnHtpV79Skel.so',
+                                     'libQnnHtpV79Stub.so', 'libonnxruntime_providers_qnn.so'])
+        }
+        required += nativeLibraries.collect { "lib/${targetAbi}/${it}".toString() }
+        required.each { name ->
+            if ((zip.getEntry(name)?.size ?: 0) <= 0)
+                throw new GradleException("Missing distribution asset: ${name}")
+        }
+        zip.entries().each { entry ->
+            String path = entry.name
+            if (path.endsWith('/libvector_trial.so') ||
+                    (path.startsWith('lib/') && path.endsWith('.so') && !path.startsWith("lib/${targetAbi}/")) ||
+                    (path.endsWith('.onnx') && path != 'assets/haruka-qnn.onnx') ||
+                    path ==~ /(?i).*\.(p12|jks|keystore|dpapi|db|sqlite|pfx)/)
+                throw new GradleException('Unexpected binary, data file or ABI in distribution APK')
+        }
+    }
+}
+
+def noticesDir = layout.buildDirectory.dir('generated/assets/runtimeNotices')
+def bundleNotices = tasks.register('bundleRuntimeNotices', Sync) {
+    from(rootProject.file('THIRD_PARTY_NOTICES.md')) { into 'notices' }
+    from(rootProject.file('licenses')) {
+        into 'notices/licenses'
+        include 'Apache-2.0.txt', 'bouncycastle-LICENSE.txt', 'exifinterface-LICENSE.txt',
+                'metadata-extractor-source-notice.txt', 'xmpcore-BSD-3-Clause.txt'
+    }
+    into noticesDir
+}
+tasks.named('preBuild').configure { dependsOn(bundleNotices) }
+android.sourceSets.main.assets.srcDir(noticesDir)
+
+def releaseKey = android.signingConfigs.release.storeFile
+tasks.configureEach { task ->
+    if (task.name in ['packageRelease','signReleaseBundle','bundleRelease','assembleRelease']) {
+        task.doFirst {
+            if (!releaseKey || releaseKey.name.equalsIgnoreCase('debug.keystore')) {
+                throw new GradleException('Configure the private AnimeShelf release keystore or build assemblePreview.')
+            }
+        }
+    }
+}
+
+android.applicationVariants.all { variant ->
+    def role = project.ext.vectorTrialEnabled && variant.name == 'benchmark' ? 'benchmark-vectorTrial' : variant.buildType.name
+    def archiveName = "AnimeShelf-${role}-v${variant.versionName}-${variant.versionCode}-${targetAbi}.apk"
+    variant.outputs.all { output -> outputFileName = archiveName }
+    def apk = layout.buildDirectory.file("outputs/apk/${variant.name}/${archiveName}")
+    def archive = rootProject.layout.buildDirectory.file("delivery/${archiveName}")
+    if (variant.name == 'release') {
+        variant.assembleProvider.configure {
+            doLast {
+                verifySigner(apk.get().asFile)
+                verifyDistributionContents(apk.get().asFile)
+            }
+        }
+    }
+    tasks.register("archive${variant.name.capitalize()}Apk") {
+        dependsOn variant.assembleProvider
+        doLast {
+            def source = apk.get().asFile.toPath()
+            def target = archive.get().asFile.toPath()
+            java.nio.file.Files.createDirectories(target.parent)
+            if (java.nio.file.Files.exists(target)) {
+                if (java.nio.file.Files.mismatch(source, target) != -1L) {
+                    throw new GradleException("Already archived a different APK as ${archiveName}. Bump the version.")
+                }
+            } else {
+                java.nio.file.Files.copy(source, target)
+            }
+            logger.lifecycle("Verified archive: ${target}")
+        }
+    }
+}

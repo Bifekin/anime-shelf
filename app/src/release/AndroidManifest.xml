@@ -1,8 +1,0 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <queries><package android:name="com.animeshelf.app.imagesearch" /></queries>
-    <application>
-        <!-- Explicit startActivityForResult only. The activity verifies both signing certificates. -->
-        <activity android:name=".ReceiveLibraryActivity" android:exported="true"
-            android:excludeFromRecents="true" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
-    </application>
-</manifest>

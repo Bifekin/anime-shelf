@@ -1,4 +1,4 @@
-// Only loaded with -PvectorTrial=true. Release, migration and preview have no
+// Only loaded with -PvectorTrial=true. Release and preview have no
 // Rust dependency or additional JNI entry points. The standard benchmark also
 // builds without a Rust toolchain.
 def abi = rootProject.ext.animeShelfTargetAbi

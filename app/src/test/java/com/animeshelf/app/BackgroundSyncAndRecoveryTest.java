@@ -69,6 +69,16 @@ public class BackgroundSyncAndRecoveryTest {
     }
 
     @Test
+    public void maintenanceBeforeFirstLaunchDoesNotCreateAnEmptyLibrary() {
+        db.close();
+        assertTrue(context.deleteDatabase(AppDatabase.DB_NAME));
+        LibraryMaintenanceWorker worker = TestWorkerBuilder.from(
+                context, LibraryMaintenanceWorker.class, new SynchronousExecutor()).build();
+        assertEquals(ListenableWorker.Result.success(), worker.doWork());
+        assertFalse(context.getDatabasePath(AppDatabase.DB_NAME).exists());
+    }
+
+    @Test
     public void maintenanceWorkerOptimizesDbSyncsBigramsAndPurgesOnlyExpiredTrash() throws Exception {
         // Insert an active media item with CJK name and clear bigrams to verify rebuild
         Models.MediaItem active = new Models.MediaItem();

@@ -27,8 +27,8 @@ public final class FileJobs extends SQLiteOpenHelper {
     final Context context;final Map<String,TaskUi.Progress> active=new HashMap<>();
     private final Map<String,Boolean> scheduled=new java.util.concurrent.ConcurrentHashMap<>();
     public static synchronized FileJobs get(Context c){if(instance==null)instance=new FileJobs(c.getApplicationContext());return instance;}
-    static final String DB_NAME="file_tasks.db";
-    static final int DB_VERSION=6;
+    private static final String DB_NAME="file_tasks.db";
+    private static final int DB_VERSION=6;
     FileJobs(Context c){super(c,DB_NAME,null,DB_VERSION);context=c.getApplicationContext();setWriteAheadLoggingEnabled(true);}
     @Override public void onConfigure(SQLiteDatabase db){db.setForeignKeyConstraintsEnabled(true);}
     @Override public void onCreate(SQLiteDatabase db){

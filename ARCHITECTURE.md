@@ -1,15 +1,15 @@
 # 次元相册（AnimeShelf）模块化架构规范
 
-主线在应用层装配一套全功能产品。正式身份固定为 `com.animeshelf.app`。调试、预览和性能验收与正式数据隔离，按需启用的一次性迁移构建继承旧图搜身份。Gradle 模块保持单向依赖。
+主线运行同一套完整功能。正式身份为 `com.animeshelf.app`，调试、预览和基准构建使用独立后缀，图库相互隔离。
 
-## 安装身份与一次性交接
+## 运行时与发布边界
 
-正式 APK 与旧的图搜版使用不同应用 ID 和签名，同机安装时拥有独立数据目录。仅在显式开启 `legacyMigration` 时构建旧身份的迁出 APK。不再按 CPU、GPU 和图搜拆分同一功能集。签名指纹集中在 [distribution-certificates.properties](app/distribution-certificates.properties)，构建和运行期都要核验。密钥由本地签名环境管理。
-
-1. [LibraryHandoff](app/src/main/java/com/animeshelf/app/LibraryHandoff.java) 校验双方身份，由已解锁的旧版发起一次性授权。只有迁出构建包含 [HandoffProvider](app/src/migration/java/com/animeshelf/app/HandoffProvider.java)。令牌只可消费一次，10 分钟内开始读取。没有共享目录里的明文中转包。
-2. [HandoffDatabase](app/src/main/java/com/animeshelf/app/HandoffDatabase.java) 核对后台任务和日志，将图库、文件任务两库写回后在持有写入锁时复制。已登记的私有媒体、回收站和适用的 XMP 在接收端更新路径。外部文件保持原位，向新身份重新授权。
-3. [HandoffStore](app/src/main/java/com/animeshelf/app/HandoffStore.java) 只接收白名单条目，在新应用的私有暂存区检查传输摘要、数据库版本、完整性和外键。校验后写入就绪标志。启用时逐项移入，主库最后发布。标志写入前的中断需要重新传输，写入后的中断可继续完成。拒绝覆盖非空图库。
-4. 应用锁与保险箱分开处理。偏好按白名单恢复。设备级密钥、旧保险箱及其密码不迁移。接收端在核对前暂停回收站自动清理。详见[同机迁移](docs/工作版2.0.129同机迁移验证.md)和[大库验证](docs/工作版2.0.139签名与整库迁移验证.md)。
+| 层次 | 职责 |
+|---|---|
+| 应用启动 | [MainActivity](app/src/main/java/com/animeshelf/app/MainActivity.java) 直接打开本应用的图库。已有数据库的升级和恢复检查仍走原启动流程。[后台维护](app/src/main/java/com/animeshelf/app/LibraryMaintenanceWorker.java) 只处理已经存在的图库。 |
+| 持久化 | [AppDatabase](app/src/main/java/com/animeshelf/app/AppDatabase.java) 管理库结构与版本。[LibraryBackup](app/src/main/java/com/animeshelf/app/LibraryBackup.java) 负责用户明确发起的 V4 备份还原，会校验隐藏记录。[FolderMigration](app/src/main/java/com/animeshelf/app/FolderMigration.java) 只负责目录映射。应用更新不复制或重写原文件。 |
+| 功能装配 | [app/build.gradle](app/build.gradle) 定义统一版本、构建身份、ABI 和依赖。历史命名的 `autoTag`、`autoTagGpu` 与 `imageSearch` 目录提供共享代码和资源。CPU、GPU、NPU 在运行时选择。 |
+| 发行 | [distribution.gradle](app/distribution.gradle) 生成第三方许可资源，按 ABI 命名 APK，校验签名、原生库与资源，拒绝覆盖不同内容的同名归档。仅构建侧读取[正式证书指纹](app/distribution-certificates.properties)。[发布脚本](scripts/release.ps1) 在本地向构建进程提供签名配置。 |
 
 ## Gradle 模块与测试范围
 

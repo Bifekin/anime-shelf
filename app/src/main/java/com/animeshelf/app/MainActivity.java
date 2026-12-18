@@ -98,7 +98,6 @@ public class MainActivity extends BaseGalleryActivity {
     protected void onCreate(Bundle savedInstanceState) {
         Ui.prepare(this);
         super.onCreate(savedInstanceState);
-        if (LibraryHandoff.routeFirstLaunch(this)) return;
         db = AppDatabase.get(this);
 
         sidecar = new SidecarManager(this, db);
@@ -888,7 +887,7 @@ public class MainActivity extends BaseGalleryActivity {
         return MediaScanner.canRead(this,false)||MediaScanner.canRead(this,true);
     }
 
-    static String[] neededPermissions() {
+    private static String[] neededPermissions() {
         if(Build.VERSION.SDK_INT>=34)return new String[]{Manifest.permission.READ_MEDIA_IMAGES,Manifest.permission.READ_MEDIA_VIDEO,Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED};
         if (Build.VERSION.SDK_INT >= 33) {
             return new String[]{Manifest.permission.READ_MEDIA_IMAGES,

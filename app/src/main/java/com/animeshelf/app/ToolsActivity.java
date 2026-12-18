@@ -426,14 +426,6 @@ public class ToolsActivity extends BaseGalleryActivity {
     void backupHome(){
         LinearLayout page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);page.setFitsSystemWindows(true);LinearLayout bar=SettingsUi.toolbar(this,"备份和还原");bar.getChildAt(0).setOnClickListener(v->home());page.addView(bar);
         startPage(page,true);
-        if (getSharedPreferences(LibraryHandoff.PREFS,0).getBoolean("imported",false)) {
-            section("正式版");
-            button("迁移核对","迁入统计、文件访问权限和原目录授权",()->HandoffAccess.show(this));
-        }
-        if (LibraryHandoff.isSource()) {
-            section("升级至正式版");
-            button("迁往正式版","一次性复制图库、标注、回收站、模型和设置，旧库保留",()->LibraryHandoff.offer(this));
-        }
         section("备份");button("备份","图库数据、元数据、标签组、相册、封面、排序和显示设置",this::backupDialog);
 
         LinearLayout cacheCard=new LinearLayout(this);
@@ -588,15 +580,6 @@ public class ToolsActivity extends BaseGalleryActivity {
         super.onActivityResult(request,result,data);
         if (request == CREATE_DIAGNOSTICS) {
             if(result==RESULT_OK && data!=null && data.getData()!=null)exportDiagnosticsBundle(data.getData());
-            return;
-        }
-        if (request == HandoffAccess.TREE) {
-            HandoffAccess.granted(this,result,data);
-            return;
-        }
-        if (request == LibraryHandoff.REQUEST) {
-            LibraryHandoff.revoke(this);
-            if (result == RESULT_OK) Ui.toast(this, "已迁入正式版，请在正式版核对后继续使用");
             return;
         }
         if(request==FilePermissionUi.REQUEST){home();if(StorageAccess.allFilesAccess()){MetadataQueue.changed(this);Ui.toast(this,"统一授权已开启，可管理本机图片及标注文件");}else Ui.toast(this,"尚未开启统一文件授权");return;}
