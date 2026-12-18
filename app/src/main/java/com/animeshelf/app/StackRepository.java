@@ -708,6 +708,92 @@ final class StackRepository {
         }
     }
 
+    // sidecar_key is already indexed by volume, normalized directory and case-folded basename.
+    // Directory identity still distinguishes root files and document providers that share a display path.
+    private record ScanName(String sidecar,String directory){
+        static ScanName of(String volume,String folder,String parent,String path,String name){
+            return new ScanName(LibrarySchema.key(volume,folder,name),key(volume,folder,parent,path,false));
+        }
+        static ScanName of(Models.MediaItem item){
+            return of(item.volume,item.relativePath,item.documentParent,item.path,item.name);
+        }
+    }
+
+    static final class ScanNames {
+        final TransferVisibility transfers;
+        final java.util.function.BooleanSupplier stopped;
+        private final Set<ScanName> changed=new LinkedHashSet<>();
+
+        ScanNames(TransferVisibility transfers,java.util.function.BooleanSupplier stopped){
+            this.transfers=transfers;
+            this.stopped=stopped;
+        }
+        void add(Models.MediaItem row){
+            if(!row.video&&!row.hidden&&!row.offline&&!transfers.protects(row.id))
+                add(row.volume,row.relativePath,row.documentParent,row.path,row.name);
+        }
+        void add(String volume,String folder,String parent,String path,String name){
+            if(volume!=null&&name!=null&&name.lastIndexOf('.')>0&&!NaturalNames.extension(name).isEmpty())
+                changed.add(ScanName.of(volume,folder,parent,path,name));
+        }
+        void beforeOffline(SQLiteDatabase sql,List<Long> ids){
+            try(Cursor rows=sql.rawQuery("SELECT m.volume,m.relative_path,m.document_parent,m.path,m.name FROM media m"
+                    +" WHERE m.id IN("+marks(ids.size())+") AND "+PAIR_VISIBLE,args(ids))){
+                while(rows.moveToNext())add(rows.getString(0),rows.getString(1),rows.getString(2),rows.getString(3),rows.getString(4));
+            }
+        }
+    }
+
+    private static final String PAIR_VISIBLE="m.deleted=0 AND m.offline=0 AND m.is_video=0 AND m.excluded=0"
+            +" AND m.hidden=0 AND m.extension<>''"+HiddenSql.notPending("m");
+
+    int groupChangedNames(ScanNames scan)throws Exception{
+        if(scan.changed.isEmpty())return 0;
+        List<String> keys=scan.changed.stream().map(ScanName::sidecar).distinct().collect(java.util.stream.Collectors.toList());
+        int count=0;
+        for(int start=0;start<keys.size()&&!scan.stopped.getAsBoolean();start+=PAGE){
+            List<String> part=keys.subList(start,Math.min(start+PAGE,keys.size()));
+            String duplicates="SELECT m.sidecar_key FROM media m INDEXED BY idx_media_sidecar WHERE m.sidecar_key IN ("
+                    +marks(part.size())+") AND "+PAIR_VISIBLE+" GROUP BY m.sidecar_key"
+                    +" HAVING COUNT(DISTINCT lower(m.extension))>=2 AND (MIN(m.stack_id)=0 OR MIN(m.stack_id)<>MAX(m.stack_id))";
+            String query="SELECT m.* FROM media m INDEXED BY idx_media_sidecar WHERE m.sidecar_key IN ("
+                    +duplicates+") AND "+PAIR_VISIBLE;
+            Map<ScanName,List<Long>> groups=new LinkedHashMap<>();
+            for(Models.MediaItem row:db.rawMedia(query,part.toArray(new String[0]),false)){
+                ScanName name=ScanName.of(row);
+                if(scan.changed.contains(name))groups.computeIfAbsent(name,k->new ArrayList<>()).add(row.id);
+            }
+            if(!groups.isEmpty())count+=groupCandidates(new ArrayList<>(groups.values()),null,scan);
+        }
+        return count;
+    }
+
+    // Recheck exact names under the write lock. A partial hit on an existing stack must not
+    // drag hidden, offline, unrelated or in-flight members into an automatic merge.
+    private static boolean canPair(SQLiteDatabase sql,List<Models.MediaItem> rows,ScanNames scan){
+        ScanName name=ScanName.of(rows.get(0));
+        if(!scan.changed.contains(name))return false;
+        Set<String> formats=new LinkedHashSet<>();
+        Map<Long,Integer> previous=new HashMap<>();
+        for(Models.MediaItem item:rows){
+            if(item.hidden||scan.transfers.protects(item.id)||!name.equals(ScanName.of(item)))return false;
+            String ext=NaturalNames.extension(item.name);
+            if(ext.isEmpty())return false;
+            formats.add(ext);
+            if(item.stackId>0)previous.merge(item.stackId,1,Integer::sum);
+        }
+        if(formats.size()<2||previous.containsValue(rows.size()))return false;
+        for(var entry:previous.entrySet()){
+            long stack=entry.getKey();
+            if(MOVING.containsKey(stack))return false;
+            try(Cursor members=sql.rawQuery("SELECT COUNT(*) FROM media_stack_items WHERE stack_id=?"
+                    +" AND NOT EXISTS(SELECT 1 FROM review_claim WHERE resource=?)",new String[]{""+stack,"stack:"+stack})){
+                if(!members.moveToFirst()||members.getInt(0)!=entry.getValue())return false;
+            }
+        }
+        return true;
+    }
+
     List<List<Long>> sameNameCandidates() {
         String visible = "m.deleted=0 AND m.offline=0 AND m.is_video=0 AND m.excluded=0"
                 + HiddenSql.visibilityClause("m", "all") + HiddenSql.notPending("m");
@@ -731,6 +817,11 @@ final class StackRepository {
     }
 
     int groupCandidates(List<List<Long>> groups, TaskUi.Progress progress) throws Exception {
+        return groupCandidates(groups,progress,null);
+    }
+
+    private int groupCandidates(List<List<Long>> groups,TaskUi.Progress progress,ScanNames scan)throws Exception{
+        LibraryQuery visible=scan==null?null:new LibraryQuery();
         synchronized (SidecarManager.LOCK) {
             SQLiteDatabase sql = db.getWritableDatabase();
             sql.beginTransactionNonExclusive();
@@ -738,8 +829,10 @@ final class StackRepository {
                 int count = 0;
                 for (List<Long> group : groups) {
                     if (progress != null && progress.cancelled) break;
-                    List<Models.MediaItem> rows = selected(group, null);
+                    if(scan!=null&&scan.stopped.getAsBoolean())break;
+                    List<Models.MediaItem> rows = selected(group, visible);
                     if (rows.size()!=group.size()||!canGroup(rows)) continue;
+                    if(scan!=null&&!canPair(sql,rows,scan))continue;
                     merge(sql, rows);
                     count++;
                 }

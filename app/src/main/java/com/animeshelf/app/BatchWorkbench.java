@@ -26,7 +26,8 @@ public final class BatchWorkbench {
     private volatile boolean stopped;
     private boolean busy,closed,bulk,rememberChecked,ownsScreenFlag;
     private QuickStack.Prompt question;
-    private record Confirmation(LibraryQuery scope,String run){}
+    private record Confirmation(boolean selectionOnly,QuickStack batch){}
+    private boolean mergeChecked;
     private Confirmation confirmation;
     private BatchProgressView panel;
     private record Result(String message,QuickStack.Undo undo,boolean changed){}
@@ -59,10 +60,7 @@ public final class BatchWorkbench {
     }
 
     public void detach(boolean changingConfigurations){
-        if(!changingConfigurations){
-            confirmation=null;
-            stopForeground();
-        }
+        if(!changingConfigurations)stopForeground();
         keepScreen(false);
         dismiss();
         a=null;
@@ -87,24 +85,55 @@ public final class BatchWorkbench {
     public void start(LibraryQuery scope,String run,Long leader,List<Long> selected){
         if(busy||confirmation!=null||!alive()||selected!=null&&selected.isEmpty())return;
         ActionSnackbar.dismiss(a);
-        if(leader==null&&selected==null){
-            confirmation=new Confirmation(scope,run);
-            confirmAll();
-        }else begin(scope,run,leader,selected==null?null:List.copyOf(selected));
+        begin(scope,run,leader,selected==null?null:List.copyOf(selected));
     }
 
     private void confirmAll(){
         var expected=confirmation;
-        dialog=new GalleryDialogBuilder(a).setTitle("堆叠当前筛选结果")
-                .setMessage("按相似组整理全部命中图片。同目录直接堆叠，遇到完全同图或需要移动文件时再确认。")
-                .setOnCancelListener(d->confirmation=null)
-                .setNegativeButton("取消",(d,i)->confirmation=null)
-                .setPositiveButton("批量堆叠",(d,i)->{
-                    if(expected!=confirmation||d!=dialog)return;
+        var batch=expected.batch();
+        keepScreen(true);
+        var column=TagUi.column(a);
+        column.setPadding(ui.side,ui.dp(10),ui.side,ui.dp(6));
+        column.addView(ui.text(batch.total+" 组 · "+batch.members+" 张",15,ui.ink,true));
+        if(batch.singletons>0)column.addView(ui.text("其中 "+batch.singletons+" 组只命中一张，将跳过。",13,ui.muted,false));
+        var merge=new CheckBox(a);
+        merge.setText("合并完全同图");
+        ActionStyle.toggle(merge);
+        merge.setChecked(mergeChecked);
+        column.addView(merge,new LinearLayout.LayoutParams(-1,-2));
+        var hint=ui.text("",13,ui.muted,false);
+        hint.setPadding(0,ui.dp(4),0,ui.dp(6));
+        column.addView(hint);
+        var scroll=new ScrollView(a);
+        scroll.addView(column);
+        dialog=new GalleryDialogBuilder(a).setTitle(expected.selectionOnly()?"堆叠所选图片":"堆叠当前筛选结果")
+                .setView(scroll)
+                .setOnCancelListener(d->{if(d==dialog)stop();})
+                .setNegativeButton("取消",(d,i)->{if(d==dialog)stop();})
+                .setPositiveButton("快速堆叠",(d,i)->{
+                    if(d!=dialog||expected!=confirmation||stopped||!alive())return;
                     confirmation=null;
-                    begin(expected.scope(),expected.run(),null,null);
+                    boolean checkCopies=merge.isChecked();
+                    waiting();
+                    BatchRunner.lane.execute(()->{
+                        batch.chooseBatchMode(checkCopies);
+                        step(null);
+                    });
                 }).show();
+        var proceed=dialog.getButton(-1);
+        Runnable update=()->{
+            hint.setText((mergeChecked?"发现字节相同的副本时，合并标注并回收前另行确认。":"保留所有原图，跳过同图检查。")
+                    +"跨目录移动单独确认。");
+            proceed.setText(mergeChecked?"查重并堆叠":"快速堆叠");
+        };
+        merge.setOnCheckedChangeListener((v,checked)->{
+            if(confirmation!=expected)return;
+            mergeChecked=checked;
+            update.run();
+        });
+        update.run();
         ui.dialog(dialog);
+        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
     private void begin(LibraryQuery scope,String run,Long leader,List<Long> picks){
@@ -116,7 +145,15 @@ public final class BatchWorkbench {
         BatchRunner.lane.execute(()->{
             try{
                 work=new QuickStack(new BatchStore(app),scope,run,leader,picks,this::progress);
-                step(null);
+                if(leader==null&&(picks==null||work.total>1)){
+                    main.post(()->{
+                        confirmation=new Confirmation(picks!=null,work);
+                        mergeChecked=false;
+                        if(stopped||closed){stop();return;}
+                        dismiss();
+                        if(alive())confirmAll();
+                    });
+                }else step(null);
             }catch(Exception e){complete(SidecarManager.message(e));}
         });
     }
@@ -191,7 +228,7 @@ public final class BatchWorkbench {
 
     private volatile QuickStack.Progress latest;
     private final Runnable updateProgress=()->{
-        if(!busy||question!=null||!alive())return;
+        if(!busy||question!=null||confirmation!=null||!alive())return;
         if(panel!=null)panel.render(latest,stopped);
         else if(dialog!=null&&!stopped)dialog.setMessage(singleMessage());
     };
@@ -207,7 +244,7 @@ public final class BatchWorkbench {
     }
 
     private void progressDialog(){
-        if(!busy||question!=null||!alive()||dialog!=null)return;
+        if(!busy||question!=null||confirmation!=null||!alive()||dialog!=null)return;
         var builder=new GalleryDialogBuilder(a).setTitle(bulk?"批量堆叠":"按组堆叠");
         if(bulk){
             panel=new BatchProgressView(ui);
@@ -235,8 +272,9 @@ public final class BatchWorkbench {
         stopped=true;
         keepScreen(false);
         if(work!=null)work.stop=true;
-        if(question!=null){
+        if(question!=null||confirmation!=null){
             question=null;
+            confirmation=null;
             dismiss();
             BatchRunner.lane.execute(()->step(null));
         }else if(dialog!=null){
@@ -264,7 +302,7 @@ public final class BatchWorkbench {
             dismiss();
             keepScreen(false);
             QuickStack q=work;
-            busy=false;work=null;bulk=false;question=null;
+            busy=false;work=null;bulk=false;question=null;confirmation=null;
             if(closed)return;
             result=new Result(text,q==null?null:q.undo,q==null||q.stacked+q.trashed+q.moved>0||q.error!=null);
             if(alive())showResult();

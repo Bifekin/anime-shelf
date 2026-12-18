@@ -45,6 +45,26 @@ public class ExcludedFoldersTest {
         }
     }
 
+    @Test public void singleFileRefreshOnlyWritesWhenExclusionChanges(){
+        add("primary","Pictures/","test.jpg");
+        long id=f.scalar("SELECT id FROM media WHERE name='test.jpg'");
+        var sql=f.db.getWritableDatabase();
+        sql.execSQL("CREATE TABLE exclusion_writes(id INTEGER)");
+        sql.execSQL("CREATE TRIGGER count_exclusions AFTER UPDATE OF excluded ON media"
+                +" BEGIN INSERT INTO exclusion_writes VALUES(NEW.id); END");
+        FolderRules.refresh(f.context,sql,id);
+        assertEquals(0,f.scalar("SELECT COUNT(*) FROM exclusion_writes"));
+        sql.execSQL("UPDATE media SET name='.test.jpg' WHERE id=?",new Object[]{id});
+        FolderRules.refresh(f.context,sql,id);
+        assertEquals(1,f.scalar("SELECT excluded FROM media WHERE id="+id));
+        FolderRules.refresh(f.context,sql,id);
+        assertEquals(1,f.scalar("SELECT COUNT(*) FROM exclusion_writes"));
+        FolderRules.settings(f.context).edit().putBoolean(FolderRules.DOT_FILES,false).commit();
+        FolderRules.refresh(f.context,sql,id);
+        assertEquals(0,f.scalar("SELECT excluded FROM media WHERE id="+id));
+        assertEquals(2,f.scalar("SELECT COUNT(*) FROM exclusion_writes"));
+    }
+
     @Test public void dotDirectoryAndFileOptionsAreIndependent()throws Exception{
         add("primary","Pictures/.hidden/","inside.jpg");
         add("primary","Pictures/",".hidden.jpg");

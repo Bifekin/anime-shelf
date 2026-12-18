@@ -3,8 +3,6 @@ package com.animeshelf.app;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
-import android.graphics.Bitmap;
-import android.os.CancellationSignal;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -30,92 +28,67 @@ import java.util.zip.ZipOutputStream;
 
 /** Cache payloads are bounded, staged, stored uncompressed (STORED) and moved atomically on restore. */
 final class ThumbnailArchive {
+    private static final int MAX_ENTRIES=100_000;
+    private static final int MAX_BYTES_PER_THUMB=2*1024*1024;
+    private static final long MAX_ARCHIVE_BYTES=256L*1024*1024;
     private static final int[] PRIORITY_SIZES={320,240,480,160,512,640,720,200,256,384};
 
-    static boolean valid(String name){return name.matches("[0-9a-f]{64}-[0-9a-f]{64}\\.webp");}
+    private static final java.util.regex.Pattern CACHE_NAME =
+            java.util.regex.Pattern.compile("[0-9a-f]{64}-[0-9a-f]{64}\\.webp");
 
-    static void write(Context c,ZipOutputStream zip,Set<String> allowed,SQLiteDatabase db,TaskUi.Progress progress)throws Exception{
+    static boolean valid(String name){return CACHE_NAME.matcher(name).matches();}
+
+    static void write(Context c,ZipOutputStream zip,Set<String> allowed,TaskUi.Progress progress)throws Exception{
         ThumbnailLoader loader=ThumbnailLoader.get(c);
         Set<String> written=new HashSet<>();
         long total=0;
         byte[] copyBuf=new byte[65536];
         CRC32 crc=new CRC32();
         ByteArrayOutputStream reusableBytes=new ByteArrayOutputStream(65536);
+        // Enumerate under the cache lock. Neither the archive stream nor cache I/O
+        // should stall thumbnail display. A concurrently evicted file is optional.
+        List<File> candidates;
         synchronized(loader.diskLock){
-            for(File file:loader.listCachedFilesLocked()){
-                FolderMigration.check(progress);
-                String name=file.getName();
-                if(!valid(name)||!file.isFile()||!allowed.contains(name.substring(0,64))||written.contains(name))continue;
-                total=checkSize(total,file.length());
-                reusableBytes.reset();
-                crc.reset();
-                try(InputStream in=new FileInputStream(file)){
-                    for(int n;(n=in.read(copyBuf))!=-1;){
-                        crc.update(copyBuf,0,n);
-                        reusableBytes.write(copyBuf,0,n);
-                    }
+            candidates=loader.listCachedFilesLocked();
+        }
+        files: for(File file:candidates){
+            if(written.size()>=MAX_ENTRIES||total>=MAX_ARCHIVE_BYTES)break;
+            FolderMigration.check(progress);
+            String name=file.getName();
+            if(!valid(name)||!allowed.contains(name.substring(0,64))||written.contains(name))continue;
+            if(!file.isFile()||Files.isSymbolicLink(file.toPath()))continue;
+            reusableBytes.reset();
+            crc.reset();
+            try(InputStream in=new FileInputStream(file)){
+                for(int n;(n=in.read(copyBuf))!=-1;){
+                    // Optional cache entries are regenerable. Never start a ZIP entry that
+                    // would make the entire archive exceed the reader's strict limits.
+                    long size=(long)reusableBytes.size()+n;
+                    if(size>MAX_BYTES_PER_THUMB||total+size>MAX_ARCHIVE_BYTES)continue files;
+                    crc.update(copyBuf,0,n);
+                    reusableBytes.write(copyBuf,0,n);
                 }
-                int len=reusableBytes.size();
-                ZipEntry entry=new ZipEntry("thumbnails/"+name);
-                entry.setMethod(ZipEntry.STORED);
-                entry.setSize(len);
-                entry.setCompressedSize(len);
-                entry.setCrc(crc.getValue());
-                zip.putNextEntry(entry);
-                reusableBytes.writeTo(zip);
-                zip.closeEntry();
-                written.add(name);
+            }catch(java.io.FileNotFoundException evicted){
+                if(!file.exists())continue;
+                throw evicted;
             }
+            int len=reusableBytes.size();
+            if(len==0)continue;
+            total=checkSize(total,len);
+            ZipEntry entry=new ZipEntry("thumbnails/"+name);
+            entry.setMethod(ZipEntry.STORED);
+            entry.setSize(len);
+            entry.setCompressedSize(len);
+            entry.setCrc(crc.getValue());
+            zip.putNextEntry(entry);
+            reusableBytes.writeTo(zip);
+            zip.closeEntry();
+            written.add(name);
         }
-        // A restored image may never have been opened at its current URI.
-        MessageDigest sha=MessageDigest.getInstance("SHA-256");
-        try(Cursor restored=db.rawQuery("SELECT m.uri,m.date_modified,m.size,m.is_video,m.width,m.height,m.hash FROM media m "
-                +"JOIN (SELECT DISTINCT media_id FROM file_journal WHERE operation='TRASH' "
-                +"AND status IN('COMPLETE','BACKUP_COMPLETE')) j ON j.media_id=m.id WHERE m.deleted=0 AND m.offline=0",null)){
-            while(restored.moveToNext()){
-                FolderMigration.check(progress);
-                String uri=restored.getString(0);
-                boolean video=restored.getInt(3)!=0;
-                String version=ThumbnailLoader.mediaVersion(restored.getLong(1),restored.getLong(2),
-                        restored.getInt(4),restored.getInt(5),restored.getString(6),video);
-                String name=sha256Hex(sha,uri)+"-"+sha256Hex(sha,ThumbnailLoader.key(uri,320,version,video))+".webp";
-                if(written.contains(name))continue;
-                byte[] bytes=generate(loader,uri,video);
-                if(bytes==null)continue;
-                total=checkSize(total,bytes.length);
-                writeStoredBytes(zip,"thumbnails/"+name,bytes,crc);
-                written.add(name);
-            }
-        }
-    }
-
-    private static void writeStoredBytes(ZipOutputStream zip,String entryName,byte[] bytes,CRC32 crc)throws IOException{
-        crc.reset();
-        crc.update(bytes);
-        ZipEntry entry=new ZipEntry(entryName);
-        entry.setMethod(ZipEntry.STORED);
-        entry.setSize(bytes.length);
-        entry.setCompressedSize(bytes.length);
-        entry.setCrc(crc.getValue());
-        zip.putNextEntry(entry);
-        zip.write(bytes);
-        zip.closeEntry();
-    }
-
-    private static byte[] generate(ThumbnailLoader loader,String uri,boolean video){
-        Bitmap bitmap=null;
-        try{
-            bitmap=loader.decode(uri,320,new CancellationSignal(),video);
-            if(bitmap==null)return null;
-            ByteArrayOutputStream out=new ByteArrayOutputStream();
-            return bitmap.compress(Bitmap.CompressFormat.WEBP,80,out)?out.toByteArray():null;
-        }catch(Exception|OutOfMemoryError unavailable){
-            return null;
-        }finally{if(bitmap!=null)bitmap.recycle();}
     }
 
     private static long checkSize(long total,long size)throws IOException{
-        if(size>2*1024*1024||total+size>256L*1024*1024)
+        if(size>MAX_BYTES_PER_THUMB||total+size>MAX_ARCHIVE_BYTES)
             throw new IOException("缩略图缓存超过备份限制，请清理缓存后重试");
         return total+size;
     }
@@ -131,7 +104,7 @@ final class ThumbnailArchive {
         boolean add(ZipInputStream zip,ZipEntry entry,TaskUi.Progress progress)throws Exception{
             if(!entry.getName().startsWith("thumbnails/"))return false;
             String name=entry.getName().substring(11);
-            if(!valid(name)||!seen.add(name)||++count>100000)throw new IOException("缩略图备份条目无效");
+            if(!valid(name)||!seen.add(name)||++count>MAX_ENTRIES)throw new IOException("缩略图备份条目无效");
             if(!directory.isDirectory()&&!directory.mkdir())throw new IOException("无法准备缩略图恢复");
             long size=0;
             try(OutputStream out=new FileOutputStream(new File(directory,name))){
@@ -139,7 +112,7 @@ final class ThumbnailArchive {
                     FolderMigration.check(progress);
                     size+=n;
                     total=checkSize(total,n);
-                    if(size>2*1024*1024)throw new IOException("缩略图备份条目过大");
+                    if(size>MAX_BYTES_PER_THUMB)throw new IOException("缩略图备份条目过大");
                     out.write(buffer,0,n);
                 }
             }

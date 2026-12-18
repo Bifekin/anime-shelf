@@ -70,6 +70,11 @@ public class MetadataWriteBatchTest {
         }
         f.db.setRating(pending,4);
         MetadataWriteBatch batch=new MetadataWriteBatch(f.context);
+        // Test reuse across page boundaries within one TTL. RestoreReaderTest covers
+        // the 2999/3000 ms boundary independently of host filesystem speed.
+        var elapsed=new java.util.concurrent.atomic.AtomicLong();
+        batch.writer=new SidecarManager(f.context,f.db,true);
+        batch.writer.restoreReader=new RestoreSidecars(batch.writer,()->elapsed.getAndAdd(10));
         MetadataWriteBatch.Run run=batch.createConflicts(true);
         assertTrue(run.external());
         assertEquals(ids.size(),run.total);

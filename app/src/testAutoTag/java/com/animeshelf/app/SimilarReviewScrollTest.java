@@ -182,6 +182,14 @@ public class SimilarReviewScrollTest {
             assertTrue(stack.isEnabled());
             assertTrue(stack.performClick());
             settle();
+            assertEquals(initial, generation());
+            assertEquals(0, db.getMedia(before[0]).stackId);
+            var confirmation = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(confirmation.isShowing());
+            Button proceed = confirmation.getButton(android.app.AlertDialog.BUTTON_POSITIVE);
+            assertEquals("快速堆叠", proceed.getText().toString());
+            assertTrue(proceed.performClick());
+            settle();
             assertEquals(initial + 1, generation());
             assertTrue(db.getMedia(before[0]).stackId > 0);
             assertFalse(pager.adapter.isSelectionMode());

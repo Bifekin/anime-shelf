@@ -21,6 +21,7 @@ public final class MediaScanner {
     public interface Callback{void onProgress(int done,int total);void onDone(int found);void onError(String message);}
     final Context context;final AppDatabase db;
     final TransferVisibility transfers;
+    StackRepository.ScanNames pairing;
     final Map<String,File> storageRoots=new HashMap<>();
     private FolderRules.Matcher cachedFolderRules;
     File storageRoot(String volume){
@@ -149,6 +150,8 @@ public final class MediaScanner {
     void scan(boolean full,Set<String> requestedFolders,Callback cb){
         try{
             verifyAllMetadata=full;
+            if(!full&&autoPairEnabled())pairing=new StackRepository.ScanNames(transfers,
+                    ()->cancelled||Thread.currentThread().isInterrupted());
             cachedFolderRules=FolderRules.Matcher.load(context,db.getReadableDatabase());
             Set<ScanFolder> affected=new LinkedHashSet<>();
             Set<ScanFolder> current=new LinkedHashSet<>();
@@ -208,11 +211,17 @@ public final class MediaScanner {
             }
             StackRepository stacks=new StackRepository(db);
             stacks.reconcile();
-            if(!cancelled&&context.getSharedPreferences("display",0).getBoolean("autoStackSameName",false))
-                stacks.groupCandidates(stacks.sameNameCandidates(),null);
+            if(!cancelled&&autoPairEnabled()){
+                if(full)stacks.groupCandidates(stacks.sameNameCandidates(),null);
+                else if(pairing!=null)stacks.groupChangedNames(pairing);
+            }
             if(found>500)db.optimizePlanner();
             MetadataQueue.changed(context);cb.onDone(found);
         }catch(Exception e){cb.onError(SidecarManager.message(e));}
+        finally{pairing=null;}
+    }
+    private boolean autoPairEnabled(){
+        return context.getSharedPreferences("display",0).getBoolean("autoStackSameName",false);
     }
     // Revisit every indexed available record, including unchanged images and
     // later pages. Sidecar changes need not alter the image modification time.
@@ -457,10 +466,11 @@ public final class MediaScanner {
                 if(!transfers.protects(id))chunk.add(id);
             }
             if(chunk.isEmpty())continue;
+            if(pairing!=null&&offline==1)pairing.beforeOffline(sql,chunk);
             Object[] args=new Object[chunk.size()+1];
             args[0]=offline;
             for(int i=0;i<chunk.size();i++)args[i+1]=chunk.get(i);
-            sql.execSQL("UPDATE media SET offline=? WHERE hidden=0 AND id IN("+BulkMetadataEdit.marks(chunk.size())+")",args);
+            sql.execSQL("UPDATE media SET offline=? WHERE deleted=0 AND hidden=0 AND id IN("+BulkMetadataEdit.marks(chunk.size())+")",args);
         }
     }
     boolean readableNow(Models.MediaItem m)throws Exception{
@@ -520,13 +530,40 @@ public final class MediaScanner {
 
     private static final class ExistingRow {
         final long id,size,dateModified,scanToken;
-        final String name,relativePath,path,documentParent;
+        final String name,relativePath,path,documentParent,visibleVolume;
         final int offline;
-        ExistingRow(long id,String name,long size,long dateModified,String relativePath,int offline,long scanToken,String path,String documentParent){
+        ExistingRow(long id,String name,long size,long dateModified,String relativePath,int offline,long scanToken,String path,String documentParent,String visibleVolume){
             this.id=id;this.name=name;this.size=size;this.dateModified=dateModified;
             this.relativePath=relativePath;this.offline=offline;this.scanToken=scanToken;
-            this.path=path;this.documentParent=documentParent;
+            this.path=path;this.documentParent=documentParent;this.visibleVolume=visibleVolume;
         }
+    }
+
+    private Map<String,ExistingRow> existingRows(List<Models.MediaItem> items){
+        String[] uris=new String[items.size()];
+        for(int i=0;i<items.size();i++)uris[i]=items.get(i).uri;
+        Map<String,ExistingRow> existing=new HashMap<>(items.size()*2);
+        // Retain the original volume only for visible image rows in an automatic quick scan.
+        String previous=pairing==null?"":",CASE WHEN deleted=0 AND hidden=0 AND excluded=0 AND is_video=0 AND offline=0 THEN volume END";
+        String select="SELECT id,uri,name,size,date_modified,relative_path,offline,scan_token,path,document_parent"
+                +previous+" FROM media WHERE uri IN("+BulkMetadataEdit.marks(items.size())+")";
+        try(Cursor c=db.getReadableDatabase().rawQuery(select,uris)){
+            while(c.moveToNext())existing.put(c.getString(1),new ExistingRow(
+                    c.getLong(0),c.getString(2),c.getLong(3),c.getLong(4),c.getString(5),c.getInt(6),
+                    c.getLong(7),c.getString(8),c.getString(9),pairing==null?null:c.getString(10)));
+        }
+        return existing;
+    }
+
+    private void trackPairChange(ExistingRow before,Models.MediaItem item,int excluded){
+        if(pairing==null||transfers.protects(item.id))return;
+        if(before!=null&&before.offline==0){
+            // Metadata-only edits, revised bytes and rescans must not undo a manual unstack.
+            if(Objects.equals(before.name,item.name)&&Objects.equals(before.relativePath,item.relativePath)
+                    &&Objects.equals(before.path,item.path))return;
+            pairing.add(before.visibleVolume,before.relativePath,before.documentParent,before.path,before.name);
+        }
+        if(excluded==0)pairing.add(item);
     }
 
     int indexBatch(List<Models.MediaItem> batch,long token,Set<ScanFolder> affected,boolean incremental)throws Exception{
@@ -549,19 +586,7 @@ public final class MediaScanner {
             if(candidates.isEmpty())return 0;
 
             // Batch-prefetch existing media rows in a single IN query to avoid 128 point lookups & updates.
-            String[] uriArgs=new String[candidates.size()];
-            for(int i=0;i<candidates.size();i++)uriArgs[i]=candidates.get(i).uri;
-            Map<String,ExistingRow> existingMap=new HashMap<>(candidates.size()*2);
-            try(Cursor c=db.getReadableDatabase().rawQuery(
-                    "SELECT id,uri,name,size,date_modified,relative_path,offline,scan_token,path,document_parent FROM media WHERE uri IN("+BulkMetadataEdit.marks(candidates.size())+")",
-                    uriArgs)){
-                while(c.moveToNext()){
-                    existingMap.put(c.getString(1),new ExistingRow(
-                            c.getLong(0),c.getString(2),c.getLong(3),c.getLong(4),
-                            c.getString(5),c.getInt(6),c.getLong(7),c.getString(8),c.getString(9)));
-                }
-            }
-
+            Map<String,ExistingRow> existingMap=existingRows(candidates);
             List<Models.MediaItem> toWrite=new ArrayList<>();
             List<Models.MediaItem> originChanges=new ArrayList<>();
             int found=0;
@@ -609,7 +634,10 @@ public final class MediaScanner {
                         sql.execSQL("UPDATE media SET uri=? WHERE id=?",new Object[]{"offline:"+UUID.randomUUID(),row.id});
                     }
                     int excluded=rules.isExcluded(m.volume,m.relativePath,null,m.name)?1:0;
+                    String incomingUri=m.uri;
                     m.id=db.upsertMedia(m,excluded);
+                    // A MediaStore alias rebound to an existing local/SAF row is not a new file.
+                    if(row!=null||Objects.equals(incomingUri,m.uri))trackPairChange(row,m,excluded);
                     if(excluded==0&&!m.video&&(row==null||!Objects.equals(m.name,row.name)
                             ||!Objects.equals(m.relativePath,row.relativePath)||m.size!=row.size
                             ||m.dateModified!=row.dateModified))originChanges.add(m);
@@ -691,19 +719,7 @@ public final class MediaScanner {
             }
             if(candidates.isEmpty())return 0;
 
-            String[] uriArgs=new String[candidates.size()];
-            for(int i=0;i<candidates.size();i++)uriArgs[i]=candidates.get(i).uri;
-            Map<String,ExistingRow> existingMap=new HashMap<>(candidates.size()*2);
-            try(Cursor c=db.getReadableDatabase().rawQuery(
-                    "SELECT id,uri,name,size,date_modified,relative_path,offline,scan_token,path,document_parent FROM media WHERE uri IN("+BulkMetadataEdit.marks(candidates.size())+")",
-                    uriArgs)){
-                while(c.moveToNext()){
-                    existingMap.put(c.getString(1),new ExistingRow(
-                            c.getLong(0),c.getString(2),c.getLong(3),c.getLong(4),
-                            c.getString(5),c.getInt(6),c.getLong(7),c.getString(8),c.getString(9)));
-                }
-            }
-
+            Map<String,ExistingRow> existingMap=existingRows(candidates);
             List<Models.MediaItem> toWrite=new ArrayList<>();
             List<Models.MediaItem> originChanges=new ArrayList<>();
             int found=0;
@@ -730,11 +746,13 @@ public final class MediaScanner {
             try{
                 for(Models.MediaItem m:toWrite){
                     check();
+                    boolean alias=false;
                     try(Cursor existing=sql.rawQuery("SELECT id,uri FROM media WHERE hidden=0 AND volume=? COLLATE NOCASE AND folder_key=? AND name=? AND size=? AND (offline=0 OR date_modified=?) AND uri NOT LIKE 'offline:%'",
                             new String[]{volume,folderKey,m.name,""+m.size,""+m.dateModified})){
                         if(existing.moveToFirst()){
                             long media=existing.getLong(0);Models.MediaItem previous=db.getMedia(media);
                             if(previous!=null){
+                                alias=!previous.offline;
                                 m.width=previous.width;m.height=previous.height;m.duration=previous.duration;m.dateTaken=previous.dateTaken;
                             }
                             sql.execSQL("UPDATE media SET document_parent=?,uri=?,offline=0 WHERE id=?",new Object[]{parentUri,m.uri,media});
@@ -743,6 +761,7 @@ public final class MediaScanner {
                     ExistingRow row=existingMap.get(m.uri);
                     int excluded=rules.isExcluded(m.volume,rel,folderKey,m.name)?1:0;
                     m.id=db.upsertMedia(m,excluded);
+                    if(row!=null||!alias)trackPairChange(row,m,excluded);
                     if(excluded==0&&!m.video&&(row==null||!Objects.equals(m.name,row.name)
                             ||!Objects.equals(m.relativePath,row.relativePath)||m.size!=row.size
                             ||m.dateModified!=row.dateModified))originChanges.add(m);
@@ -758,14 +777,21 @@ public final class MediaScanner {
     void reconcileDirectory(String parent,List<Models.MediaItem> previous,Set<String> seen)throws Exception{
         synchronized(SidecarManager.LOCK){
             SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
-            try{for(Models.MediaItem before:previous){
-                check();if(transfers.protects(before.id))continue;Models.MediaItem current=db.getMedia(before.id);
-                if(current==null||!Objects.equals(current.uri,before.uri)||!Objects.equals(current.documentParent,parent)||seen.contains(current.uri))continue;
-                // A concurrent move, partial query or revoked grant is not proof
-                // of deletion. Only reconcile rows from the completed directory.
-                if(current.path!=null&&new File(current.path).isFile())continue;
-                sql.execSQL("UPDATE media SET offline=1 WHERE id=? AND deleted=0 AND hidden=0 AND uri=?",new Object[]{current.id,current.uri});
-            }sql.setTransactionSuccessful();}finally{sql.endTransaction();}
+            try{
+                List<Long> missing=new ArrayList<>();
+                for(Models.MediaItem before:previous){
+                    check();
+                    if(seen.contains(before.uri)||transfers.protects(before.id))continue;
+                    Models.MediaItem current=db.getMedia(before.id);
+                    // Recheck the provider identity in the same write transaction as the offline batch.
+                    if(current==null||current.offline||!Objects.equals(current.uri,before.uri)
+                            ||!Objects.equals(current.documentParent,parent))continue;
+                    if(current.path!=null&&new File(current.path).isFile())continue;
+                    missing.add(current.id);
+                }
+                batchUpdateOffline(sql,missing,1);
+                sql.setTransactionSuccessful();
+            }finally{sql.endTransaction();}
         }
     }
     void applyFolderRules(Models.MediaItem m){

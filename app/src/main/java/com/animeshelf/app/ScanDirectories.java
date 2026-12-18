@@ -258,6 +258,7 @@ final class ScanDirectories {
                     item.video=entry.mime.startsWith("video/");
                     int excluded=rules.isExcluded(item.volume,relativePath,folderKey,item.name)?1:0;
                     item.id=scanner.db.upsertMedia(item,excluded);
+                    if(excluded==0&&scanner.pairing!=null)scanner.pairing.add(item);
                     found++;
                 }
                 sql.setTransactionSuccessful();

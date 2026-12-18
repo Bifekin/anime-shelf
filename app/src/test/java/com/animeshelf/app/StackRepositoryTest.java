@@ -92,6 +92,49 @@ public class StackRepositoryTest {
         assertTrue(stacks.sameNameCandidates().isEmpty());
     }
 
+    @Test public void incrementalPairingRestrictsVolumeFolderAndExactStemOverPageBoundary()throws Exception{
+        var scan=new StackRepository.ScanNames(new TransferVisibility(db),()->false);
+        var a=image("new.1.JPG","A/",1,1,1,5);
+        var b=image("NEW.1.png","A/",2,1,1,6);
+        var elsewhere=image("new.1.jpg","B/",1,1,1,5);
+        image("new.1.png","B/",2,1,1,6);
+        var otherName=image("new.2.png","A/",2,1,1,6);
+        image("new.2.jpg","A/",1,1,1,5);
+        var sql=db.getWritableDatabase();
+        for(String ext:List.of(".png",".jpg")){
+            var other=image("new.1"+ext,"Card/",3,1,1,7);
+            sql.execSQL("UPDATE media SET volume='card',folder_key='A',relative_path='A/',sidecar_key=? WHERE id=?",
+                    new Object[]{LibrarySchema.key("card","A/",other.name),other.id});
+        }
+        for(int i=0;i<StackRepository.PAGE+1;i++)scan.add("primary","A/",null,null,"missing"+i+".jpg");
+        scan.add(a);scan.add(b);
+        assertEquals(1,stacks.groupChangedNames(scan));
+        assertTrue(db.getMedia(a.id).stackId>0);
+        assertEquals(db.getMedia(a.id).stackId,db.getMedia(b.id).stackId);
+        assertEquals(0,db.getMedia(elsewhere.id).stackId);
+        assertEquals(0,db.getMedia(otherName.id).stackId);
+        assertEquals(0,stacks.groupChangedNames(scan));
+    }
+
+    @Test public void incrementalPairingSkipsHiddenOfflineExcludedAndPartialOldStacks()throws Exception{
+        var scan=new StackRepository.ScanNames(new TransferVisibility(db),()->false);
+        for(String flag:List.of("hidden","offline","excluded","is_video")){
+            var first=image(flag+".png","A/",1,1,1,5);
+            var second=image(flag+".jpg","A/",2,1,1,5);
+            db.getWritableDatabase().execSQL("UPDATE media SET "+flag+"=1 WHERE id="+second.id);
+            scan.add(first);
+        }
+        var a=image("version.png","A/",1,1,1,5);
+        var unrelated=image("expression.jpg","A/",2,1,1,7);
+        var latest=image("version.jpg","A/",3,1,1,7);
+        long original=stacks.group(List.of(a.id,unrelated.id),null);
+        scan.add(latest);
+        assertEquals(0,stacks.groupChangedNames(scan));
+        assertEquals(original,db.getMedia(a.id).stackId);
+        assertEquals(original,db.getMedia(unrelated.id).stackId);
+        assertEquals(0,db.getMedia(latest.id).stackId);
+    }
+
     @Test public void backupRoundTripPreservesMembershipAndExplicitCover() throws Exception {
         Models.MediaItem a=image("a.jpg","A/",20,50,50,10);
         Models.MediaItem b=image("b.png","A/",30,50,50,10);

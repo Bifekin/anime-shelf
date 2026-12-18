@@ -236,7 +236,7 @@ public class ReliabilityRegressionTest {
         }
     }
     @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    public void restoredMediaAndUncachedThumbnailSurviveLibraryBackup()throws Exception{
+    public void restoredMediaKeepsTagsAndLoadsUncachedThumbnailOnDemand()throws Exception{
         Models.MediaItem m=media("restored-photo.png");
         android.graphics.Bitmap image=android.graphics.Bitmap.createBitmap(48,32,android.graphics.Bitmap.Config.ARGB_8888);
         image.eraseColor(android.graphics.Color.BLUE);
@@ -258,7 +258,7 @@ public class ReliabilityRegressionTest {
         File backup=new File(dir,"restored-library.zip");
         LibraryBackup.export(context,Uri.fromFile(backup),true);
         JSONObject archive=LibraryBackup.inspect(context,Uri.fromFile(backup));
-        assertEquals(1,archive.getInt("thumbnailCount"));
+        assertEquals(0,archive.getInt("thumbnailCount"));
         db.getWritableDatabase().delete("media","id=?",new String[]{Long.toString(m.id)});
         LibraryBackup.restore(context,archive);
 
@@ -269,7 +269,9 @@ public class ReliabilityRegressionTest {
         Models.MediaItem imported=db.getMedia(m.id);
         String restoredKey=ThumbnailLoader.key(imported.uri,320,ThumbnailLoader.mediaVersion(imported),false);
         File installed=ThumbnailLoader.get(context).cacheFile(ThumbnailLoader.cacheName(imported.uri,restoredKey));
-        android.graphics.Bitmap thumb=android.graphics.BitmapFactory.decodeFile(installed.getPath());
+        assertFalse(installed.exists());
+        android.graphics.Bitmap thumb=ThumbnailLoader.get(context).decode(imported.uri,320,
+                new android.os.CancellationSignal(),false);
         assertNotNull(thumb);
         assertEquals(48,thumb.getWidth());
         thumb.recycle();

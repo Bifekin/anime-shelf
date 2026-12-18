@@ -633,9 +633,11 @@ public final class LibraryBackup {
             if(options.thumbnails&&context!=null){
                 FolderMigration.check(progress);
                 if(progress!=null)progress.set("正在备份缩略图");
+                Set<String> allowed;
                 try(SQLiteDatabase snapshotDb=SQLiteDatabase.openDatabase(snap.file().getPath(),null,SQLiteDatabase.OPEN_READONLY)){
-                    ThumbnailArchive.write(context,zip,thumbnailPrefixes(snapshotDb),snapshotDb,progress);
+                    allowed=thumbnailPrefixes(snapshotDb);
                 }
+                ThumbnailArchive.write(context,zip,allowed,progress);
             }
 
             // 4. backup-complete (STORED, 0 bytes sentinel)

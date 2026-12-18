@@ -125,6 +125,91 @@ public class MetadataScanV9OptimizationTest {
         @Override public void onError(String message) { fail(message); }
     };
 
+    @Test
+    @Config(shadows={GalleryScanUiTest.MediaState.class,TrashDeletionTest.PermissionEnvironment.class})
+    public void quickPairingOnlyTouchesNewNamesAndNeverRebuildsAnUnrelatedDissolvedGroup()throws Exception{
+        File root=new File(context.getFilesDir(),"incremental-pairs-"+UUID.randomUUID());
+        File folder=new File(root,"Pictures/A");
+        assertTrue(folder.mkdirs());
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath());
+        var provider=new FakeMediaStoreProvider();
+        ShadowContentResolver.registerProviderInternal("media",provider);
+        GalleryScanUiTest.MediaState.version="pairs";
+        GalleryScanUiTest.MediaState.generation=10;
+        TrashDeletionTest.PermissionEnvironment.allowed=true;
+        var prefs=context.getSharedPreferences("display",0);
+        var scope=Set.of("primary|Pictures/A");
+        try{
+            prefs.edit().putBoolean("autoStackSameName",true).commit();
+            for(String name:List.of("manual.png","manual.jpg","new.jpg")){
+                Files.write(new File(folder,name).toPath(),new byte[]{1,2,3});
+            }
+            MediaScanner scanner=new MediaScanner(context,db);
+            scanner.scan(false,scope,REQUIRE_SCAN);
+            long original=count("SELECT stack_id FROM media WHERE name='manual.png'");
+            assertTrue(original>0);
+            new StackRepository(db).dissolve(List.of(original));
+            Files.write(new File(folder,"manual.jpg").toPath(),new byte[]{4,5,6,7});
+            Files.write(new File(folder,"new.png").toPath(),new byte[]{2,3});
+            scanner.scan(false,scope,REQUIRE_SCAN);
+            assertEquals(0,count("SELECT stack_id FROM media WHERE name='manual.png'"));
+            assertEquals(2,count("SELECT COUNT(*) FROM media WHERE name LIKE 'new.%' AND stack_id>0"));
+            assertEquals(1,new StackRepository(db).sameNameCandidates().size());
+            scanner.scan(false,scope,REQUIRE_SCAN);
+            assertEquals(0,count("SELECT stack_id FROM media WHERE name='manual.jpg'"));
+            assertNull(scanner.pairing);
+            scanner.scan(true,Set.of(),REQUIRE_SCAN);
+            assertEquals(4,count("SELECT COUNT(*) FROM media WHERE stack_id>0"));
+        }finally{
+            prefs.edit().remove("autoStackSameName").commit();
+            TrashDeletionTest.PermissionEnvironment.allowed=false;
+        }
+    }
+
+    @Test
+    @Config(shadows={GalleryScanUiTest.MediaState.class,TrashDeletionTest.PermissionEnvironment.class})
+    public void indexedMovePairsBothOldAndNewStemAndRechecksAnOfflineReturn()throws Exception{
+        File root=new File(context.getFilesDir(),"indexed-pairs-"+UUID.randomUUID());
+        File a=new File(root,"Pictures/A"),b=new File(root,"Pictures/B");
+        assertTrue(a.mkdirs());assertTrue(b.mkdirs());
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath());
+        var provider=new FakeMediaStoreProvider();
+        ShadowContentResolver.registerProviderInternal("media",provider);
+        GalleryScanUiTest.MediaState.version="moves";
+        GalleryScanUiTest.MediaState.generation=10;
+        TrashDeletionTest.PermissionEnvironment.allowed=true;
+        var prefs=context.getSharedPreferences("display",0);
+        try{
+            prefs.edit().putBoolean("autoStackSameName",false).commit();
+            File source=new File(a,"old.jpg"),target=new File(b,"new.jpg");
+            for(File image:List.of(source,new File(a,"old.png"),new File(a,"old.gif"),new File(b,"new.png"))){
+                Files.write(image.toPath(),new byte[]{1,2,3});
+            }
+            provider.images.add(new MockRow(1,"old.jpg","Pictures/A/",source.length(),source.lastModified()/1000L,10));
+            var scanner=new MediaScanner(context,db);
+            scanner.scan(false,Set.of("primary|Pictures/A","primary|Pictures/B"),REQUIRE_SCAN);
+            assertEquals(0,count("SELECT COUNT(*) FROM media_stacks"));
+            Files.move(source.toPath(),target.toPath());
+            provider.images.set(0,new MockRow(1,"new.jpg","Pictures/B/",target.length(),target.lastModified()/1000L,11));
+            GalleryScanUiTest.MediaState.generation=11;
+            prefs.edit().putBoolean("autoStackSameName",true).commit();
+            scanner.scan(false,Set.of(),REQUIRE_SCAN);
+            assertEquals(2,count("SELECT COUNT(*) FROM media_stacks"));
+            assertEquals(4,count("SELECT COUNT(*) FROM media WHERE stack_id>0"));
+
+            long stack=count("SELECT stack_id FROM media WHERE name='new.jpg'");
+            new StackRepository(db).dissolve(List.of(stack));
+            db.getWritableDatabase().execSQL("UPDATE media SET offline=1 WHERE name='new.jpg'");
+            provider.images.set(0,new MockRow(1,"new.jpg","Pictures/B/",target.length(),target.lastModified()/1000L,12));
+            GalleryScanUiTest.MediaState.generation=12;
+            scanner.scan(false,Set.of(),REQUIRE_SCAN);
+            assertEquals(2,count("SELECT COUNT(*) FROM media_stacks"));
+        }finally{
+            prefs.edit().remove("autoStackSameName").commit();
+            TrashDeletionTest.PermissionEnvironment.allowed=false;
+        }
+    }
+
     private FakeMediaStoreProvider limitedSelection() throws Exception {
         var app=Shadows.shadowOf((Application)context);
         app.denyPermissions(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO);

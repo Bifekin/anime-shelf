@@ -49,6 +49,10 @@ public class SimilarConflictWorkbenchTest {
     }
 
     private long add(String folder,String name,int version,long leader) throws Exception {
+        return add(folder,name,version,leader,false);
+    }
+
+    private long add(String folder,String name,int version,long leader,boolean useDiskLocation) throws Exception {
         File dir=new File(context.getFilesDir(),folder);
         assertTrue(dir.isDirectory()||dir.mkdirs());
         File file=new File(dir,name);
@@ -64,6 +68,8 @@ public class SimilarConflictWorkbenchTest {
         m.size=bytes.length;
         m.width=2480;m.height=3508;
         m.mime="image/jpeg";
+        if(useDiskLocation)m=new FileOperations(context).location(m,new StorageAccess.Ref(null,dir),
+                new StorageAccess.Ref(null,file),name);
         long id=db.upsertMedia(m);
         sql.execSQL("INSERT INTO image_search_features(media_id,version,uri,bytes,modified,width,height,digest,summary,sscd)"
                 +" SELECT id,?,uri,size,date_modified,width,height,?,X'00',zeroblob(?) FROM media WHERE id=?",
@@ -81,7 +87,12 @@ public class SimilarConflictWorkbenchTest {
     private static void press(View view){
         assertNotNull(view);
         assertTrue(view.isEnabled());
-        assertTrue(view.performClick());
+        if(view instanceof android.widget.CheckBox box){
+            // CompoundButton toggles before dispatching an optional OnClickListener.
+            boolean before=box.isChecked();
+            box.performClick();
+            assertNotEquals(before,box.isChecked());
+        }else assertTrue(view.performClick());
     }
     private static void idle(SimilarImagesActivity a)throws Exception{
         for(int i=0;i<3;i++){
@@ -95,6 +106,16 @@ public class SimilarConflictWorkbenchTest {
         }
     }
     private static AlertDialog submitAll(SimilarImagesActivity activity)throws Exception{
+        var first=selectBatch(activity);
+        var check=(android.widget.CheckBox)find(first,"合并完全同图");
+        if(check==null)return first; // One selected group keeps the direct copy prompt.
+        assertFalse(check.isChecked());
+        press(check);
+        press(first.getButton(-1));
+        idle(activity);
+        return ShadowAlertDialog.getLatestAlertDialog();
+    }
+    private static AlertDialog selectBatch(SimilarImagesActivity activity)throws Exception{
         idle(activity);
         var menu=activity.showMenu();
         assertTrue(menu.getMenu().performIdentifierAction(40,0));
@@ -577,10 +598,13 @@ public class SimilarConflictWorkbenchTest {
             var activity=host.get();
             idle(activity);
             Button bulk=ReflectionHelpers.getField(activity,"batch");
-            press(bulk);
+            press(bulk);idle(activity);
             var filter=ShadowAlertDialog.getLatestAlertDialog();
             assertNotNull(find(filter,"堆叠当前筛选结果"));
             assertEquals(0,taskCount());
+            assertNotNull(find(filter,"2 组 · 4 张"));
+            press(find(filter,"合并完全同图"));
+            assertEquals("查重并堆叠",filter.getButton(-1).getText().toString());
             press(filter.getButton(-1));idle(activity);
             var prompt=ShadowAlertDialog.getLatestAlertDialog();
             var box=(android.widget.CheckBox)find(prompt,"本批后续同图沿用本次选择");
@@ -603,6 +627,82 @@ public class SimilarConflictWorkbenchTest {
         assertEquals(q.summary(),1,q.stacked);
         assertEquals(130,DatabaseUtils.longForQuery(sql,"SELECT count(*) FROM media_stack_items",null));
         assertEquals(0,taskCount());
+    }
+
+    @Test public void selectedBatchDefaultsToPreservingEvenIdenticalFiles()throws Exception{
+        long a=add("One","a.jpg",1,0),b=add("One","b.jpg",1,a);
+        long c=add("Two","c.jpg",2,0),d=add("Two","d.jpg",2,c);
+        sql.execSQL("UPDATE image_search_features SET digest=NULL");
+        db.addTagToMedia(b,"独立标注","MANUAL",1);
+        try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
+            var activity=host.get();
+            var mode=selectBatch(activity);
+            assertNotNull(find(mode,"堆叠所选图片"));
+            assertNotNull(find(mode,"2 组 · 4 张"));
+            assertFalse(((android.widget.CheckBox)find(mode,"合并完全同图")).isChecked());
+            assertEquals("快速堆叠",mode.getButton(-1).getText().toString());
+            assertEquals(0,db.getMedia(a).stackId);
+            press(mode.getButton(-1));idle(activity);
+            assertTrue(db.getMedia(a).stackId>0&&db.getMedia(c).stackId>0);
+            assertEquals(db.getMedia(a).stackId,db.getMedia(b).stackId);
+            assertEquals(db.getMedia(c).stackId,db.getMedia(d).stackId);
+            assertNotEquals(db.getMedia(a).stackId,db.getMedia(c).stackId);
+            assertTrue(db.getTagsForMedia(a).isEmpty());
+            assertEquals(1,db.getTagsForMedia(b).size());
+            assertEquals(0,taskCount());
+            assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM review_scope",null));
+        }
+    }
+
+    @Test public void batchModeKeepsFrozenPicksAcrossRotationAndCancelsWithoutMutation()throws Exception{
+        long a=add("One","a.jpg",1,0),b=add("One","b.jpg",1,a);
+        long c=add("Two","c.jpg",2,0);
+        add("Two","d.jpg",2,c);
+        try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
+            var owner=host.get();idle(owner);
+            BatchWorkbench job=ReflectionHelpers.getField(owner,"batches");
+            job.start(SimilarImageClusters.gridQuery(),"demo",null,List.of(a,b,c));
+            idle(owner);
+            var mode=ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(find(mode,"2 组 · 3 张"));
+            assertNotNull(find(mode,"其中 1 组只命中一张，将跳过。"));
+            press(find(mode,"合并完全同图"));
+            host.recreate();
+            var current=host.get();idle(current);
+            var restored=ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(((android.widget.CheckBox)find(restored,"合并完全同图")).isChecked());
+            assertNotNull(find(restored,"2 组 · 3 张"));
+            press(restored.getButton(-2));idle(current);
+            assertFalse(job.busy());
+            assertEquals(0,db.getMedia(a).stackId);
+            assertEquals(0,db.getMedia(c).stackId);
+            assertEquals(0,taskCount());
+            assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM review_batch",null));
+        }
+    }
+
+    @Test public void stackOnlyStillConfirmsMovesAndKeepsNameCollisions()throws Exception{
+        // The test sandbox sits outside shared storage. Use the same directory keys as file moves.
+        long a=add("Old","picture.jpg",1,0,true),b=add("New","picture.jpg",1,a,true);
+        long c=add("Other","second.jpg",2,0,true),d=add("Third","second.jpg",2,c,true);
+        var q=start(null,null);
+        q.chooseBatchMode(false);
+        var prompt=q.advance(null);
+        assertEquals(QuickStack.Kind.MOVE,prompt.kind());
+        assertTrue(prompt.remember());
+        assertEquals(0,taskCount());
+        assertNull(q.advance(yes(true)));
+        q.finish(0);
+        assertEquals(q.summary(),2,q.stacked);
+        assertEquals(2,q.moved);assertEquals(0,q.trashed);
+        for(var pair:List.of(List.of(a,b),List.of(c,d))){
+            var original=db.getMedia(pair.get(0));
+            var moved=db.getMedia(pair.get(1));
+            assertEquals(new File(original.path).getParent(),new File(moved.path).getParent());
+            assertNotEquals(original.name,moved.name);
+            assertEquals(original.stackId,moved.stackId);
+            assertArrayEquals(Files.readAllBytes(new File(original.path).toPath()),Files.readAllBytes(new File(moved.path).toPath()));
+        }
     }
 
     @Test public void multipleGroupsDoNotRememberWithoutCheck()throws Exception{

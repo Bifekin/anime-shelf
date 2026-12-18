@@ -22,7 +22,7 @@ final class QuickStack {
     private final Consumer<Progress> progress;
     private final String run;
     private final long visibility;
-    private final int total;
+    final int total,members,singletons;
     private final boolean multiple;
     private final ArrayDeque<Long> page=new ArrayDeque<>();
     private long last;
@@ -51,10 +51,22 @@ final class QuickStack {
         visibility=visibilityRevision();
         String id=s.freeze(query,selection,leader,run,false);
         runner=new BatchRunner(s,id,this::report);
-        total=(int)DatabaseUtils.longForQuery(s.sql,"SELECT COUNT(*) FROM review_group WHERE batch=?",new String[]{id});
+        try(var c=s.sql.rawQuery("SELECT COUNT(*),SUM(count),SUM(CASE WHEN count<2 THEN 1 ELSE 0 END) "
+                +"FROM review_group WHERE batch=?",new String[]{id})){
+            c.moveToFirst();
+            total=c.getInt(0);
+            members=c.getInt(1);
+            singletons=c.getInt(2);
+        }
         multiple=leader==null&&total>1;
         s.sql.execSQL("UPDATE review_batch SET state='RUNNING',rule=? WHERE id=?",
                 new Object[]{"{\"quick\":true}",id});
+    }
+
+    // The mode applies only to this frozen selection. Opting in enables checks, not recycling.
+    void chooseBatchMode(boolean checkCopies){
+        if(completed!=0||current!=null||question!=null)throw new IllegalStateException();
+        mergeDefault=checkCopies?null:Boolean.FALSE;
     }
 
     private void report(String detail){
@@ -150,8 +162,9 @@ final class QuickStack {
                 // Fetch one ordered row per group instead of hydrating every thumbnail.
                 // Any missing member, mixed folder, WebP or existing stack stays on the
                 // regular path. Root paths and document providers need the full key check.
-                String query="SELECT leader,group_concat(id),group_concat(bytes),MIN(folder) FROM ("
-                        +"SELECT s.leader,g.count expected,m.id,COALESCE(m.size,0) bytes,"
+                boolean checkCopies=!Boolean.FALSE.equals(mergeDefault);
+                String query="SELECT leader,group_concat(id),"+(checkCopies?"group_concat(bytes)":"NULL")+",MIN(folder) FROM ("
+                        +"SELECT s.leader,g.count expected,m.id,"+(checkCopies?"COALESCE(m.size,0) bytes,":"")
                         +"COALESCE(m.relative_path,'') folder,COALESCE(m.volume,'') storage "
                         +"FROM review_scope s JOIN review_group g ON g.batch=s.batch AND g.leader=s.leader "
                         +"JOIN similar_image_members p ON p.run=s.run AND p.leader=s.leader AND p.media_id=s.media "
@@ -172,15 +185,16 @@ final class QuickStack {
                         String folder=FolderUtils.normalize(c.getString(3));
                         if(folder.isEmpty()||"未分类".equals(folder))continue;
                         String[] numbers=c.getString(1).split(",");
-                        String[] sizes=c.getString(2).split(",");
-                        if(numbers.length!=sizes.length)continue;
+                        String[] sizes=checkCopies?c.getString(2).split(","):null;
+                        if(sizes!=null&&numbers.length!=sizes.length)continue;
                         List<Long> group=new ArrayList<>(numbers.length);
-                        var bySize=new HashMap<Long,Long>();
+                        var bySize=checkCopies?new HashMap<Long,Long>():null;
                         for(int i=0;i<numbers.length;i++){
                             long id=Long.parseLong(numbers[i]);
                             group.add(id);
+                            if(!checkCopies)continue;
                             long bytes=Long.parseLong(sizes[i]);
-                            if(bytes<=0||Boolean.FALSE.equals(mergeDefault))continue;
+                            if(bytes<=0)continue;
                             Long first=bySize.putIfAbsent(bytes,id);
                             if(first!=null){
                                 candidates.add(first);

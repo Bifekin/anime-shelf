@@ -128,6 +128,7 @@ final class FolderRules {
         hidden+=")";
         String sql="UPDATE media SET excluded="+hidden+" WHERE deleted=0";
         if(id==null)db.execSQL(sql);
-        else db.execSQL(sql+" AND id=?",new Object[]{id});
+        // A no-op UPDATE OF excluded still fires the library revision trigger for every move.
+        else db.execSQL(sql+" AND id=? AND excluded IS NOT "+hidden,new Object[]{id});
     }
 }

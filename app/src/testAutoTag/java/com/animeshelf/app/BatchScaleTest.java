@@ -12,6 +12,47 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=34)
 public class BatchScaleTest {
+    /** Same media, group boundaries and indexed distinct hashes. Only duplicate checking changes. */
+    @Test public void compareStackModesOnSameSizeFiles() throws Exception {
+        new ActivitySmokeTest().setup();
+        var store=new BatchStore(RuntimeEnvironment.getApplication());
+        var sql=store.sql;
+        int count=Boolean.getBoolean("quickFullScale")?100000:1000;
+        sql.execSQL("INSERT INTO similar_image_state VALUES(1,'ab',?)",new Object[]{count});
+        sql.execSQL("WITH RECURSIVE data(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM data WHERE i<?)"
+                +" INSERT INTO media(id,uri,name,folder_key,relative_path,size,date_modified)"
+                +" SELECT i,'content://synthetic/'||i,i||'.jpg','A','A/',4096,i FROM data",new Object[]{count});
+        sql.execSQL("INSERT INTO image_search_features(media_id,version,uri,bytes,modified,width,height,digest,summary,sscd)"
+                +" SELECT id,?,uri,size,date_modified,width,height,printf('%064x',id),X'00',zeroblob(?) FROM media",
+                new Object[]{ImageSearchIndex.VERSION,ImageSearchIndex.SSCD_DIMS});
+        sql.execSQL("INSERT INTO similar_image_members SELECT 'ab',id,id-((id-1)%10) FROM media");
+        var query=SimilarImageClusters.gridQuery();
+        query.similarState=1;
+        for(boolean checkCopies:new boolean[]{true,false,false,true}){
+            long start=System.nanoTime();
+            var op=new QuickStack(store,query,"ab",null,null,t->{});
+            op.chooseBatchMode(checkCopies);
+            long prepared=System.nanoTime();
+            assertNull(op.advance(null));
+            op.finish(0);
+            long done=System.nanoTime();
+            assertEquals(count/10,op.stacked);
+            assertEquals(0,op.skipped);
+            assertEquals(0,op.trashed);
+            assertEquals(count,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM media_stack_items",null));
+            assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM media_stack_items i"
+                    +" JOIN media_stacks s ON s.id=i.stack_id WHERE s.cover_media_id<>i.media_id-((i.media_id-1)%10)"
+                    +" OR i.sort_order<>(i.media_id-1)%10",null));
+            System.out.println("STACK_AB rows="+count+" check="+checkCopies+" scope_ms="+(prepared-start)/1000000
+                    +" process_ms="+(done-prepared)/1000000+" total_ms="+(done-start)/1000000);
+            // Reset only stack membership, outside timing. Retain files, search features and candidate groups.
+            sql.execSQL("UPDATE media SET stack_id=0 WHERE stack_id<>0");
+            sql.execSQL("DELETE FROM media_stacks");
+            LibrarySchema.bumpStackRevision(sql);
+            assertEquals(count,query.count(store.db));
+        }
+    }
+
     @Test public void frozenScopesArePagedWithoutMaterializingImages()throws Exception{
 
         new ActivitySmokeTest().setup();
@@ -80,6 +121,8 @@ public class BatchScaleTest {
                     finished[0]=point.completed();
                     peak[0]=Math.max(peak[0],vm.totalMemory()-vm.freeMemory());
                 });
+        assertEquals(limit,execution.members);
+        execution.chooseBatchMode(false);
         assertNull(execution.advance(null));
         execution.finish(0);
         assertEquals(limit/10,finished[0]);

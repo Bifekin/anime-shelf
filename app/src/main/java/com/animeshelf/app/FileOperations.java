@@ -784,8 +784,8 @@ public class FileOperations {
                 }
                 if(targetState==0)FolderRules.refresh(context,sql,next.id);
                 // A receipt is transferable only when it proves these exact bytes.
-                ContentValues receipt=row(sql,"sidecar_receipts","media_id",m.id);
-                if(receipt!=null&&xmp!=null&&!syncMergedSiblings&&payload.getString("xmpHash").equals(receipt.getAsString("expected_hash"))&&(xmp.token().equals(receipt.getAsString("target"))||(source.token()+"/"+SidecarManager.baseName(m.name)+".xmp").equals(receipt.getAsString("target")))){
+                ContentValues receipt=xmp==null||syncMergedSiblings?null:row(sql,"sidecar_receipts","media_id",m.id);
+                if(receipt!=null&&payload.getString("xmpHash").equals(receipt.getAsString("expected_hash"))&&(xmp.token().equals(receipt.getAsString("target"))||(source.token()+"/"+SidecarManager.baseName(m.name)+".xmp").equals(receipt.getAsString("target")))){
                     receipt.put("media_id",next.id);receipt.put("target",newXmp.token());sql.insertWithOnConflict("sidecar_receipts",null,receipt,SQLiteDatabase.CONFLICT_REPLACE);
                 }
                 if(completeDirectly&&!move){

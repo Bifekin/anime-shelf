@@ -411,6 +411,49 @@ public class LibraryBackupV4Test {
         }
     }
 
+    @Test public void oversizedOptionalCacheCannotInvalidateBackup() throws Exception {
+        var loader=ThumbnailLoader.get(f.c);
+        String large=ThumbnailLoader.cacheName(fixture.item.uri,"oversize");
+        String small=ThumbnailLoader.cacheName(fixture.item.uri,"ordinary");
+        Files.write(new File(loader.disk,large).toPath(),new byte[2*1024*1024+1]);
+        Files.write(new File(loader.disk,small).toPath(),new byte[]{1,2,3});
+        Uri target=Uri.fromFile(new File(f.dir,"bounded.zip"));
+        LibraryBackup.export(f.c,target,true);
+        JSONObject stage=LibraryBackup.inspect(f.c,target);
+        try {
+            assertEquals(1,stage.getInt("thumbnailCount"));
+            assertEquals(1,stage.getJSONObject("counts").getInt("media"));
+            assertTrue(new File(loader.disk,large).exists());
+        } finally {
+            LibraryBackup.discardStage(f.c,stage);
+        }
+    }
+
+    @Test public void archiveStreamsWithoutLockAndToleratesEviction() throws Exception {
+        ThumbnailLoader loader=ThumbnailLoader.get(f.c);
+        String a=ThumbnailLoader.cacheName(fixture.item.uri,"preview-1");
+        String b=ThumbnailLoader.cacheName(fixture.item.uri,"preview-2");
+        File first=new File(loader.disk,a),second=new File(loader.disk,b);
+        Files.write(first.toPath(),new byte[]{1,2,3});
+        Files.write(second.toPath(),new byte[]{4,5,6});
+        var payload=new java.io.ByteArrayOutputStream();
+        try(ZipOutputStream stream=new ZipOutputStream(payload){
+            @Override public void putNextEntry(ZipEntry entry)throws IOException{
+                assertFalse(Thread.holdsLock(loader.diskLock));
+                // Simulate eviction of the other size while writing to a slow destination.
+                Files.delete((entry.getName().endsWith(a)?second:first).toPath());
+                super.putNextEntry(entry);
+            }
+        }){
+            ThumbnailArchive.write(f.c,stream,Set.of(a.substring(0,64)),null);
+        }
+        try(var zip=new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(payload.toByteArray()))){
+            assertEquals(ZipEntry.STORED,zip.getNextEntry().getMethod());
+            assertEquals(3,zip.readAllBytes().length);
+            assertNull(zip.getNextEntry());
+        }
+    }
+
     @Test public void thumbnailArchive_storedEntry_andAtomicMoveInstall() throws Exception {
         Models.MediaItem item=fixture.item;
         byte[] thumb320={1,2,3,4,5,6};

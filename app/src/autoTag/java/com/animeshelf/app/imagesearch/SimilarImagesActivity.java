@@ -307,7 +307,10 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
 
     void batch(Long leader,java.util.List<Long> selected){
         if(pager==null||!pager.ready()){Ui.toast(this,"请等待列表载入");return;}
-        if(selected!=null&&selected.isEmpty()){Ui.toast(this,"请先选择图片");return;}
+        if(leader==null&&(selected==null?pager.total:selected.size())<2){
+            Ui.toast(this,"请至少选择同一相似组的两张图片");
+            return;
+        }
         batches.start(LibraryQuery.parse(pager.query.json()),pager.similarRun(),leader,selected);
     }
 

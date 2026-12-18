@@ -35,7 +35,7 @@ Lcom/animeshelf/app/grid/MediaRecyclerAdapter$MediaHolder;
 # Seeded cold start through first media tile
 SPLcom/animeshelf/app/MainActivity;->openStartupView(Landroid/os/Bundle;)V
 SPLcom/animeshelf/app/PagedGrid;->load(Lcom/animeshelf/app/LibraryQuery;Lcom/animeshelf/app/PagedGrid$Position;Z)V
-HSPLcom/animeshelf/app/PagedGrid;->readIndex(Lcom/animeshelf/app/LibraryQuery;II)Lcom/animeshelf/app/PagedGrid$ScrollIndex;
+HSPLcom/animeshelf/app/PagedGrid;->readIndex(Lcom/animeshelf/app/LibraryQuery;IILjava/lang/Runnable;)Lcom/animeshelf/app/PagedGrid$ScrollIndex;
 SPLcom/animeshelf/app/PagedGrid;->readPage(Lcom/animeshelf/app/LibraryQuery;Lcom/animeshelf/app/PagedGrid$ScrollIndex;IILcom/animeshelf/app/LibraryQuery$PageCursor;)Ljava/util/List;
 SPLcom/animeshelf/app/PagedGrid;->readPageByIds(Lcom/animeshelf/app/LibraryQuery;Lcom/animeshelf/app/PagedGrid$ScrollIndex;II)Ljava/util/List;
 SPLcom/animeshelf/app/LibraryQuery;->orderedIndexSql(Lcom/animeshelf/app/SmartRule$Sql;Lcom/animeshelf/app/LibraryQuery$Browse;Ljava/lang/String;)Ljava/lang/String;

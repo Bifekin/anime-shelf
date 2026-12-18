@@ -226,14 +226,17 @@ public class Plan24AutoTagTest {
     }
 
     @Test
-    public void appGuideContainsAutoTagMappingRulesWhenAutoTagEnabled() {
+    public void appGuideExplainsHarukaMappingAndBothTranslationTools() {
 
         try (ActivityController<AppGuideActivity> host =
                      Robolectric.buildActivity(AppGuideActivity.class).setup().visible()) {
             AppGuideActivity guide = host.get();
             View root = guide.findViewById(android.R.id.content);
             ((View) ActivitySmokeTest.text(root, "模型推荐标签").getParent()).performClick();
-            assertNotNull(ActivitySmokeTest.text(root, "自动映射与双模型规则"));
+            assertNotNull(ActivitySmokeTest.text(root, "自动映射与手动关联"));
+            assertNotNull(ActivitySmokeTest.text(root, "新建标签与调整映射"));
+            assertNotNull(ActivitySmokeTest.text(root, "Haruka 翻译词典"));
+            assertNotNull(ActivitySmokeTest.text(root, "Haruka · 中文参考翻译"));
         }
     }
 
