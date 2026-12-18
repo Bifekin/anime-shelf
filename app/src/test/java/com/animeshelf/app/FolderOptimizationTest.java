@@ -79,6 +79,32 @@ public class FolderOptimizationTest {
         return node;
     }
 
+    @Test public void persistedLargeTreeSpansWindowsAndChecksEachCoverRevision(){
+        db=AppDatabase.get(ctx);
+        SQLiteDatabase sql=db.getWritableDatabase();
+        long rev=CatalogRevision.folders(sql);
+        sql.execSQL("INSERT OR REPLACE INTO library_settings([key],value) VALUES(?,?)",
+                new Object[]{FolderStatsCache.SETTING_REV,Long.toString(rev)});
+        // Over 4 MiB. Alternate volumes and include a delimiter in the relative folder.
+        sql.execSQL("WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2100),"
+                +" data AS (SELECT i,CASE WHEN i%2=0 THEN 'primary' ELSE 'card' END AS v FROM seq)"
+                +" INSERT INTO folder_stats_cache(folder_path,volume,direct_count,direct_modified,"
+                +"cover_media_id,cover_uri,library_rev,sort_key)"
+                +" SELECT v||'|Art/A|'||i,v,1,10000+i,i,'content://cover/'||i||'/'||hex(zeroblob(1024)),"
+                +" ?-CASE WHEN i%9=0 THEN 1 ELSE 0 END,'sticky_max_id' FROM data",new Object[]{rev});
+        var tree=FolderStatsCache.readTree(ctx,db,false,true);
+        assertTrue(tree.cacheHit);
+        assertEquals(1050,tree.nodes.get("card|Art").totalCount);
+        assertEquals(1050,tree.nodes.get("primary|Art").totalCount);
+        for (int i=1;i<=2100;i++) {
+            var node=tree.nodes.get((i%2==0?"primary":"card")+"|Art/A|"+i);
+            assertNotNull(node);
+            assertEquals(10000+i,node.directModified);
+            if (i%9==0) assertNull(node.coverUri);
+            else assertTrue(node.coverUri.startsWith("content://cover/"+i+"/"));
+        }
+    }
+
     @Test public void pendingAfterWarmManualCoverFallsBackAndRestores(){
         db=AppDatabase.get(ctx);
         String path="primary|A/Art/Leaf",visible="content://folder-opt/primary/A/Art/Leaf/visible.png";

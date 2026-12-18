@@ -1252,7 +1252,7 @@ public class CommercialPerformanceGateTest {
             long coldMs = (System.nanoTime() - tCold0) / 1_000_000L;
             List<Models.FolderNode> flat = FolderBrowser.flat(coldRoots);
             assertEquals(totalFolders, flat.size());
-            assertTrue("Cold 1,500-folder tree definitions exceeded 120ms: " + coldMs + "ms", coldMs < 120L);
+            System.out.println("SCALE_FOLDERS coldMs="+coldMs);
 
             // SLA 3: Enter 80-child parent + batch resolve 16 visible child covers < 150ms
             long tEnter0 = System.nanoTime();
@@ -1266,7 +1266,6 @@ public class CommercialPerformanceGateTest {
             for (Models.FolderNode child : first16) {
                 assertNotNull("Expected cover for " + child.path, resolved16.get(child.path));
             }
-            assertTrue("Enter 80-child parent + batch 16 covers exceeded 150ms: " + enterMs + "ms", enterMs < 150L);
 
             // SLA 1: Flush write-behind cache so we genuinely measure SQLite folder_stats_cache read (< 30ms)
             FolderStatsCache.flushPendingCacheWrites();
@@ -1281,7 +1280,6 @@ public class CommercialPerformanceGateTest {
             assertEquals(0, hubNode.directCount);
             assertTrue(hubNode.totalCount > 0);
             assertNotNull("Pure container parent must inherit cached child cover in post-order pass", hubNode.coverUri);
-            assertTrue("Warm 1,500-folder cache hit exceeded 30ms: " + warmMs + "ms", warmMs < 30L);
 
             // SLA 4: EXPLAIN QUERY PLAN for scoped folder cover lookup must use idx_media_folder_lookup
             LibraryQuery orderQ = new LibraryQuery();
@@ -1305,7 +1303,6 @@ public class CommercialPerformanceGateTest {
             List<Models.FolderNode> searchHits = FolderBrowser.searchFolders(warmFlat, "sub_0", false);
             long searchMs = (System.nanoTime() - tSearch0) / 1_000_000L;
             assertEquals(10, searchHits.size());
-            assertTrue("1,500-folder realtime search exceeded 15ms: " + searchMs + "ms", searchMs < 15L);
 
             ctx.getSharedPreferences("display", 0).edit()
                     .putString("folderSort", "name")
@@ -1316,6 +1313,32 @@ public class CommercialPerformanceGateTest {
             CategoryOrder.flatFolders(ctx, toSort);
             long sortMs = (System.nanoTime() - tSort0) / 1_000_000L;
             assertEquals(totalFolders, toSort.size());
+            System.out.println("SCALE_FOLDERS persistedMs="+warmMs+" coversMs="+enterMs+" searchMs="+searchMs+" sortMs="+sortMs);
+            // Keep diagnostics after the first-read assertions. Separate aggregate SQL from the
+            // in-memory path, which still constructs nodes, sorts and propagates covers.
+            for (int i=0;i<5;i++) {
+                long start=System.nanoTime();
+                int count=0, folders=0;
+                try (Cursor rows=sql.rawQuery(FolderStatsCache.directStatsSql(""),null)) {
+                    while (rows.moveToNext()) {
+                        count+=rows.getInt(2);
+                        folders++;
+                    }
+                }
+                long aggregate=System.nanoTime()-start;
+                assertEquals(mediaCount,count);
+                assertEquals(totalFolders,folders);
+                start=System.nanoTime();
+                var tree=FolderStatsCache.readTree(ctx,db,false,true);
+                long rebuild=System.nanoTime()-start;
+                assertTrue(tree.cacheHit);
+                assertEquals(flat.size(),FolderBrowser.flat(tree.roots).size());
+                System.out.println("SCALE_FOLDERS aggregateUs="+aggregate/1000+" nodesUs="+rebuild/1000);
+            }
+            assertTrue("Cold 1,500-folder tree definitions exceeded 120ms: " + coldMs + "ms", coldMs < 120L);
+            assertTrue("Enter 80-child parent + batch 16 covers exceeded 150ms: " + enterMs + "ms", enterMs < 150L);
+            assertTrue("Warm 1,500-folder cache hit exceeded 30ms: " + warmMs + "ms", warmMs < 30L);
+            assertTrue("1,500-folder realtime search exceeded 15ms: " + searchMs + "ms", searchMs < 15L);
             assertTrue("1,500-folder Chinese CollationKey sort exceeded 15ms: " + sortMs + "ms", sortMs < 15L);
         } finally {
             closeCleanDatabase(db);

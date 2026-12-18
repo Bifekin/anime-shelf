@@ -1,7 +1,6 @@
 package com.animeshelf.app.grid;
 
 import android.content.Context;
-import android.graphics.Bitmap;
 import android.graphics.drawable.ColorDrawable;
 import android.view.ContextThemeWrapper;
 import android.view.LayoutInflater;
@@ -844,23 +843,16 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         mh.originalBadge.setVisibility(original?View.VISIBLE:View.GONE);
         mh.itemView.setContentDescription(original?mh.originalBadge.getText()+" · "+item.name:item.name);
         ThumbnailPress.reset(mh.image);
-        mh.image.animate().cancel();
         mh.image.setAlpha(1f);
         bindDisplayChrome(mh, e);
         if (item.offline) {
             if (mh.image instanceof MediaAdapter.FadeImageView) {
                 ((MediaAdapter.FadeImageView) mh.image).prepareForBind(false);
             }
-            mh.image.setTag(null);
+            loader.cancel(mh.image);
             mh.image.setImageDrawable(new ColorDrawable(mh.itemView.getContext().getColor(R.color.media_offline)));
         } else {
-            int bucket = MediaAdapter.thumbBucket(cellSide);
-            Bitmap cached = item.uri != null ? loader.peek(item, bucket) : null;
-            boolean memoryHit = cached != null && !cached.isRecycled();
-            if (mh.image instanceof MediaAdapter.FadeImageView) {
-                ((MediaAdapter.FadeImageView) mh.image).prepareForBind(item.uri != null && !memoryHit);
-            }
-            loader.load(item, mh.image, bucket);
+            loader.load(item, mh.image, MediaAdapter.thumbBucket(cellSide));
         }
         mh.bindSelection(selectionMode && selected.contains(item.id));
     }
@@ -869,6 +861,8 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     public void onViewRecycled(@NonNull RecyclerView.ViewHolder holder) {
         if (holder instanceof MediaHolder) {
             MediaHolder mh = (MediaHolder) holder;
+            loader.cancel(mh.image);
+            mh.image.setImageDrawable(null);
             mh.owner = null;
             mh.boundMediaIndex = -1;
             mh.clearStackOutline();

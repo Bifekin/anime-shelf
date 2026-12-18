@@ -49,7 +49,10 @@ public class MediaAdapter extends BaseAdapter {
             if(pendingAsyncFade&&bm!=null){
                 pendingAsyncFade=false;
                 cancelFade();
-                if(isAttachedToWindow()){
+                boolean scrolling=getParent() instanceof View tile
+                        && tile.getParent() instanceof androidx.recyclerview.widget.RecyclerView grid
+                        && grid.getScrollState()!=androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE;
+                if(isAttachedToWindow()&&!scrolling&&android.animation.ValueAnimator.areAnimatorsEnabled()){
                     setAlpha(0f);
                     fadeAnimator=ObjectAnimator.ofFloat(this,View.ALPHA,0f,1f);
                     fadeAnimator.setDuration(ASYNC_FADE_MS);
@@ -287,16 +290,10 @@ public class MediaAdapter extends BaseAdapter {
         if (image.getScaleType() != targetScale) image.setScaleType(targetScale);
         if (item.offline) {
             if (image instanceof FadeImageView) ((FadeImageView) image).prepareForBind(false);
-            image.setTag(null);
+            loader.cancel(image);
             image.setImageDrawable(new ColorDrawable(context.getColor(R.color.media_offline)));
         } else {
-            int bucket = thumbBucket(side);
-            Bitmap cached = item.uri != null ? loader.peek(item, bucket) : null;
-            boolean memoryHit = cached != null && !cached.isRecycled();
-            if (image instanceof FadeImageView) {
-                ((FadeImageView) image).prepareForBind(item.uri != null && !memoryHit);
-            }
-            loader.load(item, image, bucket);
+            loader.load(item, image, thumbBucket(side));
         }
         ThumbnailDecorations.bind(v, item, side, !showFilenames && !showShortPaths, true);
         TextView filename = holder.filename;

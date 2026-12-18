@@ -135,6 +135,35 @@ public class ThumbnailLoaderScaleTest {
         assertSame(sample,((BitmapDrawable)target.getDrawable()).getBitmap());
     }
 
+    @Test public void mediaBindConsultsMemoryOnceAndRecyclingOnlyDetachesItsOwnView(){
+        var loader=ThumbnailLoader.get(context);
+        var first=new MediaAdapter.FadeImageView(context);
+        var second=new MediaAdapter.FadeImageView(context);
+        String uri="content://publication/fades";
+        Bitmap result=Bitmap.createBitmap(8,8,Bitmap.Config.ARGB_8888);
+        var shared=register(loader,uri,true);
+        int before=loader.memory.missCount();
+        loader.loadUri(uri,false,first,160);
+        assertEquals(before+1,loader.memory.missCount());
+        loader.loadUri(uri,false,second,160);
+        assertEquals(before+2,loader.memory.missCount());
+        loader.cancel(first);
+        first.setImageDrawable(null);
+        shared.deliver(result);
+        loader.drainDeliveryQueue();
+        assertNull(first.getDrawable());
+        assertSame(result,((BitmapDrawable)second.getDrawable()).getBitmap());
+        assertEquals(1f,second.getAlpha(),0);
+        int hits=loader.memory.hitCount();
+        loader.loadUri(uri,false,first,160);
+        assertEquals(hits+1,loader.memory.hitCount());
+        assertSame(result,((BitmapDrawable)first.getDrawable()).getBitmap());
+        assertEquals(1f,first.getAlpha(),0);
+        loader.loadUri(null,false,first,160);
+        assertNull(first.getTag());
+        assertFalse(first.getDrawable() instanceof BitmapDrawable);
+    }
+
     @Test public void publicationPromotionCancellationAndReplacement()throws Exception{
         var loader=ThumbnailLoader.get(context);
         Bitmap old=Bitmap.createBitmap(4,4,Bitmap.Config.ARGB_8888);

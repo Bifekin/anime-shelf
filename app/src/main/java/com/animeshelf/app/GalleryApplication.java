@@ -234,6 +234,7 @@ public class GalleryApplication extends Application {
         super.onTrimMemory(level);
         PerformanceBudget.trim(level);
         ThumbnailLoader.trim(level);
+        ThumbnailGlyphs.trim();
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
             releaseIdleModels();
         }
@@ -244,6 +245,7 @@ public class GalleryApplication extends Application {
         super.onLowMemory();
         PerformanceBudget.trim(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL);
         ThumbnailLoader.trim();
+        ThumbnailGlyphs.trim();
         releaseIdleModels();
     }
 }

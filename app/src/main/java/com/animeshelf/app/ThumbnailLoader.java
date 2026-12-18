@@ -643,6 +643,7 @@ public final class ThumbnailLoader {
     private void enqueue(String uri,boolean video,ImageView view,int size,String version){
         if(view==null)return;
         if(uri==null||uri.isEmpty()||size<=0){
+            if(view instanceof MediaAdapter.FadeImageView fade)fade.prepareForBind(false);
             cancel(view);
             view.setImageDrawable(placeholderDrawable(view.getContext()));
             return;
@@ -654,7 +655,9 @@ public final class ThumbnailLoader {
             if(!key.equals(previous))detach(view,previous);
             view.setTag(key);
             Bitmap cached=memory.get(key);
-            if(cached!=null&&!cached.isRecycled()){
+            boolean hit=cached!=null&&!cached.isRecycled();
+            if(view instanceof MediaAdapter.FadeImageView fade)fade.prepareForBind(!hit);
+            if(hit){
                 view.setImageBitmap(cached);
                 return;
             }

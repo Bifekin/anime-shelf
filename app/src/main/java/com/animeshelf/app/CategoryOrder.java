@@ -6,6 +6,7 @@ import java.text.CollationKey;
 import java.text.Collator;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.function.*;
 
 public final class CategoryOrder {
@@ -13,6 +14,15 @@ public final class CategoryOrder {
     private static final ThreadLocal<Collator> CHINA_COLLATOR =
             ThreadLocal.withInitial(() -> Collator.getInstance(Locale.CHINA));
     private static final ConcurrentHashMap<String, CollationKey> CHINA_KEYS = new ConcurrentHashMap<>(512);
+
+    private static final java.util.concurrent.atomic.AtomicBoolean NAMES_STARTED =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    // The first non-ASCII comparison can initialize all locale data. Start this once,
+    // in parallel with the initial folder query. Sorting never waits for a worker.
+    static void prepareNames(Executor executor) {
+        if (NAMES_STARTED.compareAndSet(false,true)) executor.execute(CHINA_COLLATOR::get);
+    }
 
     private static CollationKey collationKey(String value) {
         String s = value == null ? "" : value;

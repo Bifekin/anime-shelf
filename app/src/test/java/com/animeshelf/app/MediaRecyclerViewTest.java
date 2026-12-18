@@ -422,6 +422,10 @@ public class MediaRecyclerViewTest {
         assertTrue(holder.itemView.isSelected());
         assertSame("PAYLOAD_SELECTION must not reload or overwrite thumbnail drawable",
                 drawableBefore, holder.image.getDrawable());
+        holder.image.setTag("retired");
+        adapter.onViewRecycled(holder);
+        assertNull(holder.image.getTag());
+        assertNull(holder.image.getDrawable());
     }
 
     @Test

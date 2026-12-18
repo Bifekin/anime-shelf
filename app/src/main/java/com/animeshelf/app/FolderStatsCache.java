@@ -164,6 +164,7 @@ final class FolderStatsCache {
 
     static TreeResult readTree(Context context, AppDatabase db, boolean imagesOnly, boolean inheritPureParentCovers) {
         SQLiteDatabase sql = db.getReadableDatabase();
+        CategoryOrder.prepareNames(CACHE_WRITER);
         long currentRev = CatalogRevision.folders(sql);
         String sortKey = STICKY_SORT_KEY;
 
@@ -515,6 +516,27 @@ final class FolderStatsCache {
         return roots;
     }
 
+    /** Read a small result straight from its initial cursor window. Larger results and
+     * wrapped cursors keep the normal refill path. The cursor retains ownership. */
+    private static final class FolderRows {
+        private final Cursor rows;
+        private final android.database.CursorWindow window;
+        private final int count;
+        private int index = -1;
+
+        FolderRows(Cursor rows) {
+            this.rows = rows;
+            count = rows.getCount();
+            var first = rows instanceof android.database.sqlite.SQLiteCursor sql ? sql.getWindow() : null;
+            window = first != null && first.getStartPosition() == 0 && first.getNumRows() == count ? first : null;
+        }
+
+        boolean moveToNext() { return window != null ? ++index < count : rows.moveToNext(); }
+        String getString(int col) { return window != null ? window.getString(index,col) : rows.getString(col); }
+        long getLong(int col) { return window != null ? window.getLong(index,col) : rows.getLong(col); }
+        int getInt(int col) { return (int)getLong(col); }
+    }
+
     private static long readCacheRev(SQLiteDatabase sql) {
         try (Cursor c = sql.rawQuery("SELECT value FROM library_settings WHERE [key]=?", new String[]{SETTING_REV})) {
             if (c.moveToFirst()) {
@@ -527,28 +549,29 @@ final class FolderStatsCache {
     }
 
     private static List<DirectRow> queryDirectRowsFromCache(SQLiteDatabase sql, long currentRev, String[] range) {
-        List<DirectRow> rows = new ArrayList<>();
         String scope = range == null ? "" : " WHERE folder_path>=? AND folder_path<?";
-        try (Cursor c = sql.rawQuery(
-                "SELECT folder_path,volume,direct_count,direct_modified,cover_media_id,cover_uri,library_rev,sort_key"
-                        + " FROM folder_stats_cache" + scope + " ORDER BY folder_path", range)) {
+        String[] args = range == null ? new String[]{Long.toString(currentRev)}
+                : new String[]{Long.toString(currentRev),range[0],range[1]};
+        try (Cursor raw = sql.rawQuery(
+                "SELECT folder_path,direct_count,direct_modified,cover_media_id,"
+                        + "CASE WHEN library_rev=? THEN cover_uri END,sort_key"
+                        + " FROM folder_stats_cache" + scope + " ORDER BY folder_path",args)) {
+            FolderRows c = new FolderRows(raw);
+            List<DirectRow> rows = new ArrayList<>(c.count);
+            String volume = null;
             while (c.moveToNext()) {
                 String folderPath = c.getString(0);
-                String volume = c.getString(1);
-                int directCount = c.getInt(2);
-                long directModified = c.getLong(3);
-                long coverMediaId = c.getLong(4);
-                String coverUri = c.getString(5);
-                long rowRev = c.getLong(6);
-                String rowSort = c.getString(7);
                 int split = folderPath.indexOf('|');
-                String rel = split >= 0 ? folderPath.substring(split + 1) : "";
-                boolean coverValid = rowRev == currentRev && coverUri != null && !coverUri.isEmpty();
-                rows.add(new DirectRow(folderPath, volume, rel, directCount, directModified,
-                        coverValid ? coverMediaId : 0L, coverValid ? coverUri : null, coverValid ? rowSort : ""));
+                if (split < 0) continue;
+                if (volume == null || split != volume.length() || !folderPath.startsWith(volume))
+                    volume = folderPath.substring(0,split);
+                String cover = c.getString(4);
+                boolean valid = cover != null && !cover.isEmpty();
+                rows.add(new DirectRow(folderPath,volume,folderPath.substring(split + 1),c.getInt(1),c.getLong(2),
+                        valid ? c.getLong(3) : 0L,valid ? cover : null,valid ? c.getString(5) : ""));
             }
+            return rows;
         }
-        return rows;
     }
 
     static boolean matchesFolderRow(String key, String volume, String folderKey, String relativePath) {
@@ -641,7 +664,7 @@ final class FolderStatsCache {
                 + " FROM media INDEXED BY idx_media_live_folder_stats"
                 + " WHERE deleted=0 AND excluded=0 AND offline=0" + scope
                 + " GROUP BY volume,folder_key"
-                + ") agg LEFT JOIN media latest ON latest.id=agg.latest_id AND latest.hidden=0" + HiddenSql.notPending("latest")
+                + ") agg LEFT JOIN media latest ON latest.id=agg.latest_id AND latest.hidden=0" + HiddenSql.pendingExclusion("latest")
                 + " LEFT JOIN media ml ON ml.id=CASE WHEN latest.id IS NULL THEN ("
                 + "SELECT m.id FROM media m INDEXED BY idx_media_live_folder"
                 + " WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0 AND m.hidden=0" + HiddenSql.notPending("m")
@@ -679,9 +702,11 @@ final class FolderStatsCache {
             return rows;
         }
 
-        List<DirectRow> rows = new ArrayList<>();
+        List<DirectRow> rows;
         Set<String> splitVolumes = new LinkedHashSet<>();
-        try (Cursor c = sql.rawQuery(directStatsSql(scope), args)) {
+        try (Cursor raw = sql.rawQuery(directStatsSql(scope), args)) {
+            FolderRows c = new FolderRows(raw);
+            rows = new ArrayList<>(c.count);
             while (c.moveToNext()) {
                 String volume = c.getString(0);
                 String folderKey = c.getString(1);
