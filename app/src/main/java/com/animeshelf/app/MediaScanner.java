@@ -255,7 +255,7 @@ public final class MediaScanner {
             return out;
         }
         List<Future<?>> futures=new ArrayList<>(3);
-        int chunks=Math.min(3,rows.size());
+        int chunks=PerformanceBudget.scanWorkers(context,Math.min(3,rows.size()));
         int slice=(rows.size()+chunks-1)/chunks;
         for(int start=0;start<rows.size();start+=slice){
             final int from=start,to=Math.min(rows.size(),start+slice);
@@ -432,7 +432,7 @@ public final class MediaScanner {
         }
         boolean[] ok=new boolean[size];
         Exception[] failure={null};
-        int chunks=3;
+        int chunks=PerformanceBudget.scanWorkers(context,3);
         int slice=(size+chunks-1)/chunks;
         List<Future<?>> futures=new ArrayList<>(chunks);
         for(int start=0;start<size;start+=slice){
@@ -783,7 +783,7 @@ public final class MediaScanner {
                 parsed[i]=parseMediaMetadata(m,m.size<=0,!m.metadataRead,readGps&&m.gpsPresent==null);
             }
         }else{
-            int chunks=Math.min(3,pending.size());
+            int chunks=PerformanceBudget.scanWorkers(context,Math.min(3,pending.size()));
             int slice=(pending.size()+chunks-1)/chunks;
             List<Future<?>> futures=new ArrayList<>(chunks);
             for(int start=0;start<pending.size();start+=slice){

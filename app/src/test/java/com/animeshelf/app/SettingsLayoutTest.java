@@ -26,7 +26,9 @@ public class SettingsLayoutTest {
         try(ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()){
             ToolsActivity a=host.get();
             assertNotNull(text(a.body,a.getString(R.string.origin_title)));
-            int expectedActions=28;
+            int expectedActions=29;
+            assertNotNull(text(a.body,a.getString(R.string.performance_mode)));
+            assertNotNull(text(a.body,a.getString(R.string.performance_balanced)));
             assertTrue(text(a.body,"Haruka Base 448 翻译词典")!=null);
             Switch outlines=(Switch)text(a.body,"原地展开堆叠高亮框");
             assertNotNull(outlines);

@@ -13,6 +13,7 @@ import android.net.Uri;
 import android.os.IBinder;
 import android.os.SystemClock;
 import com.animeshelf.app.AppDatabase;
+import com.animeshelf.app.PerformanceBudget;
 import com.animeshelf.app.AssistScanService;
 import com.animeshelf.app.AutoTagScanService;
 import com.animeshelf.app.AutoTagStore;
@@ -154,7 +155,7 @@ public final class ImageSearchService extends Service {
             return t;
         });
         ScanWakeLock wakeLock=ScanWakeLock.acquire(this,"ImageSearchIndex");
-        try {
+        try (var budget=PerformanceBudget.batch(this)) {
             tasks.start(ModelTasks.IMAGE_SEARCH,token,scope);
             LibraryQuery query=ImageSearchIndex.searchScope(LibraryQuery.parse(scope));
             ImageSearchIndex.Coverage coverage=engine.index.coverage(query);
@@ -197,7 +198,8 @@ public final class ImageSearchService extends Service {
                     AtomicInteger nextIdx=new AtomicInteger(0);
                     AtomicBoolean pageAbort=new AtomicBoolean(false);
                     BooleanSupplier prepStop=()->pageAbort.get() || stop.getAsBoolean();
-                    int workers=Math.min(PREP_THREADS,pageSize);
+                    PerformanceBudget.refresh(this);
+                    int workers=PerformanceBudget.prepWorkers(Math.min(PREP_THREADS,pageSize));
                     List<Future<?>> producers=new ArrayList<>(workers);
                     for (int w=0;w<workers;w++) {
                         producers.add(prepPool.submit(()->{
@@ -206,6 +208,9 @@ public final class ImageSearchService extends Service {
                                 if (prepStop.getAsBoolean()) return;
                                 int idx=nextIdx.getAndIncrement();
                                 if (idx>=pageSize) return;
+                                try { PerformanceBudget.beforeDecode(this); }
+                                catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
+                                if (prepStop.getAsBoolean()) return;
                                 ImageSearchEngine.PreparedImage prepared=engine.prepare(items.get(idx),buf,prepStop);
                                 try {
                                     while (!prepStop.getAsBoolean()) {

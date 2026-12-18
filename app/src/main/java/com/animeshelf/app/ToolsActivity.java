@@ -128,6 +128,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         startPage(page,false);
         section(getString(R.string.settings_section_library));
         button(R.string.settings_all_files,StorageAccess.allFilesAccess()?getString(R.string.settings_all_files_on):getString(R.string.settings_all_files_off),()->FilePermissionUi.explain(this));
+        button(R.string.performance_mode,PerformanceSettings.summary(this),()->PerformanceSettings.show(this,this::home));
         button(R.string.settings_notifications,getString(R.string.settings_notifications_hint),()->startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                 .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName())));
         button(R.string.settings_excluded_folders,getString(R.string.settings_excluded_folders_hint),()->startActivity(new Intent(this,ExcludedFoldersActivity.class)));

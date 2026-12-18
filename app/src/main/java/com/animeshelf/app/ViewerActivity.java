@@ -468,6 +468,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     private void load(){ load(-1); }
 
     private void load(int versionPosition){
+        PerformanceBudget.interaction();
         // A swipe supersedes a slower strip request, even if its preview arrives later.
         if(lastIndex!=index&&!comparisonSwitch)cancelComparison();
         int clickedVersion=lastIndex==index?versionPosition:-1;

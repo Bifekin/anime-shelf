@@ -193,6 +193,7 @@ public final class ImageSearchModel implements AutoCloseable {
         long now=android.os.SystemClock.elapsedRealtime();
         if (runtimeThreads>0 && now<nextPolicyCheck) return;
         int wanted=recommendedThreads(Runtime.getRuntime().availableProcessors(),shouldConserve(app),backgroundUsers>0);
+        if (backgroundUsers>0) wanted=com.animeshelf.app.PerformanceBudget.inferenceThreads(wanted);
         if (runtimeThreads>0 && runtimeThreads!=wanted) closeSessionsLocked();
         runtimeThreads=wanted;
         nextPolicyCheck=now+30_000L;

@@ -24,7 +24,7 @@
         android:paddingTop="2dp"
         android:paddingBottom="2dp"
         android:text="@string/symbol_play"
-        android:textColor="@color/text"
+        android:textColor="@android:color/white"
         android:textSize="10sp"
         android:visibility="gone" />
 

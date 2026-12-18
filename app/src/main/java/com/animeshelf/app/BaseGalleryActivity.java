@@ -102,6 +102,7 @@ public abstract class BaseGalleryActivity extends Activity {
     }
     @Override protected void attachBaseContext(Context base){
         Configuration configuration=new Configuration(base.getResources().getConfiguration());
+        PerformanceBudget.bind(base);
         String mode=base.getSharedPreferences("display",0).getString("theme","dark");
         appliedTheme=mode;appliedAccent=GalleryPalette.stored(base);appliedTone=GalleryTone.stored(base);
         appliedLanguage=LocaleFormat.selectedLanguage(base);

@@ -42,7 +42,7 @@ public final class MetadataWriteService extends Service {
         TaskFeedback.started(this,Long.toString(runId),starting);
         worker.execute(()->{
             String message,details;
-            try{
+            try(var budget=PerformanceBudget.batch(this)){
                 MetadataWriteBatch batch=new MetadataWriteBatch(this);
                 MetadataWriteBatch.Run requested=batch.get(runId);
                 if(requested==null||requested.restoring()!=restore)throw new IllegalStateException("元数据批次已变化，请重新核对");

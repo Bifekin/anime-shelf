@@ -1,0 +1,12 @@
+<resources>
+    <string name="performance_mode">パフォーマンスモード</string>
+    <string name="performance_balanced">バランス</string>
+    <string name="performance_browse">閲覧優先</string>
+    <string name="performance_process">処理優先</string>
+    <string name="performance_balanced_note">操作中はバックグラウンドの負荷を抑え、操作後に戻します。</string>
+    <string name="performance_browse_note">閲覧と検索を優先します。認識やインデックス作成に時間がかかることがあります。</string>
+    <string name="performance_process_note">一括処理中は画面外の先読みを減らします。戻る際に再読み込みが必要な場合があります。</string>
+    <string name="performance_guard">省電力時や高温時、メモリ不足時はどのモードでも負荷を抑えます。</string>
+    <string name="performance_apply">適用</string>
+    <string name="performance_cancel">キャンセル</string>
+</resources>

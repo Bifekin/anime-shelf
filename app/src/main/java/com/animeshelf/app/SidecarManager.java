@@ -469,7 +469,8 @@ public final class SidecarManager {
         // Step 2: Parallel disk read + SHA-256 + SAX parse off LOCK.
         if(!readTasks.isEmpty()){
             if(readTasks.size()>=4&&pool!=null){
-                int workers=3;
+                PerformanceBudget.refresh(db.appContext());
+                int workers=PerformanceBudget.prepWorkers(3);
                 int chunk=(readTasks.size()+workers-1)/workers;
                 List<Future<?>> futures=new ArrayList<>(workers);
                 for(int start=0;start<readTasks.size();start+=chunk){

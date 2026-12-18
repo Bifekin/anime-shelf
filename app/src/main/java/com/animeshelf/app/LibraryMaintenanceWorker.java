@@ -165,14 +165,15 @@ public final class LibraryMaintenanceWorker extends Worker {
     private int maintainThumbnails(Context app, AppDatabase db) {
         ThumbnailLoader loader = ThumbnailLoader.get(app);
         loader.trimDisk();
-        if (isStopped()) return 0;
+        PerformanceBudget.refresh(app);
+        if (isStopped() || !PerformanceBudget.allowWarmup()) return 0;
         List<Models.MediaItem> recent = db.rawMedia(
-                "SELECT * FROM media WHERE deleted = 0 AND offline = 0 ORDER BY effective_time DESC, id DESC LIMIT ?",
+                "SELECT * FROM media WHERE deleted = 0 AND offline = 0 AND hidden=0 AND excluded=0 ORDER BY effective_time DESC, id DESC LIMIT ?",
                 new String[]{Integer.toString(MAX_WARMUP_ITEMS)},
                 false);
         int warmed = 0;
         for (Models.MediaItem item : recent) {
-            if (isStopped()) break;
+            if (isStopped() || !PerformanceBudget.allowWarmup()) break;
             if (item == null || item.uri == null || item.uri.isEmpty()) continue;
             loader.prefetch(item, WARMUP_THUMB_EDGE);
             warmed++;

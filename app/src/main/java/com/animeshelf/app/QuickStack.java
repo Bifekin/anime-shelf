@@ -238,6 +238,12 @@ final class QuickStack {
 
     // Called on the serial worker. Return to the UI before any mutation requiring consent.
     Prompt advance(Answer answer)throws Exception{
+        try(var budget=PerformanceBudget.batch(store.context)){
+            return proceed(answer);
+        }
+    }
+
+    private Prompt proceed(Answer answer)throws Exception{
         if(question!=null){
             check(answer!=null);
             if(question.kind()==Kind.COPIES){

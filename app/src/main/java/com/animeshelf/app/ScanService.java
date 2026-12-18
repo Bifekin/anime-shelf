@@ -105,7 +105,11 @@ public class ScanService extends Service {
             public void onProgress(int done,int total){String progress=(gps?"GPS 已检查 ":task.phase+" ")+done+" / "+total;main.post(()->{if(destroyed||scanner!=task)return;status=progress;TaskFeedback.post(ScanService.this,null,18,notification(status,true));});}
             public void onDone(int n){main.post(()->{if(destroyed||scanner!=task)return;status=gps?"GPS 检查完成：确认 "+n+" 个，其他来源保持未知":label+"完成："+n+" 个媒体\n"+task.metadataSummary();sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));finishScan(label+"完成",false);});}
             public void onError(String s){main.post(()->{if(!destroyed&&scanner==task){status=s;finishScan(label+(task.cancelled?"已暂停":"失败"),!task.cancelled);}});}
-        };if(gps)task.scanGps(callback);else task.scan(full,folders,callback);});
+        };
+            try(var budget=PerformanceBudget.batch(this)){
+                if(gps)task.scanGps(callback);else task.scan(full,folders,callback);
+            }
+        });
     }
     private Notification notification(String text,boolean active){
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE);

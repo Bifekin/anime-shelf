@@ -1,0 +1,12 @@
+<resources>
+    <string name="performance_mode">性能模式</string>
+    <string name="performance_balanced">均衡模式</string>
+    <string name="performance_browse">浏览优先</string>
+    <string name="performance_process">处理优先</string>
+    <string name="performance_balanced_note">浏览时适度减少后台并发，空闲后恢复。</string>
+    <string name="performance_browse_note">给浏览、搜索和大图留出资源，后台识别与建索引可能更久。</string>
+    <string name="performance_process_note">批量处理时减少屏外预取，优先准备模型输入。快速回滑可能需要重新加载。</string>
+    <string name="performance_guard">省电、温度过高或内存紧张时，三种模式都会限制后台负载。</string>
+    <string name="performance_apply">应用</string>
+    <string name="performance_cancel">取消</string>
+</resources>

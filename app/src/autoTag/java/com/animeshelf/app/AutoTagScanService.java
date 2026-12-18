@@ -85,7 +85,7 @@ public final class AutoTagScanService extends Service {
             }
             return invalid[0];
         };
-        try{
+        try(var budget=PerformanceBudget.batch(this)){
             store.start(token,spec);changed(this,ModelTasks.VISUAL_INDEX);Request request=Request.parse(spec);
             IntConsumer download=percent->{if(percent%5==0){tasks.preparing(token,percent);report("准备视觉模型 "+percent+"%");}};
             if(!AutoTagModel.install(this,imported,mirror,stopped,download)||stopped.getAsBoolean())return;
@@ -133,7 +133,9 @@ public final class AutoTagScanService extends Service {
                 process(c,store,image,token,stopped,encoder,buffer,stats);last=image.id;
                 long now=SystemClock.elapsedRealtime();
                 if(now-report>=1200){report=now;store.progress(token,stats.done,stats.failed,total);progress.update(stats.done,stats.failed,total);}
-                Thread.sleep(12);
+                PerformanceBudget.refresh(c);
+                int pause=PerformanceBudget.yieldMillis(true);
+                if(pause>0)Thread.sleep(pause);
             }
         }
         store.progress(token,stats.done,stats.failed,total);

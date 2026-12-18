@@ -100,7 +100,7 @@ public final class AssistScanService extends Service {
             return invalid.get();
         };
         ScanWakeLock wakeLock=ScanWakeLock.acquire(this,"AssistScan");
-        try{
+        try(var budget=PerformanceBudget.batch(this)){
             store.start(token,spec);AutoTagScanService.changed(this,ModelTasks.ASSIST);
             String payload=AssistEngine.payload(spec);
             if(payload.startsWith("selection:"))try{SelectionStore.keepForModelTask(this,payload.substring(10));}
@@ -245,13 +245,13 @@ public final class AssistScanService extends Service {
         if(memory!=null)memory.getMemoryInfo(available);
         boolean conserve=available.lowMemory||power!=null&&(power.isPowerSaveMode()
                 ||power.getCurrentThermalStatus()>=android.os.PowerManager.THERMAL_STATUS_MODERATE);
-        int threads=cpuThreads(total-cached,Runtime.getRuntime().availableProcessors(),conserve);
+        int threads=PerformanceBudget.inferenceThreads(cpuThreads(total-cached,Runtime.getRuntime().availableProcessors(),conserve));
         store.progress(token,cached,0,total);
         long ceiling=ids==null?store.index.ceiling():0,last=0,reportAt=0,lastFlushAt=SystemClock.elapsedRealtime();
         int batchesCommitted=0;
-        int producerCount=(conserve||store.engine==AssistEngine.PIXAI)?1:Math.min(2,Math.max(1,Runtime.getRuntime().availableProcessors()/4));
+        int maxProducers=(conserve||store.engine==AssistEngine.PIXAI)?1:Math.min(2,Math.max(1,Runtime.getRuntime().availableProcessors()/4));
         int queueCap=store.engine==AssistEngine.PIXAI?3:6;
-        ExecutorService producers=Executors.newFixedThreadPool(producerCount,r->{
+        ExecutorService producers=Executors.newFixedThreadPool(maxProducers,r->{
             Thread t=new Thread(r,"AssistScan-Prefetch");
             t.setDaemon(true);
             return t;
@@ -268,6 +268,8 @@ public final class AssistScanService extends Service {
                 last=page.get(page.size()-1).id;
                 ArrayBlockingQueue<PreparedAssist> queue=new ArrayBlockingQueue<>(queueCap);
                 java.util.concurrent.atomic.AtomicInteger nextIdx=new java.util.concurrent.atomic.AtomicInteger(0);
+                PerformanceBudget.refresh(this);
+                int producerCount=PerformanceBudget.prepWorkers(maxProducers);
                 java.util.concurrent.atomic.AtomicInteger activeProducers=new java.util.concurrent.atomic.AtomicInteger(producerCount);
                 int offeredBefore=coverage.enqueued.get();
                 List<Future<?>> futures=new ArrayList<>(producerCount);
@@ -280,6 +282,8 @@ public final class AssistScanService extends Service {
                                 while(!stop.getAsBoolean()&&!Thread.currentThread().isInterrupted()){
                                     int idx=nextIdx.getAndIncrement();
                                     if(idx>=page.size())break;
+                                    PerformanceBudget.beforeDecode(this);
+                                    if(stop.getAsBoolean())break;
                                     PreparedAssist prep=prepareItem(store,page.get(idx),buf,scratch,prefetchPixels.get(),stop);
                                     if(prep==null||stop.getAsBoolean())break;
                                     while(!stop.getAsBoolean()){

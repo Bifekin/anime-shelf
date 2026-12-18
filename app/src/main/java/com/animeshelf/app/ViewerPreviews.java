@@ -98,6 +98,8 @@ public final class ViewerPreviews implements AutoCloseable {
     public Bitmap get(Models.MediaItem item){return item==null?null:cache.get(key(item));}
     public void retain(List<Models.MediaItem> items){
         if(closed)return;
+        int limit=PerformanceBudget.previews(items.size());
+        if (limit<items.size()) items=items.subList(0,limit);
         Set<String> next=new LinkedHashSet<>();
         for(Models.MediaItem item:items)if(item!=null&&!item.offline)next.add(key(item));
         wanted=Collections.unmodifiableSet(next);

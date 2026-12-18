@@ -755,7 +755,7 @@ public final class FileJobs extends SQLiteOpenHelper {
         TrashPurger purger="PURGE".equals(operation)?new TrashPurger(context):null;
         Set<String> pendingViewPositions=purger!=null?new HashSet<>():null;
         boolean selective=onlyItemIds!=null&&!onlyItemIds.isEmpty();
-        try{
+        try(var budget=PerformanceBudget.batch(context)){
             if(taskEpoch!=epoch(context)){state(task,"LIBRARY_CHANGED");throw new IOException("图库已从备份恢复，旧文件任务已停用，请重新选择图片");}
             boolean freshTaskRun="PENDING".equals(initialStatus)&&!hasActiveOrFailedItems(task);
             state(task,"RUNNING");

@@ -29,6 +29,7 @@ import com.animeshelf.app.MediaSections;
 import com.animeshelf.app.Models;
 import com.animeshelf.app.R;
 import com.animeshelf.app.ThumbnailLoader;
+import com.animeshelf.app.PerformanceBudget;
 import com.animeshelf.app.Ui;
 import java.util.Collections;
 import java.util.HashSet;
@@ -1052,10 +1053,11 @@ public final class MediaRecyclerView extends RecyclerView {
     private final class PrefetchScrollListener extends OnScrollListener {
         @Override
         public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
+            if (dy != 0) PerformanceBudget.interaction();
             // PagedGrid owns directional lookahead while attached.
             if (pagedHost != null || dy == 0 || media == null || media.getCount() == 0) return;
             if (touchOverlay != null && touchOverlay.isDragging()) return;
-            int lookahead = Math.max(1, columns) * 2;
+            int lookahead = Math.max(1, columns) * PerformanceBudget.prefetchRows();
             int start;
             int end;
             if (dy > 0) {

@@ -279,6 +279,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     }
     private void changed(){changed(false);}
     private void changed(boolean textOnly){
+        PerformanceBudget.interaction();
         cancel();signal=new CancellationSignal();viewerToken=null;
         ready=false;dispatched=false;scrolled=false;suggested=false;
         SearchDraft.normalize(spec);

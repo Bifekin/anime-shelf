@@ -95,6 +95,7 @@ public class GalleryApplication extends Application {
     public void onCreate() {
         super.onCreate();
         installCrashLogger();
+        PerformanceBudget.startProcess();
         installForegroundTracking();
         if (!"robolectric".equalsIgnoreCase(Build.FINGERPRINT)) {
             LibraryMaintenanceWorker.schedule(this);
@@ -231,6 +232,7 @@ public class GalleryApplication extends Application {
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
+        PerformanceBudget.trim(level);
         ThumbnailLoader.trim(level);
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
             releaseIdleModels();
@@ -240,6 +242,7 @@ public class GalleryApplication extends Application {
     @Override
     public void onLowMemory() {
         super.onLowMemory();
+        PerformanceBudget.trim(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL);
         ThumbnailLoader.trim();
         releaseIdleModels();
     }

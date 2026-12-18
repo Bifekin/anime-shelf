@@ -402,7 +402,7 @@ public final class PagedGrid implements AutoCloseable {
         if(visible==0||closed||!initialized||fastScroll.dragging())return;
         if(direction!=0&&pendingSeek<0&&adapter.getCount()>0){
             int cols=Math.max(1,grid.mediaColumns());
-            int lookahead=cols*2;
+            int lookahead=cols*PerformanceBudget.prefetchRows();
             int start,end;
             if(direction>0){
                 int lastVisible=grid.lastMediaPosition();

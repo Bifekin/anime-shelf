@@ -1,0 +1,12 @@
+<resources>
+    <string name="performance_mode">Performance mode</string>
+    <string name="performance_balanced">Balanced</string>
+    <string name="performance_browse">Prioritize browsing</string>
+    <string name="performance_process">Prioritize processing</string>
+    <string name="performance_balanced_note">Reduce background work during interaction and restore it when idle.</string>
+    <string name="performance_browse_note">Reserve resources for viewing and search. Recognition and indexing may take longer.</string>
+    <string name="performance_process_note">Prefetch fewer offscreen images during batch jobs. Scrolling back may require a reload.</string>
+    <string name="performance_guard">All modes limit background load when power, memory or temperature requires it.</string>
+    <string name="performance_apply">Apply</string>
+    <string name="performance_cancel">Cancel</string>
+</resources>
