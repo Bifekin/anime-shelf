@@ -17,21 +17,21 @@ final class BenchmarkQueries {
     static void run(AppDatabase db,int count,Consumer<String> output) {
         var suite=new BenchmarkQueries(db,count,output);
         suite.measure("plain",new LibraryQuery(),count);
-        suite.measure("dense",suite.rules(1),count);
-        suite.measure("rare",suite.rules(4),count/997);
+        suite.measure("dense",rules(1),count);
+        suite.measure("rare",rules(4),count/997);
         int expected=0;
         for (int id=10;id<=count;id+=10) if (id%7!=0 && id%6>=4) expected++;
-        suite.measure("combined",suite.rules(1,2,3),expected);
+        suite.measure("combined",rules(1,2,3),expected);
         var folded=new LibraryQuery();
         folded.foldStacks=true;
         suite.measure("folded",folded,count*3/5);
         suite.compareReader(folded,count*3/5);
-        var denseFolded=suite.rules(1);
+        var denseFolded=rules(1);
         denseFolded.foldStacks=true;
         suite.measure("denseFolded",denseFolded,count*3/5);
     }
 
-    private LibraryQuery rules(int... tags) {
+    static LibraryQuery rules(int... tags) {
         SmartRule tree=new SmartRule();
         for (int id:tags) tree.conditions.add(new SmartRule.Condition("tagId","eq",""+id));
         if (tags.length>1) {
@@ -170,6 +170,6 @@ final class BenchmarkQueries {
 
     static String summary(long[] values) {
         Arrays.sort(values);
-        return values[RUNS/2]/1000+"["+values[0]/1000+","+values[RUNS-1]/1000+"]";
+        return values[values.length/2]/1000+"["+values[0]/1000+","+values[values.length-1]/1000+"]";
     }
 }

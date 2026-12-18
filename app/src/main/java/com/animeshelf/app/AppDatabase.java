@@ -307,7 +307,7 @@ public class AppDatabase extends SQLiteOpenHelper {
                 "FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE)");
 
         db.execSQL("CREATE INDEX idx_media_tags_tag ON media_tags(tag_id)");
-        db.execSQL("CREATE INDEX idx_media_tags_media ON media_tags(media_id)");
+        // The primary key covers media lookups. Keep the narrower tag index for hot counts.
 
         LibrarySchema.install(db);
         TagGroups.migrateLegacy(db);

@@ -116,6 +116,12 @@ public final class LibraryMaintenanceWorker extends Worker {
         GlobalSearch.syncBigrams(db);
         if (isStopped()) return;
         SQLiteDatabase sql = db.getWritableDatabase();
+        try {
+            LibrarySchema.retireMediaTagPrefix(sql);
+        } catch (android.database.sqlite.SQLiteFullException | android.database.sqlite.SQLiteDatabaseLockedException e) {
+            Log.w(TAG, "Postponing optional tag index cleanup");
+        }
+        if (isStopped()) return;
         try (Cursor ignored = sql.rawQuery("PRAGMA optimize", null)) {
             if (ignored.moveToFirst()) {
                 // Statement executed.

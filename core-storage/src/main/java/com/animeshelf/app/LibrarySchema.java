@@ -37,6 +37,46 @@ final class LibrarySchema {
         }
     }
 
+    // A normal library has the primary key (media_id,tag_id) and the reverse covering index.
+    // Retire only the media_id prefix in idle maintenance, never on the startup path.
+    static void retireMediaTagPrefix(SQLiteDatabase db) {
+        if (db.isReadOnly() || !hasLegacyTagIndexes(db)) return;
+        db.beginTransactionNonExclusive();
+        try {
+            if (hasLegacyTagIndexes(db) && hasTagPrimaryKey(db)) {
+                db.execSQL("DROP INDEX idx_media_tags_media");
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    private static boolean hasLegacyTagIndexes(SQLiteDatabase db) {
+        try (Cursor row=db.rawQuery("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND tbl_name='media_tags'"
+                +" AND sql IN (?,?,?)",new String[]{
+                "CREATE INDEX idx_media_tags_media ON media_tags(media_id)",
+                "CREATE INDEX idx_media_tags_tag ON media_tags(tag_id)",
+                "CREATE INDEX idx_media_tags_tag_media ON media_tags(tag_id,media_id)"})) {
+            return row.moveToFirst() && row.getInt(0)==3;
+        }
+    }
+
+    private static boolean hasTagPrimaryKey(SQLiteDatabase db) {
+        int found=0;
+        try (Cursor rows=db.rawQuery("PRAGMA table_info(media_tags)",null)) {
+            int pos=rows.getColumnIndexOrThrow("pk"), name=rows.getColumnIndexOrThrow("name");
+            while (rows.moveToNext()) {
+                int part=rows.getInt(pos);
+                if (part==0) continue;
+                if (part==1 && "media_id".equals(rows.getString(name))) found|=1;
+                else if (part==2 && "tag_id".equals(rows.getString(name))) found|=2;
+                else return false;
+            }
+        }
+        return found==3;
+    }
+
     static void install(SQLiteDatabase db){
         Set<String> tagColumns=new HashSet<>();try(Cursor q=db.rawQuery("PRAGMA table_info(tags)",null)){while(q.moveToNext())tagColumns.add(q.getString(1));}
         if(!tagColumns.contains("cover_media_id"))db.execSQL("ALTER TABLE tags ADD COLUMN cover_media_id INTEGER DEFAULT 0");

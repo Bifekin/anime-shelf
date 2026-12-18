@@ -67,6 +67,74 @@ public class TagOptimizationTest {
         return db.upsertMedia(m);
     }
 
+    private static void originalIndexes(SQLiteDatabase sql) {
+        sql.execSQL("CREATE INDEX idx_media_tags_media ON media_tags(media_id)");
+        sql.execSQL("CREATE INDEX IF NOT EXISTS idx_media_tags_tag ON media_tags(tag_id)");
+    }
+
+    private static long prefixCount(SQLiteDatabase sql) {
+        return android.database.DatabaseUtils.longForQuery(sql,
+                "SELECT count(*) FROM sqlite_master WHERE type='index' AND tbl_name='media_tags'"
+                        +" AND name IN ('idx_media_tags_media','idx_media_tags_tag')",null);
+    }
+
+    @Test public void tagPrefixCleanupIsOptionalAtomicAndKeepsAllRelationships() {
+        db=AppDatabase.get(ctx);
+        long m=seedMedia("original.jpg",1000);
+        long tag=db.createTag("保留标签");
+        db.addTagToMedia(m,tag,"MANUAL",1.0);
+        SQLiteDatabase sql=db.getWritableDatabase();
+        assertEquals(1,prefixCount(sql));
+        originalIndexes(sql);
+        sql.beginTransaction();
+        try {
+            LibrarySchema.retireMediaTagPrefix(sql);
+            assertEquals(1,prefixCount(sql));
+        } finally {
+            sql.endTransaction(); // Simulate interruption before commit.
+        }
+        assertEquals(2,prefixCount(sql));
+        LibrarySchema.retireMediaTagPrefix(sql);
+        LibrarySchema.retireMediaTagPrefix(sql);
+        assertEquals(1,prefixCount(sql));
+        assertEquals(1,android.database.DatabaseUtils.longForQuery(sql,
+                "SELECT count(*) FROM media_tags INDEXED BY idx_media_tags_tag WHERE tag_id="+tag,null));
+        assertEquals(1,android.database.DatabaseUtils.longForQuery(sql,
+                "SELECT count(*) FROM media_tags INDEXED BY idx_media_tags_tag_media"
+                        +" WHERE tag_id="+tag+" AND media_id="+m+" AND source='MANUAL'",null));
+        assertEquals(1,android.database.DatabaseUtils.longForQuery(sql,
+                "SELECT tag_count FROM media WHERE id="+m,null));
+        sql.execSQL("DELETE FROM tags WHERE id="+tag);
+        assertEquals(0,android.database.DatabaseUtils.longForQuery(sql,
+                "SELECT tag_count FROM media WHERE id="+m,null));
+        try (Cursor c=sql.rawQuery("PRAGMA foreign_key_check",null)) { assertFalse(c.moveToFirst()); }
+    }
+
+    @Test public void tagPrefixCleanupRejectsPartialOrCustomSchemas() {
+        try(SQLiteDatabase sql=SQLiteDatabase.create(null)) {
+            sql.execSQL("CREATE TABLE media_tags(media_id INTEGER,tag_id INTEGER, PRIMARY KEY(tag_id,media_id))");
+            originalIndexes(sql);
+            sql.execSQL("CREATE INDEX idx_media_tags_tag_media ON media_tags(tag_id,media_id)");
+            LibrarySchema.retireMediaTagPrefix(sql);
+            assertEquals(2,prefixCount(sql));
+        }
+        db=AppDatabase.get(ctx);
+        SQLiteDatabase sql=db.getWritableDatabase();
+        originalIndexes(sql);
+        sql.execSQL("DROP INDEX idx_media_tags_tag_media");
+        LibrarySchema.retireMediaTagPrefix(sql);
+        assertEquals(2,prefixCount(sql));
+        sql.execSQL("CREATE INDEX idx_media_tags_tag_media ON media_tags(tag_id,media_id) WHERE confirmed=1");
+        LibrarySchema.retireMediaTagPrefix(sql);
+        assertEquals(2,prefixCount(sql));
+        sql.execSQL("DROP INDEX idx_media_tags_tag_media");
+        sql.execSQL("CREATE INDEX idx_media_tags_tag_media ON media_tags(tag_id,media_id)");
+        sql.execSQL("DROP INDEX idx_media_tags_media");
+        sql.execSQL("CREATE INDEX idx_media_tags_media ON media_tags(media_id,confirmed)");
+        LibrarySchema.retireMediaTagPrefix(sql);
+        assertEquals(2,prefixCount(sql));
+    }
+
     @Test
     public void upgradeFromV21ToV22CreatesTagStatsCacheAndMaintainsForeignKeys() throws Exception {
         // Create current DB, drop tag_stats_cache, downgrade version to 21, reopen -> upgrades to 22

@@ -52,7 +52,7 @@ public final class SyntheticLibrary extends Instrumentation {
                 if (existing<requested) seed(db,root,existing);
                 // Let Android assign the app UID before optional offline model fixtures are pushed.
                 if (context.getExternalFilesDir(null)==null) report("External model fixtures unavailable");
-            } else if (!Set.of("query","alternatives","guards","vectors","mixed","entry","coverRead","inference").contains(run)) throw new IllegalArgumentException("Unknown mode");
+            } else if (!Set.of("query","alternatives","guards","vectors","mixed","entry","coverRead","inference","tagWrites","haruka","pixai").contains(run)) throw new IllegalArgumentException("Unknown mode");
             if (verifyOwner(db,root)!=requested) throw new IOException("Incomplete data");
             if (DatabaseUtils.queryNumEntries(db,"media_tags")!=30L*requested
                     || DatabaseUtils.queryNumEntries(db,"media_stacks")!=requested/10
@@ -65,6 +65,9 @@ public final class SyntheticLibrary extends Instrumentation {
             else if ("guards".equals(run)) report(VectorChecks.run());
             else if ("vectors".equals(run)) VectorTrial.run(context,requested,this::report);
             else if ("coverRead".equals(run)) new QueryAlternatives(library,requested,this::report).compareCoverRead();
+            else if ("tagWrites".equals(run)) new TagWriteTrial(library,requested,this::report).run();
+            else if ("haruka".equals(run) || "pixai".equals(run)) TagTrial.run(context,root,
+                    "haruka".equals(run)?AssistEngine.HARUKA:AssistEngine.PIXAI,images,this::report);
             else if ("inference".equals(run)) InferenceTrial.run(context,root,images,this::report);
             else if ("entry".equals(run)) report(MixedTrial.entry(this));
             else if ("mixed".equals(run)) new MixedTrial(this,library,root,requested,this::report).run();
