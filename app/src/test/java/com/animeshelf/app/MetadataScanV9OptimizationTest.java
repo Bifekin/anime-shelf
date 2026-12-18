@@ -65,6 +65,9 @@ public class MetadataScanV9OptimizationTest {
     private static final class FakeMediaStoreProvider extends ContentProvider {
         final List<MockRow> images = new ArrayList<>();
         int fullIdCursorIterations = 0;
+        long selectedVideo;
+        boolean failImageIds;
+        Runnable afterImageQuery;
 
         @Override
         public boolean onCreate() {
@@ -75,9 +78,13 @@ public class MetadataScanV9OptimizationTest {
         public Cursor query(Uri uri, String[] projection, String selection, String[] args, String sort) {
             String path = uri.getPath();
             if (path == null || !path.contains("/images/")) {
-                return new MatrixCursor(projection);
+                MatrixCursor rows=new MatrixCursor(projection);
+                if(selectedVideo!=0&&projection.length==1&&"_id".equals(projection[0]))
+                    rows.addRow(new Object[]{selectedVideo});
+                return rows;
             }
             if (projection.length == 1 && "_id".equals(projection[0])) {
+                if(failImageIds)return null;
                 MatrixCursor rows = new MatrixCursor(projection) {
                     @Override
                     public long getLong(int column) {
@@ -98,6 +105,11 @@ public class MetadataScanV9OptimizationTest {
                     rows.addRow(new Object[]{r.id, r.name, "image/png", r.size, 1000L, r.modifiedSec, 64, 64, r.relativePath, 0L});
                 }
             }
+            if(afterImageQuery!=null){
+                Runnable hook=afterImageQuery;
+                afterImageQuery=null;
+                hook.run();
+            }
             return rows;
         }
 
@@ -105,6 +117,161 @@ public class MetadataScanV9OptimizationTest {
         @Override public Uri insert(Uri uri, ContentValues values) { return null; }
         @Override public int delete(Uri uri, String where, String[] args) { return 0; }
         @Override public int update(Uri uri, ContentValues values, String where, String[] args) { return 0; }
+    }
+
+    private static final MediaScanner.Callback REQUIRE_SCAN = new MediaScanner.Callback() {
+        @Override public void onProgress(int done, int total) {}
+        @Override public void onDone(int found) {}
+        @Override public void onError(String message) { fail(message); }
+    };
+
+    private FakeMediaStoreProvider limitedSelection() throws Exception {
+        var app=Shadows.shadowOf((Application)context);
+        app.denyPermissions(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO);
+        app.grantPermissions(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
+        TrashDeletionTest.PermissionEnvironment.allowed=false;
+        GalleryScanUiTest.MediaState.version="selected";
+        GalleryScanUiTest.MediaState.generation=10;
+        File root=new File(context.getFilesDir(),"selected-"+UUID.randomUUID());
+        File dir=new File(root,"Pictures/Selected");
+        assertTrue(dir.mkdirs());
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath());
+        FakeMediaStoreProvider provider=new FakeMediaStoreProvider();
+        ShadowContentResolver.registerProviderInternal("media",provider);
+        for(int i=1;i<=4;i++){
+            File file=new File(dir,"s"+i+".png");
+            Files.write(file.toPath(),new byte[]{1,2,(byte)i});
+            assertTrue(file.setLastModified(1_700_000_000_000L));
+            provider.images.add(new MockRow(i,file.getName(),"Pictures/Selected/",
+                    file.length(),file.lastModified()/1000L,10));
+        }
+        return provider;
+    }
+
+    @Test
+    @Config(shadows = {GalleryScanUiTest.MediaState.class, TrashDeletionTest.PermissionEnvironment.class})
+    public void reselectionWithSameCountAndGenerationRefreshesOnlyAccessibleImages() throws Exception {
+        FakeMediaStoreProvider provider=limitedSelection();
+        MockRow third=provider.images.remove(2);
+        MediaScanner scanner=new MediaScanner(context,db);
+        scanner.scan(false,Collections.emptySet(),REQUIRE_SCAN);
+        assertEquals(3,count("SELECT COUNT(*) FROM media WHERE offline=0"));
+        assertFalse(scanner.needsScan(false));
+        long secondId=count("SELECT id FROM media WHERE name='s2.png'");
+        db.setRating(secondId,4);
+        // The generation, count, first and last ID and modification times are all unchanged.
+        MockRow second=provider.images.set(1,third);
+        assertTrue("System picker replaced one item",scanner.needsScan(false));
+        scanner.scan(false,Collections.emptySet(),REQUIRE_SCAN);
+        assertFalse(scanner.needsScan(true));
+        assertTrue(db.getMedia(secondId).offline);
+        assertEquals(4,db.getMedia(secondId).rating);
+        assertEquals(1,count("SELECT COUNT(*) FROM media WHERE name='s3.png' AND offline=0"));
+        provider.images.set(1,second);
+        assertTrue(scanner.needsScan(false));
+        scanner.scan(false,Collections.emptySet(),REQUIRE_SCAN);
+        assertFalse(db.getMedia(secondId).offline);
+        assertEquals(4,db.getMedia(secondId).rating);
+        assertEquals(1,count("SELECT COUNT(*) FROM media WHERE name='s3.png' AND offline=1"));
+        assertEquals(3,count("SELECT COUNT(*) FROM media WHERE offline=0"));
+        assertFalse(scanner.needsScan(false));
+    }
+
+    @Test
+    @Config(shadows = {GalleryScanUiTest.MediaState.class, TrashDeletionTest.PermissionEnvironment.class})
+    public void unrestrictedOrFullImageAccessDoesNotReadAllImageIdsForAChangeCheck() throws Exception {
+        FakeMediaStoreProvider provider=limitedSelection();
+        var app=Shadows.shadowOf((Application)context);
+        MediaScanner scanner=new MediaScanner(context,db);
+        app.grantPermissions(Manifest.permission.READ_MEDIA_IMAGES);
+        scanner.volumeState("external_primary");
+        assertEquals(0,provider.fullIdCursorIterations);
+        app.denyPermissions(Manifest.permission.READ_MEDIA_IMAGES);
+        TrashDeletionTest.PermissionEnvironment.allowed=true;
+        try {
+            scanner.volumeState("external_primary");
+            assertEquals(0,provider.fullIdCursorIterations);
+        } finally {
+            TrashDeletionTest.PermissionEnvironment.allowed=false;
+        }
+        scanner.volumeState("external_primary");
+        assertEquals(4,provider.fullIdCursorIterations);
+    }
+
+    @Test
+    @Config(shadows = {GalleryScanUiTest.MediaState.class, TrashDeletionTest.PermissionEnvironment.class})
+    public void changedOrInterruptedPickerScanCannotPublishAStaleCheckpoint() throws Exception {
+        FakeMediaStoreProvider provider=limitedSelection();
+        MockRow third=provider.images.remove(2);
+        MediaScanner scanner=new MediaScanner(context,db);
+        scanner.scan(false,Collections.emptySet(),REQUIRE_SCAN);
+        MockRow second=provider.images.set(1,third);
+        List<String> errors=new ArrayList<>();
+        MediaScanner.Callback expectError=new MediaScanner.Callback(){
+            @Override public void onProgress(int done,int total){}
+            @Override public void onDone(int found){fail("Published stale scope");}
+            @Override public void onError(String message){errors.add(message);}
+        };
+        provider.afterImageQuery=()->provider.images.set(1,second);
+        scanner.scan(false,Collections.emptySet(),expectError);
+        assertEquals(1,errors.size());
+        assertTrue(errors.get(0),errors.get(0).contains("范围已变化"));
+        assertTrue(scanner.needsScan(false));
+        scanner.scan(false,Collections.emptySet(),REQUIRE_SCAN);
+        assertFalse(scanner.needsScan(false));
+
+        provider.images.set(1,third);
+        provider.afterImageQuery=()->scanner.cancelled=true;
+        scanner.scan(false,Collections.emptySet(),expectError);
+        assertEquals(2,errors.size());
+        assertTrue(errors.get(1),errors.get(1).contains("暂停"));
+        scanner.cancelled=false;
+        provider.images.set(1,second);
+        assertTrue(scanner.needsScan(false));
+        scanner.scan(false,Collections.emptySet(),REQUIRE_SCAN);
+        assertFalse(scanner.needsScan(false));
+        assertEquals(3,count("SELECT COUNT(*) FROM media WHERE offline=0"));
+        assertEquals(1,count("SELECT COUNT(*) FROM media WHERE name='s2.png' AND offline=0"));
+        assertEquals(0,count("SELECT COUNT(*) FROM media WHERE name='s3.png' AND offline=0"));
+
+        provider.failImageIds=true;
+        scanner.scan(false,Collections.emptySet(),expectError);
+        assertEquals(3,errors.size());
+        assertTrue(errors.get(2),errors.get(2).contains("无法核对"));
+        assertEquals(3,count("SELECT COUNT(*) FROM media WHERE offline=0"));
+        provider.failImageIds=false;
+        assertFalse(scanner.needsScan(false));
+    }
+
+    @Test
+    @Config(shadows = {GalleryScanUiTest.MediaState.class, TrashDeletionTest.PermissionEnvironment.class})
+    public void limitedVideoAndMultiBlockImageSelectionsTrackExactMembership() throws Exception {
+        FakeMediaStoreProvider provider=limitedSelection();
+        MediaScanner scanner=new MediaScanner(context,db);
+        assertTrue(MediaScanner.limitedSelection(context));
+        provider.images.clear();
+        for(long i=0;i<1025;i++)
+            provider.images.add(new MockRow(10_000_000_000L+i*2,"", "",0,0,10));
+        String first=scanner.volumeState("external_primary").version;
+        assertFalse(first.contains("10000000000"));
+        MockRow prior=provider.images.set(511,new MockRow(10_000_001_023L,"","",0,0,10));
+        assertNotEquals(first,scanner.volumeState("external_primary").version);
+        provider.images.set(511,prior);
+        assertEquals(first,scanner.volumeState("external_primary").version);
+        provider.images.set(1024,new MockRow(10_000_002_049L,"","",0,0,10));
+        assertNotEquals(first,scanner.volumeState("external_primary").version);
+
+        var app=Shadows.shadowOf((Application)context);
+        app.grantPermissions(Manifest.permission.READ_MEDIA_IMAGES);
+        provider.selectedVideo=81;
+        String video=scanner.volumeState("external_primary").version;
+        provider.selectedVideo=82;
+        assertNotEquals(video,scanner.volumeState("external_primary").version);
+        app.grantPermissions(Manifest.permission.READ_MEDIA_VIDEO);
+        assertFalse(MediaScanner.limitedSelection(context));
+        String full=scanner.volumeState("external_primary").version;
+        provider.selectedVideo=83;
+        assertEquals(full,scanner.volumeState("external_primary").version);
     }
 
     @Test

@@ -61,19 +61,66 @@ public final class MediaScanner {
     static final class VolumeState {
         final String version;
         final long generation;
-        VolumeState(String version,long generation){this.version=version;this.generation=generation;}
+        final boolean limited;
+        VolumeState(String version,long generation,boolean limited){
+            this.version=version;this.generation=generation;this.limited=limited;
+        }
     }
-    VolumeState volumeState(String volume){
+    /** A system picker change can replace IDs without changing the version or generation. */
+    private static final class Access {
+        final boolean all;
+        final int images,videos,selected;
+        Access(Context context){
+            all=StorageAccess.allFilesAccess();
+            images=context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES);
+            videos=context.checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO);
+            selected=Build.VERSION.SDK_INT>=34?context.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED):0;
+        }
+        boolean limited(int access){
+            return Build.VERSION.SDK_INT>=34&&!all&&selected==PackageManager.PERMISSION_GRANTED
+                    &&access!=PackageManager.PERMISSION_GRANTED;
+        }
+        boolean limited(){return limited(images)||limited(videos);}
+    }
+    static boolean limitedSelection(Context context){
+        return Build.VERSION.SDK_INT>=34&&new Access(context).limited();
+    }
+
+    private String selectionFingerprint(Uri collection)throws IOException{
+        check();
+        java.security.MessageDigest digest;
+        try{digest=java.security.MessageDigest.getInstance("SHA-256");}
+        catch(java.security.NoSuchAlgorithmException e){throw new AssertionError(e);}
+        // Stable ID order, constant memory. Never persist the selected ID list.
+        java.nio.ByteBuffer ids=java.nio.ByteBuffer.allocate(4096);
+        try(Cursor c=context.getContentResolver().query(collection,new String[]{"_id"},null,null,"_id ASC")){
+            if(c==null)throw new IOException("无法核对系统授权的媒体范围");
+            while(c.moveToNext()){
+                check();
+                ids.putLong(c.getLong(0));
+                if(!ids.hasRemaining()){
+                    digest.update(ids.array());
+                    ids.clear();
+                }
+            }
+        }
+        digest.update(ids.array(),0,ids.position());
+        return StorageAccess.hex(digest.digest());
+    }
+    VolumeState volumeState(String volume)throws IOException{
         String version=Build.VERSION.SDK_INT>=30?MediaStore.getVersion(context,volume):MediaStore.getVersion(context);
         String internal=MediaStore.VOLUME_EXTERNAL_PRIMARY.equals(volume)?"primary":volume;
         // Include permission changes and the active Android user's storage root.
-        version=String.valueOf(version)+"|storage-root-v2:"+storageRoot(internal).getAbsolutePath()+"|access:"+StorageAccess.allFilesAccess()
+        Access access=new Access(context);
+        version=String.valueOf(version)+"|storage-root-v2:"+storageRoot(internal).getAbsolutePath()+"|access:"+access.all
                 +":"+context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
-                +":"+context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES)
-                +":"+context.checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO)
-                +":"+(Build.VERSION.SDK_INT>=34?context.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED):0);
+                +":"+access.images+":"+access.videos+":"+access.selected;
         long generation=Build.VERSION.SDK_INT>=30?MediaStore.getGeneration(context,volume):legacyFingerprint(volume);
-        return new VolumeState(version,generation);
+        if(access.limited(access.images))
+            version+="|images:"+selectionFingerprint(MediaStore.Images.Media.getContentUri(volume));
+        if(access.limited(access.videos))
+            version+="|videos:"+selectionFingerprint(MediaStore.Video.Media.getContentUri(volume));
+        return new VolumeState(version,generation,access.limited());
     }
     private long legacyFingerprint(String volume){
         long result=0;
@@ -86,7 +133,7 @@ public final class MediaScanner {
         }
         return result;
     }
-    boolean needsScan(boolean notified){
+    boolean needsScan(boolean notified)throws IOException{
         Set<String> volumes=MediaStore.getExternalVolumeNames(context);
         for(String volume:volumes){
             VolumeState state=volumeState(volume);
@@ -115,14 +162,21 @@ public final class MediaScanner {
                 if(!images&&!videos)break;
                 String internal=MediaStore.VOLUME_EXTERNAL_PRIMARY.equals(volume)?"primary":volume;
                 VolumeState state=volumeState(volume);
-                long last=0;boolean same=false;
+                long last=0;boolean same=false,discardCheckpoint=false;
                 try(Cursor q=db.getReadableDatabase().rawQuery("SELECT version,generation FROM scan_state WHERE volume=?",new String[]{volume})){
-                    if(q.moveToFirst()&&state.version.equals(q.getString(0))&&q.getLong(1)<=state.generation){
-                        last=q.getLong(1);
-                        same=last==state.generation;
+                    if(q.moveToFirst()){
+                        boolean compatible=state.version.equals(q.getString(0));
+                        if(compatible&&q.getLong(1)<=state.generation){
+                            last=q.getLong(1);
+                            same=last==state.generation;
+                        }
+                        discardCheckpoint=state.limited||!compatible;
                     }
                 }
                 if(!full&&same&&Build.VERSION.SDK_INT>=30)continue;
+                // A stopped A -> B scan may already have changed visibility. A later switch
+                // back to A must not reuse the checkpoint from before that partial write.
+                if(discardCheckpoint)db.getWritableDatabase().delete("scan_state","volume=?",new String[]{volume});
                 if(images)found+=scanCollection(MediaStore.Images.Media.getContentUri(volume),false,internal,full?0:last,token,cb,full?null:affected);
                 if(videos)found+=scanCollection(MediaStore.Video.Media.getContentUri(volume),true,internal,full?0:last,token,cb,full?null:affected);
                 if(!images||!videos)db.getWritableDatabase().execSQL(
@@ -146,6 +200,9 @@ public final class MediaScanner {
             check();
             for(Map.Entry<String,VolumeState> entry:checkpoints.entrySet()){
                 VolumeState state=entry.getValue();
+                if(state.limited&&!state.version.equals(volumeState(entry.getKey()).version))
+                    throw new IOException("系统授权的媒体范围已变化，请重新刷新图库");
+                check();
                 db.getWritableDatabase().execSQL("INSERT OR REPLACE INTO scan_state VALUES(?,?,?)",
                         new Object[]{entry.getKey(),state.version,state.generation});
             }

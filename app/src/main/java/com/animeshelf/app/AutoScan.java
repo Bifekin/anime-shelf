@@ -60,7 +60,9 @@ final class AutoScan {
         if (foreground == null || checking || !pending || ScanService.libraryRunning()) return;
         long cooldown = notified ? MIN_OBSERVER_INTERVAL_MS : MIN_POLL_INTERVAL_MS;
         long wait = cooldown - (SystemClock.elapsedRealtime() - lastAutomatic);
-        if (wait > 0) {
+        // A new photo selection need not produce any MediaStore notification.
+        // Only bypass the normal resume cooldown for limited access. Keep observer throttling.
+        if (wait > 0 && (notified || !MediaScanner.limitedSelection(foreground))) {
             schedule(wait);
             return;
         }
