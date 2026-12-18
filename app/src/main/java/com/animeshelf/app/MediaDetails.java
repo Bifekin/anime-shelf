@@ -279,9 +279,7 @@ final class MediaDetails {
     void show(Activity activity){
         LinearLayout body=TagUi.column(activity);
         LinearLayout tabs=new LinearLayout(activity);
-        String[] pages=BuildConfig.AUTO_TAG
-                ?new String[]{activity.getString(R.string.details_tab_basic),activity.getString(R.string.details_tab_advanced),activity.getString(R.string.details_tab_recommendations)}
-                :new String[]{activity.getString(R.string.details_tab_basic),activity.getString(R.string.details_tab_advanced)};
+        String[] pages=new String[]{activity.getString(R.string.details_tab_basic),activity.getString(R.string.details_tab_advanced),activity.getString(R.string.details_tab_recommendations)};
         TextView[] labels=new TextView[pages.length];
         View[] lines=new View[pages.length];
         int maxContentHeight=Ui.dp(activity,Math.min(460,

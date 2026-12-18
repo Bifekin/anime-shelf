@@ -17,7 +17,7 @@ import static org.junit.Assume.assumeTrue;
 @RunWith(RobolectricTestRunner.class) @Config(sdk=34)
 public class ImageSearchScaleProbeTest {
     @Test public void shortlistOneHundredThousandRows() throws Exception {
-        assumeTrue(BuildConfig.IMAGE_SEARCH && "1".equals(System.getenv("IMAGE_SEARCH_SCALE_PROBE")));
+        assumeTrue("1".equals(System.getenv("IMAGE_SEARCH_SCALE_PROBE")));
         new ActivitySmokeTest().setup();
         Context context=RuntimeEnvironment.getApplication();
         AppDatabase library=AppDatabase.get(context);

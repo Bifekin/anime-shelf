@@ -153,7 +153,7 @@ final class ModelRecommendationBrowser extends GridView implements AbsListViewSe
     }
 
     static Card resolveEngineCard(AppDatabase db,AssistEngine engine){
-        if(!BuildConfig.AUTO_TAG||engine==null)return new Card(engine,0,null);
+        if(engine==null)return new Card(engine,0,null);
         android.database.sqlite.SQLiteDatabase sql=db.getReadableDatabase();
         String rev=AssistStore.revision(engine);
         int count=0;

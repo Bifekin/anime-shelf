@@ -611,7 +611,7 @@ final class CategoryCovers {
         }
         if(!available(db,media))throw new IllegalArgumentException("封面图片不可用，请重新选择");
         AssistEngine engine=AssistEngine.byId(engineId);
-        if(BuildConfig.AUTO_TAG&&engine!=null){
+        if(engine!=null){
             try(Cursor c=db.getReadableDatabase().rawQuery(
                     "SELECT 1 FROM media m WHERE m.id=? AND "+AutoTagStore.LIVE+" AND "+AssistStore.cached(engine),
                     new String[]{Long.toString(media)})){

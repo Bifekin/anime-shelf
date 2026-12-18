@@ -147,7 +147,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
         for(Entry e:detail==null?rows:List.of(detail))state.append(e.task.id).append(e.status).append(e.progress()).append(e.task.message).append(e.scope).append(e.task.updated);
         if(stamp.contentEquals(state))return;stamp=state.toString();int y=scroll.getScrollY();body.removeAllViews();
         if(detail==null){
-            if(BuildConfig.MODEL_ACCEL)row("Haruka 加速设置","CPU／GPU／NPU · 测速记录与后端选择",()->TagInference.settings(this));
+            row("Haruka 加速设置","CPU／GPU／NPU · 测速记录与后端选择",()->TagInference.settings(this));
             LinearLayout scopeRow=new LinearLayout(this);
             scopeRow.setOrientation(LinearLayout.HORIZONTAL);
             scopeRow.setPadding(Ui.dp(this,16),Ui.dp(this,10),Ui.dp(this,16),Ui.dp(this,8));

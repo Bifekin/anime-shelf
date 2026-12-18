@@ -135,18 +135,14 @@ public class ToolsActivity extends BaseGalleryActivity {
         button(R.string.origin_title,getString(R.string.origin_description),()->OriginSettings.open(this));
         button(R.string.auto_stack_title,getString(R.string.auto_stack_hint),()->StackUi.autoGroup(this));
         button(R.string.settings_duplicates,getString(R.string.settings_duplicates_hint),this::duplicates);
-        if(BuildConfig.IMAGE_SEARCH)button(R.string.settings_similar,getString(R.string.settings_similar_hint),
-                ()->startActivity(new Intent().setClassName(this,"com.animeshelf.app.imagesearch.SimilarImagesActivity")));
+        button(R.string.settings_similar,getString(R.string.settings_similar_hint),
+                ()->startActivity(new Intent(this,com.animeshelf.app.imagesearch.SimilarImagesActivity.class)));
         button(R.string.settings_large_files,getString(R.string.settings_large_files_hint),()->openFilter("large",getString(R.string.settings_large_files_title)));
-        if(BuildConfig.AUTO_TAG){
-            section(getString(R.string.settings_section_ai));
-            modelRow=button(R.string.settings_model_management,getString(R.string.settings_model_management_hint),
-                    ()->startActivity(new Intent().setClassName(this,"com.animeshelf.app.ModelManagementActivity")));
-            button("Haruka Base 448 翻译词典","中查英 / 英查中 · 离线双语标签词典查询",
-                    ()->startActivity(new Intent().setClassName(this,"com.animeshelf.app.HarukaDictionaryActivity")));
-        }else{
-            modelRow=null;
-        }
+        section(getString(R.string.settings_section_ai));
+        modelRow=button(R.string.settings_model_management,getString(R.string.settings_model_management_hint),
+                ()->startActivity(new Intent(this,com.animeshelf.app.ModelManagementActivity.class)));
+        button("Haruka Base 448 翻译词典","中查英 / 英查中 · 离线双语标签词典查询",
+                ()->startActivity(new Intent(this,com.animeshelf.app.HarukaDictionaryActivity.class)));
         privacySettings();
         section(getString(R.string.settings_section_backup));
         LinearLayout backupRow=button(R.string.settings_backup,getString(R.string.settings_backup_hint),this::backupHome);
@@ -201,15 +197,14 @@ public class ToolsActivity extends BaseGalleryActivity {
         refreshModelSummary();
     }
     private void refreshModelSummary(){
-        if(!BuildConfig.AUTO_TAG||modelRow==null)return;
+        if(modelRow==null)return;
         LinearLayout targetRow=modelRow;
         Context app=getApplicationContext();
         TaskUi.worker.execute(()->{
             String summary=null;
             try{
-                Object result=Class.forName("com.animeshelf.app.ModelManagementActivity")
-                        .getMethod("summary",Context.class).invoke(null,app);
-                if(result instanceof String s&&!s.isEmpty())summary=s;
+                String result=ModelManagementActivity.summary(app);
+                if(result!=null&&!result.isEmpty())summary=result;
             }catch(Exception ignored){}
             if(summary==null)return;
             String text=summary;
@@ -458,12 +453,8 @@ public class ToolsActivity extends BaseGalleryActivity {
     private String formatCacheBreakdown(CacheStats stats){
         String thumbLine=getString(R.string.backup_cache_thumbs,
                 LocaleFormat.fileSize(this,stats.thumbBytes),LocaleFormat.integer(this,stats.thumbCount));
-        String modelLine=BuildConfig.AUTO_TAG
-                ?getString(R.string.backup_cache_models,
-                        LocaleFormat.fileSize(this,stats.modelBytes),LocaleFormat.integer(this,stats.modelCount))
-                :getString(R.string.backup_cache_models,
-                        LocaleFormat.fileSize(this,stats.modelBytes),LocaleFormat.integer(this,stats.modelCount))
-                        +"（"+getString(R.string.backup_cache_disabled)+"）";
+        String modelLine=getString(R.string.backup_cache_models,
+                        LocaleFormat.fileSize(this,stats.modelBytes),LocaleFormat.integer(this,stats.modelCount));
         String searchLine;
         if(stats.imageSearchMmapBytes>0){
             searchLine=getString(R.string.backup_cache_image_search_with_mmap,
@@ -474,9 +465,6 @@ public class ToolsActivity extends BaseGalleryActivity {
             searchLine=getString(R.string.backup_cache_image_search,
                     LocaleFormat.fileSize(this,stats.imageSearchDbBytes),
                     LocaleFormat.integer(this,stats.imageSearchCount));
-        }
-        if(!BuildConfig.IMAGE_SEARCH){
-            searchLine+="（"+getString(R.string.backup_cache_disabled)+"）";
         }
         return thumbLine+"\n"+modelLine+"\n"+searchLine;
     }
@@ -490,17 +478,16 @@ public class ToolsActivity extends BaseGalleryActivity {
         CheckBox thumbs=new CheckBox(this);
         thumbs.setText("备份缩略图（计算中…）");thumbs.setChecked(backupThumbnails);form.addView(thumbs);
         CheckBox models=new CheckBox(this);
-        models.setText(BuildConfig.AUTO_TAG?"备份模型推荐标签（计算中…）":"备份模型推荐标签（"+getString(R.string.backup_cache_disabled)+"）");
-        models.setChecked(backupModels);models.setEnabled(BuildConfig.AUTO_TAG);form.addView(models);
+        models.setText("备份模型推荐标签（计算中…）");
+        models.setChecked(backupModels);form.addView(models);
         CheckBox index=new CheckBox(this);
-        index.setText(BuildConfig.IMAGE_SEARCH?"备份以图搜图索引（计算中…）":"备份以图搜图索引（"+getString(R.string.backup_cache_disabled)+"）");
-        index.setChecked(backupIndex);index.setEnabled(BuildConfig.IMAGE_SEARCH);form.addView(index);
+        index.setText("备份以图搜图索引（计算中…）");
+        index.setChecked(backupIndex);form.addView(index);
         AlertDialog dialog=DisplayOptions.plain(new GalleryDialogBuilder(this).setTitle("备份")
-                .setMessage("图库数据和设置会随包保存。"+(BuildConfig.AUTO_TAG
-                        ?"图库-模型标签映射、全局忽略和不符合记录也会备份。":"")
+                .setMessage("图库数据和设置会随包保存。图库-模型标签映射、全局忽略和不符合记录也会备份。"
                         +"勾选可带上缩略图和识别结果，换机时省去重复处理。原媒体、XMP 和保险箱请另行备份。")
                 .setView(form).setPositiveButton("确定",(d,which)->{
-                    backupThumbnails=thumbs.isChecked();backupModels=BuildConfig.AUTO_TAG&&models.isChecked();backupIndex=BuildConfig.IMAGE_SEARCH&&index.isChecked();
+                    backupThumbnails=thumbs.isChecked();backupModels=models.isChecked();backupIndex=index.isChecked();
                     String filename=name.getText().toString().trim().replaceAll("[\\\\/:*?\"<>|]","_");
                     if(filename.isEmpty())filename="次元相册-图库备份";
                     startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip")
@@ -512,13 +499,9 @@ public class ToolsActivity extends BaseGalleryActivity {
                 if(isFinishing()||isDestroyed()||!dialog.isShowing())return;
                 thumbs.setText("备份缩略图（"+LocaleFormat.fileSize(this,stats.thumbBytes)+" · "+LocaleFormat.integer(this,stats.thumbCount)+" 项）");
                 String modelDetail=LocaleFormat.fileSize(this,stats.modelBytes)+" · "+LocaleFormat.integer(this,stats.modelCount)+" 项";
-                models.setText(BuildConfig.AUTO_TAG
-                        ?"备份模型推荐标签（"+modelDetail+"）"
-                        :"备份模型推荐标签（"+modelDetail+" · "+getString(R.string.backup_cache_disabled)+"）");
+                models.setText("备份模型推荐标签（"+modelDetail+"）");
                 String indexDetail=LocaleFormat.fileSize(this,stats.imageSearchDbBytes)+" · "+LocaleFormat.integer(this,stats.imageSearchCount)+" 项";
-                index.setText(BuildConfig.IMAGE_SEARCH
-                        ?"备份以图搜图索引（"+indexDetail+"）"
-                        :"备份以图搜图索引（"+indexDetail+" · "+getString(R.string.backup_cache_disabled)+"）");
+                index.setText("备份以图搜图索引（"+indexDetail+"）");
             });
         });
     }

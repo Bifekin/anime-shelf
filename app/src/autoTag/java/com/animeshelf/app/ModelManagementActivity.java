@@ -27,7 +27,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Centralized AI model management grouped by module function (autoTag / autoTagGpu / imageSearch). */
+/** Centralized AI model management grouped by task. */
 public final class ModelManagementActivity extends BaseGalleryActivity {
     private static final int REQUEST_IMPORT = 211;
     private static final long HARUKA_QNN_ESTIMATE_BYTES = 13L * 1024L * 1024L;
@@ -128,14 +128,14 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
             harukaInstalled = ModelSlot.HARUKA.installed(c);
             pixaiInstalled = ModelSlot.PIXAI.installed(c);
             clipInstalled = ModelSlot.CLIP.installed(c);
-            dinoInstalled = BuildConfig.IMAGE_SEARCH && ModelSlot.DINO.installed(c);
-            sscdInstalled = BuildConfig.IMAGE_SEARCH && ModelSlot.SSCD.installed(c);
+            dinoInstalled = ModelSlot.DINO.installed(c);
+            sscdInstalled = ModelSlot.SSCD.installed(c);
             harukaBytes = ModelSlot.HARUKA.installedBytes(c);
             pixaiBytes = ModelSlot.PIXAI.installedBytes(c);
             clipBytes = ModelSlot.CLIP.installedBytes(c);
-            dinoBytes = BuildConfig.IMAGE_SEARCH ? ModelSlot.DINO.installedBytes(c) : 0L;
-            sscdBytes = BuildConfig.IMAGE_SEARCH ? ModelSlot.SSCD.installedBytes(c) : 0L;
-            int total = 3 + (BuildConfig.IMAGE_SEARCH ? 2 : 0);
+            dinoBytes = ModelSlot.DINO.installedBytes(c);
+            sscdBytes = ModelSlot.SSCD.installedBytes(c);
+            int total = 5;
             int ready = (harukaInstalled ? 1 : 0)
                     + (pixaiInstalled ? 1 : 0)
                     + (clipInstalled ? 1 : 0)
@@ -316,20 +316,16 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
         body.addView(SettingsUi.section(this, "一、标签推荐与辅助打标"));
         addModelRow(ModelSlot.HARUKA, snap);
         addModelRow(ModelSlot.PIXAI, snap);
-        if (BuildConfig.MODEL_ACCEL) {
-            addModelRow(ModelSlot.HARUKA_QNN, snap);
-        }
+        addModelRow(ModelSlot.HARUKA_QNN, snap);
 
         // Group 2: Visual index & auto classification
         body.addView(SettingsUi.section(this, "二、视觉索引与自动分类"));
         addModelRow(ModelSlot.CLIP, snap);
 
         // Group 3: Image search & similar image finder
-        if (BuildConfig.IMAGE_SEARCH) {
-            body.addView(SettingsUi.section(this, "三、以图搜图与相似图查找"));
-            addModelRow(ModelSlot.DINO, snap);
-            addModelRow(ModelSlot.SSCD, snap);
-        }
+        body.addView(SettingsUi.section(this, "三、以图搜图与相似图查找"));
+        addModelRow(ModelSlot.DINO, snap);
+        addModelRow(ModelSlot.SSCD, snap);
 
         body.post(() -> scroll.scrollTo(0, scrollY));
     }

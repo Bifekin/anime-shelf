@@ -180,19 +180,10 @@ public final class LibraryMaintenanceWorker extends Worker {
     }
 
     private void compactImageSearchCache(Context app, AppDatabase db) {
-        if (!BuildConfig.IMAGE_SEARCH) return;
         try {
-            ImageSearchIndex index = new ImageSearchIndex(db);
-            Class<?> cacheClass = Class.forName("com.animeshelf.app.imagesearch.ImageSearchVectorCache");
-            cacheClass.getMethod("compactNow", Context.class, ImageSearchIndex.class).invoke(null, app, index);
-        } catch (Throwable ignored) {
-            // Optional variant capability; ignore when unavailable.
-        }
-        try {
-            Class.forName("com.animeshelf.app.imagesearch.ImageSearchModel")
-                    .getDeclaredMethod("releaseIdle")
-                    .invoke(null);
-        } catch (Throwable ignored) {
+            com.animeshelf.app.imagesearch.ImageSearchVectorCache.compactNow(app, new ImageSearchIndex(db));
+        } finally {
+            com.animeshelf.app.imagesearch.ImageSearchModel.releaseIdle();
         }
     }
 }

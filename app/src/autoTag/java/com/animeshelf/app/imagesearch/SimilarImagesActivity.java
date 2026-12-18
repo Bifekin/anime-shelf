@@ -21,7 +21,6 @@ import com.animeshelf.app.AssistActivity;
 import com.animeshelf.app.AppDatabase;
 import com.animeshelf.app.BatchWorkbench;
 import com.animeshelf.app.BaseGalleryActivity;
-import com.animeshelf.app.BuildConfig;
 import com.animeshelf.app.DisplayOptions;
 import com.animeshelf.app.ToolbarIcons;
 import com.animeshelf.app.FileTaskBanner;
@@ -118,10 +117,6 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     protected void onCreate(Bundle savedState) {
         Ui.prepare(this);
         super.onCreate(savedState);
-        if (!BuildConfig.IMAGE_SEARCH) {
-            finish();
-            return;
-        }
         clusters = new SimilarImageClusters(this);
         review = new SimilarReviewUi(this);
         if(getLastNonConfigurationInstance() instanceof BatchWorkbench retained){

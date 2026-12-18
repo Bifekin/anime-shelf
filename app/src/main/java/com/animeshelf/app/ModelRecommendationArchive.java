@@ -40,7 +40,6 @@ final class ModelRecommendationArchive {
     private static final int HASH_BUFFER_BYTES=128*1024;
 
     static boolean available(SQLiteDatabase db){
-        if(!BuildConfig.AUTO_TAG)return false;
         String[] tables=Arrays.stream(AssistEngine.values()).map(engine->engine.table).toArray(String[]::new);
         try(Cursor cursor=db.rawQuery("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ("
                 +BulkMetadataEdit.marks(tables.length)+")",tables)){

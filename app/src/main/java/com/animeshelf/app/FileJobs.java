@@ -201,16 +201,14 @@ public final class FileJobs extends SQLiteOpenHelper {
             List<Long> unique=new ArrayList<>(new LinkedHashSet<>(ids));
             List<Item> items=new ArrayList<>(unique.size());FileOperations files=new FileOperations(context);
             String targetDirectory=destination==null?"":destination.token();
-            if(BuildConfig.IMAGE_SEARCH){
-                SQLiteDatabase library=files.db.getReadableDatabase();
-                for(int offset=0;offset<unique.size();offset+=CREATE_PAGE){
-                    List<Long> page=unique.subList(offset,Math.min(unique.size(),offset+CREATE_PAGE));
-                    try(Cursor c=library.rawQuery("SELECT 1 FROM review_claim r WHERE resource IN ("+
-                            page.stream().map(id->"'media:"+id+"'").collect(java.util.stream.Collectors.joining(","))+
-                            ") AND NOT EXISTS(SELECT 1 FROM review_action a WHERE a.batch=r.batch AND a.leader=r.leader AND a.request=?) LIMIT 1",
-                            new String[]{request==null?"":request})){
-                        if(c.moveToFirst())throw new IOException("成员已有批次，请先完成或核对批次记录");
-                    }
+            SQLiteDatabase library=files.db.getReadableDatabase();
+            for(int offset=0;offset<unique.size();offset+=CREATE_PAGE){
+                List<Long> page=unique.subList(offset,Math.min(unique.size(),offset+CREATE_PAGE));
+                try(Cursor c=library.rawQuery("SELECT 1 FROM review_claim r WHERE resource IN ("+
+                        page.stream().map(id->"'media:"+id+"'").collect(java.util.stream.Collectors.joining(","))+
+                        ") AND NOT EXISTS(SELECT 1 FROM review_action a WHERE a.batch=r.batch AND a.leader=r.leader AND a.request=?) LIMIT 1",
+                        new String[]{request==null?"":request})){
+                    if(c.moveToFirst())throw new IOException("成员已有批次，请先完成或核对批次记录");
                 }
             }
             for(int offset=0;offset<unique.size();offset+=CREATE_PAGE){

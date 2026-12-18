@@ -41,7 +41,7 @@ import static org.junit.Assert.assertTrue;
  */
 @RunWith(AndroidJUnit4.class)
 public class StartupAndScrollBenchmark {
-    private static final String TARGET_PACKAGE = "com.animeshelf.app";
+    private static final String TARGET_PACKAGE = "com.animeshelf.app.benchmark";
     private static final long UI_TIMEOUT_MS = 5_000L;
     private static final int CONTINUOUS_FLING_STEPS = 4;
 
@@ -180,7 +180,7 @@ public class StartupAndScrollBenchmark {
         UiDevice device = scope.getDevice();
         UiObject2 allTab = device.wait(Until.findObject(By.res(TARGET_PACKAGE, "navTabAll")), UI_TIMEOUT_MS);
         assertNotNull(
-                "Missing All tab (com.animeshelf.app:id/navTabAll). Verify app launched past permission/lock prompts.",
+                "Missing All tab (com.animeshelf.app.benchmark:id/navTabAll). Verify app launched past permission/lock prompts.",
                 allTab
         );
         allTab.click();
@@ -188,7 +188,7 @@ public class StartupAndScrollBenchmark {
         UiObject2 content = requireContentContainer(device);
         UiObject2 anyTile = device.wait(Until.findObject(By.res(TARGET_PACKAGE, "mediaTile")), UI_TIMEOUT_MS);
         assertNotNull(
-                "No visible media tiles (com.animeshelf.app:id/mediaTile) in All gallery. "
+                "No visible media tiles (com.animeshelf.app.benchmark:id/mediaTile) in All gallery. "
                         + "Seed the 10k benchmark library first (scripts/seed_benchmark_library.py).",
                 anyTile
         );
@@ -197,7 +197,7 @@ public class StartupAndScrollBenchmark {
 
     private static UiObject2 requireContentContainer(UiDevice device) {
         UiObject2 content = device.wait(Until.findObject(By.res(TARGET_PACKAGE, "content")), UI_TIMEOUT_MS);
-        assertNotNull("Missing gallery content container (com.animeshelf.app:id/content).", content);
+        assertNotNull("Missing gallery content container (com.animeshelf.app.benchmark:id/content).", content);
         content.setGestureMargin(Math.max(24, device.getDisplayWidth() / 8));
         return content;
     }

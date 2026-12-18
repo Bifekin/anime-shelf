@@ -19,16 +19,9 @@ public interface TagInference extends AutoCloseable {
     void cancel();
     @Override void close()throws Exception;
     static TagInference open(Context context,AssistEngine engine,int threads,int remaining,Consumer<String> status)throws Exception{
-        try{if(BuildConfig.MODEL_ACCEL)return (TagInference)Class.forName("com.animeshelf.app.accel.AcceleratedTagModel")
-                .getDeclaredConstructor(Context.class,AssistEngine.class,int.class,int.class,Consumer.class)
-                .newInstance(context,engine,threads,remaining,status);
-        }catch(java.lang.reflect.InvocationTargetException wrapped){
-            Throwable cause=wrapped.getCause();if(cause instanceof Exception)throw (Exception)cause;if(cause instanceof Error)throw (Error)cause;throw wrapped;
-        }
-        return new AssistModel(context,engine,threads);
+        return new com.animeshelf.app.accel.AcceleratedTagModel(context,engine,threads,remaining,status);
     }
     static void settings(android.app.Activity activity){
-        try{Class.forName("com.animeshelf.app.accel.AccelerationPolicy").getDeclaredMethod("show",android.app.Activity.class).invoke(null,activity);}
-        catch(ReflectiveOperationException error){Ui.toast(activity,"此安装包不含硬件加速");}
+        com.animeshelf.app.accel.AccelerationPolicy.show(activity);
     }
 }

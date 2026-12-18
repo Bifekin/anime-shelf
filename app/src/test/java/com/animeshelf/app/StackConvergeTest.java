@@ -292,7 +292,7 @@ public class StackConvergeTest {
     }
 
     @Test public void missingPrimaryStopsMovesAndARecoveredPrimaryAllowsRetry()throws Exception{
-        org.junit.Assume.assumeTrue(BuildConfig.IMAGE_SEARCH);
+
         var variant=image("diff.jpg","Before/",1700000000000L);
         var primary=image("main.jpg","After/",1700000001000L);
         LibraryQuery scope=new LibraryQuery();
@@ -311,7 +311,7 @@ public class StackConvergeTest {
     }
 
     @Test public void groupChangesAndAnotherStacksMembershipBlockEntireQueuedMove()throws Exception{
-        org.junit.Assume.assumeTrue(BuildConfig.IMAGE_SEARCH);
+
         var first=image("first.jpg","Before/",1700000000000L);
         var second=image("second.jpg","Before/",1700000001000L);
         var primary=image("main.jpg","After/",1700000002000L);
@@ -340,7 +340,7 @@ public class StackConvergeTest {
     }
 
     @Test public void unavailablePrimaryAfterCommittedMoveKeepsPostActionRetryable()throws Exception{
-        org.junit.Assume.assumeTrue(BuildConfig.IMAGE_SEARCH);
+
         var variant=image("diff.jpg","Initial/",1700000000000L);
         var primary=image("main.jpg","Final/",1700000001000L);
         LibraryQuery scope=new LibraryQuery();
@@ -365,7 +365,7 @@ public class StackConvergeTest {
     }
 
     @Test public void workbenchUsesSelectedPrimaryAndKeepsNumberingAfterPause()throws Exception{
-        org.junit.Assume.assumeTrue(BuildConfig.IMAGE_SEARCH);
+
         var variant=image("pair.jpg","Incoming/",1700000000000L);
         var primary=image("pair.jpg","Chosen/",1700000001000L);
         byte[] original={4,5,6,7};

@@ -208,7 +208,6 @@ public final class LibraryQuery {
                 break;
             case "duplicates":w+=" AND "+DuplicateFiles.match();if(!rule.isEmpty()){w+=" AND d.hash=?";a.add(rule);}break;
             case "similarClusters":
-                if(!BuildConfig.IMAGE_SEARCH){w+=" AND 0";break;}
                 w+=" AND "+SimilarReview.indexedImage();
                 if(similarState==2)w+=" AND m.stack_id>0";
                 else if(similarState==3)w+=" AND clusters.ignored=1";
@@ -216,7 +215,6 @@ public final class LibraryQuery {
                 else if(similarState!=0)w+=" AND 0";
                 break;
             case "similarImages":
-                if(!BuildConfig.IMAGE_SEARCH){w+=" AND 0";break;}
                 w+=" AND m.id IN(SELECT media_id FROM similar_image_members WHERE run="+ImageSearchIndex.SIMILAR_RUN
                         +" AND leader=?"+(rule.isEmpty()?"":" AND run=?")+") AND "+SimilarReview.indexedImage();
                 a.add(Long.toString(id));
@@ -226,7 +224,7 @@ public final class LibraryQuery {
             case "duplicate":w+=" AND m.hash=?";a.add(rule);break;
             case "modelRecommendations":
                 AssistEngine engine=AssistEngine.byId(rule);
-                if(!BuildConfig.AUTO_TAG||engine==null)w+=" AND 0";
+                if(engine==null)w+=" AND 0";
                 else w+=" AND "+AutoTagStore.LIVE+" AND "+AssistStore.cached(engine);
                 break;
             case "globalSearch":
@@ -396,7 +394,7 @@ public final class LibraryQuery {
             default:expr="m.date_modified";
         }return expr+direction+",m.id"+direction;
     }
-    boolean similarClusters(){return BuildConfig.IMAGE_SEARCH&&"similarClusters".equals(mode);}
+    boolean similarClusters(){return "similarClusters".equals(mode);}
     String from(){return from(List.of());}
     String from(Collection<Long> similarLeaders){return from(similarLeaders,true);}
     Browse indexBrowse(SmartRule.Sql scope,boolean folded){

@@ -225,14 +225,7 @@ public class GalleryApplication extends Application {
     }
 
     private void releaseIdleModels() {
-        if (BuildConfig.AUTO_TAG) {
-            try {
-                Class.forName("com.animeshelf.app.imagesearch.ImageSearchModel")
-                        .getDeclaredMethod("releaseIdle")
-                        .invoke(null);
-            } catch (Throwable ignored) {
-            }
-        }
+        com.animeshelf.app.imagesearch.ImageSearchModel.releaseIdle();
     }
 
     @Override

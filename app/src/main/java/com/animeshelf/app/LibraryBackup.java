@@ -596,12 +596,10 @@ public final class LibraryBackup {
                 w.name("savedQueries").value(SearchHistory.archive(context).toString());
                 w.name("display").value(preferences(context,"display").toString());
                 w.name("viewer").value(preferences(context,"viewer").toString());
-                if(BuildConfig.AUTO_TAG){
-                    SharedPreferences assistPrefs=context.getSharedPreferences("assist",0);
-                    w.name("recommendationSort").value(assistPrefs.getInt("recommendationSort",0));
-                    w.name("recommendationModel").value(AssistEngine.selected(context).id);
-                    w.name("assistPreferences").value(preferences(context,"assist").toString());
-                }
+                SharedPreferences assistPrefs=context.getSharedPreferences("assist",0);
+                w.name("recommendationSort").value(assistPrefs.getInt("recommendationSort",0));
+                w.name("recommendationModel").value(AssistEngine.selected(context).id);
+                w.name("assistPreferences").value(preferences(context,"assist").toString());
                 w.name("organization").value(snap.organization().toString());
             }
             try(SQLiteDatabase snapshotDb=SQLiteDatabase.openDatabase(snap.file().getPath(),null,SQLiteDatabase.OPEN_READONLY)){
@@ -983,21 +981,15 @@ public final class LibraryBackup {
             for(String table:TABLES){
                 if(presentTables.contains(table))validateColumnsSubset(staged,live,table);
             }
-            if(BuildConfig.AUTO_TAG){
-                for(String table:ASSIST_TABLES){
-                    if(presentTables.contains(table)){
-                        validateColumnsSubset(staged,live,table);
-                    }else if(liveDdls.containsKey(table)){
-                        staged.execSQL(liveDdls.get(table));
-                    }
-                }
-            }else{
-                for(String table:ASSIST_TABLES){
-                    if(presentTables.contains(table))staged.execSQL("DROP TABLE IF EXISTS "+table);
+            for(String table:ASSIST_TABLES){
+                if(presentTables.contains(table)){
+                    validateColumnsSubset(staged,live,table);
+                }else if(liveDdls.containsKey(table)){
+                    staged.execSQL(liveDdls.get(table));
                 }
             }
 
-            int modelCount=ModelRecommendationArchive.validateStaged(staged,modelFlag,BuildConfig.AUTO_TAG&&modelRecommendations,progress);
+            int modelCount=ModelRecommendationArchive.validateStaged(staged,modelFlag,modelRecommendations,progress);
             int indexCount=ImageSearchArchive.validateStaged(staged,indexFlag);
 
             JSONObject counts=new JSONObject();
@@ -1038,10 +1030,10 @@ public final class LibraryBackup {
                     .put("mediaCount",counts.optInt("media"))
                     .put("imageSearchIndexCount",Math.max(0,indexCount))
                     .put("imageSearchIndexIncluded",indexFlag)
-                    .put("restoreImageSearchIndex",BuildConfig.IMAGE_SEARCH&&indexFlag&&indexCount>=0)
-                    .put("restoreAssistSettings",BuildConfig.AUTO_TAG)
+                    .put("restoreImageSearchIndex",indexFlag&&indexCount>=0)
+                    .put("restoreAssistSettings",true)
                     .put("modelRecommendationCount",modelCount)
-                    .put("restoreModelRecommendations",BuildConfig.AUTO_TAG&&modelRecommendations&&modelFlag);
+                    .put("restoreModelRecommendations",modelRecommendations&&modelFlag);
         }catch(Exception e){
             if(staged!=null&&staged.isOpen())staged.close();
             deleteDbFiles(target);
@@ -1192,15 +1184,13 @@ public final class LibraryBackup {
                 try{
                     db.execSQL("PRAGMA defer_foreign_keys=ON");
                     db.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
-                    if(BuildConfig.AUTO_TAG){
-                        db.delete("model_tasks",null,null);
-                        db.delete("autotag_batch",null,null);
-                        db.delete("assist_batch",null,null);
-                        if(backup.optBoolean("restoreAssistSettings"))for(String table:ASSIST_TABLES)db.delete(table,null,null);
-                    }
+                    db.delete("model_tasks",null,null);
+                    db.delete("autotag_batch",null,null);
+                    db.delete("assist_batch",null,null);
+                    if(backup.optBoolean("restoreAssistSettings"))for(String table:ASSIST_TABLES)db.delete(table,null,null);
                     db.delete("metadata_save_runs",null,null);
                     db.delete("sidecar_receipts",null,null);
-                    if(BuildConfig.IMAGE_SEARCH)db.delete("similar_image_state",null,null);
+                    db.delete("similar_image_state",null,null);
                     db.delete("duplicate_scan_state",null,null);
                     db.delete("album_stats_cache",null,null);
                     db.delete("tag_stats_cache",null,null);
@@ -1285,7 +1275,7 @@ public final class LibraryBackup {
                     db.delete("library_settings","key LIKE 'album_restore/%'",null);
                     db.delete("library_settings","key='origin_progress'",null);
 
-                    if(BuildConfig.AUTO_TAG&&backup.optBoolean("restoreModelRecommendations"))
+                    if(backup.optBoolean("restoreModelRecommendations"))
                         ModelRecommendationArchive.restore(db);
                     if(backup.optBoolean("restoreImageSearchIndex"))ImageSearchArchive.restore(db);
                     try(Cursor q=db.rawQuery("PRAGMA foreign_key_check",null)){
@@ -1310,16 +1300,14 @@ public final class LibraryBackup {
             restorePreferences(c,backup,"viewer");
             c.getSharedPreferences("folderPositions",0).edit().clear().apply();
             c.getSharedPreferences("browseState",0).edit().clear().apply();
-            if(BuildConfig.AUTO_TAG&&backup.has("assistPreferences"))restorePreferences(c,backup,"assistPreferences","assist");
-            if(BuildConfig.AUTO_TAG&&backup.has("recommendationSort")){
+            if(backup.has("assistPreferences"))restorePreferences(c,backup,"assistPreferences","assist");
+            if(backup.has("recommendationSort")){
                 int sort=backup.optInt("recommendationSort",AssistRank.SORT_CONFIDENCE);
                 if(sort>=AssistRank.SORT_CONFIDENCE&&sort<=AssistRank.SORT_COUNT)
                     c.getSharedPreferences("assist",0).edit().putInt("recommendationSort",sort).apply();
             }
-            if(BuildConfig.AUTO_TAG){
-                AssistEngine model=AssistEngine.byId(backup.optString("recommendationModel",null));
-                if(model!=null)model.select(c);
-            }
+            AssistEngine model=AssistEngine.byId(backup.optString("recommendationModel",null));
+            if(model!=null)model.select(c);
             try{backup.put("restoredThumbnailCount",ThumbnailArchive.restore(c,target));}
             catch(IOException cacheError){backup.put("thumbnailWarning","缩略图缓存未全部还原，打开图库时会按需生成。");}
         }

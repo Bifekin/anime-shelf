@@ -478,10 +478,8 @@ final class BackupMedia {
         values.put("modified",image.dateModified);
         values.put("width",image.width);
         values.put("height",image.height);
-        if (BuildConfig.AUTO_TAG) {
-            for (AssistEngine engine:AssistEngine.values()) attach(db,engine.table,ModelRecommendationArchive.PENDING,id,digest,values);
-        }
-        if (BuildConfig.IMAGE_SEARCH) attach(db,"image_search_features",ImageSearchIndex.PENDING,id,digest,values);
+        for (AssistEngine engine:AssistEngine.values()) attach(db,engine.table,ModelRecommendationArchive.PENDING,id,digest,values);
+        attach(db,"image_search_features",ImageSearchIndex.PENDING,id,digest,values);
     }
 
     private static void attach(SQLiteDatabase db,String table,String pending,long id,String digest,ContentValues values) {

@@ -372,7 +372,7 @@ public final class ImageSearchIndex {
 
     static void relocateFeatures(SQLiteDatabase sql, Models.MediaItem source, Models.MediaItem target,
                                  boolean move, long modified, long size, long revBefore) {
-        if (!BuildConfig.IMAGE_SEARCH || source == null || target == null || source.video) return;
+        if (source == null || target == null || source.video) return;
         if (move) {
             int updated;
             try (android.database.sqlite.SQLiteStatement stmt = prepareFeatureMove(sql)) {
@@ -421,7 +421,7 @@ public final class ImageSearchIndex {
 
     /** Keeps image-search feature rows valid when EXIF/bounds repair populates previously-zero dimensions. */
     static void syncDimensions(SQLiteDatabase sql, Models.MediaItem item, int width, int height, long revBefore) {
-        if (!BuildConfig.IMAGE_SEARCH || item == null || item.video || width <= 0 || height <= 0) return;
+        if (item == null || item.video || width <= 0 || height <= 0) return;
         int updated;
         try (android.database.sqlite.SQLiteStatement stmt = sql.compileStatement(
                 "UPDATE image_search_features SET width=?,height=?"
@@ -443,29 +443,21 @@ public final class ImageSearchIndex {
     }
 
     static void notifyVectorCacheDirty() {
-        if (!BuildConfig.AUTO_TAG) return;
-        try { Class.forName("com.animeshelf.app.imagesearch.ImageSearchVectorCache").getDeclaredMethod("markDirty").invoke(null); }
-        catch (Throwable ignored) {}
+        com.animeshelf.app.imagesearch.ImageSearchVectorCache.markDirty();
     }
 
     private static void notifyVectorCacheBatchUpsert(android.content.Context context, List<BatchSaveEntry> entries, String dbId, long revBefore, long revAfter) {
-        if (!BuildConfig.AUTO_TAG) return;
         try {
-            Class.forName("com.animeshelf.app.imagesearch.ImageSearchVectorCache")
-                    .getDeclaredMethod("onBatchSaved", android.content.Context.class, List.class, String.class, long.class, long.class)
-                    .invoke(null, context, entries, dbId, revBefore, revAfter);
-        } catch (Throwable ignored) {
+            com.animeshelf.app.imagesearch.ImageSearchVectorCache.onBatchSaved(context, entries, dbId, revBefore, revAfter);
+        } catch (RuntimeException ignored) {
             notifyVectorCacheDirty();
         }
     }
 
     private static void notifyVectorCacheRevAdvanced(String dbId, long revBefore, long revAfter) {
-        if (!BuildConfig.AUTO_TAG) return;
         try {
-            Class.forName("com.animeshelf.app.imagesearch.ImageSearchVectorCache")
-                    .getDeclaredMethod("onMetadataRevAdvanced", String.class, long.class, long.class)
-                    .invoke(null, dbId, revBefore, revAfter);
-        } catch (Throwable ignored) {
+            com.animeshelf.app.imagesearch.ImageSearchVectorCache.onMetadataRevAdvanced(dbId, revBefore, revAfter);
+        } catch (RuntimeException ignored) {
             notifyVectorCacheDirty();
         }
     }

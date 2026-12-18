@@ -19,7 +19,7 @@ public class SimilarSessionTest {
     private AppDatabase db;
     private SQLiteDatabase sql;
     @Before public void setup() throws Exception {
-        org.junit.Assume.assumeTrue(BuildConfig.IMAGE_SEARCH);
+
         new ActivitySmokeTest().setup();
         db=AppDatabase.get(RuntimeEnvironment.getApplication());
         sql=db.getWritableDatabase();

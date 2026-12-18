@@ -52,8 +52,8 @@ public class ViewerTabletTest {
             a.more();
             PopupMenu menu = org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
             Menu items = menu.getMenu();
-            assertEquals(BuildConfig.IMAGE_SEARCH ? 15 : 14, items.size());
-            assertEquals(BuildConfig.IMAGE_SEARCH, items.findItem(14) != null);
+            assertEquals(15, items.size());
+            assertTrue(items.findItem(14) != null);
             assertEquals("旋转与翻转", items.findItem(18).getTitle());
             assertEquals("裁剪", items.findItem(3).getTitle());
             assertEquals("隐藏此图片", items.findItem(16).getTitle());

@@ -216,14 +216,10 @@ public class AppDatabase extends SQLiteOpenHelper {
             db.execSQL("CREATE INDEX IF NOT EXISTS media_missing_folder_key ON media(folder_key) WHERE folder_key IS NULL OR folder_key=''");
             DuplicateFiles.ensure(db);
             GlobalSearch.ensure(db);
-            if(BuildConfig.AUTO_TAG){
-                AutoTagStore.install(db);
-                AssistRecommendationCache.install(db);
-            }
-            if(BuildConfig.IMAGE_SEARCH){
-                ImageSearchIndex.install(db);
-                ImageSearchIndex.installSimilarGroups(db);
-            }
+            AutoTagStore.install(db);
+            AssistRecommendationCache.install(db);
+            ImageSearchIndex.install(db);
+            ImageSearchIndex.installSimilarGroups(db);
         }
         try(Cursor row=db.rawQuery("SELECT value FROM library_settings WHERE key='file_epoch'",null)){
             fileEpoch=row.moveToFirst()?Long.parseLong(row.getString(0)):
@@ -353,7 +349,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         if(oldVersion<17)TagColors.fillMissing(db);
         if(oldVersion<18)LibrarySchema.install(db);
         if(oldVersion<19)LibrarySchema.install(db);
-        if(oldVersion<20&&BuildConfig.AUTO_TAG){
+        if(oldVersion<20){
             AssistStore.installScores(db);
             AssistStore.installCandidates(db);
         }
@@ -748,7 +744,7 @@ public class AppDatabase extends SQLiteOpenHelper {
     private static final String STATE_JOIN = " LEFT JOIN sidecar_jobs thumb_job ON thumb_job.media_id=m.id";
 
     private static String thumbnailColumns() {
-        String modelRead = BuildConfig.AUTO_TAG ? "(m.is_video=0 AND (" + AssistStore.ANY_CACHED + "))" : "0";
+        String modelRead = "(m.is_video=0 AND (" + AssistStore.ANY_CACHED + "))";
         return "m.tag_count>0,COALESCE(thumb_job.status,'SAVED')," + modelRead;
     }
 

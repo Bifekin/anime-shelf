@@ -36,7 +36,6 @@ import android.widget.TextView;
 import com.animeshelf.app.AssistActivity;
 import com.animeshelf.app.AutoTagStore;
 import com.animeshelf.app.BaseGalleryActivity;
-import com.animeshelf.app.BuildConfig;
 import com.animeshelf.app.GalleryActivity;
 import com.animeshelf.app.ImageSearchIndex;
 import com.animeshelf.app.ImageSearchScopePicker;
@@ -115,7 +114,6 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     @Override protected void onCreate(Bundle saved) {
         Ui.prepare(this);
         super.onCreate(saved);
-        if (!BuildConfig.IMAGE_SEARCH) { finish(); return; }
         engine=new ImageSearchEngine(this);
         String savedLevel=getSharedPreferences("imageSearch",0).getString("similarity","MEDIUM");
         similarity=ImageSearchEngine.SimilarityLevel.MEDIUM;

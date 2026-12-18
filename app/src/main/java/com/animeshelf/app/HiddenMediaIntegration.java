@@ -147,11 +147,11 @@ public final class HiddenMediaIntegration {
 
         public IdentityUpdates(SQLiteDatabase sql) {
             this.sql = sql;
-            before = BuildConfig.IMAGE_SEARCH ? ImageSearchIndex.revisionNumber(sql) : -1;
+            before = ImageSearchIndex.revisionNumber(sql);
             media = sql.compileStatement("UPDATE media SET uri=?,path=?,hidden=? WHERE id=? AND uri=? AND deleted=0");
-            features = BuildConfig.IMAGE_SEARCH ? ImageSearchIndex.prepareFeatureMove(sql) : null;
-            embedding = BuildConfig.AUTO_TAG ? sql.compileStatement("UPDATE autotag_embedding SET uri=?"
-                    + " WHERE media_id=? AND uri=? AND modified=? AND bytes=? AND width=? AND height=?") : null;
+            features = ImageSearchIndex.prepareFeatureMove(sql);
+            embedding = sql.compileStatement("UPDATE autotag_embedding SET uri=?"
+                    + " WHERE media_id=? AND uri=? AND modified=? AND bytes=? AND width=? AND height=?");
             duplicates = sql.compileStatement("UPDATE duplicate_checks SET uri=?"
                     + " WHERE media_id=? AND uri=? AND indexed_size=? AND modified=?");
             receipts = sql.compileStatement("UPDATE sidecar_receipts SET target=? WHERE media_id=? AND target=?");

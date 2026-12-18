@@ -98,13 +98,13 @@ public class LibraryBackupV4Test {
 
         String digest=StorageAccess.hash(Files.readAllBytes(new File(live.path).toPath()));
         ImageSearchIndex.Features features=null;
-        if (BuildConfig.IMAGE_SEARCH) {
+        {
             VisualFingerprint fp=new VisualFingerprint(new VisualFingerprint.Frame(8,8,new int[64]));
             features=new ImageSearchIndex.Features(digest,fp.summary(),fp.local(),
                     new byte[6*ImageSearchIndex.DINO_DIMS],new byte[ImageSearchIndex.SSCD_DIMS]);
             assertTrue(new ImageSearchIndex(f.db).save(live,features));
         }
-        if (BuildConfig.AUTO_TAG) {
+        {
             f.db.getWritableDatabase().execSQL("INSERT INTO "+AssistEngine.HARUKA.table+" VALUES(?,?,?,?,?,?,?,?,?)",
                     new Object[]{live.id,AssistEngine.HARUKA.id,live.uri,live.size,live.dateModified,live.width,live.height,digest,
                             AssistStore.pack(new byte[AssistEngine.HARUKA.outputs])});
@@ -161,11 +161,11 @@ public class LibraryBackupV4Test {
             String restoredThumbName=ThumbnailLoader.cacheName(restoredLive.uri,
                     ThumbnailLoader.key(restoredLive.uri,320,ThumbnailLoader.mediaVersion(restoredLive),false));
             assertArrayEquals(thumbBytes,Files.readAllBytes(ThumbnailLoader.get(f.c).cacheFile(restoredThumbName).toPath()));
-            if (BuildConfig.AUTO_TAG) {
+            {
                 assertEquals(1,stage.getInt("modelRecommendationCount"));
                 assertNotNull(new AssistStore(f.db).cachedScore(live.id));
             }
-            if (BuildConfig.IMAGE_SEARCH) {
+            {
                 assertEquals(1,stage.getInt("imageSearchIndexCount"));
                 assertArrayEquals(features.sscd(),new ImageSearchIndex(f.db).cached(live.id).sscd());
             }
@@ -378,7 +378,7 @@ public class LibraryBackupV4Test {
     }
 
     @Test public void modelRecommendationReconnect_parallelMatchesExpected() throws Exception {
-        org.junit.Assume.assumeTrue(BuildConfig.AUTO_TAG);
+
         Set<Long> expectedKept=new HashSet<>();
         Set<Long> expectedDropped=new HashSet<>();
         for (int i=0;i<10;i++) {

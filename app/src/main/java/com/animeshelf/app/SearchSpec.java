@@ -22,7 +22,7 @@ final class SearchSpec {
     }
     final TreeMap<String,String> filters=new TreeMap<>();
     final EnumSet<Category> fields=EnumSet.allOf(Category.class);
-    SearchSpec(){if(!BuildConfig.AUTO_TAG)fields.remove(Category.MODELS);}
+
     boolean active(){return !term.trim().isEmpty()||!filters.isEmpty()||!advanced.isEmpty();}
     String json(){
         try{
@@ -88,7 +88,7 @@ final class SearchSpec {
         var args=new ArrayList<String>();
         String word=term.trim();
         if(!word.isEmpty()){
-            if(fields.isEmpty()||fields.contains(Category.MODELS)&&!BuildConfig.AUTO_TAG)
+            if(fields.isEmpty())
                 throw new IllegalArgumentException("请重新选择匹配字段");
             String pattern=GlobalSearch.pattern(word);
             String fts=GlobalSearch.ftsTrigramQuery(word);

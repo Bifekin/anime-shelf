@@ -39,7 +39,7 @@ public class SimilarReviewScrollTest {
     private ExecutorService reader;
 
     @Before public void publishSameFolderGroups() throws Exception {
-        org.junit.Assume.assumeTrue(BuildConfig.IMAGE_SEARCH);
+
         new ActivitySmokeTest().setup();
         db = AppDatabase.get(RuntimeEnvironment.getApplication());
         var sql = db.getWritableDatabase();

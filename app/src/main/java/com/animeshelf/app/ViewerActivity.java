@@ -819,7 +819,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         android.view.Menu items=menu.getMenu();
         items.setGroupDividerEnabled(true);
         LibraryQuery source=LibraryQuery.parse(getIntent().getStringExtra("query"));
-        if(BuildConfig.IMAGE_SEARCH&&!media.video&&!media.offline)items.add(1,14,1,"以图搜图");
+        if(!media.video&&!media.offline)items.add(1,14,1,"以图搜图");
         items.add(1,1,2,"移动");
         items.add(1,0,3,"复制");
         items.add(1,2,4,"重命名");
@@ -858,7 +858,7 @@ public class ViewerActivity extends BaseGalleryActivity {
                 break;
             case 16:changeHidden(true);break;
             case 17:changeHidden(false);break;
-            case 14:startActivity(new Intent().setClassName(this,"com.animeshelf.app.imagesearch.ImageSearchActivity")
+            case 14:startActivity(new Intent(this,com.animeshelf.app.imagesearch.ImageSearchActivity.class)
                     .putExtra("imageSearchSource",media.id));break;
             case 0:fileAction("copy");break;case 1:fileAction("move");break;case 2:fileAction("rename");break;case 3:startActivity(new Intent(this,EditorActivity.class).putExtra("id",media.id));break;
             case 4:AsyncBatch.album(this,current,this::load);break;case 5:SelectionActions.metadata(this,current,false,this::load);break;case 6:SelectionActions.metadata(this,current,true,this::load);break;

@@ -64,8 +64,7 @@ public final class TagGroups {
         boolean anyChanged=false;
         try{
             validate(sql,"tags",target);
-            boolean bulkAssist=BuildConfig.AUTO_TAG||AssistRecommendationCache.isInstalled(sql);
-            if(bulkAssist)AssistRecommendationCache.beginBulkTags(sql);
+            AssistRecommendationCache.beginBulkTags(sql);
             ContentValues v=new ContentValues();
             v.put("name",clean);
             v.put("recent_count",recent);
@@ -87,7 +86,7 @@ public final class TagGroups {
             }
             int memberChanges=replaceGroupMembers(sql,id,target);
             if(memberChanges>0)anyChanged=true;
-            if(bulkAssist)AssistRecommendationCache.endBulkTags(sql,anyChanged);
+            AssistRecommendationCache.endBulkTags(sql,anyChanged);
             sql.setTransactionSuccessful();
         }catch(android.database.sqlite.SQLiteConstraintException conflict){
             throw new IllegalArgumentException("组名称重复，或标签已变化");
@@ -163,8 +162,7 @@ public final class TagGroups {
         try{
             validate(sql,"tags",tagIds);
             validate(sql,"tag_groups",groupIds);
-            boolean bulkAssist=BuildConfig.AUTO_TAG||AssistRecommendationCache.isInstalled(sql);
-            if(bulkAssist)AssistRecommendationCache.beginBulkTags(sql);
+            AssistRecommendationCache.beginBulkTags(sql);
             try(android.database.sqlite.SQLiteStatement statement=sql.compileStatement(add?
                     "INSERT OR IGNORE INTO tag_group_items(group_id,tag_id) VALUES(?,?)":
                     "DELETE FROM tag_group_items WHERE group_id=? AND tag_id=?")){
@@ -175,7 +173,7 @@ public final class TagGroups {
                     else changes+=statement.executeUpdateDelete();
                 }
             }
-            if(bulkAssist)AssistRecommendationCache.endBulkTags(sql,changes>0);
+            AssistRecommendationCache.endBulkTags(sql,changes>0);
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
         if(changes>0)TagCatalogCache.invalidate();
@@ -193,8 +191,7 @@ public final class TagGroups {
         int count=0;
         try{
             validate(sql,"tag_groups",ids);
-            boolean bulkAssist=BuildConfig.AUTO_TAG||AssistRecommendationCache.isInstalled(sql);
-            if(bulkAssist)AssistRecommendationCache.beginBulkTags(sql);
+            AssistRecommendationCache.beginBulkTags(sql);
             for(int start=0;start<ids.size();start+=CHUNK){
                 int end=Math.min(start+CHUNK,ids.size());
                 int size=end-start;
@@ -204,7 +201,7 @@ public final class TagGroups {
                 sql.delete("tag_group_items","group_id IN("+marks+")",args);
                 count+=sql.delete("tag_groups","id IN("+marks+")",args);
             }
-            if(bulkAssist)AssistRecommendationCache.endBulkTags(sql,count>0);
+            AssistRecommendationCache.endBulkTags(sql,count>0);
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
         if(count>0)TagCatalogCache.invalidate();
@@ -224,8 +221,7 @@ public final class TagGroups {
             }
             sql.execSQL("INSERT OR IGNORE INTO library_settings([key],value) VALUES('sync_import','0')");
             sql.execSQL("UPDATE library_settings SET value='1' WHERE [key]='sync_import'");
-            boolean bulkAssist=BuildConfig.AUTO_TAG||AssistRecommendationCache.isInstalled(sql);
-            if(bulkAssist)AssistRecommendationCache.beginBulkTags(sql);
+            AssistRecommendationCache.beginBulkTags(sql);
 
             sql.execSQL("CREATE TEMP TABLE IF NOT EXISTS tmp_batch_tags(id INTEGER PRIMARY KEY)");
             sql.execSQL("CREATE TEMP TABLE IF NOT EXISTS bulk_metadata_changed(id INTEGER PRIMARY KEY)");
@@ -257,7 +253,7 @@ public final class TagGroups {
                 LibrarySchema.bumpLibraryRevision(sql);
                 TagSearchIndex.bumpRevision(sql);
             }
-            if(bulkAssist)AssistRecommendationCache.endBulkTags(sql,deleted>0);
+            AssistRecommendationCache.endBulkTags(sql,deleted>0);
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
         if(deleted>0){
@@ -353,10 +349,9 @@ public final class TagGroups {
         int changes=0;
         try{
             if(db.getTag(tag)==null)throw new IllegalArgumentException("标签不存在");
-            boolean bulkAssist=BuildConfig.AUTO_TAG||AssistRecommendationCache.isInstalled(sql);
-            if(bulkAssist)AssistRecommendationCache.beginBulkTags(sql);
+            AssistRecommendationCache.beginBulkTags(sql);
             changes=replaceTagGroups(sql,tag,groups);
-            if(bulkAssist)AssistRecommendationCache.endBulkTags(sql,changes>0);
+            AssistRecommendationCache.endBulkTags(sql,changes>0);
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
         if(changes>0)TagCatalogCache.invalidate();
@@ -369,10 +364,9 @@ public final class TagGroups {
             try(Cursor q=sql.rawQuery("SELECT 1 FROM tag_groups WHERE id=?",new String[]{Long.toString(group)})){
                 if(!q.moveToFirst())throw new IllegalArgumentException("标签组不存在");
             }
-            boolean bulkAssist=BuildConfig.AUTO_TAG||AssistRecommendationCache.isInstalled(sql);
-            if(bulkAssist)AssistRecommendationCache.beginBulkTags(sql);
+            AssistRecommendationCache.beginBulkTags(sql);
             changes=replaceGroupMembers(sql,group,tags);
-            if(bulkAssist)AssistRecommendationCache.endBulkTags(sql,changes>0);
+            AssistRecommendationCache.endBulkTags(sql,changes>0);
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
         if(changes>0)TagCatalogCache.invalidate();

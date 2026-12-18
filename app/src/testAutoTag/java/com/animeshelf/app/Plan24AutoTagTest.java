@@ -160,7 +160,7 @@ public class Plan24AutoTagTest {
 
     @Test
     public void similarImagesSupportsFilenameSearchMultiSelectTopbarAndHiddenUnsupportedActions() throws Exception {
-        org.junit.Assume.assumeTrue(BuildConfig.IMAGE_SEARCH);
+
         ImageSearchIndex index = new ImageSearchIndex(db);
         long id1 = addIndexed(index, 1, "alpha_01.png", 100, 0);
         long id2 = addIndexed(index, 2, "beta_02.png", 100, 0);
@@ -227,7 +227,7 @@ public class Plan24AutoTagTest {
 
     @Test
     public void appGuideContainsAutoTagMappingRulesWhenAutoTagEnabled() {
-        org.junit.Assume.assumeTrue(BuildConfig.AUTO_TAG);
+
         try (ActivityController<AppGuideActivity> host =
                      Robolectric.buildActivity(AppGuideActivity.class).setup().visible()) {
             AppGuideActivity guide = host.get();

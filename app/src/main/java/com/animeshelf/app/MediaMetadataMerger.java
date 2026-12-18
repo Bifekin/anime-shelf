@@ -108,7 +108,6 @@ public final class MediaMetadataMerger {
     }
 
     private static List<Models.MediaItem> similarRows(AppDatabase db, Choice choice) throws IOException {
-        if (!BuildConfig.IMAGE_SEARCH) throw stale();
         SQLiteDatabase sql = db.getReadableDatabase();
         String leader = Long.toString(choice.group.leader());
         if (DatabaseUtils.longForQuery(sql, "SELECT COUNT(*) FROM similar_image_members WHERE run="
@@ -207,7 +206,7 @@ public final class MediaMetadataMerger {
                 if (DatabaseUtils.longForQuery(sql, "SELECT CAST([value] AS INTEGER) FROM library_settings"
                         + " WHERE [key]='sync_import'", null) != 0) throw stale();
                 sql.execSQL("UPDATE library_settings SET [value]='1' WHERE [key]='sync_import'");
-                if (BuildConfig.AUTO_TAG) AssistRecommendationCache.beginBulkTags(sql);
+                AssistRecommendationCache.beginBulkTags(sql);
                 sql.execSQL("CREATE TEMP TABLE IF NOT EXISTS merge_members(id INTEGER PRIMARY KEY)");
                 try (SQLiteStatement add = sql.compileStatement("INSERT INTO merge_members VALUES(?)")) {
                     for (Choice choice : choices) {
@@ -229,7 +228,7 @@ public final class MediaMetadataMerger {
                         sql.execSQL("DELETE FROM merge_members");
                     }
                 }
-                if (BuildConfig.AUTO_TAG) AssistRecommendationCache.endBulkTags(sql);
+                AssistRecommendationCache.endBulkTags(sql);
                 sql.execSQL("UPDATE library_settings SET [value]='0' WHERE [key]='sync_import'");
                 if (visibility != com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision()) throw stale();
                 if (local != null && !local.scope().valid(context)) throw stale();
@@ -331,7 +330,7 @@ public final class MediaMetadataMerger {
         String hash = proof.getString("dedupHash");
         // Jobs created before ordinary-selection support always require the search index.
         boolean ordinary = proof.optBoolean("dedupOrdinary", false);
-        if (keep == media.id || !isValidSha256(hash) || (!ordinary && !BuildConfig.IMAGE_SEARCH)) throw stale();
+        if (keep == media.id || !isValidSha256(hash)) throw stale();
         // Share the task's directory listings and I/O buffer. Image hashes and XMP contents
         // are still read from disk for each pair, including retries.
         String[] args = {Long.toString(keep), Long.toString(media.id)};

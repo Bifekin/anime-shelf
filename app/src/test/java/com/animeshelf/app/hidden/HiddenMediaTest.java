@@ -11,7 +11,6 @@ import android.system.OsConstants;
 import android.system.StructStat;
 
 import com.animeshelf.app.AppDatabase;
-import com.animeshelf.app.BuildConfig;
 import com.animeshelf.app.FileOperations;
 import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.LocalFileMove;
@@ -94,13 +93,13 @@ public class HiddenMediaTest {
     @Test public void roundTripKeepsMetadataVectorsAndRestoresNewXmpBesideNumberedImage() throws Exception {
         Models.MediaItem original=image("sample.jpg",1);
         long id=original.id;
-        if(BuildConfig.IMAGE_SEARCH)sql.execSQL("INSERT INTO image_search_features"
+        sql.execSQL("INSERT INTO image_search_features"
                 +"(media_id,version,uri,bytes,modified,width,height,summary)"
                 +" VALUES(?,?,?,?,?,?,?,?)",
                 new Object[]{id,com.animeshelf.app.ImageSearchIndex.VERSION,original.uri,original.size,original.dateModified,0,0,new byte[]{5}});
         sql.execSQL("INSERT INTO duplicate_checks(media_id,uri,indexed_size,modified,hash) VALUES(?,?,?,?,?)",
                 new Object[]{id,original.uri,original.size,original.dateModified,"known"});
-        if(BuildConfig.AUTO_TAG)sql.execSQL("INSERT INTO autotag_embedding"
+        sql.execSQL("INSERT INTO autotag_embedding"
                 +"(media_id,model,uri,bytes,modified,width,height,vector) VALUES(?,?,?,?,?,?,?,?)",
                 new Object[]{id,"test-model",original.uri,original.size,original.dateModified,original.width,original.height,new byte[]{8}});
         HiddenRepository repo=new HiddenRepository(library);
@@ -122,7 +121,7 @@ public class HiddenMediaTest {
         assertEquals(1,new LibraryQuery().count(library));
         HiddenRepository.toggleInAppVisibility();
         assertEquals(0,new LibraryQuery().count(library));
-        if(BuildConfig.IMAGE_SEARCH){
+        {
             try(Cursor c=sql.rawQuery("SELECT uri,summary FROM image_search_features WHERE media_id=?",new String[]{""+id})){
                 assertTrue(c.moveToFirst());assertEquals(hidden.uri,c.getString(0));assertArrayEquals(new byte[]{5},c.getBlob(1));
             }
@@ -505,8 +504,7 @@ public class HiddenMediaTest {
 
     private void assertIndexUris(long id,String expected){
         assertEquals(expected,DatabaseUtils.stringForQuery(sql,"SELECT uri FROM duplicate_checks WHERE media_id=?",HiddenStore.args(id)));
-        if(BuildConfig.AUTO_TAG)
-            assertEquals(expected,DatabaseUtils.stringForQuery(sql,"SELECT uri FROM autotag_embedding WHERE media_id=?",HiddenStore.args(id)));
+        assertEquals(expected,DatabaseUtils.stringForQuery(sql,"SELECT uri FROM autotag_embedding WHERE media_id=?",HiddenStore.args(id)));
     }
 
     private Models.MediaItem image(String name,int data) throws Exception {

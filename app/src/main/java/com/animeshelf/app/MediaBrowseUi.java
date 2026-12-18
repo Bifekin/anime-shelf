@@ -141,7 +141,7 @@ public final class MediaBrowseUi {
                 ?"隐藏已隐藏媒体":"显示已隐藏媒体");
         if(pager!=null&&query.canFoldStacks()&&pager.hasStackActions())
             stackMenu(items,pager,Runnable::run);
-        if(BuildConfig.AUTO_TAG&&query.id>0&&"tag".equals(query.mode))
+        if(query.id>0&&"tag".equals(query.mode))
             items.add(2,7,21,"查找待补标图片");
         if("pending".equals(query.filter)){
             items.add(2,5,22,"元数据任务");
@@ -157,7 +157,7 @@ public final class MediaBrowseUi {
             else if(n==8)com.animeshelf.app.hidden.HiddenUi.toggle(a);
             else if(n==5)a.startActivity(new android.content.Intent(a,MetadataStatusActivity.class));
             else if(n==6)a.startActivity(new android.content.Intent(a,SmartAlbumActivity.class).putExtra("sourceQuery",query.json()));
-            else if(n==7)a.startActivity(new android.content.Intent().setClassName(a,"com.animeshelf.app.AutoTagActivity").putExtra("tag",query.id));
+            else if(n==7)a.startActivity(new android.content.Intent(a,com.animeshelf.app.AutoTagActivity.class).putExtra("tag",query.id));
             return true;
         });if(customize!=null)customize.accept(popup);popup.show();return popup;
     }

@@ -26,7 +26,7 @@ public class BatchVisualTest {
     private BatchStore store;
     private File dir;
     @Before public void setup()throws Exception{
-        Assume.assumeTrue(BuildConfig.IMAGE_SEARCH);
+
         new ActivitySmokeTest().setup();
         store=new BatchStore(RuntimeEnvironment.getApplication());
         store.sql.execSQL("INSERT INTO similar_image_state VALUES(1,'visual',4)");

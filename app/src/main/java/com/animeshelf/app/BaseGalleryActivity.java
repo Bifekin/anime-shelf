@@ -27,7 +27,7 @@ public abstract class BaseGalleryActivity extends Activity {
             String action = intent.getAction();
             if ((getPackageName() + ".FILES_CHANGED").equals(action)) {
                 onFilesChanged(intent.getLongExtra(StackRepository.EXTRA_CHANGE_SOURCE, 0L));
-            } else if (BuildConfig.AUTO_TAG && (getPackageName() + ModelTasks.CHANGED).equals(action)) {
+            } else if ((getPackageName() + ModelTasks.CHANGED).equals(action)) {
                 String source = intent.getStringExtra(ModelTasks.EXTRA_SOURCE);
                 if ((source == null || ModelTasks.ASSIST.equals(source) || "models".equals(source) || "tasks".equals(source))
                         && !modelChangeHandler.hasCallbacks(modelChangeTask)) {
@@ -48,7 +48,7 @@ public abstract class BaseGalleryActivity extends Activity {
         super.onStart();
         refreshScreenProtection();
         IntentFilter filter = new IntentFilter(getPackageName() + ".FILES_CHANGED");
-        if (BuildConfig.AUTO_TAG) filter.addAction(getPackageName() + ModelTasks.CHANGED);
+        filter.addAction(getPackageName() + ModelTasks.CHANGED);
         String publisherPermission=getPackageName()+".permission.LIBRARY_EVENTS";
         if(android.os.Build.VERSION.SDK_INT>=33)
             registerReceiver(filesReceiver,filter,publisherPermission,null,Context.RECEIVER_NOT_EXPORTED);

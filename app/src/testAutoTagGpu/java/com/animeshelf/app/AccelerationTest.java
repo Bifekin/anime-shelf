@@ -70,7 +70,10 @@ public class AccelerationTest {
         }
     }
     @Test public void freshModelTasksAndAssistMenuOpenHardwareSettings()throws Exception{
-        assertTrue(BuildConfig.MODEL_ACCEL);
+        var service = context.getPackageManager().getServiceInfo(new android.content.ComponentName(
+                context, com.animeshelf.app.accel.AcceleratorService.class), 0);
+        assertFalse(service.exported);
+        assertTrue(service.processName.endsWith(":accelerator"));
         new ActivitySmokeTest().setup();
         assertFalse(AssistModel.installed(context,AssistEngine.HARUKA));
         try(var host=Robolectric.buildActivity(ModelTasksActivity.class).setup()){

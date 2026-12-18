@@ -63,9 +63,9 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         previewAdapter=new PreviewAdapter();
         strip.setAdapter(previewAdapter);
         root.addView(strip,new LinearLayout.LayoutParams(-1,Ui.dp(this,96)));
-        if(BuildConfig.AUTO_TAG&&!removeOnly){Button assist=Ui.button(this,"推荐标签");root.addView(assist);assist.setOnClickListener(v->{
+        if(!removeOnly){Button assist=Ui.button(this,"推荐标签");root.addView(assist);assist.setOnClickListener(v->{
             if(draft==null||saving)return;
-            startActivityForResult(new Intent().setClassName(this,"com.animeshelf.app.AssistActivity")
+            startActivityForResult(new Intent(this,com.animeshelf.app.AssistActivity.class)
                     .putExtra("selection",getIntent().getStringExtra("selection")),ASSIST);
         });}
         status=Ui.muted(this,"正在读取当前标签…");status.setPadding(Ui.dp(this,14),0,Ui.dp(this,12),Ui.dp(this,6));root.addView(status);

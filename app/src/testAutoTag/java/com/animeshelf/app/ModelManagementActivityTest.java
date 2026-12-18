@@ -168,15 +168,13 @@ public class ModelManagementActivityTest {
             assertNotNull(activity.body.findViewWithTag("model_pixai"));
             assertNotNull(activity.body.findViewWithTag("model_clip"));
 
-            if (BuildConfig.MODEL_ACCEL) {
+            {
                 View qnn = activity.body.findViewWithTag("model_haruka_qnn");
                 assertNotNull(qnn);
                 assertTrue(allText(qnn).contains("已内置"));
-            } else {
-                assertNull(activity.body.findViewWithTag("model_haruka_qnn"));
             }
 
-            if (BuildConfig.IMAGE_SEARCH) {
+            {
                 assertTrue(page.contains("三、以图搜图与相似图查找"));
                 assertNotNull(activity.body.findViewWithTag("model_dino"));
                 View sscd = activity.body.findViewWithTag("model_sscd");
@@ -190,10 +188,6 @@ public class ModelManagementActivityTest {
                 assertTrue(items.get(0).contains("本地导入"));
                 assertTrue(items.get(0).contains("sscd-mixup-224.onnx"));
                 sscdDialog.dismiss();
-            } else {
-                assertFalse(page.contains("三、以图搜图与相似图查找"));
-                assertNull(activity.body.findViewWithTag("model_dino"));
-                assertNull(activity.body.findViewWithTag("model_sscd"));
             }
 
             View more = findByDescription(activity.getWindow().getDecorView(), "更多选项");
@@ -211,12 +205,12 @@ public class ModelManagementActivityTest {
     public void detectsInstalledStatusSwitchesDefaultAndGuardsDeleteWhenBusy() throws Exception {
         createSparseFile(AssistModel.file(context, AssistEngine.HARUKA), AssistModel.HARUKA_SIZE);
         createSparseFile(AutoTagModel.file(context), AutoTagModel.SIZE);
-        if (BuildConfig.IMAGE_SEARCH) {
+        {
             createSparseFile(ImageSearchModel.Kind.DINO.file(context), ImageSearchModel.Kind.DINO.bytes);
         }
 
-        int expectedTotal = BuildConfig.IMAGE_SEARCH ? 5 : 3;
-        int expectedReady = BuildConfig.IMAGE_SEARCH ? 3 : 2;
+        int expectedTotal = 5;
+        int expectedReady = 3;
 
         try (ActivityController<ModelManagementActivity> host =
                      Robolectric.buildActivity(ModelManagementActivity.class).setup()) {
@@ -282,7 +276,7 @@ public class ModelManagementActivityTest {
     public void settingsEntryShowsAsyncSummaryAndLaunchesModelManagement() throws Exception {
         createSparseFile(AutoTagModel.file(context), AutoTagModel.SIZE);
         String expectedSummary = ModelManagementActivity.summary(context);
-        assertTrue(expectedSummary.contains("已就绪 1 / " + (BuildConfig.IMAGE_SEARCH ? 5 : 3) + " 个模型"));
+        assertTrue(expectedSummary.contains("已就绪 1 / " + (5) + " 个模型"));
 
         try (ActivityController<ToolsActivity> host = Robolectric.buildActivity(ToolsActivity.class).setup()) {
             ToolsActivity tools = host.get();

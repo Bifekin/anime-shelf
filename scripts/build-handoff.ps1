@@ -34,12 +34,12 @@ if ($TestTempDirectory) {
     $env:JAVA_TOOL_OPTIONS = ($env:JAVA_TOOL_OPTIONS + ' "-Djava.io.tmpdir=' + $testDirectory + '"').Trim()
 }
 if ($Verify) {
-    $gradleArguments += ":app:testAutoTagGpuUnitTest"
+    $gradleArguments += ":app:testDebugUnitTest"
     foreach ($test in @("HomeBackTest", "AssistFlowTest", "AssistReviewTest", "AssistSessionTest", "AssistNavigationTest", "AutoTagFlowTest", "ModelRecommendationsTest", "ModelTasksTest", "AccelerationTest", "TagDraftTest", "TagEditorUiTest", "TagSectionUiTest", "TagChipStyleTest", "ActionBarsTest", "ViewerTabletTest", "Feedback48Test.viewerActionsPopupRatingAndFullPathAreConsistent", "Feedback52Test.selectionMenuHasEditThirdSaveOnBarAndRatingPopupAnchored", "ActivitySmokeTest.backCancelsSelectionAndReloadDoesNotLeaveAnEmptyActionBar")) {
         $gradleArguments += @("--tests", "*$test")
     }
 }
-$gradleArguments += @(":app:assembleAutoTagGpu", ":app:lintAutoTagGpu")
+$gradleArguments += @(":app:assemblePreview", ":app:lintPreview")
 & $Gradle @gradleArguments
 if ($LASTEXITCODE -ne 0) { throw "Gradle failed with exit code $LASTEXITCODE." }
-Write-Output (Join-Path $projectRoot "app/build/outputs/apk/autoTagGpu/app-autoTagGpu.apk")
+Write-Output (Join-Path $projectRoot "app/build/outputs/apk/preview")

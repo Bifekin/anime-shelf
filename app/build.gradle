@@ -2,9 +2,10 @@ plugins {
     id 'com.android.application'
 }
 
-def acceleratedBuildTypes = ['autoTagGpu', 'imageSearch']
-// Opt in for x86_64 emulator tests without adding a second runtime to phone APKs.
-def imageSearchX86 = providers.gradleProperty('imageSearchX86').orNull?.toBoolean() ?: false
+def emulator = providers.gradleProperty('emulatorX86').map { it.toBoolean() }.getOrElse(false)
+def legacyMigration = providers.gradleProperty('legacyMigration').map { it.toBoolean() }.getOrElse(false)
+def targetAbi = emulator ? 'x86_64' : 'arm64-v8a'
+def allQnnSocs = providers.gradleProperty('includeAllQnnSocs').map { it.toBoolean() }.getOrElse(false)
 
 android {
     namespace 'com.animeshelf.app'
@@ -15,9 +16,10 @@ android {
         applicationId 'com.animeshelf.app'
         minSdk 29
         targetSdk 35
-        versionCode 223
-        versionName '2.0.127'
-        manifestPlaceholders = [galleryLabel: '@string/app_name', imageSearchEnabled: 'false']
+        versionCode 265
+        versionName '2.0.128'
+        ndk { abiFilters targetAbi }
+        manifestPlaceholders = [galleryLabel: '@string/app_name']
     }
 
     signingConfigs {
@@ -39,54 +41,39 @@ android {
     }
 
     buildTypes {
-        review {
-            initWith debug
-            matchingFallbacks = ['debug']
-            applicationIdSuffix '.review'
-            versionNameSuffix '-review'
-            manifestPlaceholders = [galleryLabel: '次元相册·工作版']
-            signingConfig signingConfigs.debug
-        }
-        autoTag {
-            initWith debug
-            matchingFallbacks = ['debug']
-            applicationIdSuffix '.autotag'
-            versionNameSuffix '-autotag.133'
-            ndk { abiFilters 'arm64-v8a' }
-            manifestPlaceholders = [galleryLabel: '次元相册·辅助标注试验']
-            signingConfig signingConfigs.debug
-            buildConfigField 'boolean', 'AUTO_TAG', 'true'
-        }
-        autoTagGpu {
-            initWith autoTag
-            matchingFallbacks = ['debug']
-            applicationIdSuffix '.autotag.gpu'
-            versionNameSuffix '-autotag.133-gpu'
-            manifestPlaceholders = [galleryLabel: '次元相册·加速试验']
-            buildConfigField 'boolean', 'AUTO_TAG', 'true'
-        }
-        imageSearch {
-            initWith autoTagGpu
-            matchingFallbacks = ['debug']
-            if (imageSearchX86) {
-                ndk.abiFilters.clear()
-                ndk.abiFilters.add('x86_64')
-            }
-            applicationIdSuffix '.imagesearch'
-            versionNameSuffix '-image-search.139'
-            manifestPlaceholders = [galleryLabel: '次元相册·搜图试验', imageSearchEnabled: 'true']
+        debug {
+            applicationIdSuffix '.debug'
+            manifestPlaceholders = [galleryLabel: '堆次元相册·开发']
         }
         release {
+            debuggable false
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig signingConfigs.release.storeFile != null ? signingConfigs.release : signingConfigs.debug
+            signingConfig signingConfigs.release
+        }
+        preview {
+            initWith release
+            matchingFallbacks = ['release']
+            applicationIdSuffix '.preview'
+            signingConfig signingConfigs.debug
+            manifestPlaceholders = [galleryLabel: '堆次元相册·预览']
         }
         benchmark {
             initWith release
             matchingFallbacks = ['release']
+            applicationIdSuffix '.benchmark'
             signingConfig signingConfigs.debug
-            debuggable false
+            manifestPlaceholders = [galleryLabel: '堆次元相册·基准']
+        }
+        if (legacyMigration) {
+            migration {
+                initWith release
+                matchingFallbacks = ['release']
+                applicationIdSuffix '.imagesearch'
+                signingConfig signingConfigs.debug
+                manifestPlaceholders = [galleryLabel: '堆次元相册·旧版迁出']
+            }
         }
     }
 
@@ -98,21 +85,14 @@ android {
     buildFeatures {
         buildConfig true
     }
-    buildTypes.configureEach {
-        if (!(name in ['autoTag','autoTagGpu','imageSearch'])) buildConfigField 'boolean', 'AUTO_TAG', 'false'
-        buildConfigField 'boolean', 'MODEL_ACCEL', name in acceleratedBuildTypes ? 'true' : 'false'
-        buildConfigField 'boolean', 'IMAGE_SEARCH', name=='imageSearch'?'true':'false'
-    }
+    // These are shared feature directories. They no longer define build variants.
     sourceSets {
-        autoTagGpu { res.srcDirs += 'src/autoTag/res'; java.srcDirs += 'src/autoTag/java'; assets.srcDirs += 'src/autoTag/assets' }
-        testAutoTagGpu { java.srcDirs += 'src/testAutoTag/java' }
-        imageSearch {
-            manifest.srcFile 'src/autoTagGpu/AndroidManifest.xml'
-            res.srcDirs += 'src/autoTag/res'
+        main {
             java.srcDirs += ['src/autoTag/java', 'src/autoTagGpu/java']
-            assets.srcDirs += ['src/autoTag/assets', 'src/autoTagGpu/assets']
+            res.srcDirs += 'src/autoTag/res'
+            assets.srcDirs += ['src/autoTag/assets', 'src/autoTagGpu/assets', 'src/imageSearch/assets']
         }
-        testImageSearch { java.srcDirs += ['src/testAutoTag/java', 'src/testAutoTagGpu/java'] }
+        test { java.srcDirs += ['src/testAutoTag/java', 'src/testAutoTagGpu/java'] }
     }
     packaging {
         resources.excludes += 'META-INF/versions/9/OSGI-INF/MANIFEST.MF'
@@ -128,30 +108,45 @@ android {
         }
     }
     applicationVariants.all { variant ->
-        variant.outputs.all { output ->
-            def suffix = imageSearchX86 && variant.buildType.name == 'imageSearch' ? '-x86_64' : ''
-            outputFileName = "AnimeShelf-${variant.buildType.name}-v${variant.versionName}${suffix}.apk"
+        def archiveName = "AnimeShelf-${variant.buildType.name}-v${variant.versionName}-${variant.versionCode}-${targetAbi}.apk"
+        variant.outputs.all { output -> outputFileName = archiveName }
+        def apk = layout.buildDirectory.file("outputs/apk/${variant.name}/${archiveName}")
+        def archive = rootProject.layout.buildDirectory.file("delivery/${archiveName}")
+        tasks.register("archive${variant.name.capitalize()}Apk") {
+            dependsOn variant.assembleProvider
+            doLast {
+                def source = apk.get().asFile.toPath()
+                def target = archive.get().asFile.toPath()
+                java.nio.file.Files.createDirectories(target.parent)
+                if (java.nio.file.Files.exists(target)) {
+                    if (java.nio.file.Files.mismatch(source, target) != -1L) {
+                        throw new GradleException("Already archived a different APK as ${archiveName}. Bump the version.")
+                    }
+                } else {
+                    java.nio.file.Files.copy(source, target)
+                }
+                logger.lifecycle("Verified archive: ${target}")
+            }
         }
     }
 }
 
-androidComponents.onVariants(androidComponents.selector().withBuildType('autoTag')) { variant ->
-    variant.outputs.each { it.versionCode.set(239) }
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    variant.packaging.jniLibs.useLegacyPackaging.set(true)
+    variant.packaging.jniLibs.keepDebugSymbols.add('**/libQnnHtp*Skel.so')
+    if (!allQnnSocs) {
+        ['**/libQnnDsp*.so','**/libQnnHtpV68*.so','**/libQnnHtpV69*.so','**/libQnnHtpV73*.so',
+         '**/libQnnHtpV75*.so','**/libQnnHtpV81*.so'].each { variant.packaging.jniLibs.excludes.add(it) }
+    }
 }
-androidComponents.onVariants(androidComponents.selector().withBuildType('imageSearch')) { variant ->
-    variant.outputs.each { it.versionCode.set(264) }
-}
-androidComponents.onVariants(androidComponents.selector().withBuildType('autoTagGpu')) { variant ->
-    variant.outputs.each { it.versionCode.set(239) }
-}
-acceleratedBuildTypes.each { buildType ->
-    androidComponents.onVariants(androidComponents.selector().withBuildType(buildType)) { variant ->
-        variant.packaging.jniLibs.useLegacyPackaging.set(true)
-        variant.packaging.jniLibs.keepDebugSymbols.add('**/libQnnHtp*Skel.so')
-        // Snapdragon 8 Elite uses Hexagon v79; pass -PincludeAllQnnSocs=true for commercial multi-SoC builds.
-        if (!providers.gradleProperty('includeAllQnnSocs').isPresent()) {
-            ['**/libQnnDsp*.so','**/libQnnHtpV68*.so','**/libQnnHtpV69*.so','**/libQnnHtpV73*.so',
-             '**/libQnnHtpV75*.so','**/libQnnHtpV81*.so'].each { variant.packaging.jniLibs.excludes.add(it) }
+
+def releaseKey = android.signingConfigs.release.storeFile
+tasks.configureEach { task ->
+    if (task.name in ['packageRelease','signReleaseBundle','bundleRelease','assembleRelease']) {
+        task.doFirst {
+            if (!releaseKey || releaseKey.name.equalsIgnoreCase('debug.keystore')) {
+                throw new GradleException('Configure the private AnimeShelf release keystore or build assemblePreview.')
+            }
         }
     }
 }
@@ -160,12 +155,9 @@ dependencies {
     implementation project(':core-storage')
     implementation project(':core-media')
     implementation project(':core-ai')
-    autoTagImplementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
-    acceleratedBuildTypes.each { buildType ->
-        add("${buildType}Implementation", 'com.microsoft.onnxruntime:onnxruntime-android:1.29.0')
-        add("${buildType}Implementation", 'com.qualcomm.qti:onnxruntime-android-qnn:2.7.0')
-        add("${buildType}Implementation", 'com.qualcomm.qti:qnn-runtime:2.51.0')
-    }
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.29.0'
+    implementation 'com.qualcomm.qti:onnxruntime-android-qnn:2.7.0'
+    implementation 'com.qualcomm.qti:qnn-runtime:2.51.0'
     implementation 'androidx.recyclerview:recyclerview:1.4.0'
     implementation 'androidx.work:work-runtime:2.10.0'
     implementation 'androidx.profileinstaller:profileinstaller:1.4.1'

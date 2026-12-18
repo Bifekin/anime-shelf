@@ -11,7 +11,6 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import com.animeshelf.app.AppDatabase;
 import com.animeshelf.app.BaseGalleryActivity;
-import com.animeshelf.app.BuildConfig;
 import com.animeshelf.app.DisplayOptions;
 import com.animeshelf.app.FolderBrowser;
 import com.animeshelf.app.LibraryQuery;
@@ -42,7 +41,6 @@ public final class ImageSearchPickerActivity extends BaseGalleryActivity {
     @Override protected void onCreate(Bundle saved) {
         Ui.prepare(this);
         super.onCreate(saved);
-        if (!BuildConfig.IMAGE_SEARCH) { finish(); return; }
         if (saved!=null) {
             folder=saved.getString("folder");
             folderName=saved.getString("folderName");

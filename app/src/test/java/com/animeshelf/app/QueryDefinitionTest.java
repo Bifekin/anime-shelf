@@ -245,11 +245,10 @@ public class QueryDefinitionTest {
             page.confirm.performClick();assertEquals(Set.of(a,b),result);
         }
     }
-    @Test public void missingModelCapabilityIsExplicit(){
-        if(BuildConfig.AUTO_TAG)return;
+    @Test public void modelQueriesAreAvailableOnEveryBuild(){
         SmartRule r=new SmartRule();
         r.conditions.add(new SmartRule.Condition("mediaText","eq",QueryDefinition.text("abc",EnumSet.of(GlobalSearch.Category.MODELS))));
-        assertThrows(IllegalArgumentException.class,()->AlbumRules.draft(db,r,null,0));
+        assertNotNull(AlbumRules.draft(db,r,null,0));
     }
     @Test public void indexBatchNeverDropsNewDirtyRows(){
         var sql=db.getWritableDatabase();

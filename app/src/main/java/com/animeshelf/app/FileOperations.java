@@ -737,7 +737,7 @@ public class FileOperations {
             long verifiedSize=payload.optLong("imageSize",imageProof.optLong("size",newImage.size()));
             next.size=verifiedSize;
             String scoreDigest=imageProof.optString("sha256",null);
-            if(BuildConfig.AUTO_TAG&&legacyTrashUri!=null&&!legacyTrashUri.equals(m.uri)&&scoreDigest==null
+            if(legacyTrashUri!=null&&!legacyTrashUri.equals(m.uri)&&scoreDigest==null
                     &&AssistStore.hasScoresAt(db.getReadableDatabase(),m.id,legacyTrashUri)){
                 // Trial 9 kept the score at the original address. A fast rename supplies only file identity.
                 try{scoreDigest=digest(newImage);}
@@ -755,12 +755,12 @@ public class FileOperations {
                     values.put("sidecar_key",LibrarySchema.key(next.volume,next.relativePath,name));values.put("offline",0);
                     values.put("date_modified",keepModified);values.put("size",verifiedSize);
                     values.put("deleted",targetState);values.put("trashed_at",targetState==1?System.currentTimeMillis():0);
-                    long imageRev=BuildConfig.IMAGE_SEARCH&&targetState==0&&!archive&&!m.video&&!m.offline
+                    long imageRev=targetState==0&&!archive&&!m.video&&!m.offline
                             ?ImageSearchIndex.revisionNumber(sql):-1L;
                     sql.update("media",values,"id=?",new String[]{""+m.id});
-                    if(BuildConfig.IMAGE_SEARCH&&targetState==0&&!m.video)
+                    if(targetState==0&&!m.video)
                         ImageSearchIndex.relocateFeatures(sql,m,next,true,keepModified,verifiedSize,imageRev);
-                    if(BuildConfig.AUTO_TAG&&archive&&!m.video)
+                    if(archive&&!m.video)
                         AssistStore.relocateTrashScores(sql,m,next,sourceModified,scoreDigest,legacyTrashUri);
                 }else{
                     // Clone the current library snapshot, including technical metadata,
@@ -771,7 +771,7 @@ public class FileOperations {
                     if(stackCopyTask!=null&&m.stackId>0)
                         payload.put("copyTask",stackCopyTask).put("copyStack",m.stackId)
                                 .put("copyId",next.id).put("copyFolder",StackRepository.key(next));
-                    if(BuildConfig.IMAGE_SEARCH&&targetState==0&&!m.video)
+                    if(targetState==0&&!m.video)
                         ImageSearchIndex.relocateFeatures(sql,m,next,false,keepModified,verifiedSize);
                     sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
                     sql.execSQL("INSERT INTO media_tags(media_id,tag_id,source,confidence,confirmed) SELECT ?,tag_id,source,confidence,confirmed FROM media_tags WHERE media_id=?",new Object[]{next.id,m.id});
@@ -892,11 +892,9 @@ public class FileOperations {
     }
     private void updateTimestampIndexes(SQLiteDatabase sql,Models.MediaItem item,long modified,boolean sameVersion){
         List<String> tables=new ArrayList<>();
-        if(BuildConfig.IMAGE_SEARCH)tables.add("image_search_features");
-        if(BuildConfig.AUTO_TAG){
-            tables.add("autotag_embedding");
-            for(AssistEngine engine:AssistEngine.values())tables.add(engine.table);
-        }
+        tables.add("image_search_features");
+        tables.add("autotag_embedding");
+        for(AssistEngine engine:AssistEngine.values())tables.add(engine.table);
         Object[] oldRevision={modified,item.id,item.uri,item.size,item.dateModified};
         for(String table:tables){
             // A backdated timestamp must not reactivate cached data from an older revision.
@@ -909,7 +907,7 @@ public class FileOperations {
         if(sameVersion)sql.execSQL("UPDATE duplicate_checks SET file_modified=?,modified=? WHERE media_id=? AND uri=?"
                         +" AND indexed_size=? AND verified_size=indexed_size AND modified=? AND file_modified=modified",
                 new Object[]{modified,modified,item.id,item.uri,item.size,item.dateModified});
-        if(BuildConfig.IMAGE_SEARCH)ImageSearchIndex.notifyVectorCacheDirty();
+        ImageSearchIndex.notifyVectorCacheDirty();
     }
     Models.MediaItem location(Models.MediaItem original,StorageAccess.Ref dir,StorageAccess.Ref image,String name)throws Exception{
         Models.MediaItem m=new Models.MediaItem();m.uri=image.file==null?image.uri.toString():Uri.fromFile(image.file).toString();m.name=name;

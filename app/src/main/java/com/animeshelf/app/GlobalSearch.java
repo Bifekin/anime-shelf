@@ -626,7 +626,6 @@ final class GlobalSearch {
     }
 
     private static String models(String term){
-        if(!BuildConfig.AUTO_TAG)return null;
         String keyword=term.trim().toLowerCase(Locale.ROOT);
         StringJoiner matches=new StringJoiner(" OR ","(",")").setEmptyValue("");
         for(AssistEngine engine:AssistEngine.values()){

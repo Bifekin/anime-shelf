@@ -83,14 +83,14 @@ final class BatchMerge {
                 }
                 check(DatabaseUtils.longForQuery(db,"SELECT CAST(value AS INTEGER) FROM library_settings WHERE [key]='sync_import'",null)==0);
                 db.execSQL("UPDATE library_settings SET value='1' WHERE [key]='sync_import'");
-                if(BuildConfig.AUTO_TAG)AssistRecommendationCache.beginBulkTags(db);
+                AssistRecommendationCache.beginBulkTags(db);
                 db.execSQL("CREATE TEMP TABLE IF NOT EXISTS merge_members(id INTEGER PRIMARY KEY)");
                 db.execSQL("DELETE FROM merge_members");
                 for(long id:members)db.execSQL("INSERT INTO merge_members VALUES(?)",new Object[]{id});
                 for(var e:archives.entrySet())MergeArchive.save(db,request,keep,e.getKey(),e.getValue());
                 MediaMetadataMerger.applyUnion(db,keep,excluded);
                 db.execSQL("DELETE FROM merge_members");
-                if(BuildConfig.AUTO_TAG)AssistRecommendationCache.endBulkTags(db);
+                AssistRecommendationCache.endBulkTags(db);
                 db.execSQL("UPDATE library_settings SET value='0' WHERE [key]='sync_import'");
                 for(long donor:archives.keySet())MediaMetadataMerger.requireCoverage(files,donor,keep,excluded);
                 LibrarySchema.bumpLibraryRevision(db);

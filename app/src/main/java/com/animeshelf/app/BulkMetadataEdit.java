@@ -18,7 +18,7 @@ final class BulkMetadataEdit {
         SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransactionNonExclusive();try{
             validate(db,ids,progress);
             boolean changed=false;
-            boolean refreshRecommendations=BuildConfig.AUTO_TAG&&!ids.isEmpty()&&(!add.isEmpty()||!remove.isEmpty());
+            boolean refreshRecommendations=!ids.isEmpty()&&(!add.isEmpty()||!remove.isEmpty());
             if(refreshRecommendations)AssistRecommendationCache.beginBulkTags(sql);
             sql.execSQL("CREATE TEMP TABLE IF NOT EXISTS bulk_metadata_changed(id INTEGER PRIMARY KEY)");
             String previous;try(Cursor q=sql.rawQuery("SELECT value FROM library_settings WHERE key='sync_import'",null)){q.moveToFirst();previous=q.getString(0);}

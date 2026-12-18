@@ -2,7 +2,7 @@
 
 面向大量本地图片，尤其是动漫图片的 Android 相册管理应用。重视标签整理、组合筛选、文件可靠性和离线使用。
 
-当前主线为 **`main`**。最新交付为搜图试验版 `2.0.11-image-search.25`（versionCode 150，ARM64），包名 `com.animeshelf.app.imagesearch`。操作和开发说明见 [APP 指南](docs/APP指南.md)及[开发交接](docs/开发交接.md)。
+主线 `main` 从 2.0.128 起统一交付完整的模型标注、以图搜图与堆叠能力。正式安装 ID 为 `com.animeshelf.app`，原图搜版 `com.animeshelf.app.imagesearch` 须经一次性兼容包迁出。验收新库前请保留旧应用及全部目录。操作和开发说明见 [APP 指南](docs/APP指南.md)及[开发交接](docs/开发交接.md)。
 
 - **以图搜图**支持整图或局部搜索，并排对比时分别显示两张图的完整路径和分辨率。文件整理支持查找完全相同的文件和分组查看相似图。
 - **推荐标签**支持 Haruka Base 448 和 PixAI v1.0。列表显示推荐张数／总张数，确认加入本批后追加「已核对 x 张」。Haruka 中文参考译名与平均置信度可独立开关。
@@ -184,29 +184,20 @@ v107 已通过 366 项定向回归测试、工作包构建和静态检查，安�
 - Android 10（API 29）及以上；target SDK 35，compile SDK 36。
 - JDK 17、Android SDK Platform 36、Build Tools 36.0.0、Android NDK 27.3.13750724。
 - Gradle Wrapper 8.11.1、Android Gradle Plugin 8.10.1。
-- Java、原生 Android View、SQLite；主数据库 schema 17，文件任务数据库版本 3。同盘移动使用 NDK 构建的原生文件操作组件。
+- Java、原生 Android View 和 SQLite。同盘移动使用 NDK 构建的原生文件操作组件。
 
 配置 `JAVA_HOME`、`ANDROID_HOME`，或在本地 `local.properties` 设置 `sdk.dir`。首次构建需要下载依赖。
 
-当前搜图试验版使用 `:app:assembleImageSearch`，输出 `app/build/outputs/apk/imageSearch/app-imageSearch.apk`。模型准备与构建参数见[图像搜索 V1 使用说明](docs/图像搜索V1使用说明.md)。
-
-Windows：
+全功能代码由同一组源集装配。普通调试、混淆预览、性能基准包分别使用 `.debug`、`.preview`、`.benchmark` 后缀，互不覆盖。使用 JDK 17 在项目根目录运行以下命令，Linux 或 macOS 可将 `.\gradlew.bat` 换为 `sh ./gradlew`。
 
 ```powershell
-.\gradlew.bat testDebugUnitTest assembleReview lintReview
+.\gradlew.bat :app:testDebugUnitTest :app:assemblePreview :app:lintPreview
+.\gradlew.bat :app:archivePreviewApk
 ```
 
-Linux／macOS：
+默认输出 ARM64 包。加 `-PemulatorX86=true` 可单独生成 x86_64 验收包。模型权重按需导入或下载。加速器运行于独立进程，设备不支持或执行失败时回退 CPU。签名构建示例为 `.\scripts\release.ps1 -Offline -Archive`，需要当前账户下已配置的正式密钥和已缓存的依赖。签名密码和私钥不得入库。发布后始终复用首次签名身份，切勿重新生成替换。仅在私人屏幕上使用 `.\scripts\release.ps1 -RevealPassword` 查看密码，离线分开保存密钥库和密码。
 
-```sh
-sh ./gradlew testDebugUnitTest assembleReview lintReview
-```
-
-工作包：`app/build/outputs/apk/review/app-review.apk`，包名 `com.animeshelf.app.review`，可与 `com.animeshelf.app` 并存。
-
-辅助标注 CPU 试验 11：`assembleAutoTag`；Haruka 加速试验 12：`assembleAutoTagGpu testAutoTagGpuUnitTest lintAutoTagGpu`。加速包只包含 ARM64，使用 ORT 1.29.0、QNN EP 2.7.0 和 QAIRT 2.51.0；CPU 包保留 ORT 1.22.0。GPU／NPU 执行器位于单独进程，异常或超时回退 CPU。模型原始权重仍按需导入或下载。
-
-压缩构建可使用 `assembleRelease lintRelease`。当前 release 配置沿用开发签名，**不是正式发布签名方案**；仓库不包含签名私钥。不同电脑的开发证书可能不同，不能直接覆盖已有安装包，需先规划签名与数据迁移。
+APK 输出到 `app/build/outputs/apk/<buildType>`。显式运行归档任务才复制到 `build/delivery`，遇到同名不同内容的文件会拒绝覆盖。旧安装一次性兼容构建需显式指定 `-PlegacyMigration=true :app:archiveMigrationApk`，必须核对旧版签名指纹。不要卸载旧应用来解决冲突。具体步骤以对应版本的验收记录为准。
 
 ## 测试与当前边界
 

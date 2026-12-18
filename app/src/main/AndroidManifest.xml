@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <permission
         android:name="${applicationId}.permission.LIBRARY_EVENTS"
         android:protectionLevel="signature" />
@@ -33,8 +36,7 @@
 
         <activity
             android:name=".MainActivity"
-            android:exported="true"
->
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -82,6 +84,34 @@
         <provider android:name=".ShareProvider" android:authorities="${applicationId}.share" android:exported="false" android:grantUriPermissions="false">
             <grant-uri-permission android:pathPrefix="/media/" />
         </provider>
+        <!-- Keep native model loading at explicit inference entry points, outside gallery startup. -->
+        <provider android:name="ai.onnxruntime.TelemetryInitializer" tools:node="remove" />
+        <activity android:name=".HarukaDictionaryActivity" android:exported="false" />
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <activity android:name=".ModelTasksActivity" android:exported="false" />
+        <activity android:name=".ModelManagementActivity" android:exported="false" />
+        <activity android:name=".AutoTagActivity" android:exported="false" />
+        <activity android:name=".AssistActivity" android:exported="false" />
+        <activity android:name=".AssistMappingActivity" android:exported="false" />
+        <service android:name=".AutoTagScanService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".AssistScanService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".accel.AcceleratorService" android:exported="false" android:process=":accelerator" />
+        <activity android:name=".imagesearch.ImageSearchActivity" android:exported="false" android:launchMode="singleTop" />
+        <activity-alias
+            android:name=".imagesearch.ImageSearchShareAlias"
+            android:targetActivity=".imagesearch.ImageSearchActivity"
+            android:label="@string/nav_dest_image_search"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity-alias>
+        <activity android:name=".imagesearch.ImageSearchPickerActivity" android:exported="false" />
+        <activity android:name=".imagesearch.SimilarImagesActivity" android:exported="false" />
+        <service android:name=".imagesearch.ImageSearchService" android:exported="false" android:foregroundServiceType="dataSync" />
     </application>
 
 </manifest>

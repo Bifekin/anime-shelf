@@ -13,7 +13,7 @@ import static org.junit.Assert.*;
 @Config(sdk=34)
 public class BatchScaleTest {
     @Test public void frozenScopesArePagedWithoutMaterializingImages()throws Exception{
-        Assume.assumeTrue(BuildConfig.IMAGE_SEARCH);
+
         new ActivitySmokeTest().setup();
         var store=new BatchStore(RuntimeEnvironment.getApplication());
         SQLiteDatabase sql=store.sql;

@@ -25,16 +25,14 @@ public final class NavigationMenu {
         Map<Integer,Integer> result=new HashMap<>();String[] filters={"all","pending","trash","rated","offline","videos","favorites","untagged","hidden"};int[] destinations={ALL,PENDING,TRASH,RATINGS,OFFLINE,VIDEOS,FAVORITES,UNTAGGED,HIDDEN};
         for(int i=0;i<filters.length;i++){LibraryQuery q=new LibraryQuery();q.filter=filters[i];result.put(destinations[i],q.count(db));}
         result.put(ALBUMS,scalar(db,"SELECT COUNT(*) FROM albums WHERE parent_id IS NULL"));result.put(TAGS,scalar(db,"SELECT COUNT(DISTINCT mt.tag_id) FROM media_tags mt JOIN media m ON m.id=mt.media_id WHERE m.deleted=0 AND m.excluded=0 AND m.offline=0"));result.put(FOLDERS,scalar(db,"SELECT COUNT(*) FROM (SELECT volume,folder_key FROM media WHERE deleted=0 AND excluded=0 GROUP BY volume,folder_key)"));result.put(BOOKMARKS,Bookmarks.rows(db.getReadableDatabase()).size());
-        if(BuildConfig.IMAGE_SEARCH)result.put(IMAGE_STACKS,SimilarReview.pendingGroupCount(db));
+        result.put(IMAGE_STACKS,SimilarReview.pendingGroupCount(db));
         return result;
     }
     static final int TILE_LABEL_SP=12;
-    private static final int[] COLLECTIONS=BuildConfig.AUTO_TAG
-            ?new int[]{ALBUMS,FOLDERS,TAGS,RATINGS,NESTED,MODEL_RECOMMENDATIONS}
-            :new int[]{ALBUMS,FOLDERS,TAGS,RATINGS,NESTED};
+    private static final int[] COLLECTIONS=new int[]{ALBUMS,FOLDERS,TAGS,RATINGS,NESTED,MODEL_RECOMMENDATIONS};
     private static final int[] BROWSE={ALL,FAVORITES,PENDING,TRASH,OFFLINE,VIDEOS};
-    private static final int[] TOOLS=BuildConfig.IMAGE_SEARCH?new int[]{SEARCH,IMAGE_SEARCH,IMAGE_STACKS,IMPORT,PROTECTION,HIDDEN}:new int[]{SEARCH,IMPORT,PROTECTION,HIDDEN};
-    private static final int[] TASKS=BuildConfig.AUTO_TAG?new int[]{METADATA_TASKS,FILE_TASKS,MODEL_TASKS}:new int[]{METADATA_TASKS,FILE_TASKS};
+    private static final int[] TOOLS=new int[]{SEARCH,IMAGE_SEARCH,IMAGE_STACKS,IMPORT,PROTECTION,HIDDEN};
+    private static final int[] TASKS=new int[]{METADATA_TASKS,FILE_TASKS,MODEL_TASKS};
 
     public static void show(Activity activity,int selected,IntConsumer select){
         show(activity,selected,select,null);
@@ -91,7 +89,7 @@ public final class NavigationMenu {
             if((activity.getPackageName()+Bookmarks.CHANGED).equals(intent.getAction())){
                 bookmarks.reload();
             }else if((activity.getPackageName()+".FILES_CHANGED").equals(intent.getAction())
-                    ||BuildConfig.IMAGE_SEARCH&&(activity.getPackageName()+SimilarReview.CHANGED).equals(intent.getAction())){
+                    ||(activity.getPackageName()+SimilarReview.CHANGED).equals(intent.getAction())){
                 boolean filesChanged=(activity.getPackageName()+".FILES_CHANGED").equals(intent.getAction());
                 if(!filesChanged&&intent.getBooleanExtra("running",false))return;
                 TaskUi.worker.execute(()->{
@@ -102,20 +100,18 @@ public final class NavigationMenu {
                         int value=hidden.count(db);
                         activity.runOnUiThread(()->showCount(activity,dialog,badges.get(HIDDEN),HIDDEN,value));
                     }
-                    if(BuildConfig.IMAGE_SEARCH){
-                        int groups=SimilarReview.pendingGroupCount(db);
-                        activity.runOnUiThread(()->showCount(activity,dialog,badges.get(IMAGE_STACKS),IMAGE_STACKS,groups));
-                    }
+                    int groups=SimilarReview.pendingGroupCount(db);
+                    activity.runOnUiThread(()->showCount(activity,dialog,badges.get(IMAGE_STACKS),IMAGE_STACKS,groups));
                 });
-            }else if(BuildConfig.AUTO_TAG){
+            }else{
                 TaskUi.worker.execute(()->{try{int count=new ModelTasks(AppDatabase.get(activity)).count();
                     activity.runOnUiThread(()->showCount(activity,dialog,badges.get(MODEL_TASKS),MODEL_TASKS,count));}catch(Exception ignored){}});
             }
         }};
         IntentFilter changesFilter=new IntentFilter(activity.getPackageName()+Bookmarks.CHANGED);
         changesFilter.addAction(activity.getPackageName()+".FILES_CHANGED");
-        if(BuildConfig.IMAGE_SEARCH)changesFilter.addAction(activity.getPackageName()+SimilarReview.CHANGED);
-        if(BuildConfig.AUTO_TAG)changesFilter.addAction(activity.getPackageName()+ModelTasks.CHANGED);
+        changesFilter.addAction(activity.getPackageName()+SimilarReview.CHANGED);
+        changesFilter.addAction(activity.getPackageName()+ModelTasks.CHANGED);
         if(android.os.Build.VERSION.SDK_INT>=33)activity.registerReceiver(changes,changesFilter,Context.RECEIVER_NOT_EXPORTED);
         else activity.registerReceiver(changes,changesFilter);
         dialog.setOnDismissListener(d->activity.unregisterReceiver(changes));
@@ -125,7 +121,7 @@ public final class NavigationMenu {
             try{
                 Map<Integer,Integer> values=counts(AppDatabase.get(activity));
                 values.put(FILE_TASKS,FileJobs.get(activity).countLogs(true));
-                if(BuildConfig.AUTO_TAG)values.put(MODEL_TASKS,new ModelTasks(AppDatabase.get(activity)).count());
+                values.put(MODEL_TASKS,new ModelTasks(AppDatabase.get(activity)).count());
                 activity.runOnUiThread(()->{
                     if(!dialog.isShowing()||activity.isFinishing())return;
                     for(Map.Entry<Integer,TextView> item:badges.entrySet()){

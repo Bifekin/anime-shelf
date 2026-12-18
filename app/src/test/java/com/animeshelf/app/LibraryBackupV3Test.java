@@ -54,14 +54,14 @@ public class LibraryBackupV3Test {
 
         String digest=StorageAccess.hash(Files.readAllBytes(new File(a.path).toPath()));
         ImageSearchIndex.Features features=null;
-        if(BuildConfig.IMAGE_SEARCH){
+        {
             VisualFingerprint fingerprint=new VisualFingerprint(new VisualFingerprint.Frame(8,8,new int[64]));
             features=new ImageSearchIndex.Features(digest,fingerprint.summary(),fingerprint.local(),
                     new byte[6*ImageSearchIndex.DINO_DIMS],new byte[ImageSearchIndex.SSCD_DIMS]);
             assertTrue(new ImageSearchIndex(f.db).save(a,features));
             assertTrue(new ImageSearchIndex(f.db).save(b,features));
         }
-        if(BuildConfig.AUTO_TAG){
+        {
             f.db.getWritableDatabase().execSQL("INSERT INTO "+AssistEngine.HARUKA.table+" VALUES(?,?,?,?,?,?,?,?,?)",
                     new Object[]{a.id,AssistEngine.HARUKA.id,a.uri,a.size,a.dateModified,a.width,a.height,digest,
                             AssistStore.pack(new byte[AssistEngine.HARUKA.outputs])});
@@ -91,12 +91,12 @@ public class LibraryBackupV3Test {
             assertFalse(f.c.getSharedPreferences("display",0).contains("staleOption"));
             assertTrue(f.c.getSharedPreferences("viewer",0).getBoolean("infoVisible",false));
             assertArrayEquals(thumb,Files.readAllBytes(ThumbnailLoader.get(f.c).cacheFile(cacheName(f.db.getMedia(a.id))).toPath()));
-            if(BuildConfig.IMAGE_SEARCH){
+            {
                 assertEquals(2,stage.getInt("imageSearchIndexCount"));
                 assertArrayEquals(features.dino(),new ImageSearchIndex(f.db).cached(a.id).dino());
                 assertArrayEquals(features.sscd(),new ImageSearchIndex(f.db).cached(b.id).sscd());
             }
-            if(BuildConfig.AUTO_TAG){
+            {
                 assertEquals(1,stage.getInt("modelRecommendationCount"));
                 assertNotNull(new AssistStore(f.db).cachedScore(a.id));
                 assertEquals(f.db.getTagsForMedia(b.id).get(0).id,
@@ -160,7 +160,7 @@ public class LibraryBackupV3Test {
     }
 
     @Test public void aLaterScanReattachesTheArchivedIndexAfterCheckingFileContents() throws Exception {
-        org.junit.Assume.assumeTrue(BuildConfig.IMAGE_SEARCH);
+
         Models.MediaItem a=fixture.item;
         ImageSearchIndex index=new ImageSearchIndex(f.db);
         File photo=new File(a.path),elsewhere=new File(f.dir,"not-yet-copied");

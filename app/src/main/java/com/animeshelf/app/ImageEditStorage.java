@@ -319,7 +319,7 @@ final class ImageEditStorage {
 
     static void notifyChanged(Context context, Collection<String> uris) {
         if (uris.isEmpty()) return;
-        if (BuildConfig.IMAGE_SEARCH) ImageSearchIndex.notifyVectorCacheDirty();
+        ImageSearchIndex.notifyVectorCacheDirty();
         try {
             ThumbnailLoader.invalidate(context, uris);
         } catch (Exception failure) {
@@ -332,17 +332,13 @@ final class ImageEditStorage {
         String marks = BulkMetadataEdit.marks(ids.length);
         String byMedia = "media_id IN (" + marks + ")";
         sql.delete("duplicate_checks", byMedia, ids);
-        if (BuildConfig.AUTO_TAG) {
-            for (AssistEngine engine : AssistEngine.values()) sql.delete(engine.table, byMedia, ids);
-            sql.delete("autotag_embedding", byMedia, ids);
-        }
-        if (BuildConfig.IMAGE_SEARCH) {
-            sql.delete("image_search_features", byMedia, ids);
-            String[] members = new String[ids.length * 2];
-            System.arraycopy(ids, 0, members, 0, ids.length);
-            System.arraycopy(ids, 0, members, ids.length, ids.length);
-            sql.delete("similar_image_members", byMedia + " OR leader IN (" + marks + ")", members);
-        }
+        for (AssistEngine engine : AssistEngine.values()) sql.delete(engine.table, byMedia, ids);
+        sql.delete("autotag_embedding", byMedia, ids);
+        sql.delete("image_search_features", byMedia, ids);
+        String[] members = new String[ids.length * 2];
+        System.arraycopy(ids, 0, members, 0, ids.length);
+        System.arraycopy(ids, 0, members, ids.length, ids.length);
+        sql.delete("similar_image_members", byMedia + " OR leader IN (" + marks + ")", members);
     }
 
     static Models.MediaItem saveCopy(Context context, FileOperations files, Models.MediaItem item,

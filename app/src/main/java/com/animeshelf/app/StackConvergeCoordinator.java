@@ -83,7 +83,7 @@ final class StackConvergeCoordinator {
                         ||!selectionSignature(group.members()).equals(group.signature()))
                     throw new IOException("所选图片已变化，请重新核对");
             }else{
-                if(!BuildConfig.IMAGE_SEARCH||group.leader()<0||scope==null||!scope.similarClusters()
+                if(group.leader()<0||scope==null||!scope.similarClusters()
                         ||scope.id!=group.leader())throw new IOException("相似组已变化，请刷新后重试");
                 var current=new SimilarReview(context).forLeaders(List.of(group.leader()),scope);
                 if(current.size()!=1||!current.get(0).signature().equals(group.signature())
@@ -167,7 +167,7 @@ final class StackConvergeCoordinator {
                     if(!selectionSignature(ids).equals(action.getString("signature")))
                         throw new IOException("所选图片已变化，请重新核对");
                 }else{
-                    if(!BuildConfig.IMAGE_SEARCH||leader<0)throw new IOException("此版本无法核对相似组");
+                    if(leader<0)throw new IOException("此版本无法核对相似组");
                     repo.verifySimilarBoundary(files.db.getReadableDatabase(),rows,leader);
                     if(action.has("signature")){
                         var groups=new SimilarReview(files.context).forLeaders(List.of(leader),new LibraryQuery());

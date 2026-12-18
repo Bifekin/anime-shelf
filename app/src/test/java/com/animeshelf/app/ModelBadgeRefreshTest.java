@@ -37,7 +37,7 @@ public class ModelBadgeRefreshTest {
     }
 
     @Test public void coalescesRecognitionEventsAndIgnoresImageIndexEvents() {
-        assumeTrue(BuildConfig.AUTO_TAG);
+
         try (var controller = Robolectric.buildActivity(CountingGallery.class).setup()) {
             CountingGallery activity = controller.get();
             var main = Shadows.shadowOf(Looper.getMainLooper());

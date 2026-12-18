@@ -46,6 +46,13 @@
 !/docs/图像搜索V1*.md
 !/scripts/
 /scripts/*
+!/scripts/ReleaseKey.java
+!/scripts/release.ps1
+!/scripts/build-handoff.ps1
+!/scripts/generate_release_keystore.ps1
+!/AGENTS.md
+!/ARCHITECTURE.md
+**/*.dpapi
 !/scripts/benchmark_image_search.py
 !/scripts/ImageSearchDesktopProbe.java
 !/scripts/export_image_search_sscd.py

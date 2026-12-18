@@ -43,7 +43,7 @@ public class ImageSearchFlowTest {
     final LibraryQuery all=new LibraryQuery();
 
     @Before public void setup() throws Exception {
-        org.junit.Assume.assumeTrue(BuildConfig.IMAGE_SEARCH);
+
         new ActivitySmokeTest().setup();
         context=RuntimeEnvironment.getApplication();
         db=AppDatabase.get(context);

@@ -109,14 +109,14 @@ public class ImageTransformEngineTest {
         assertTrue(new SidecarManager(context,db).exportById(original.id));
         File xmp = new File(directory,"photo.xmp");
         byte[] annotation = Files.readAllBytes(xmp.toPath());
-        if (BuildConfig.AUTO_TAG) {
+        {
             for (AssistEngine engine : AssistEngine.values()) {
                 db.getWritableDatabase().execSQL("INSERT INTO " + engine.table
                                 + "(media_id,model,uri,bytes,modified,width,height,scores) VALUES(?,?,?,?,?,?,?,x'01')",
                         new Object[]{original.id,engine.id,original.uri,original.size,MODIFIED,96,60});
             }
         }
-        if (BuildConfig.IMAGE_SEARCH) {
+        {
             db.getWritableDatabase().execSQL("INSERT INTO image_search_features(media_id,version,uri,bytes,modified,width,height,summary)"
                             + " VALUES(?,?,?,?,?,?,?,x'01')",
                     new Object[]{original.id,ImageSearchIndex.VERSION,original.uri,original.size,MODIFIED,96,60});
@@ -137,8 +137,8 @@ public class ImageTransformEngineTest {
         assertArrayEquals(annotation,Files.readAllBytes(xmp.toPath()));
         assertEquals(4,edited.rating);
         assertEquals(1,count("album_items",edited.id));
-        if (BuildConfig.AUTO_TAG) for (AssistEngine engine : AssistEngine.values()) assertEquals(0,count(engine.table,edited.id));
-        if (BuildConfig.IMAGE_SEARCH) assertEquals(0,count("image_search_features",edited.id));
+        for (AssistEngine engine : AssistEngine.values()) assertEquals(0,count(engine.table,edited.id));
+        assertEquals(0,count("image_search_features",edited.id));
         assertEquals(0,FileOperations.recoverableCount(context));
     }
 

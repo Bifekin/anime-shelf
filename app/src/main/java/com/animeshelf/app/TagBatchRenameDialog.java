@@ -286,8 +286,7 @@ final class TagBatchRenameDialog {
             }
             sql.execSQL("INSERT OR IGNORE INTO library_settings([key],value) VALUES('sync_import','0')");
             sql.execSQL("UPDATE library_settings SET value='1' WHERE [key]='sync_import'");
-            boolean bulkAssist = BuildConfig.AUTO_TAG || AssistRecommendationCache.isInstalled(sql);
-            if (bulkAssist) AssistRecommendationCache.beginBulkTags(sql);
+            AssistRecommendationCache.beginBulkTags(sql);
 
             // Two-phase update when any target newName currently occupies another changed row's oldName.
             boolean needTemp = false;
@@ -363,7 +362,7 @@ final class TagBatchRenameDialog {
             sql.execSQL("UPDATE library_settings SET value=? WHERE [key]='sync_import'", new Object[]{previousSync});
             LibrarySchema.bumpLibraryRevision(sql);
             TagSearchIndex.bumpRevision(sql);
-            if (bulkAssist) AssistRecommendationCache.endBulkTags(sql, true);
+            AssistRecommendationCache.endBulkTags(sql, true);
             sql.setTransactionSuccessful();
         } finally {
             sql.endTransaction();

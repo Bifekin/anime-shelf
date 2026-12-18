@@ -17,7 +17,7 @@ import org.junit.runner.RunWith;
  */
 @RunWith(AndroidJUnit4.class)
 public class BaselineProfileGenerator {
-    private static final String TARGET_PACKAGE = "com.animeshelf.app";
+    private static final String TARGET_PACKAGE = "com.animeshelf.app.benchmark";
 
     @Rule
     public final BaselineProfileRule baselineProfileRule = new BaselineProfileRule();

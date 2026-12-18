@@ -141,11 +141,9 @@ public final class MediaScanner {
                 scanScopedMetadata(affected,current,cb);
             }
             check();
-            if(BuildConfig.AUTO_TAG){
-                phase="核对还原的模型推荐标签";
-                ModelRecommendationArchive.reconnect(context,db,()->cancelled||Thread.currentThread().isInterrupted());
-                check();
-            }
+            phase="核对还原的模型推荐标签";
+            ModelRecommendationArchive.reconnect(context,db,()->cancelled||Thread.currentThread().isInterrupted());
+            check();
             for(Map.Entry<String,VolumeState> entry:checkpoints.entrySet()){
                 VolumeState state=entry.getValue();
                 db.getWritableDatabase().execSQL("INSERT OR REPLACE INTO scan_state VALUES(?,?,?)",
@@ -837,7 +835,7 @@ public final class MediaScanner {
         }
         boolean gpsApplied=false;
         if(r.exifValues!=null){
-            boolean dimensions=BuildConfig.IMAGE_SEARCH&&!m.video
+            boolean dimensions=!m.video
                     &&r.exifValues.containsKey("width")&&r.exifValues.containsKey("height");
             long imageRev=dimensions?ImageSearchIndex.revisionNumber(sql):-1L;
             boolean mergedGps=r.gpsPresent!=null;

@@ -468,10 +468,8 @@ final class AssistBatchPresenter {
                 .setOnMenuItemClickListener(i -> { activity.startActivity(new Intent(activity, ModelTasksActivity.class)); return true; });
         m.getMenu().add(1, m.getMenu().size() + 1, 0, "切换识别模型")
                 .setOnMenuItemClickListener(i -> { chooseEngine(); return true; });
-        if (BuildConfig.MODEL_ACCEL) {
-            m.getMenu().add(1, m.getMenu().size() + 1, 0, "模型加速配置")
-                    .setOnMenuItemClickListener(i -> { TagInference.settings(activity); return true; });
-        }
+        m.getMenu().add(1, m.getMenu().size() + 1, 0, "模型加速配置")
+                .setOnMenuItemClickListener(i -> { TagInference.settings(activity); return true; });
         menuHeading(m.getMenu(), 2, "全局");
         m.getMenu().add(2, m.getMenu().size() + 1, 0, "图库-模型标签映射")
                 .setOnMenuItemClickListener(i -> {

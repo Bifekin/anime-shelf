@@ -820,7 +820,7 @@ public class ViewerRenderingTest {
         sql.execSQL("UPDATE media SET date_modified=?,date_taken=2000 WHERE id=?",new Object[]{before,item.id});
         sql.execSQL("INSERT INTO duplicate_checks(media_id,uri,indexed_size,modified,hash,verified_size,file_modified) VALUES(?,?,?,?,?,?,?)",
                 new Object[]{item.id,item.uri,item.size,before,"cached-hash",item.size,before});
-        if(BuildConfig.IMAGE_SEARCH){
+        {
             sql.execSQL("INSERT INTO image_search_features(media_id,version,uri,bytes,modified,width,height) VALUES(?,?,?,?,?,?,?)",
                     new Object[]{item.id,ImageSearchIndex.VERSION,item.uri,item.size,before,item.width,item.height});
         }
@@ -867,7 +867,7 @@ public class ViewerRenderingTest {
             assertArrayEquals(originalSidecar,java.nio.file.Files.readAllBytes(sidecar));
             assertEquals(otherTime,new java.io.File(other.path).lastModified());
             assertEquals(1,fixture.scalar("SELECT COUNT(*) FROM duplicate_checks WHERE modified="+expected+" AND file_modified="+expected));
-            if(BuildConfig.IMAGE_SEARCH)assertEquals(1,fixture.scalar("SELECT COUNT(*) FROM image_search_features WHERE modified="+expected));
+            assertEquals(1,fixture.scalar("SELECT COUNT(*) FROM image_search_features WHERE modified="+expected));
         }
     }
 }

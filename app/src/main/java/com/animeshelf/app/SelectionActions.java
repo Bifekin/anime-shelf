@@ -92,15 +92,13 @@ final class SelectionActions {
         if(canRestore)menu.add(4,13,32,"取消隐藏（恢复外部可见）");
         boolean groupedMode="duplicates".equals(q.mode)||"similarClusters".equals(q.mode);
         boolean hasCover=!groupedMode&&CategoryCovers.currentAction(q)!=null;
-        if (BuildConfig.IMAGE_SEARCH) {
-            Models.MediaItem image=single?new ImageSearchIndex(AppDatabase.get(a)).media(ids.get(0)):null;
-            menu.add(1,11,1,"以图搜图").setEnabled(image!=null).setOnMenuItemClickListener(item->{
-                if (image==null) return false;
-                a.startActivity(new Intent().setClassName(a,"com.animeshelf.app.imagesearch.ImageSearchActivity")
-                        .putExtra("imageSearchSource",image.id));
-                return true;
-            });
-        }
+        Models.MediaItem image=single?new ImageSearchIndex(AppDatabase.get(a)).media(ids.get(0)):null;
+        menu.add(1,11,1,"以图搜图").setEnabled(image!=null).setOnMenuItemClickListener(item->{
+            if (image==null) return false;
+            a.startActivity(new Intent(a,com.animeshelf.app.imagesearch.ImageSearchActivity.class)
+                    .putExtra("imageSearchSource",image.id));
+            return true;
+        });
         menu.add(1,7,2,"详情").setEnabled(hasAny);
         menu.add(1,8,3,"在文件夹中显示").setEnabled(single);
         menu.add(2,1,10,"移动").setEnabled(hasAny);

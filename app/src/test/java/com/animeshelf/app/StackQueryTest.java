@@ -132,7 +132,7 @@ public class StackQueryTest {
         sql.execSQL("UPDATE media SET offline=1 WHERE id=?",new Object[]{offline.id});
         sql.execSQL("UPDATE media SET hash='sample',gps_present=1,metadata_done=1 WHERE id=?",new Object[]{tagged.id});
         sql.execSQL("UPDATE sidecar_jobs SET status='CONFLICT' WHERE media_id=?",new Object[]{tagged.id});
-        if(BuildConfig.AUTO_TAG){
+        {
             AssistEngine engine=AssistEngine.HARUKA;
             sql.execSQL("INSERT INTO "+engine.table+"(media_id,model,uri,bytes,modified,width,height,scores)"
                     +" SELECT id,?,uri,size,date_modified,width,height,? FROM media WHERE id=?",
@@ -142,7 +142,7 @@ public class StackQueryTest {
         LibraryQuery album=new LibraryQuery();
         album.mode="album";
         album.id=albumId;
-        if(BuildConfig.AUTO_TAG){
+        {
             // Once media has a digest, neither missing nor mismatched evidence can light the model badge.
             assertFalse(stacks.expandedGroups(List.of(group),album).get(group).get(0).modelRead);
             String update="UPDATE "+AssistEngine.HARUKA.table+" SET digest=? WHERE media_id=?";
@@ -157,7 +157,7 @@ public class StackQueryTest {
         assertTrue(rows.get(0).hasTags);
         assertTrue(rows.get(0).metadataPending);
         assertEquals("CONFLICT",rows.get(0).metadataSaveState);
-        assertEquals(BuildConfig.AUTO_TAG,rows.get(0).modelRead);
+        assertTrue(rows.get(0).modelRead);
         assertFalse(rows.get(1).hasTags);
         assertFalse(rows.get(1).modelRead);
         for(var member:rows){
