@@ -100,7 +100,7 @@ public class AssistActivityBroadcastFilterTest {
             settle();
             AssistReviewTest.action("加入本批");
 
-            ImageButton apply = ReflectionHelpers.getField(activity, "apply");
+            View apply = ReflectionHelpers.getField(activity, "apply");
             LinearLayout refreshBar = ReflectionHelpers.getField(activity, "refreshBar");
             assertTrue(apply.isEnabled());
             assertEquals(View.GONE, refreshBar.getVisibility());

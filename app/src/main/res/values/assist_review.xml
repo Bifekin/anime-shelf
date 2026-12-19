@@ -1,0 +1,13 @@
+<resources>
+    <string name="assist_minimum_photos">≥ %1$d 张 ×</string>
+    <string name="assist_input_count">%1$d</string>
+    <string name="assist_pending_summary">%1$d 个标签 · %2$d 张图片 · 预计新增 %3$d 条关联%4$s</string>
+    <string name="assist_pending_skipped">\n已有、重复或失效 %1$d 条</string>
+    <string name="assist_pending_unavailable">暂时无法核对 · %1$s</string>
+    <string name="assist_pending_target">%1$s · %2$s\u2002›</string>
+    <string name="assist_pending_progress">%1$s · %2$d / %3$d 项</string>
+    <string name="assist_quick_group">%1$s · 快速核对</string>
+    <string name="assist_quick_step">%1$s · 快速核对\u2003%2$d / %3$d</string>
+    <string name="assist_read_error">读取失败 · %1$s</string>
+    <string name="assist_selected_group">标签组 · %1$s</string>
+</resources>

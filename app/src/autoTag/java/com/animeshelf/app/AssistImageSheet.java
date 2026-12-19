@@ -12,24 +12,39 @@ final class AssistImageSheet {
     private static final int FILTER_ALL=0, FILTER_UNLABELED=1, FILTER_SELECTED=2;
     final Activity activity;
     final List<Models.MediaItem> images;
-    final Set<Long> checked;
+    Set<Long> checked;
+    AssistReviewPane pane;
     final AlertDialog dialog;
     final LinearLayout body,actions;
     final AssistThumbnailGrid grid;
     private AssistThumbnailGrid.Anchor moreAnchor;
-    private final AssistThumbnailAdapter thumbnails;
-    private final TextView heading;
+    final AssistThumbnailAdapter thumbnails;
+    final TextView heading;
     final TextView count;
     AssistDialogs.Navigator navigation=new AssistDialogs.Navigator();
     Set<Long> existing=new HashSet<>();
     private Map<Long,Integer> scores=Collections.emptyMap();
+    AssistRank.RowScores rawScores;
+    private Integer badge(long id){
+        if(pane!=null)return pane.rawScore(id);
+        if(rawScores==null)return scores.get(id);
+        int raw=rawScores.rawScore(id);
+        return raw<0?null:raw;
+    }
     private LongConsumer editablePreview;
+    Button reviewButton;
+    void reviewButton(Runnable callback){
+        reviewButton=AssistDialogs.button(activity,"核对");
+        ActionStyle.choice(reviewButton,false);
+        reviewButton.setOnClickListener(v->callback.run());
+        ((LinearLayout)heading.getParent()).addView(reviewButton,1,new LinearLayout.LayoutParams(-2,-2));
+    }
     private final List<java.util.function.Consumer<View>> callbacks=new ArrayList<>();
     private final List<String> labels=new ArrayList<>();
     private final Set<Integer> attached=new HashSet<>();
-    private final LinearLayout quickRow;
-    private final LinearLayout quickActions;
-    private final Button more;
+    final LinearLayout quickRow;
+    final LinearLayout quickActions;
+    final Button more;
     private int filterMode=FILTER_ALL;
     private boolean quickBuilt;
     private TextView filterUnlabeledButton,filterSelectedButton;
@@ -58,10 +73,10 @@ final class AssistImageSheet {
         actions=new SearchWrap(activity,Gravity.END);
         body.addView(actions,new LinearLayout.LayoutParams(-1,-2));
         dialog=new GalleryDialogBuilder(activity).setView(body).create();close.setOnClickListener(v->dialog.dismiss());
-        thumbnails=new AssistThumbnailAdapter(grid,images,checked!=null,id->checked!=null&&checked.contains(id),
-                id->existing.contains(id),id->scores.get(id),(position,longPress)->{
+        thumbnails=new AssistThumbnailAdapter(grid,images,checked!=null,id->this.checked!=null&&this.checked.contains(id),
+                id->existing.contains(id),this::badge,(position,longPress)->{
             long id=thumbnailsId(position);
-            if(longPress||checked==null){
+            if(longPress||this.checked==null){
                 if(editablePreview!=null)editablePreview.accept(id);
                 else preview.accept(id);
             }else toggle(position,id);
@@ -96,6 +111,7 @@ final class AssistImageSheet {
     private long thumbnailsId(int position){return thumbnails.getItemId(position);}
 
     private void toggle(int position,long id){
+        if(pane!=null){pane.toggle(position,id);return;}
         if(!checked.remove(id))checked.add(id);
         if(filterMode==FILTER_SELECTED&&!checked.contains(id)){
             var anchor=grid.anchor();
@@ -107,6 +123,7 @@ final class AssistImageSheet {
     }
 
     void select(Collection<Long> selected){
+        if(pane!=null){pane.viewer(selected);return;}
         checked.clear();
         Set<Long> ids=new HashSet<>(selected);
         for(Models.MediaItem item:images)if(ids.contains(item.id))checked.add(item.id);
@@ -129,7 +146,7 @@ final class AssistImageSheet {
     }
 
     private void buildQuickActions(){
-        if(quickBuilt)return;
+        if(quickBuilt||pane!=null)return;
         quickBuilt=true;
         if(checked==null||images.size()<=1){
             quickActions.setVisibility(View.GONE);
@@ -225,6 +242,11 @@ final class AssistImageSheet {
 
     void append(AssistStore.ReviewImages page,boolean hasMore){
         var anchor=grid.forAppend(moreAnchor);
+        if(pane!=null){
+            pane.append(page,hasMore,anchor);
+            moreAnchor=null;
+            return;
+        }
         moreAnchor=null;
         boolean rebuild=images.size()<=1||existing.isEmpty()&&!page.tagged().isEmpty();
         images.addAll(page.eligible());
@@ -270,6 +292,7 @@ final class AssistImageSheet {
         return selected;
     }
     void sync(){
+        if(pane!=null){pane.count();return;}
         String filtered=switch(filterMode){
             case FILTER_SELECTED -> " · 仅显示已选 "+thumbnails.getItemCount()+" 张";
             case FILTER_UNLABELED -> " · 仅显示未标 "+thumbnails.getItemCount()+" 张";
@@ -282,8 +305,10 @@ final class AssistImageSheet {
     AlertDialog show(){return show(navigation);}
     AlertDialog show(AssistDialogs.Navigator parent){
         navigation=parent;
+        if(pane!=null){navigation.push(dialog);sizeGrid();return dialog;}
         buildQuickActions();
         for(int i=0;i<labels.size();i++){int index=i;Button button=AssistDialogs.button(activity,labels.get(i));
+            if(reviewButton!=null)ActionStyle.compactSize(button,0,34);
             actions.addView(button,new LinearLayout.LayoutParams(-2,-2));
             button.setOnClickListener(v->{if(!attached.contains(index))dialog.dismiss();callbacks.get(index).accept(v);});
         }
@@ -292,11 +317,13 @@ final class AssistImageSheet {
         return dialog;
     }
 
-    private void sizeGrid(){
-        grid.setVisibility(images.isEmpty()?View.GONE:View.VISIBLE);
+    void sizeGrid(){
+        if(pane!=null&&pane.fullScreen()){pane.fit();return;}
+        int display=pane==null?images.size():thumbnails.getItemCount();
+        grid.setVisibility(display==0?View.GONE:View.VISIBLE);
         AssistDialogs.fit(activity,dialog,grid,Ui.dp(activity,64),.9f);
-        int columns=AssistThumbnailAdapter.COLUMNS;
-        long rows=(images.size()+columns-1L)/columns;
+        int columns=thumbnails.columns();
+        long rows=(display+columns-1L)/columns;
         int content=(int)Math.min(Ui.dp(activity,activity.getResources().getConfiguration().screenHeightDp),
                 rows*thumbnails.edge()+Math.max(0,rows-1)*thumbnails.gap());
         AssistDialogs.fit(activity,dialog,grid,content,.9f);

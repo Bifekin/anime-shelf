@@ -19,14 +19,22 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.function.BiConsumer;
+import java.util.function.Supplier;
 
 /** The text and actions of each recommendation are published together. */
 final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecommendationAdapter.Holder> {
-    private static final int INTRO=0, GROUP=1, PLAIN=2, ANNOTATED=3, SUBHEADING=4;
+    private static final int INTRO=0, GROUP=1, PLAIN=2, ANNOTATED=3, SUBHEADING=4, SHORTCUT=5;
+
+    record Extra(String text,String description,Runnable click,Runnable hold) {}
     private static final int INLINE_DIFF_LIMIT=256;
 
     record Line(String key,String text,boolean group,int tintEnd,String reference,String score,
-                Runnable click,Runnable longClick,float proportion) {
+                Runnable click,Runnable longClick,float proportion,Extra extra) {
+        Line(String key,String text,boolean group,int tintEnd,String reference,String score,
+             Runnable click,Runnable longClick,float proportion){
+            this(key,text,group,tintEnd,reference,score,click,longClick,proportion,null);
+        }
         Line(String key,String text,boolean group,int tintEnd,String reference,String score,
                 Runnable click,Runnable longClick){
             this(key,text,group,tintEnd,reference,score,click,longClick,-1f);
@@ -40,12 +48,15 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
         int type() {
             if(group)return GROUP;
             if(key.startsWith("sub:"))return SUBHEADING;
+            if(extra!=null)return SHORTCUT;
             return reference!=null||score!=null ? ANNOTATED : PLAIN;
         }
 
         boolean sameContent(Line other) {
             return group==other.group&&tintEnd==other.tintEnd&&text.equals(other.text)&&proportion==other.proportion
                     &&Objects.equals(reference,other.reference)&&Objects.equals(score,other.score)
+                    &&(extra==null?other.extra==null:other.extra!=null&&extra.text.equals(other.extra.text)
+                        &&extra.description.equals(other.extra.description))
                     &&(click==null)==(other.click==null)&&(longClick==null)==(other.longClick==null);
         }
     }
@@ -101,9 +112,17 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
     }
 
     void submit(List<Line> next,Consumer<Runnable> publish) {
+        submit(()->next,next.size(),(list,apply)->publish.accept(apply));
+    }
+
+    void cancel(){generation++;}
+
+    void submit(Supplier<List<Line>> prepare,int estimate,BiConsumer<List<Line>,Runnable> publish) {
         List<Line> before=lines;
         int request=++generation;
         Runnable calculate=()->{
+            if(request!=generation)return;
+            List<Line> next=prepare.get();
             if(request!=generation)return;
             DiffUtil.DiffResult diff=DiffUtil.calculateDiff(new DiffUtil.Callback(){
                 @Override public int getOldListSize(){return before.size()+1;}
@@ -118,13 +137,13 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
             },false);
             activity.runOnUiThread(()->{
                 if(request!=generation||activity.isFinishing()||activity.isDestroyed())return;
-                publish.accept(()->{
+                publish.accept(next,()->{
                     lines=next;
                     diff.dispatchUpdatesTo(this);
                 });
             });
         };
-        if(Math.max(before.size(),next.size())<=INLINE_DIFF_LIMIT)calculate.run();
+        if(Math.max(before.size(),estimate)<=INLINE_DIFF_LIMIT)calculate.run();
         else TaskUi.presentationWorker.execute(calculate);
     }
 
@@ -140,20 +159,75 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
         return true;
     }
 
+    boolean activateExtra(int position,boolean hold){
+        if(position<=0||position>=getItemCount())return false;
+        Extra extra=lines.get(position-1).extra;
+        if(extra==null)return false;
+        Runnable action=hold?extra.hold:extra.click;
+        if(action==null)return false;
+        action.run();
+        return true;
+    }
+
+    static TextView groupAction(Context c){
+        TextView action=new TextView(c);
+        ActionStyle.choice(action,false);
+        action.setSingleLine(true);
+        action.setVisibility(View.GONE);
+        return action;
+    }
+
+    static void bindExtra(TextView button,Extra extra){
+        button.setVisibility(extra==null?View.GONE:View.VISIBLE);
+        if(extra==null)return;
+        button.setText(extra.text);
+        button.setContentDescription(extra.description);
+        button.setLongClickable(extra.hold!=null);
+    }
+
+    private static final class Heading extends LinearLayout {
+        final TextView title,action;
+        Heading(Context c,boolean main){
+            super(c);
+            setBaselineAligned(false);
+            setGravity(Gravity.CENTER_VERTICAL);
+            setPaddingRelative(0,0,Ui.dp(c,12),0);
+            if(main){
+                title=createGroupView(c);
+                setBackgroundColor(c.getColor(R.color.surface2));
+            }else{
+                title=Ui.muted(c,"");
+                title.setPaddingRelative(Ui.dp(c,16),Ui.dp(c,6),Ui.dp(c,6),Ui.dp(c,6));
+                title.setGravity(Gravity.CENTER_VERTICAL);
+                title.setAccessibilityHeading(true);
+            }
+            addView(title,new LayoutParams(0,-2,1));
+            action=groupAction(c);
+            addView(action,new LayoutParams(-2,-2));
+        }
+
+        void bind(Line line){
+            title.setText(line.text);
+            bindExtra(action,line.extra);
+            setMinimumHeight(Ui.dp(getContext(),line.group?44:line.extra!=null?38:30));
+        }
+    }
+
     @Override public Holder onCreateViewHolder(ViewGroup parent,int type){
         if(type==INTRO)return new Holder(introduction);
         Context context=parent.getContext();
         View content;
-        if(type==GROUP)content=createGroupView(context);
-        else if(type==ANNOTATED)content=new AnnotatedRow(context);
-        else if(type==SUBHEADING){
-            TextView heading=Ui.muted(context,"");
-            heading.setPadding(Ui.dp(context,16),Ui.dp(context,8),Ui.dp(context,16),Ui.dp(context,4));
-            heading.setAccessibilityHeading(true);
-            content=heading;
-        }else content=plainRow(context,parent);
+        if(type==GROUP||type==SUBHEADING)content=new Heading(context,type==GROUP);
+        else if(type==ANNOTATED||type==SHORTCUT)content=new AnnotatedRow(context,type==SHORTCUT);
+        else content=plainRow(context,parent);
         content.setLayoutParams(new RecyclerView.LayoutParams(-1,-2));
         Holder holder=new Holder(content);
+        TextView extra=content instanceof Heading heading?heading.action:
+                content instanceof AnnotatedRow annotated?annotated.shortcut:null;
+        if(extra!=null){
+            extra.setOnClickListener(v->activateExtra(holder.getBindingAdapterPosition(),false));
+            extra.setOnLongClickListener(v->activateExtra(holder.getBindingAdapterPosition(),true));
+        }
         content.setOnClickListener(v->activate(holder.getBindingAdapterPosition(),false));
         content.setOnLongClickListener(v->activate(holder.getBindingAdapterPosition(),true));
         return holder;
@@ -178,8 +252,13 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
             label=styled;
         }
         holder.itemView.setClickable(row.click()!=null);
+        holder.itemView.setFocusable(row.click()!=null);
         holder.itemView.setLongClickable(row.longClick()!=null);
-        if(holder.itemView instanceof AnnotatedRow annotated)annotated.bind(label,row.reference(),row.score());
+        if(holder.itemView instanceof Heading heading)heading.bind(row);
+        else if(holder.itemView instanceof AnnotatedRow annotated){
+            annotated.bind(label,row.reference(),row.score());
+            if(annotated.shortcut!=null)bindExtra(annotated.shortcut,row.extra);
+        }
         else ((TextView)holder.itemView).setText(label);
     }
 
@@ -188,10 +267,10 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
     }
 
     private static final class AnnotatedRow extends LinearLayout {
-        private final TextView title,reference,confidence;
+        private final TextView title,reference,confidence,shortcut;
         private final int inset,gap,vertical;
 
-        AnnotatedRow(Context context){
+        AnnotatedRow(Context context,boolean hasShortcut){
             super(context);
             setGravity(Gravity.CENTER_VERTICAL);
             setBaselineAligned(false);
@@ -208,8 +287,15 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
             confidence.setTextSize(11);
             confidence.setSingleLine(true);
             confidence.setTextColor(context.getColor(R.color.recommendation_confidence));
-            confidence.setPaddingRelative(gap,vertical,inset,vertical);
+            confidence.setPaddingRelative(gap,vertical,hasShortcut?0:inset,vertical);
             addView(confidence,new LinearLayout.LayoutParams(-2,-2));
+            shortcut=hasShortcut?new TextView(context):null;
+            if(shortcut!=null){
+                ActionStyle.secondary(shortcut);
+                ActionStyle.compactSize(shortcut,36,36);
+                shortcut.setTextSize(19);
+                addView(shortcut,new LayoutParams(-2,-2));
+            }
         }
 
         void bind(CharSequence label,String translated,String score){

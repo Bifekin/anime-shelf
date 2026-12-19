@@ -110,6 +110,16 @@ public class AssistProgressVisualTest {
             TextView pinned=(TextView)((android.view.ViewGroup)rows.view.getParent()).getChildAt(1);
             assertEquals(View.VISIBLE,pinned.getVisibility());
             assertTrue(pinned.getText().toString().contains("发现新特征"));
+            var frame=(android.view.ViewGroup)rows.view.getParent();
+            View line=frame.getChildAt(2);
+            TextView quick=(TextView)frame.getChildAt(3);
+            assertEquals(View.VISIBLE,quick.getVisibility());
+            assertEquals("快速核对",quick.getText().toString());
+            assertTrue("Quick action must not cover the title",quick.getLeft()>=pinned.getWidth()-pinned.getPaddingEnd());
+            assertTrue("Quick action must not cover the progress",quick.getY()+quick.getHeight()<=line.getY());
+            assertEquals(View.VISIBLE,line.getVisibility());
+            assertTrue(ActivitySmokeTest.text(root,"待核对").isSelected());
+            assertTrue(ActivitySmokeTest.text(root,"应用标注").getBottom()>0);
             View first=rows.visible(rows.first()+1);
             assertNotNull(first);
             System.out.println("ASSIST_VIEW "+key+" pinned_px="+pinned.getHeight()+" row_px="+first.getHeight());

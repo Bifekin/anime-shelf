@@ -55,7 +55,14 @@ public class AssistReviewTest {
     }
     static void row(Rows rows,String text){
         for(int i=1;i<rows.count();i++)if(rows.textAt(i).contains(text)){
-            assertTrue(rows.tap(i));return;
+            boolean candidate=rows.adapter.lines().get(i-1).key().startsWith("r:");
+            assertTrue(rows.tap(i));
+            if(candidate){
+                try{TaskUi.interactionWorker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);}
+                catch(Exception e){throw new AssertionError(e);}
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            }
+            return;
         }
         fail("Missing row: "+text);
     }
@@ -75,16 +82,17 @@ public class AssistReviewTest {
         db.addTagToMedia(b.id,sky,"MANUAL",1);db.addTagToMedia(a.id,original,"MANUAL",1);
         try(var host=open()){
             AssistActivity activity=host.get();View root=activity.findViewById(android.R.id.content);Rows rows=recommendationRows(root);
-            View apply=description(root,"应用已确认标签");assertTrue(apply instanceof ImageButton);assertFalse(apply.isEnabled());
-            View footer=ActivitySmokeTest.text(root,"已确认标签 · 0 项");assertFalse(footer instanceof Button);assertFalse(footer.isClickable());
+            View apply=description(root,"应用已确认标签");assertTrue(apply instanceof Button);assertFalse(apply.isEnabled());
+            View footer=containing(root,"待应用 0 项");assertFalse(footer instanceof Button);assertFalse(footer.isEnabled());
+            assertTrue(ActivitySmokeTest.text(root,"全部").performClick());settle();
             row(rows,"蓝天 · ");settle();action("加入本批");
             assertEquals("蓝天 · 1/2 · 已核对 1 张",rows.textAt(AssistNavigationTest.indexOf(rows,"蓝天 · ")));
             row(rows,"发现新特征");row(rows,"kimono · ");action("新建标签");
             dialog().getButton(-1).performClick();settle();action("加入本批");
             assertEquals("kimono · 2/2 · 已核对 2 张",rows.textAt(AssistNavigationTest.indexOf(rows,"kimono · ")));
-            assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 2 项"));assertTrue(apply.isEnabled());apply.performClick();settle();
+            assertNotNull(containing(root,"待应用 2 项"));assertTrue(apply.isEnabled());apply.performClick();settle();
             assertEquals("应用 2 项标签",Shadows.shadowOf(dialog()).getTitle());
-            assertTrue(message().contains("将已确认标签保存到图库数据库，元数据未写入磁盘"));
+            assertTrue(message().contains("本次写入图库，未写入 XMP"));
             assertTrue(message().contains("蓝天 · 1 张"));assertTrue(message().contains("新增 · kimono · 2 张"));
             assertNotNull(TagDraft.load(db,List.of()).names.get("kimono"));
             var release=new java.util.concurrent.CountDownLatch(1);
@@ -101,7 +109,7 @@ public class AssistReviewTest {
                 assertTrue(AssistNavigationTest.indexOf(rows,"没有把握足够的角色候选")>=0);
             }finally{release.countDown();}
             settle();long kimono=TagDraft.load(db,List.of()).names.get("kimono");
-            assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 0 项"));
+            assertNotNull(containing(root,"待应用 0 项"));
             assertEquals(Set.of(sky,original,kimono),store.tagsFor(a.id,false));
             call(activity,"undoBatch");assertNotNull(containing(dialog().getWindow().getDecorView(),"撤销上一批标签标注"));
             String summary=containing(dialog().getWindow().getDecorView(),"本次进入推荐页").getText().toString();assertTrue(summary.contains("蓝天 · 1 张"));assertTrue(summary.contains("kimono · 2 张"));
@@ -192,7 +200,7 @@ public class AssistReviewTest {
             row(list,"发现新特征");row(list,"角色候选");row(list,"画师候选");
             assertSideText((ViewGroup)recommendationCell(list,"1girl · "),2,"98%");
             MenuItem confidence=settingMenuItem(root,"显示置信度");
-            assertEquals(2,confidence.getGroupId());
+            assertEquals(3,confidence.getGroupId());
             assertTrue(confidence.isCheckable());
             assertTrue(confidence.isChecked());
             int role=AssistNavigationTest.indexOf(list,"remilia scarlet · ");
@@ -203,7 +211,7 @@ public class AssistReviewTest {
             assertEquals(360,roleRow.getChildAt(2).getRight());
 
             MenuItem translation=settingMenuItem(root,"翻译模型标签");
-            assertEquals(2,translation.getGroupId());
+            assertEquals(3,translation.getGroupId());
             assertTrue(translation.isCheckable());
             assertFalse(translation.isChecked());
             toggleSetting(translation);
@@ -531,16 +539,17 @@ public class AssistReviewTest {
             assertNotNull(more);
             action("查看其余图片");
             assertEquals(2,grid.count());
-            ActivitySmokeTest.text(panel,"仅已选").performClick();
+            AssistQuickVisualTest.popupAction(ActivitySmokeTest.text(panel,"筛选"),"仅已选");
             assertEquals(1,grid.count());
-            assertNotNull(containing(panel,"仅显示已选 1 张"));
+            assertNotNull(containing(panel,"当前显示 1 张"));
             assertTrue(grid.tap(0));
             assertEquals(0,grid.count());
-            assertNotNull(containing(panel,"仅显示已选 0 张"));
-            ActivitySmokeTest.text(panel,"仅已选").performClick();
+            assertNotNull(containing(panel,"当前显示 0 张"));
+            AssistQuickVisualTest.popupAction(description(panel,"筛选"),"清除筛选");
             action("全选");
             action("加入本批");
             assertNotNull(host.get().state.staged.values().stream().filter(c->c.images.size()==2).findFirst().orElse(null));
+            ActivitySmokeTest.text(host.get().findViewById(android.R.id.content),"已核对").performClick();settle();
             row(rows,"蓝天 · ");
             settle();
             assertEquals(2,reviewGrid(dialog().getWindow().getDecorView()).count());
@@ -594,6 +603,8 @@ public class AssistReviewTest {
         for(AssistRank.Row row:restored.novel){
             assertEquals(result.indexed,row.scores.size());
             assertEquals(Integer.valueOf(280),row.scores.get(lastId));
+            assertEquals(-1,row.scores.rawScore(lastId));
+            assertEquals(-1d,row.scores.rawMean(),0d);
         }
     }
 
@@ -714,8 +725,8 @@ public class AssistReviewTest {
             }
             assertTrue(dialog().isShowing());
             action("加入本批");
-            assertNotNull(ActivitySmokeTest.text(root,"已确认标签 · 1 项"));description(root,"应用已确认标签").performClick();settle();
-            assertEquals("应用 1 项标签",Shadows.shadowOf(dialog()).getTitle());assertTrue(message().contains("蓝天 · 1 张"));assertFalse(message().contains("新增"));dialog().getButton(-2).performClick();
+            assertNotNull(containing(root,"待应用 1 项"));description(root,"应用已确认标签").performClick();settle();
+            assertEquals("应用 1 项标签",Shadows.shadowOf(dialog()).getTitle());assertTrue(message().contains("蓝天 · 1 张"));assertFalse(message().contains("新增 · 蓝天"));assertTrue(message().contains("新增 1 条关联"));dialog().getButton(-2).performClick();
         }
         List<AssistStore.Confirmation> choices=List.of(new AssistStore.Confirmation(sky,null,"蓝天",List.of(a,b)),new AssistStore.Confirmation(0,"blue_sky","蓝天",List.of(a)));
         assertEquals(List.of(new AssistStore.BatchTag("蓝天",1,false)),store.summarize(choices));

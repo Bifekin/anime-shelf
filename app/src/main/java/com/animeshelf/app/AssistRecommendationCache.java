@@ -12,7 +12,10 @@ import java.util.function.BooleanSupplier;
 
 /** Keeps the most recent large recommendation summary for each model. */
 final class AssistRecommendationCache {
-    private static final int FORMAT=4, MIN_MEDIA=512, MAX_BYTES=64*1024*1024, MAX_LINKS=250_000;
+    private static final int FORMAT=5, MIN_MEDIA=512, MAX_BYTES=64*1024*1024, MAX_LINKS=250_000;
+    // Keep the common score entry at two bytes. Extra data exists only for merged
+    // features or a ranking score adjusted by the collection's examples.
+    private static final int HAS_SOURCE=0x8000, HAS_RAW=0x4000, RANK_MASK=0x3fff;
     // Up to 18 general, 3 character, 1 artist, 2 rating and 4 personal results per image.
     private static final int MAX_SCORES_PER_IMAGE=AssistRank.LIMIT_PER_IMAGE+10;
 
@@ -364,9 +367,14 @@ final class AssistRecommendationCache {
                     long id=0;
                     for(int j=0;j<scores;j++){
                         id=readId(in,id);
-                        int score=in.readUnsignedShort();
-                        if(score>Short.MAX_VALUE)throw new IOException("Invalid recommendation score");
-                        row.add(id,score);
+                        int packed=in.readUnsignedShort(),score=packed&RANK_MASK;
+                        var source=(packed&HAS_SOURCE)==0?row.feature:feature(features,in.readInt());
+                        int raw=(packed&HAS_RAW)==0?score:in.readUnsignedByte();
+                        if(source!=row.feature&&(source==null||row.feature==null
+                                ||source.category!=row.feature.category||mapped.getOrDefault(source.key(),0L)!=tag))
+                            throw new IOException("Invalid recommendation source");
+                        // Without HAS_RAW a score above the model range is rank-only.
+                        row.scores.add(id,score,raw,source);
                     }
                     group.add(row);
                 }
@@ -402,7 +410,13 @@ final class AssistRecommendationCache {
                     for(int i=0;i<row.scores.size();i++){
                         long id=row.scores.idAt(i);
                         writeDelta(out,id-previous);
-                        out.writeShort(row.scores.scoreAt(i));
+                        var source=row.scores.featureAt(i);
+                        int score=row.scores.scoreAt(i),rawScore=row.scores.rawAt(i);
+                        if(score<0||score>RANK_MASK)throw new IOException("Invalid recommendation rank");
+                        boolean adjusted=rawScore>=0&&rawScore!=score;
+                        out.writeShort(score|(source!=row.feature?HAS_SOURCE:0)|(adjusted?HAS_RAW:0));
+                        if(source!=row.feature)out.writeInt(featureCode(source));
+                        if(adjusted)out.writeByte(rawScore);
                         previous=id;
                     }
                 }

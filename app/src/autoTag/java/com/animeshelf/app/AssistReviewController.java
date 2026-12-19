@@ -43,6 +43,7 @@ final class AssistReviewController {
     private AssistImageSheet reviewingSheet;
     private final Map<String, LinkedReview> readyAssociations = new LinkedHashMap<>();
     private boolean associationRunning;
+    private volatile int previewTicket;
     private LinearLayout associationBar;
     private TextView associationStatus;
     private Button associationReview;
@@ -91,14 +92,34 @@ final class AssistReviewController {
 
     void discover(AssistRank.Row row) {
         if (row.tag > 0 || AssistRank.ratingCandidate(row.feature)) { chooseKnown(row); return; }
-        List<Models.MediaItem> matches = new ArrayList<>();
-        for (Models.MediaItem image : activity.currentImages()) {
-            if (row.scores.containsKey(image.id)) matches.add(image);
-        }
-        matches.sort(Comparator.<Models.MediaItem>comparingInt(image -> row.scores.get(image.id)).reversed());
+        AssistSelectionIndex index = activity.index();
+        AssistStore store=activity.currentStore();
+        int request=++previewTicket;
+        AssistRank.Result current=activity.currentResult();
+        TaskUi.interactionWorker.execute(()->{
+            if(request!=previewTicket)return;
+            try{
+                var revision=AssistRecommendationCache.reviewRevision(store);
+                var found=store.reviewImages(index.candidates(row,Set.of()),0,row.feature.key(),ignored->{});
+                index.sort(found.eligible(),row,false);
+                activity.runOnUiThread(()->{
+                    if(request==previewTicket&&activity.alive()&&activity.index()==index&&current==activity.currentResult()
+                            &&revision.sameVisibility(store)&&!activity.workflow().reviewing())
+                        previewCandidate(row,found.eligible());
+                });
+            }catch(RuntimeException error){
+                activity.runOnUiThread(()->{if(request==previewTicket&&activity.alive())Ui.toast(activity,SidecarManager.message(error));});
+            }
+        });
+    }
+
+    void cancelPreview(){previewTicket++;}
+
+    private void previewCandidate(AssistRank.Row row,List<Models.MediaItem> matches) {
         AssistImageSheet sheet = candidateSheet(row, row.title + " · 推荐图片", matches, null).browseProgress().copyTitle(row.title);
         boolean artist = AssistRank.artist(row.feature);
         String create = artist ? "新建画师标签" : AssistRank.role(row.feature) ? "新建角色标签" : "新建标签";
+        sheet.reviewButton(()->activity.workflow().fromPreview(row,sheet));
         sheet.open("新建标签", () -> AssistDialogs.input(activity, sheet.navigation, create, row.title, (form, value) -> {
             String name = value.trim();
             if (name.isEmpty()) { Ui.toast(activity, "请输入标签名称"); return; }
@@ -118,7 +139,7 @@ final class AssistReviewController {
         sheet.show();
     }
 
-    private void ignoreMenu(AssistRank.Row row, boolean rating, View anchor, Runnable close) {
+    void ignoreMenu(AssistRank.Row row, boolean rating, View anchor, Runnable close) {
         PopupMenu popup = new PopupMenu(activity, anchor);
         ignoreChoices(popup.getMenu(), row, rating, close);
         popup.show();
@@ -129,8 +150,19 @@ final class AssistReviewController {
             if (!activity.requireRecommendations()) return true;
             close.run();
             state.ignored.put(row.key(), row);
-            if (state.staged.remove(row.key()) != null) activity.persistReviewDraft();
+            AssistStore.Confirmation previous=state.staged.remove(row.key());
+            if(previous!=null)activity.persistReviewDraft();
             activity.render();
+            String impact=previous==null?"":"，已移出 "+previous.images.size()+" 张待应用标注";
+            ActionSnackbar.showUndo(activity,"本次已忽略「"+row.title+"」"+impact,()->{
+                if(!activity.alive()||!activity.requireRecommendations()
+                        ||!state.ignored.remove(row.key(),row))return;
+                if(previous!=null&&state.globalIgnores.stream().noneMatch(rule->rule.matches(row))){
+                    state.staged.putIfAbsent(row.key(),previous);
+                    activity.persistReviewDraft();
+                }
+                activity.render();
+            });
             return true;
         });
         menu.add(0, 102, 0, "全局忽略").setOnMenuItemClickListener(item -> {
@@ -142,12 +174,14 @@ final class AssistReviewController {
 
     private void ignoreGlobally(AssistStore.Ignore rule, Runnable close) {
         AssistStore currentStore = activity.currentStore();
+        int before=state.staged.values().stream().mapToInt(c->c.images.size()).sum();
         activity.work(() -> { currentStore.ignore(rule, true); return currentStore.ignores(); }, saved -> {
             close.run();
             syncGlobalIgnores(saved, activity.currentResult().links);
             activity.render();
             activity.refresh();
-            Ui.toast(activity, "已全局忽略「" + rule.label() + "」");
+            int removed=before-state.staged.values().stream().mapToInt(c->c.images.size()).sum();
+            Ui.toast(activity, "已全局忽略「" + rule.label() + "」"+(removed>0?"，移出 "+removed+" 张待应用标注":""));
         });
     }
 
@@ -236,27 +270,30 @@ final class AssistReviewController {
 
     private AssistImageSheet candidateSheet(AssistRank.Row row, String title, List<Models.MediaItem> items, Set<Long> checked) {
         AssistImageSheet page = sheet(title, items, checked);
-        if (state.showConfidence && scoredCandidate(row)) page.scores(row.scores);
+        if (state.showConfidence && scoredCandidate(row)) page.rawScores=row.scores;
         return page;
     }
 
-    private void rejectCandidate(AssistRank.Row row, List<Models.MediaItem> matches, AssistDialogs.Navigator parent) {
-        AssistImageSheet review = candidateSheet(row, row.title + " · 标记不符合", matches, new LinkedHashSet<>(mediaIds(matches)));
+    void rejectCandidate(AssistRank.Row row, List<Models.MediaItem> matches, AssistDialogs.Navigator parent) {
+        AssistImageSheet review = candidateSheet(row, row.title + " · 标记不符合", matches, new LinkedHashSet<>());
         review.open("记为不符合", () -> reject(row, review.picked(), review)).show(parent);
     }
 
-    private void reject(AssistRank.Row row, List<Models.MediaItem> rejected, AssistImageSheet parent) {
+    void reject(AssistRank.Row row, List<Models.MediaItem> rejected, AssistImageSheet parent) {
         if (rejected.isEmpty() || !activity.requireRecommendations()) return;
         boolean byFeature = row.feature != null && (AssistRank.artist(row.feature) || AssistRank.ratingCandidate(row.feature) || row.tag == 0);
         long tag = byFeature ? 0 : row.tag;
         String feature = row.feature == null ? null : row.feature.key();
         AssistStore currentStore = activity.currentStore();
         AlertDialog confirm = new GalleryDialogBuilder(activity).setTitle("记为不符合？")
-                .setMessage("这 " + rejected.size() + " 张不会再推荐此标签，可在底部“不符合标签”中查看和恢复。")
+                .setMessage("这 " + rejected.size() + " 张不会再推荐此标签，可在“忽略与不符合记录”中恢复。")
                 .setNegativeButton("取消", null)
-                .setPositiveButton("确定", (d, w) -> activity.work(() -> { currentStore.reject(feature, tag, rejected, false); return true; }, done -> {
-                    parent.dialog.dismiss();
-                    if (state.staged.remove(row.key()) != null) activity.persistReviewDraft();
+                .setPositiveButton("确定", (d, w) -> activity.work(() -> currentStore.reject(feature, tag, rejected, false), done -> {
+                    if(done.isEmpty()){Ui.toast(activity,"图片已变化，未新增不符合记录");return;}
+                    List<Models.MediaItem> changed=new ArrayList<>();
+                    for(var image:rejected)if(done.contains(image.id))changed.add(image);
+                    activity.workflow().exclude(row,changed);
+                    parent.navigation.close();
                     activity.refresh();
                 })).create();
         parent.navigation.push(confirm);
@@ -268,14 +305,14 @@ final class AssistReviewController {
         review.action("重新加入候选", () -> {
             List<Models.MediaItem> chosen = review.picked();
             if (chosen.isEmpty()) return;
-            activity.work(() -> { currentStore.reject(rejection.feature(), rejection.tag(), chosen, true); return chosen.size(); }, count -> {
+            activity.work(() -> currentStore.reject(rejection.feature(), rejection.tag(), chosen, true).size(), count -> {
                 activity.refresh();
                 Ui.toast(activity, "已恢复 " + count + " 张的候选资格");
             });
         }).show();
     }
 
-    private void chooseExisting(boolean artist, AssistDialogs.Navigator nav, BiConsumer<AlertDialog, Models.Tag> selected) {
+    void chooseExisting(boolean artist, AssistDialogs.Navigator nav, BiConsumer<AlertDialog, Models.Tag> selected) {
         AssistStore currentStore = activity.currentStore();
         activity.read(() -> {
             TagDraft draft = TagDraft.load(currentStore.library, Collections.emptyList());
@@ -350,38 +387,32 @@ final class AssistReviewController {
     private void choose(AssistRank.Row row, long tag, String feature, String name, AssistDialogs.Navigator navigation) {
         if (name.isEmpty()) { Ui.toast(activity, "请输入标签名称"); return; }
         AssistStore current = activity.currentStore();
-        List<Models.MediaItem> scope = activity.currentImages();
         String stageKey = AssistRank.rowKey(tag, row.feature);
         AssistStore.Confirmation prior = state.staged.get(stageKey);
         Set<Long> retained = prior == null ? Set.of() : new HashSet<>(mediaIds(prior.images));
         String draft = state.reviewDrafts.getString(reviewKey(stageKey, name));
-        activity.work(() -> {
+        AssistSelectionIndex index=activity.index();
+        activity.read(() -> {
             Set<Long> extra = new HashSet<>(retained);
             if (draft != null) {
                 try { extra.addAll(SelectionStore.read(activity, draft)); }
                 catch (IOException unavailable) { /* The review reports an expired draft when it opens. */ }
             }
-            return prepareReview(current, scope, row, tag, feature, extra, ignored -> {});
-        }, found -> showReview(row, tag, feature, name, found, navigation));
+            return prepareReview(current, index, row, tag, feature, extra, ignored -> {});
+        }, found -> { if(activity.index()==index&&navigation.active())showReview(row, tag, feature, name, found, navigation); });
     }
 
-    private static AssistStore.ReviewImages prepareReview(AssistStore current, List<Models.MediaItem> scope,
+    private static AssistStore.ReviewImages prepareReview(AssistStore current, AssistSelectionIndex index,
                                                           AssistRank.Row row, long tag, String feature,
                                                           Set<Long> retained, IntConsumer progress) {
-        List<Models.MediaItem> candidates = new ArrayList<>();
-        for (Models.MediaItem image : scope) {
-            if (row.scores.containsKey(image.id) || retained.contains(image.id)) candidates.add(image);
-        }
-        AssistStore.ReviewImages found = current.reviewImages(candidates, tag, row.tag > 0 ? null : feature, progress);
-        found.eligible().sort(Comparator.<Models.MediaItem>comparingInt(image -> row.scores.getOrDefault(image.id, 0)).reversed());
-        return found;
+        return current.reviewImages(index.candidates(row,retained),tag,row.tag>0?null:feature,progress);
     }
 
-    private String reviewKey(String stageKey, String name) {
+    String reviewKey(String stageKey, String name) {
         return activity.currentEngine().id + "|" + stageKey + "|" + name;
     }
 
-    private void loadRemaining(AssistImageSheet sheet, AssistRank.Row row, long tag, String feature) {
+    void loadRemaining(AssistImageSheet sheet, AssistRank.Row row, long tag, String feature) {
         List<Models.MediaItem> scope = activity.currentImages();
         if (AssistRank.ratingCandidate(row.feature) || (row.feature != null && AssistRank.artist(row.feature))
                 || row.scores.size() >= scope.size()) return;
@@ -389,7 +420,8 @@ final class AssistReviewController {
         AssistStore current = activity.currentStore();
         int[] offset = {0};
         record Page(AssistStore.ReviewImages found, int end) {}
-        sheet.more(() -> activity.work(() -> {
+        int version=sheet.pane==null?0:sheet.pane.version;
+        sheet.more(() -> activity.read(() -> {
             int end = offset[0];
             List<Models.MediaItem> page = new ArrayList<>();
             while (end < scope.size()) {
@@ -405,6 +437,7 @@ final class AssistReviewController {
         }, page -> {
             // Only commit the cursor if this exact sheet can still consume its page.
             if (!sheet.dialog.isShowing() || !sheet.navigation.active() || current != activity.currentStore()) return;
+            if(sheet.pane!=null&&sheet.pane.version!=version)return;
             sheet.append(page.found(), page.end() < scope.size());
             offset[0] = page.end();
         }));
@@ -419,49 +452,26 @@ final class AssistReviewController {
             return;
         }
         String stageKey = AssistRank.rowKey(tag, row.feature);
-        AssistStore.Confirmation prior = state.staged.get(stageKey);
-        String draftKey = reviewKey(stageKey, name);
-        Set<Long> checked = new LinkedHashSet<>();
-        boolean sameTarget = prior != null && prior.tag == tag && prior.name.equals(name);
-        if (sameTarget) for (Models.MediaItem image : prior.images) checked.add(image.id);
-        if (!sameTarget || row.tag != tag) checked.addAll(row.scores.keySet());
+        String draftKey = reviewKey(stageKey,name);
+        Set<Long> checked=null;
         String draft = state.reviewDrafts.getString(draftKey);
         if (draft != null) {
             try {
                 List<Long> restored = SelectionStore.read(activity, draft);
-                checked.clear();
-                checked.addAll(restored);
+                checked=new LinkedHashSet<>(restored);
             } catch (IOException unavailable) {
                 Ui.toast(activity, "暂存的核对选择已失效");
             } finally {
                 state.reviewDrafts.remove(draftKey);
             }
         }
-        AssistImageSheet review = candidateSheet(row, name + " · 核对标签", found.eligible(), checked).browseProgress().copyTitle(name);
-        review.existing = found.tagged();
-        loadRemaining(review, row, tag, feature);
-        review.editInViewer(id -> openReviewViewer(review, draftKey, name, id));
-        review.open("加入本批", () -> {
-            if (!activity.requireRecommendations()) return;
-            List<Models.MediaItem> additions = review.pickedNew();
-            if (additions.isEmpty()) {
-                state.staged.remove(stageKey);
-                Ui.toast(activity, "所选图片已有此标签，没有新增标注");
-            } else {
-                state.staged.put(stageKey, new AssistStore.Confirmation(tag, artist || rating ? feature : null, name, additions, false));
-            }
-            activity.persistReviewDraft();
-            navigation.close();
-            activity.render();
-        }).open("不符合", () -> reject(row, review.picked(), review))
-                .popup("忽略标签", anchor -> ignoreMenu(row, rating, anchor, review.dialog::dismiss))
-                .show(navigation);
+        activity.workflow().detail(row,tag,name,found,navigation,checked);
     }
 
     private void associate(AssistRank.Row row, Models.Tag tag, AssistDialogs.Navigator navigation) {
         if (!activity.requireRecommendations()) return;
         AssistStore current = activity.currentStore();
-        List<Models.MediaItem> scope = activity.currentImages();
+        AssistSelectionIndex index=activity.index();
         int total = row.scores.size();
         navigation.close();
         associationRunning = true;
@@ -475,7 +485,7 @@ final class AssistReviewController {
                 activity.sendBroadcast(new Intent(activity.getPackageName() + ".FILES_CHANGED").setPackage(activity.getPackageName()));
                 activity.runOnUiThread(() -> { if (activity.alive()) updateAssociation("正在准备「" + tag.name + "」 · 0 / " + total + " 张"); });
                 long[] lastUpdate = {0};
-                AssistStore.ReviewImages found = prepareReview(current, scope, row, tag.id, row.feature.key(), Set.of(), done -> {
+                AssistStore.ReviewImages found = prepareReview(current, index, row, tag.id, row.feature.key(), Set.of(), done -> {
                     long now = SystemClock.elapsedRealtime();
                     if (done != total && now - lastUpdate[0] < 150) return;
                     lastUpdate[0] = now;
@@ -532,7 +542,7 @@ final class AssistReviewController {
         return out;
     }
 
-    private void openReviewViewer(AssistImageSheet sheet, String key, String label, long id) {
+    void openReviewViewer(AssistImageSheet sheet, String key, String label, long id) {
         try {
             String selectionToken = SelectionStore.save(activity, mediaIds(sheet.images));
             String picks = SelectionStore.save(activity, new ArrayList<>(sheet.checked));

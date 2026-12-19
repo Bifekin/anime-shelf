@@ -5,6 +5,8 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteStatement;
 import java.util.*;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
 import java.util.zip.*;
 
 /** Local model scores and review history. Only an explicit confirmation reaches media_tags. */
@@ -548,36 +550,30 @@ public final class AssistStore {
         }
         return valid;
     }
-    void reject(String feature,long tag,List<Models.MediaItem> chosen,boolean undo){
-        if(chosen==null||chosen.isEmpty()||tag<=0&&feature==null)return;
+    Set<Long> reject(String feature,long tag,List<Models.MediaItem> chosen,boolean undo){
+        if(chosen==null||chosen.isEmpty()||tag<=0&&feature==null)return Set.of();
         SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();try{
             Set<Long> targetIds=currentIds(chosen);
             if(!targetIds.isEmpty()){
-                if(tag>0){
-                    String statement=undo
+                String statement;
+                if(tag>0)statement=undo
                             ?"DELETE FROM autotag_excluded WHERE tag_id=? AND media_id=?"
                             :"INSERT OR IGNORE INTO autotag_excluded(tag_id,media_id) VALUES(?,?)";
-                    try(SQLiteStatement stmt=sql.compileStatement(statement)){
-                        stmt.bindLong(1,tag);
-                        for(long id:targetIds){
-                            stmt.bindLong(2,id);
-                            if(undo)stmt.executeUpdateDelete();else stmt.executeInsert();
-                        }
-                    }
-                }else{
-                    String statement=undo
+                else statement=undo
                             ?"DELETE FROM assist_rejected WHERE feature=? AND media_id=?"
                             :"INSERT OR IGNORE INTO assist_rejected(feature,media_id) VALUES(?,?)";
-                    try(SQLiteStatement stmt=sql.compileStatement(statement)){
-                        stmt.bindString(1,feature);
-                        for(long id:targetIds){
-                            stmt.bindLong(2,id);
-                            if(undo)stmt.executeUpdateDelete();else stmt.executeInsert();
-                        }
+                try(SQLiteStatement stmt=sql.compileStatement(statement)){
+                    if(tag>0)stmt.bindLong(1,tag);
+                    else stmt.bindString(1,feature);
+                    for(var it=targetIds.iterator();it.hasNext();){
+                        stmt.bindLong(2,it.next());
+                        boolean changed=undo?stmt.executeUpdateDelete()>0:stmt.executeInsert()!=-1;
+                        if(!changed)it.remove();
                     }
                 }
             }
             sql.setTransactionSuccessful();
+            return targetIds;
         }finally{sql.endTransaction();}
     }
     int apply(List<Confirmation> decisions)throws Exception{
@@ -600,9 +596,11 @@ public final class AssistStore {
                 throw new IllegalStateException("图库或显示范围已变化，请重新核对");
             SQLiteDatabase sql=db();sql.beginTransactionNonExclusive();try{
                 Map<Long,Set<Long>> additions=new LinkedHashMap<>();
-                AnnotationInputs inputs=annotationInputs(decisions);
+                if(approved!=null)approved.seal.check(decisions);
+                AnnotationInputs inputs=annotationInputs(decisions,()->false);
                 Map<String,Long> mappings=mappings();
                 TagDraft draft=TagDraft.load(library,Collections.emptyList());
+                ReviewRules rules=new ReviewRules(draft,mappings);
                 Set<Long> authors=AssistRank.artistTags(this,draft),characters=AssistRank.characterTags(this),artistPicked=new HashSet<>();
                 for(Confirmation c:decisions){
                     if(c.images.isEmpty())continue;
@@ -620,7 +618,11 @@ public final class AssistStore {
                         throw new IllegalArgumentException("请使用对应的候选类型确认标签");
                     List<Models.MediaItem> eligible=new ArrayList<>();
                     for(Models.MediaItem m:c.images){
-                        if(!inputs.eligible(m,c.feature,tag,artist,authors,artistPicked))continue;
+                        String source=c.source(m.id);
+                        if(!rules.allows(c,source,tag,false)||!inputs.eligible(m,source,tag,artist,authors,artistPicked)){
+                            if(approved!=null)throw new IllegalStateException("标注或映射范围已变化，请重新核对");
+                            continue;
+                        }
                         eligible.add(m);
                     }
                     if(eligible.isEmpty())continue;
@@ -653,11 +655,14 @@ public final class AssistStore {
                         sql.execSQL("INSERT INTO assist_added(batch_id,media_id,tag_id)"
                                 +" SELECT ?,media_id,tag_id FROM media_tags WHERE tag_id=? AND media_id IN("
                                 +BulkMetadataEdit.marks(part.size())+")",args.toArray());
+                        if(android.database.DatabaseUtils.longForQuery(sql,"SELECT changes()",null)!=part.size())
+                            throw new IllegalStateException("实际新增的标注范围已变化，请重新核对");
                     }
                     count+=ids.size();
                 }
+                if(approved!=null)approved.seal.check(decisions);
                 if(visibility!=com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision()
-                        ||approved!=null&&count!=approved.total())
+                        ||approved!=null&&(count!=approved.total()||approved.epoch!=library.fileEpoch()))
                     throw new IllegalStateException("可应用的标注范围已变化，请重新核对");
                 if(batch>0)ModelUndo.RECOMMENDATION.capture(sql,batch);
                 if(batch>0&&session!=null)sql.execSQL("INSERT INTO assist_review_batches(batch_id,session,ordinal) SELECT ?,?,COALESCE(MAX(ordinal),0)+1 FROM assist_review_batches WHERE session=?",new Object[]{batch,session,session});
@@ -680,23 +685,94 @@ public final class AssistStore {
         }
     }
 
-    private AnnotationInputs annotationInputs(List<Confirmation> decisions){
+    private static void checkCancelled(BooleanSupplier cancelled){
+        if(cancelled.getAsBoolean())throw new CancellationException();
+    }
+
+    private AnnotationInputs annotationInputs(List<Confirmation> decisions,BooleanSupplier cancelled){
         Set<Long> selected=new LinkedHashSet<>();
-        for(Confirmation decision:decisions)for(Models.MediaItem image:decision.images)selected.add(image.id);
+        for(Confirmation decision:decisions){
+            checkCancelled(cancelled);
+            for(Models.MediaItem image:decision.images)selected.add(image.id);
+        }
         List<Long> ids=new ArrayList<>(selected);
-        Map<Long,AutoTagStore.Version> revisions=index.versions(ids);
+        Map<Long,AutoTagStore.Version> revisions=new HashMap<>();
+        boolean checkHidden=com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp();
         Map<Long,Set<Long>> tags=new HashMap<>(),excluded=new HashMap<>();
         Map<Long,Set<String>> rejected=new HashMap<>();
         for(int start=0;start<ids.size();start+=READ_PAGE){
+            checkCancelled(cancelled);
             List<Long> part=ids.subList(start,Math.min(ids.size(),start+READ_PAGE));
+            revisions.putAll(index.versions(part));
             String marks=BulkMetadataEdit.marks(part.size());
             String[] args=part.stream().map(String::valueOf).toArray(String[]::new);
             String in=" WHERE media_id IN("+marks+")";
+            // Displaying hidden files is not permission to include them in automatic annotation.
+            if(checkHidden)try(Cursor hidden=db().rawQuery("SELECT id FROM media WHERE hidden<>0 AND id IN("+marks+")",args)){
+                while(hidden.moveToNext())revisions.remove(hidden.getLong(0));
+            }
             tags.putAll(relations("media_tags","tag_id",in,args,rows->rows.getLong(1)));
             excluded.putAll(relations("autotag_excluded","tag_id",in,args,rows->rows.getLong(1)));
             rejected.putAll(relations("assist_rejected","feature",in,args,rows->rows.getString(1)));
         }
         return new AnnotationInputs(revisions,tags,excluded,rejected);
+    }
+
+    private final class ReviewRules {
+        final Map<String,Long> explicit;
+        final TagDraft draft;
+        final Set<Long> ignoredTags=new HashSet<>();
+        final Set<String> ignoredFeatures=new HashSet<>();
+        final Map<String,Long> inferred=new HashMap<>();
+        Map<String,Long> normalized;
+
+        ReviewRules(TagDraft draft,Map<String,Long> explicit){
+            this.draft=draft;
+            this.explicit=explicit;
+            for(Ignore rule:ignores()){
+                if(rule.tag>0)ignoredTags.add(rule.tag);
+                else ignoredFeatures.add(rule.feature);
+            }
+        }
+
+        private long infer(String source){
+            if(normalized==null)normalized=AssistRank.normalizedNames(draft);
+            boolean artist=source.startsWith("artist:"),character=source.startsWith("character:");
+            String key=artist||character?source.substring(source.indexOf(':')+1):source;
+            Long id=AssistRank.inferredTag(normalized,key,artist,character);
+            return id==null?0L:id;
+        }
+
+        boolean allows(Confirmation choice,String source,long tag,boolean automatic){
+            if(ignoredTags.contains(tag)||source!=null&&ignoredFeatures.contains(source))return false;
+            if(automatic&&(source==null||tag<=0||AssistRank.ratingFeature(source)!=null))return false;
+            if(!choice.tracked&&!automatic||source==null||AssistRank.ratingFeature(source)!=null)return true;
+            Long current=explicit.get(source);
+            if(current==null)current=inferred.computeIfAbsent(source,this::infer);
+            return tag>0&&current==tag;
+        }
+    }
+
+    /** Protect the approved identity even if the caller reuses mutable MediaItem instances. */
+    private static final class Approval {
+        private final long[] ids;
+        private final Map<Long,AutoTagStore.Version> versions;
+
+        Approval(List<Confirmation> accepted,Map<Long,AutoTagStore.Version> versions){
+            this.versions=versions;
+            this.ids=new long[accepted.stream().mapToInt(c->c.images.size()).sum()];
+            int offset=0;
+            for(Confirmation choice:accepted)for(var item:choice.images)ids[offset++]=item.id;
+        }
+
+        void check(List<Confirmation> decisions){
+            int offset=0;
+            for(Confirmation choice:decisions)for(var item:choice.images){
+                long id=ids[offset++];
+                if(item.id!=id||!versions.get(id).matches(item))
+                    throw new IllegalStateException("预览图片已变化，请重新核对");
+            }
+        }
     }
 
     record BatchTag(String name,int count,boolean added) {}
@@ -707,36 +783,93 @@ public final class AssistStore {
     List<BatchTag> summarize(List<Confirmation> decisions,Set<Long> created){
         return preview(decisions,created).tags;
     }
-    record Preview(List<BatchTag> tags,List<Confirmation> decisions,long epoch,long visibility) {
+    record Preview(List<BatchTag> tags,List<Confirmation> decisions,long epoch,long visibility,
+                   int skipped,int conflicts,int existing,Approval seal) {
         int total(){return tags.stream().mapToInt(BatchTag::count).sum();}
     }
     Preview preview(List<Confirmation> decisions,Set<Long> created){
+        return preview(decisions,created,false,()->false);
+    }
+
+    Preview previewBatch(List<Confirmation> decisions,Set<Long> created){
+        return previewBatch(decisions,created,()->false);
+    }
+
+    Preview previewBatch(List<Confirmation> decisions,Set<Long> created,BooleanSupplier cancelled){
+        return preview(decisions,created,true,cancelled);
+    }
+
+    private Preview preview(List<Confirmation> decisions,Set<Long> created,boolean automatic,BooleanSupplier cancelled){
+        checkCancelled(cancelled);
         long visibility=com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision(),epoch=library.fileEpoch();
         List<Confirmation> accepted=new ArrayList<>();
         TagDraft draft=TagDraft.load(library,Collections.emptyList());Map<String,Long> links=mappings();
+        ReviewRules rules=new ReviewRules(draft,links);
         Map<String,Set<Long>> grouped=new LinkedHashMap<>();Map<String,String> names=new LinkedHashMap<>();
         Map<String,Boolean> added=new HashMap<>();
-        AnnotationInputs inputs=annotationInputs(decisions);
+        AnnotationInputs inputs=annotationInputs(decisions,cancelled);
         Set<Long> authors=AssistRank.artistTags(this,draft),artistPicked=new HashSet<>();
+        Set<Long> characters=AssistRank.characterTags(this);
+        // Never decide between different artists by iteration order in a bulk operation.
+        // Multiple features identifying the same destination are one vote, not a conflict.
+        Map<Long,Long> destinations=new HashMap<>();
+        if(automatic)for(Confirmation choice:decisions){
+            if(!choice.artist()||choice.tag<=0||characters.contains(choice.tag)||!engine.supportsArtists())continue;
+            Models.Tag target=draft.tags.get(choice.tag);
+            if(target==null||!target.name.equals(choice.name)||AssistRank.reservedRating(target.name))continue;
+            int i=0;
+            for(var image:choice.images){
+                if(i++%READ_PAGE==0)checkCancelled(cancelled);
+                String source=choice.source(image.id);
+                if(!rules.allows(choice,source,choice.tag,true)
+                        ||!inputs.eligible(image,source,choice.tag,true,authors,artistPicked))continue;
+                destinations.merge(image.id,choice.tag,(a,b)->a.equals(b)?a:0L);
+            }
+        }
+        int submitted=0,conflicts=0,existing=0,total=0;
         for(Confirmation choice:decisions){
+            checkCancelled(cancelled);
+            submitted+=choice.images.size();
             AssistRank.Feature level=AssistRank.ratingFeature(choice.feature);
+            if(automatic&&(choice.tag<=0||level!=null))continue;
             long id=choice.tag>0?choice.tag:level!=null?AssistRank.ratingTag(draft,level.key):links.getOrDefault(choice.feature,draft.names.getOrDefault(choice.name,0L));
             Models.Tag tag=id>0?draft.tags.get(id):null;
+            if((choice.tracked||automatic)&&id>0&&(tag==null||!tag.name.equals(choice.name)))continue;
             if(id>0&&tag==null)throw new IllegalArgumentException("标签已不存在，请刷新候选");
             String name=tag==null?choice.name:tag.name,key=id>0?"t"+id:"n"+name;
-            boolean artist=choice.feature!=null&&choice.feature.startsWith("artist:");
+            boolean artist=choice.artist();
+            if((level!=null?!level.key.equals(AssistRank.ratingLevel(name)):AssistRank.reservedRating(name))
+                    ||(!artist&&level==null&&(authors.contains(id)||AssistRank.artistPrefix(name)))
+                    ||(artist&&(!engine.supportsArtists()||characters.contains(id))))continue;
             Set<Long> selected=grouped.computeIfAbsent(key,k->new LinkedHashSet<>());names.put(key,name);added.put(key,id==0||created.contains(id));
             List<Models.MediaItem> matched=new ArrayList<>();
+            Map<Long,String> sources=choice.tracked||automatic?new HashMap<>():null;
+            int i=0;
             for(Models.MediaItem image:choice.images){
-                if(!inputs.eligible(image,choice.feature,id,artist,authors,artistPicked))continue;
-                if(selected.add(image.id))matched.add(image);
+                if(i++%READ_PAGE==0)checkCancelled(cancelled);
+                String source=choice.source(image.id);
+                if(!rules.allows(choice,source,id,automatic))continue;
+                if(!inputs.eligible(image,source,id,artist,authors,artistPicked)){
+                    if(inputs.tags.getOrDefault(image.id,Set.of()).contains(id))existing++;
+                    continue;
+                }
+                if(artist&&automatic&&destinations.getOrDefault(image.id,0L)==0L){conflicts++;continue;}
+                if(!selected.add(image.id))continue;
+                matched.add(image);
+                if(sources!=null&&source!=null)sources.put(image.id,source);
                 if(artist)artistPicked.add(image.id);
             }
-            if(!matched.isEmpty())accepted.add(new Confirmation(id,choice.feature,name,List.copyOf(matched),choice.updateMapping));
+            total+=matched.size();
+            if(!matched.isEmpty())accepted.add(new Confirmation(id,choice.feature,name,matched,
+                    !automatic&&choice.updateMapping,sources));
         }
         List<BatchTag> summary=new ArrayList<>();
         for(String key:grouped.keySet())if(!grouped.get(key).isEmpty())summary.add(new BatchTag(names.get(key),grouped.get(key).size(),added.get(key)));
-        return new Preview(List.copyOf(summary),List.copyOf(accepted),epoch,visibility);
+        checkCancelled(cancelled);
+        if(visibility!=com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision()||epoch!=library.fileEpoch())
+            throw new IllegalStateException("图库或显示范围已变化，请重新核对");
+        return new Preview(List.copyOf(summary),List.copyOf(accepted),epoch,visibility,submitted-total,
+                conflicts,existing,new Approval(accepted,inputs.revisions));
     }
     private long lastBatchId(String session){
         String from=session==null?"assist_batch b WHERE NOT EXISTS(SELECT 1 FROM assist_review_batches r WHERE r.batch_id=b.id)"
@@ -803,8 +936,21 @@ public final class AssistStore {
     static final class Confirmation {
         final long tag; final String feature,name; final List<Models.MediaItem> images;
         final boolean updateMapping;
+        final Map<Long,String> sources;
+        final boolean tracked;
         Confirmation(long tag,String feature,String name,List<Models.MediaItem> images){this(tag,feature,name,images,true);}
-        Confirmation(long tag,String feature,String name,List<Models.MediaItem> images,boolean updateMapping){this.tag=tag;this.feature=feature;this.name=name;this.images=images;this.updateMapping=updateMapping;}
+        Confirmation(long tag,String feature,String name,List<Models.MediaItem> images,boolean updateMapping){
+            this(tag,feature,name,images,updateMapping,null);
+        }
+        Confirmation(long tag,String feature,String name,List<Models.MediaItem> images,boolean updateMapping,
+                     Map<Long,String> sources){
+            this.tag=tag;this.feature=feature;this.name=name;this.images=List.copyOf(images);
+            this.updateMapping=updateMapping;
+            tracked=sources!=null;
+            this.sources=sources==null?Map.of():Map.copyOf(sources);
+        }
+        String source(long imageId){return sources.getOrDefault(imageId,feature);}
+        boolean artist(){return feature!=null&&feature.startsWith("artist:");}
     }
     private ModelTasks tasks(){return new ModelTasks(library);}
     AutoTagStore.Scan scan(){return tasks().latest(ModelTasks.RECOGNITION);}

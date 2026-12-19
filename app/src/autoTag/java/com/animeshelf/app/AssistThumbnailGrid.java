@@ -18,6 +18,8 @@ final class AssistThumbnailGrid extends RecyclerView {
         setItemAnimator(null);
     }
 
+    void hideProgress(){if(progress!=null)progress.setFraction(-1);}
+
     void track(BrowseProgress line){progress=line;}
 
     // Called after the adapter and layout agree; no callbacks are posted beyond the sheet lifetime.

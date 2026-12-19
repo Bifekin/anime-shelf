@@ -17,7 +17,9 @@ import com.animeshelf.app.AssistRecommendationAdapter.Line;
 final class AssistGroupViewport extends RecyclerView.OnScrollListener implements View.OnLayoutChangeListener {
     private final RecyclerView rows;
     private final LinearLayoutManager layout;
-    private final TextView pinned;
+    private final TextView pinned,quick;
+    private Line boundTitle;
+    private final int titleInset;
     final BrowseProgress progress;
     private final int minHeader,thickness;
     private final AssistRecommendationAdapter adapter;
@@ -51,7 +53,15 @@ final class AssistGroupViewport extends RecyclerView.OnScrollListener implements
         progress=new BrowseProgress(rows.getContext());
         ((FrameLayout)pinned.getParent()).addView(progress,new FrameLayout.LayoutParams(
                 -1,thickness,Gravity.TOP));
+        titleInset=Ui.dp(rows.getContext(),16);
+        quick=AssistRecommendationAdapter.groupAction(rows.getContext());
+        FrameLayout.LayoutParams action=new FrameLayout.LayoutParams(-2,-2,Gravity.END|Gravity.TOP);
+        action.setMarginEnd(Ui.dp(rows.getContext(),12));
+        ((FrameLayout)pinned.getParent()).addView(quick,action);
+        quick.setOnClickListener(v->adapter.activateExtra(pinnedAt,false));
+        quick.setOnLongClickListener(v->adapter.activateExtra(pinnedAt,true));
         pinned.setOnClickListener(v->adapter.activate(pinnedAt,false));
+        pinned.setOnLongClickListener(v->adapter.activate(pinnedAt,true));
         rows.addOnScrollListener(this);
         rows.addOnLayoutChangeListener(this);
         pinned.addOnLayoutChangeListener(this);
@@ -63,6 +73,9 @@ final class AssistGroupViewport extends RecyclerView.OnScrollListener implements
         pinned.removeOnLayoutChangeListener(this);
         rows.removeCallbacks(sync);
         pinned.setOnClickListener(null);
+        pinned.setOnLongClickListener(null);
+        quick.setOnClickListener(null);
+        quick.setOnLongClickListener(null);
     }
 
     private final Runnable sync=this::update;
@@ -219,6 +232,8 @@ final class AssistGroupViewport extends RecyclerView.OnScrollListener implements
     private void hide(){
         pinnedAt=-1;
         pinned.setVisibility(View.INVISIBLE);
+        boundTitle=null;
+        quick.setVisibility(View.GONE);
         progress.setFraction(-1);
     }
 
@@ -233,14 +248,26 @@ final class AssistGroupViewport extends RecyclerView.OnScrollListener implements
             return;
         }
         pinnedAt=group.header;
-        String label=adapter.lines().get(pinnedAt-1).text();
-        if(!label.contentEquals(pinned.getText()))pinned.setText(label);
+        Line line=adapter.lines().get(pinnedAt-1);
+        if(boundTitle!=line){
+            boundTitle=line;
+            pinned.setText(line.text());
+            AssistRecommendationAdapter.bindExtra(quick,line.extra());
+            int reserve=0;
+            if(line.extra()!=null){
+                quick.measure(View.MeasureSpec.UNSPECIFIED,View.MeasureSpec.UNSPECIFIED);
+                reserve=quick.getMeasuredWidth()+Ui.dp(rows.getContext(),12);
+            }
+            pinned.setPaddingRelative(titleInset,pinned.getPaddingTop(),titleInset+reserve,pinned.getPaddingBottom());
+        }
         pinned.setVisibility(View.VISIBLE);
         int height=Math.max(minHeader,pinned.getHeight());
         int index=groups.indexOf(group);
         View next=index+1<groups.size()?layout.findViewByPosition(groups.get(index+1).header):null;
         int push=next==null?0:Math.min(0,layout.getDecoratedTop(next)-top-height);
         pinned.setTranslationY(top+push);
+        if(quick.getVisibility()==View.VISIBLE)
+            quick.setTranslationY(top+push+(height-quick.getMeasuredHeight())/2);
         progress.setTranslationY(top+push+height-thickness);
         int bottom=rows.getHeight()-rows.getPaddingBottom();
         int available=bottom-top-height;

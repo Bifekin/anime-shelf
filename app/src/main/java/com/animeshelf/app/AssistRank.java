@@ -99,8 +99,11 @@ final class AssistRank {
     }
     static final class Row {
         final long tag;final Feature feature;final String title;
-        final RowScores scores=new RowScores();
-        Row(long tag,Feature feature,String title){this.tag=tag;this.feature=feature;this.title=title;}
+        final RowScores scores;
+        Row(long tag,Feature feature,String title){
+            this.tag=tag;this.feature=feature;this.title=title;
+            scores=new RowScores(feature);
+        }
         void add(long id,int score){scores.add(id,score);}
         String key(){return rowKey(tag,feature);}
     }
@@ -108,16 +111,27 @@ final class AssistRank {
     static final class RowScores extends AbstractMap<Long,Integer> {
         private long[] ids=new long[0];
         private short[] scores=new short[0];
-        private int size;
-        private long sum;
+        // Most rows have just one feature and no personal adjustment. Keep their original
+        // two-array layout. Only mixed-source or adjusted rows need parallel storage.
+        private final Feature primary;
+        private Feature[] features;
+        private short[] raw;
+        private int size,rawCount;
+        private long sum,rawSum;
 
+        RowScores(){this(null);}
+        RowScores(Feature primary){this.primary=primary;}
         void add(long id,int score){
+            add(id,score,score,primary);
+        }
+        void add(long id,int score,int confidence,Feature source){
             int at=size==0||id>ids[size-1] ? -size-1 : Arrays.binarySearch(ids,0,size,id);
             if(at>=0){
-                if(score>scores[at]){
-                    sum+=score-scores[at];
-                    scores[at]=(short)score;
-                }
+                int previous=rawAt(at);
+                if(score<scores[at]||score==scores[at]&&confidence<=previous)return;
+                if(previous>=0){rawSum-=previous;rawCount--;}
+                sum+=score-scores[at];
+                set(at,score,confidence,source);
                 return;
             }
             at=-at-1;
@@ -125,21 +139,63 @@ final class AssistRank {
                 int capacity=size+Math.max(1,size/2);
                 ids=Arrays.copyOf(ids,capacity);
                 scores=Arrays.copyOf(scores,capacity);
+                if(raw!=null)raw=Arrays.copyOf(raw,capacity);
+                if(features!=null)features=Arrays.copyOf(features,capacity);
             }
             if(at<size){
                 System.arraycopy(ids,at,ids,at+1,size-at);
                 System.arraycopy(scores,at,scores,at+1,size-at);
+                if(raw!=null)System.arraycopy(raw,at,raw,at+1,size-at);
+                if(features!=null)System.arraycopy(features,at,features,at+1,size-at);
             }
             ids[at]=id;
-            scores[at]=(short)score;
             size++;
+            set(at,score,confidence,source);
             sum+=score;
+        }
+
+        private void set(int at,int score,int confidence,Feature source){
+            if(source!=null&&linkable(source)&&confidence>=0&&confidence<=255){
+                rawSum+=confidence;
+                rawCount++;
+            }
+            if(source!=primary&&features==null){
+                features=new Feature[ids.length];
+                Arrays.fill(features,0,size,primary);
+            }
+            if(features!=null)features[at]=source;
+            if(raw==null&&source!=null&&linkable(source)&&confidence!=score)raw=scores.clone();
+            if(raw!=null)raw[at]=(short)confidence;
+            scores[at]=(short)score;
+        }
+
+        Feature featureAt(int at){return features==null?primary:features[at];}
+        int rawAt(int at){
+            Feature feature=featureAt(at);
+            if(feature==null||!linkable(feature))return -1;
+            // A ranking-only input can exceed 255. It is never a probability; in
+            // particular, don't wrap it to a byte when another item is adjusted.
+            int value=raw==null?scores[at]:raw[at];
+            return value<0||value>255?-1:value;
+        }
+        String sourceAt(int at){
+            Feature feature=featureAt(at);
+            return feature==null?null:feature.key();
+        }
+        int rawScore(long id){
+            int at=Arrays.binarySearch(ids,0,size,id);
+            return at<0?-1:rawAt(at);
+        }
+        String source(long id){
+            int at=Arrays.binarySearch(ids,0,size,id);
+            return at<0?null:sourceAt(at);
         }
 
         @Override public int size(){return size;}
         long idAt(int offset){return ids[offset];}
         int scoreAt(int offset){return scores[offset];}
         double mean(){return size==0?0:(double)sum/size;}
+        double rawMean(){return rawCount==0?-1:(double)rawSum/rawCount;}
 
         @Override public Integer get(Object key){
             if(!(key instanceof Long id))return null;
@@ -174,13 +230,16 @@ final class AssistRank {
         return (feature!=null&&role(feature)?"c":"")+(tag>0?"t"+tag:"f"+feature.key);
     }
     private static void addRow(Map<String,Row> rows,long tag,Feature feature,String title,long imageId,int score){
+        addRow(rows,tag,feature,title,imageId,score,score);
+    }
+    private static void addRow(Map<String,Row> rows,long tag,Feature feature,String title,long imageId,int score,int raw){
         String key=rowKey(tag,feature);
         Row row=rows.get(key);
         if(row==null){
             row=new Row(tag,feature,title);
             rows.put(key,row);
         }
-        row.add(imageId,score);
+        row.scores.add(imageId,score,raw,feature);
     }
     static final class Result {
         final List<Row> known=new ArrayList<>(),novel=new ArrayList<>(),characters=new ArrayList<>(),artists=new ArrayList<>(),ratings=new ArrayList<>();
@@ -404,35 +463,39 @@ final class AssistRank {
             }
         }
     }
-    private static Map<String,Long> matched(AssistStore store,TagDraft tags,List<Feature> features){
-        Map<String,Long> result=store.mappings();
+    static Map<String,Long> normalizedNames(TagDraft tags){
         Map<String,Long> currentNormalized=new HashMap<>();
         for(Models.Tag t:tags.tags.values()){
             if(t.name!=null)currentNormalized.merge(t.name.toLowerCase(Locale.ROOT),t.id,Math::min);
         }
         Map<String,Long> aliasNormalized=new HashMap<>();
         tags.names.forEach((name,id)->aliasNormalized.merge(name.toLowerCase(Locale.ROOT),id,Math::min));
-        Map<String,Long> normalized=new HashMap<>(aliasNormalized);
-        normalized.putAll(currentNormalized);
+        aliasNormalized.putAll(currentNormalized);
+        return aliasNormalized;
+    }
+
+    // An explicit mapping takes precedence. Apply the same fallback to tag names and
+    // aliases when rebuilding suggestions and when revalidating a previously staged source.
+    static Long inferredTag(Map<String,Long> normalized,String key,boolean isArtist,boolean isRole){
+        String rawKey=key.toLowerCase(Locale.ROOT);
+        String spacedLabel=rawKey.replace('_',' ');
+        Long id=normalized.get(rawKey);
+        if(id==null)id=normalized.get(spacedLabel);
+        if(id==null&&(isArtist||isRole)){
+            for(String prefix:isArtist?ARTIST_PREFIXES:ROLE_PREFIXES){
+                id=normalized.get(prefix+rawKey);
+                if(id==null)id=normalized.get(prefix+spacedLabel);
+                if(id!=null)break;
+            }
+        }
+        return id;
+    }
+
+    private static Map<String,Long> matched(AssistStore store,TagDraft tags,List<Feature> features){
+        Map<String,Long> result=store.mappings();
+        Map<String,Long> normalized=normalizedNames(tags);
         for(Feature f:features)if(linkable(f)&&!result.containsKey(f.key())){
-            String rawKey=f.key.toLowerCase(Locale.ROOT);
-            String spacedLabel=f.label.toLowerCase(Locale.ROOT);
-            Long id=normalized.get(rawKey);
-            if(id==null)id=normalized.get(spacedLabel);
-            if(id==null&&artist(f)){
-                for(String prefix:ARTIST_PREFIXES){
-                    id=normalized.get(prefix+rawKey);
-                    if(id==null)id=normalized.get(prefix+spacedLabel);
-                    if(id!=null)break;
-                }
-            }
-            if(id==null&&role(f)){
-                for(String prefix:ROLE_PREFIXES){
-                    id=normalized.get(prefix+rawKey);
-                    if(id==null)id=normalized.get(prefix+spacedLabel);
-                    if(id!=null)break;
-                }
-            }
+            Long id=inferredTag(normalized,f.key,artist(f),role(f));
             if(id!=null)result.put(f.key(),id);
         }
         return result;
@@ -634,7 +697,8 @@ final class AssistRank {
                                 if(target==null)rows.put(key,local);
                                 else{
                                     for(int i=0;i<local.scores.size();i++){
-                                        target.add(local.scores.idAt(i),local.scores.scoreAt(i));
+                                        target.scores.add(local.scores.idAt(i),local.scores.scoreAt(i),
+                                                local.scores.rawAt(i),local.scores.featureAt(i));
                                     }
                                 }
                             }
@@ -716,7 +780,7 @@ final class AssistRank {
                 if("JK".equalsIgnoreCase(name)&&(!preferences.getOrDefault(id,true)||s==null||s.positive.isEmpty()||fit<.59f))continue;
                 int score=packedScore(packed)+(s==null?0:Math.round((fit-.35f)*48));
                 if(score<generalThreshold)continue;
-                addRow(rows,id,f,name,image.id,score);
+                addRow(rows,id,f,name,image.id,score,packedScore(packed));
             }
             characters.clear();
             for(int packed:scores.characters){

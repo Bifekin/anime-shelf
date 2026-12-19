@@ -64,7 +64,7 @@ public class AssistSessionTest {
             assertTrue(ActivitySmokeTest.text(root,"核对关联").performClick());
             assertEquals(2,grid().count());assertNotNull(containing(dialog().getWindow().getDecorView(),"已有标签"));
             Grid grid=grid();View tile=grid.bind(0);assertTrue(tile.getContentDescription().toString().contains("已有此标签"));
-            action("加入本批");assertNotNull(ActivitySmokeTest.text(activity.findViewById(android.R.id.content),"已确认标签 · 0 项"));
+            action("加入本批");assertNotNull(containing(activity.findViewById(android.R.id.content),"待应用 0 项"));
             assertEquals(Set.of(tag),f.store.tagsFor(a.id,false));assertEquals(Set.of(tag),f.store.tagsFor(b.id,false));
             List<AssistMappingManager.Group> groups=AssistMappingManager.groups(f.store);assertEquals(1,groups.size());assertEquals(List.of("blue_sky","cloud"),groups.get(0).features());
         }
@@ -103,7 +103,7 @@ public class AssistSessionTest {
         Models.MediaItem a=f.image("a","kimono=240"),b=f.image("b","kimono=240");
         try(var host=f.open()){
             Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));row(rows,"发现新特征");row(rows,"kimono · ");action("不符合");
-            assertEquals(b.id,grid().idAt(1));grid().tap(1);action("记为不符合");dialog().getButton(-1).performClick();settle();
+            assertEquals(a.id,grid().idAt(0));grid().tap(0);action("记为不符合");dialog().getButton(-1).performClick();settle();
             assertTrue(f.store.rejected("kimono",a.id));assertFalse(f.store.rejected("kimono",b.id));
             awaitRow(rows,"不符合标签 (1)");
             row(rows,"不符合标签 (1)");row(rows,"kimono · 不符合 1 张");assertEquals(1,grid().count());assertEquals(a.id,grid().idAt(0));

@@ -1,0 +1,447 @@
+package com.animeshelf.app;
+
+import android.app.AlertDialog;
+import android.view.View;
+import android.widget.*;
+import com.animeshelf.app.Models.MediaItem;
+import com.animeshelf.app.AssistRank.Row;
+import com.animeshelf.app.AssistStore.Confirmation;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/** One review surface per activity. Retained state stores keys and decisions, never views. */
+final class AssistWorkflow {
+    record Target(long id,String label){}
+    static final class Route {
+        final String group;
+        final List<String> keys;
+        final Map<String,Row> frozen=new HashMap<>();
+        final ArrayDeque<Integer> history=new ArrayDeque<>();
+        final Set<String> confirmed=new HashSet<>(),skipped=new HashSet<>();
+        int at;
+        Route(String name,List<String> keys){this.group=name;this.keys=keys;}
+    }
+    static final class Memory {
+        final Map<String,Route> resumes=new HashMap<>();
+        final Map<String,Target> mapped=new HashMap<>();
+        final Map<String,Set<Long>> excluded=new HashMap<>();
+        final Set<String> shortcuts=new HashSet<>();
+        final Map<String,AssistCheckSelection> edits=new LinkedHashMap<>();
+        Route open;
+        String single;
+        boolean edited;
+    }
+    final AssistActivity a;
+    final AssistStateHolder state;
+    final AssistReviewController review;
+    final Memory memory;
+    private final AssistPending pending;
+    private final Map<String,Row> candidates=new HashMap<>();
+    private AssistRank.Result indexed;
+    private AssistReviewPane pane;
+    private volatile int generation;
+    private boolean disposed,paused;
+    private Prepared prefetched;
+    private record Prepared(String key,AssistSelectionIndex index,AssistStore.ReviewImages found,AssistRecommendationCache.ReviewRevision revision){}
+
+    AssistWorkflow(AssistActivity a,AssistStateHolder state,AssistReviewController review){
+        this.a=a;this.state=state;this.review=review;
+        memory=state.flow;
+        pending=new AssistPending(this);
+    }
+
+    void pending(){pending.show();}
+    void retrySave(){state.draftQueue.retry();}
+    void batch(String group,List<Row> rows){pending.batch(group,rows,false);}
+    boolean quickAdded(Row row){return memory.shortcuts.contains(row.key())&&state.staged.containsKey(row.key());}
+    void shortcut(Row row){
+        if(quickAdded(row)){
+            state.staged.remove(row.key());
+            memory.shortcuts.remove(row.key());
+            changed();
+        }else if(state.staged.containsKey(row.key()))edit(row.key());
+        else pending.batch(row.title,List.of(row),true);
+    }
+    void afterApplied(){
+        memory.shortcuts.retainAll(state.staged.keySet());
+        memory.edits.clear();
+        memory.resumes.clear();
+    }
+    void resetScope(){
+        destroy();
+        memory.excluded.clear();memory.mapped.clear();memory.edits.clear();memory.resumes.clear();
+        memory.open=null;memory.single=null;memory.shortcuts.clear();
+        disposed=false;
+    }
+    void changed(){
+        a.persistReviewDraft();
+        if(active())a.updatePending();else a.render();
+    }
+
+    private void index(){
+        if(indexed==a.currentResult())return;
+        candidates.clear();
+        indexed=a.currentResult();
+        for(var group:List.of(indexed.known,indexed.novel,indexed.characters,indexed.artists,indexed.ratings))
+            for(Row row:group)candidates.put(row.key(),row);
+    }
+    Row resolve(String key){
+        index();
+        Row row=candidates.get(key);
+        Target mapped=memory.mapped.get(key);
+        if(row==null&&mapped!=null){
+            for(Row r:candidates.values())if(r.tag==mapped.id&&r.feature!=null&&
+                    AssistRank.rowKey(0,r.feature).equals(key))return r;
+        }
+        return row;
+    }
+    void edit(String key){
+        Row row=resolve(key);
+        Confirmation c=state.staged.get(key);
+        if(c==null)return;
+        if(row==null||row.tag!=c.tag){
+            Ui.toast(a,"该候选或映射已变化，请移出后重新核对");return;
+        }
+        review.chooseKnown(row);
+    }
+    void start(String group,List<Row> rows,boolean recheck){
+        if(!a.requireRecommendations()||active())return;
+        ArrayList<String> keys=new ArrayList<>();
+        for(Row row:rows)if(recheck==state.staged.containsKey(row.key()))keys.add(row.key());
+        if(keys.isEmpty()){Ui.toast(a,"当前分组没有可核对的项目");return;}
+        Route route=new Route(group,List.copyOf(keys));
+        Route old=memory.resumes.get(group);
+        int pos=old==null||old.at>=old.keys.size()?-1:keys.indexOf(old.keys.get(old.at));
+        if(pos>=0&&(pos>0||old.at>0)){
+            new GalleryDialogBuilder(a).setTitle(group+" · "+keys.size()+" 项")
+                    .setMessage("上次停在「"+resolve(keys.get(pos)).title+"」")
+                    .setNegativeButton("从头开始",(d,w)->enter(route))
+                    .setPositiveButton("继续",(d,w)->{
+                        if(keys.equals(old.keys))enter(old);
+                        else {route.at=pos;enter(route);}
+                    }).show();
+        }else enter(route);
+    }
+    private void enter(Route route){
+        if(active()||!a.requireRecommendations())return;
+        for(String key:route.keys){
+            Row frozen=resolve(key);
+            if(frozen!=null)route.frozen.put(key,frozen);
+        }
+        memory.open=route;
+        memory.resumes.put(route.group,route);
+        pane=new AssistReviewPane(this,new AssistDialogs.Navigator(),null);
+        pane.startLoading(route.group);
+        showCurrent();
+    }
+    boolean active(){return memory.open!=null;}
+    boolean reviewing(){return active()||pane!=null;}
+    private String currentKey(){return active()?memory.open.keys.get(memory.open.at):memory.single;}
+    void remember(){if(pane!=null)pane.remember();}
+    void pause(){pending.cancel();remember();paused=true;generation++;prefetched=null;}
+    void destroy(){
+        disposed=true;generation++;prefetched=null;
+        pending.cancel();
+        if(pane!=null){
+            pane.remember();
+            pane.sheet.navigation.closed=null;
+            pane.sheet.navigation.close();
+            pane=null;
+        }
+    }
+    boolean back(){
+        if(pane==null){
+            if(!active())return false;
+            closed();return true;
+        }
+        pane.sheet.navigation.back();return true;
+    }
+
+    void loaded(){
+        if(disposed)return;
+        paused=false;
+        if(active()||memory.single!=null){
+            if(pane==null||pane.index!=a.index()||pane.loading){
+                if(pane!=null)pane.remember();
+                showCurrent();
+            }
+        }
+    }
+    void invalidated(){
+        pending.cancel();
+        generation++;prefetched=null;
+        if(pane!=null){pane.remember();pane.loading("正在核对图片范围…");}
+    }
+    void closed(){
+        if(disposed)return;
+        remember();generation++;prefetched=null;pane=null;
+        boolean refresh=memory.edited,quick=active();
+        memory.edited=false;
+        if(memory.open!=null)memory.open.frozen.clear();
+        memory.single=null;memory.open=null;
+        memory.edits.values().removeIf(e->!e.manual);
+        if(refresh){a.reportChange();a.refresh();}
+        else if(quick)a.render();
+    }
+    private void finish(){
+        Route route=memory.open;
+        if(route==null)return;
+        memory.resumes.remove(route.group);
+        if(pane!=null)pane.sheet.navigation.close();else closed();
+        String summary="已加入 "+route.confirmed.size()+" 项，跳过 "+route.skipped.size()+" 项";
+        if(!state.staged.isEmpty())ActionSnackbar.show(a,summary,"查看待应用",5000,this::pending);
+        else Ui.toast(a,summary);
+    }
+    void move(int step,boolean confirmed){
+        if(!active())return;
+        Route route=memory.open;
+        if(step<0&&route.history.isEmpty())return;
+        remember();
+        if(pane!=null&&pane.check!=null&&!pane.check.manual&&memory.edits.size()>8){
+            var list=memory.edits.entrySet().iterator();
+            while(list.hasNext()){
+                var entry=list.next();
+                if(!entry.getValue().manual&&entry.getValue()!=pane.check){list.remove();break;}
+            }
+        }
+        if(step<0)route.at=route.history.pop();
+        else{
+            String key=currentKey();
+            if(confirmed){route.confirmed.add(key);route.skipped.remove(key);}
+            else if(!route.confirmed.contains(key))route.skipped.add(key);
+            route.history.push(route.at);
+            route.at++;
+        }
+        if(route.at>=route.keys.size()){finish();return;}
+        showCurrent();
+    }
+    void readFailed(){
+        if(pane!=null)pane.failed("请重新读取推荐");
+    }
+    void retry(){
+        if(disposed)return;
+        if(!a.recommendationsReady())a.refresh();else showCurrent();
+    }
+    private void showCurrent(){
+        if(paused||disposed)return;
+        Row row;
+        for(;;){
+            row=resolve(currentKey());
+            if(row!=null&&!state.ignored.containsKey(row.key()))break;
+            if(!active()){if(pane!=null)pane.sheet.navigation.close();else closed();return;}
+            Route route=memory.open;
+            route.skipped.add(currentKey());
+            if(++route.at>=route.keys.size()){finish();return;}
+        }
+        Row item=active()?memory.open.frozen.getOrDefault(currentKey(),row):row;
+        Row live=row;
+        String key=currentKey();
+        Target target=memory.mapped.getOrDefault(key,new Target(item.tag,item.title));
+        int ticket=++generation;
+        AssistSelectionIndex index=a.index();
+        AssistStore store=a.currentStore();
+        AssistCheckSelection choice=memory.edits.get(key);
+        Confirmation prior=state.staged.get(AssistRank.rowKey(target.id,item.feature));
+        Set<Long> retained=extras(choice,prior);
+        Prepared ready=prefetched;prefetched=null;
+        if(pane!=null)pane.loading("正在准备「"+target.label+"」…");
+
+        TaskUi.interactionWorker.execute(()->{
+            if(ticket!=generation)return;
+            try{
+                Prepared result=ready!=null&&ready.index==index&&ready.key.equals(key)&&retained.isEmpty()
+                        &&ready.revision.equals(AssistRecommendationCache.reviewRevision(store))
+                        ?ready:prepare(store,index,key,item,target,retained);
+                if(item!=live)result.found.eligible().removeIf(m->!live.scores.containsKey(m.id)&&!retained.contains(m.id));
+                a.runOnUiThread(()->{
+                    if(!current(ticket,index))return;
+                    if(!valid(result,store)){a.refresh();return;}
+                    bind(item,target,result.found,new AssistDialogs.Navigator());
+                });
+            }catch(Exception error){
+                a.runOnUiThread(()->{
+                    if(!current(ticket,index))return;
+                    if(pane!=null)pane.failed(SidecarManager.message(error));
+                    else {closed();Ui.toast(a,SidecarManager.message(error));}
+                });
+            }
+        });
+    }
+    private boolean current(int ticket,AssistSelectionIndex index){
+        return !disposed&&a.alive()&&!paused&&ticket==generation&&index==a.index();
+    }
+    private static boolean valid(Prepared ready,AssistStore store){
+        return ready.revision.sameVisibility(store);
+    }
+    static Set<Long> extras(AssistCheckSelection choice,Confirmation prior){
+        Set<Long> extra=new LinkedHashSet<>();
+        if(choice!=null)extra.addAll(choice.extras);
+        if(prior!=null)for(MediaItem image:prior.images)extra.add(image.id);
+        return extra;
+    }
+    private static Prepared prepare(AssistStore store,AssistSelectionIndex index,String key,Row row,Target target,Set<Long> extras){
+        var revision=AssistRecommendationCache.reviewRevision(store);
+        List<MediaItem> images=index.candidates(row,extras);
+        AssistStore.ReviewImages found=store.reviewImages(images,target.id,row.tag>0||row.feature==null?null:row.feature.key(),done->{});
+        return new Prepared(key,index,found,revision);
+    }
+    private void warmNext(){
+        Route route=memory.open;
+        if(route==null||route.at+1>=route.keys.size()||paused||!PerformanceBudget.allowWarmup())return;
+        String key=route.keys.get(route.at+1);
+        Row row=route.frozen.get(key);
+        if(row==null||row.scores.size()>1000||memory.mapped.containsKey(key)||memory.edits.containsKey(key)
+                ||state.staged.containsKey(key))return;
+        int ticket=generation;
+        AssistSelectionIndex index=a.index();
+        AssistStore store=a.currentStore();
+        TaskUi.presentationWorker.execute(()->{
+            if(ticket!=generation||PerformanceBudget.refresh(a.getApplicationContext())||!PerformanceBudget.allowWarmup())return;
+            try{
+                Prepared next=prepare(store,index,key,row,new Target(row.tag,row.title),Set.of());
+                a.runOnUiThread(()->{if(current(ticket,index))prefetched=next;});
+            }catch(RuntimeException ignored){ /* Normal open will check and report any error. */ }
+        });
+    }
+
+    void fromPreview(Row row,AssistImageSheet sheet){
+        if(!a.requireRecommendations()||pane!=null)return;
+        var anchor=sheet.grid.anchor();
+        var edit=memory.edits.computeIfAbsent(row.key(),k->new AssistCheckSelection());
+        edit.order=AssistCheckSelection.HIGH_FIRST;
+        if(anchor!=null){edit.anchor=anchor.id();edit.offset=anchor.offset();}
+        pane=new AssistReviewPane(this,sheet.navigation,sheet);
+        detail(row,0,row.title,new AssistStore.ReviewImages(new ArrayList<>(sheet.images),Set.of()),sheet.navigation,null);
+    }
+
+    void detail(Row row,long id,String label,AssistStore.ReviewImages found,AssistDialogs.Navigator nav,Set<Long> restored){
+        String key=row.key();
+        memory.single=key;
+        Target target=new Target(id,label);
+        if(id!=row.tag)memory.mapped.put(key,target);
+        if(restored!=null){
+            var edit=new AssistCheckSelection();
+            edit.initialized=true;edit.selected.addAll(restored);
+            memory.edits.put(key,edit);
+        }
+        bind(row,target,found,nav);
+    }
+
+    private void bind(Row row,Target target,AssistStore.ReviewImages found,AssistDialogs.Navigator nav){
+        String key=currentKey();
+        if(found.eligible().isEmpty()&&active()){
+            Route route=memory.open;
+            route.skipped.add(key);
+            if(++route.at==route.keys.size())finish();
+            else a.runOnUiThread(this::showCurrent);
+            return;
+        }
+        var edit=memory.edits.computeIfAbsent(key,k->{
+            var draft=new AssistCheckSelection();
+            draft.order=a.getSharedPreferences("assist",0).getInt(active()?"quickOrder":"detailOrder",
+                    active()?AssistCheckSelection.LOW_FIRST:AssistCheckSelection.HIGH_FIRST);
+            return draft;
+        });
+        String stage=AssistRank.rowKey(target.id,row.feature);
+        Confirmation prior=state.staged.get(stage);
+        Set<Long> guard=memory.excluded.get(target.id>0?"t"+target.id:stage);
+        if(prior!=null&&target.id()!=row.tag&&edit.initialized){
+            // A second model feature can map into an existing decision. Preserve its selected
+            // media on the first join, unless the user explicitly excluded them here.
+            if(!edit.joined)for(MediaItem image:prior.images)if(!edit.excluded.contains(image.id))
+                edit.selected.add(image.id);
+            edit.joined=true;
+        }
+        edit.seed(found.eligible(),row,prior,guard);
+        String draftKey=review.reviewKey(stage,target.label());
+        String token=state.reviewDrafts.getString(draftKey);
+        if(token!=null){
+            state.reviewDrafts.remove(draftKey);
+            try{edit.viewer(SelectionStore.read(a,token),found.eligible());}
+            catch(java.io.IOException lost){Ui.toast(a,"大图核对选择已失效");}
+        }
+        if(pane==null)pane=new AssistReviewPane(this,nav,null);
+        pane.bind(row,target,found,edit);
+        if(active())warmNext();
+    }
+    void linked(Target tag){
+        if(pane==null)return;
+        pane.remember();
+        memory.mapped.put(currentKey(),tag);
+        memory.edited=true;
+        a.reportChange();
+        showCurrent();
+    }
+
+    static Confirmation subset(Confirmation c,List<MediaItem> keep){
+        Map<Long,String> sources=null;
+        if(c.tracked){
+            sources=new HashMap<>();
+            for(MediaItem image:keep){
+                String key=c.sources.get(image.id);
+                if(key!=null)sources.put(image.id,key);
+            }
+        }
+        return new Confirmation(c.tag,c.feature,c.name,List.copyOf(keep),c.updateMapping,sources);
+    }
+    void exclude(Row row,List<MediaItem> removed){
+        Set<Long> ids=new HashSet<>();
+        for(MediaItem item:removed)ids.add(item.id);
+        String target=row.tag>0?"t"+row.tag:row.key();
+        memory.excluded.computeIfAbsent(target,k->new HashSet<>()).addAll(ids);
+        for(String key:List.copyOf(state.staged.keySet())){
+            Confirmation prior=state.staged.get(key);
+            if(!key.equals(row.key())&&(row.tag==0||prior.tag!=row.tag))continue;
+            List<MediaItem> keep=new ArrayList<>();
+            for(MediaItem image:prior.images)if(!ids.contains(image.id))keep.add(image);
+            if(keep.isEmpty())state.staged.remove(key);
+            else if(keep.size()!=prior.images.size())state.staged.put(key,subset(prior,keep));
+        }
+        memory.edits.remove(row.key());
+        a.persistReviewDraft();
+    }
+    void confirm(AssistReviewPane view){
+        if(pane!=view||view.loading||!a.requireRecommendations())return;
+        Row row=view.row;
+        Target target=view.target;
+        long tag=target.id();
+        String key=AssistRank.rowKey(tag,row.feature);
+        String exclusionKey=tag>0?"t"+tag:key;
+        AssistCheckSelection check=view.check;
+        Set<Long> blocked=memory.excluded.computeIfAbsent(exclusionKey,k->new HashSet<>());
+        blocked.removeAll(check.selected);
+        blocked.addAll(check.excluded);
+        List<MediaItem> selected=view.sheet.pickedNew();
+        Map<Long,String> sources=new HashMap<>();
+        LinkedHashMap<Long,MediaItem> keep=new LinkedHashMap<>();
+        Confirmation prev=state.staged.get(key);
+        if(prev!=null&&prev.tag==tag){
+            Set<Long> shown=new HashSet<>();
+            for(MediaItem image:view.sheet.images)shown.add(image.id);
+            for(MediaItem image:prev.images)if(!shown.contains(image.id)&&!blocked.contains(image.id)){
+                keep.put(image.id,image);
+                if(prev.sources.containsKey(image.id))sources.put(image.id,prev.sources.get(image.id));
+            }
+        }
+        for(MediaItem image:selected){
+            if(blocked.contains(image.id))continue;
+            keep.put(image.id,image);
+            String source=row.scores.source(image.id);
+            if(source==null&&prev!=null)source=prev.sources.get(image.id);
+            if(source==null&&row.feature!=null&&AssistRank.linkable(row.feature))source=row.feature.key();
+            if(source!=null)sources.put(image.id,source);
+        }
+        boolean rating=AssistRank.ratingCandidate(row.feature);
+        String kind=row.feature!=null&&(rating||AssistRank.artist(row.feature))?row.feature.key():null;
+        if(keep.isEmpty()){
+            if(prev==null)Ui.toast(a,check.selected.isEmpty()?"未选择新图片":"所选图片均已有此标签");
+            state.staged.remove(key);
+        }else state.staged.put(key,new Confirmation(tag,kind,target.label,List.copyOf(keep.values()),false,sources));
+        memory.shortcuts.remove(key);
+        check.manual=false;
+        check.excluded.retainAll(blocked);
+        changed();
+        if(active())move(1,!keep.isEmpty());
+        else view.sheet.navigation.close();
+    }
+}

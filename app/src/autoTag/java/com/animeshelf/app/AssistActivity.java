@@ -22,7 +22,6 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import java.util.Collections;
 import java.util.List;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -49,7 +48,16 @@ public final class AssistActivity extends BaseGalleryActivity {
     // Retained field names accessed by regression tests
     private TextView status;
     private Button scan, retry;
-    private ImageButton apply;
+    private Button apply;
+    private AssistWorkflow workflow;
+    private AssistSelectionIndex selectionIndex;
+    private final Runnable draftStatus = () -> presenter.updateBatchActions();
+
+    AssistWorkflow workflow() { return workflow; }
+    AssistSelectionIndex index() { return selectionIndex; }
+    List<AssistRank.Row> filteredRows() { return presenter.filteredRows(); }
+    void applyPending() { presenter.apply(); }
+    void updatePending() { presenter.updateBatchActions(); }
     private RecyclerView rows;
     private MediaBrowseUi search;
 
@@ -127,6 +135,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         review = new AssistReviewController(this, state);
         presenter = new AssistBatchPresenter(this, state, review);
 
+        workflow = new AssistWorkflow(this, state, review);
         LinearLayout root = TagUi.column(this);
         root.setFitsSystemWindows(true);
         root.setBackgroundColor(getColor(R.color.ink));
@@ -149,9 +158,10 @@ public final class AssistActivity extends BaseGalleryActivity {
         toolbar.getChildAt(0).setOnClickListener(v -> onBackPressed());
         ImageButton searchButton = ToolbarIcons.button(this, "search", "搜索推荐标签", () -> {});
         toolbar.addView(searchButton);
-        apply = ToolbarIcons.button(this, "check", "应用已确认标签", () -> presenter.apply());
-        apply.setImageDrawable(new ToolbarIcons.Icon("check", Color.WHITE));
-        toolbar.addView(apply);
+        apply = Ui.button(this, "应用标注");
+        apply.setContentDescription("应用已确认标签");
+        apply.setOnClickListener(v -> presenter.apply());
+        ActionStyle.primary(apply);
         ImageButton menu = ToolbarIcons.button(this, "moreHorizontal", "辅助标注选项", () -> {});
         toolbar.addView(menu);
         menu.setOnClickListener(v -> presenter.menu(menu));
@@ -193,6 +203,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         TextView pinnedGroup = AssistRecommendationAdapter.createGroupView(this);
         pinnedGroup.setVisibility(View.INVISIBLE);
         listBody.addView(pinnedGroup, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+        root.addView(presenter.filters(), new LinearLayout.LayoutParams(-1, -2));
         root.addView(listBody, new LinearLayout.LayoutParams(-1, 0, 1));
 
         LinearLayout associationBar = new LinearLayout(this);
@@ -216,9 +227,18 @@ public final class AssistActivity extends BaseGalleryActivity {
         TextView confirmed = Ui.muted(this, "");
         confirmed.setGravity(Gravity.CENTER);
         confirmed.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
-        root.addView(confirmed);
+        LinearLayout footer = new LinearLayout(this);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        footer.setPadding(Ui.dp(this, 14), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 4));
+        confirmed.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        confirmed.setMinimumHeight(Ui.dp(this, 40));
+        confirmed.setFocusable(true);
+        footer.addView(confirmed, new LinearLayout.LayoutParams(0,-2,1));
+        footer.addView(apply, new LinearLayout.LayoutParams(-2,-2));
+        root.addView(footer);
 
         presenter.bindViews(status, scan, apply, confirmed, batchStatus, rows, introduction, pinnedGroup);
+        state.draftQueue.listen(draftStatus);
         TextView title = (TextView) toolbar.getChildAt(1);
         String query = savedState == null ? "" : savedState.getString("recommendationQuery", "");
         boolean searching = savedState != null && savedState.getBoolean("recommendationSearch");
@@ -268,6 +288,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         recommendationsLoaded = false;
         state.browsing.bind(selection + "|" + selected.id);
         foreground = null;
+        if (workflow != null) workflow.resetScope();
         engine = selected;
         store = new AssistStore(AppDatabase.get(this), engine);
         spec = engine.request(AssistScanService.selection(selection));
@@ -309,6 +330,8 @@ public final class AssistActivity extends BaseGalleryActivity {
 
     @Override
     protected void onStop() {
+        if (review != null) review.cancelPreview();
+        if (workflow != null) workflow.pause();
         ++generation;
         foreground = null;
         refreshing = false;
@@ -325,6 +348,8 @@ public final class AssistActivity extends BaseGalleryActivity {
     protected void onDestroy() {
         generation++;
         foreground = null;
+        if (state != null) state.draftQueue.unlisten(draftStatus);
+        if (workflow != null) workflow.destroy();
         if (presenter != null) presenter.close();
         super.onDestroy();
     }
@@ -338,6 +363,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         if (presenter != null) presenter.savePage();
+        if (workflow != null) workflow.remember();
         if (state != null) state.saveTo(out);
         if (search != null) {
             out.putBoolean("recommendationSearch", search.expanded());
@@ -378,6 +404,7 @@ public final class AssistActivity extends BaseGalleryActivity {
             return;
         }
         refreshQueued = false;
+        if(workflow.reviewing())workflow.invalidated();
         refreshing = true;
         boolean retrying = readFailed;
         if (retrying) retry.setEnabled(false);
@@ -409,7 +436,8 @@ public final class AssistActivity extends BaseGalleryActivity {
                 if (request != generation) return;
                 var before = AssistRecommendationCache.reviewRevision(currentStore);
                 List<AssistRank.Feature> currentFeatures = AssistRank.load(this, currentStore.engine);
-                List<Models.MediaItem> current = currentStore.index.reviewMedia(ids);
+                AssistSelectionIndex ordered = new AssistSelectionIndex(ids, currentStore.index.reviewMedia(ids));
+                List<Models.MediaItem> current = ordered.ordered();
                 if (request != generation) return;
                 long loaded = SystemClock.elapsedRealtime();
                 var snapshot = AssistRecommendationCache.sessionSnapshot(currentStore, current);
@@ -450,6 +478,7 @@ public final class AssistActivity extends BaseGalleryActivity {
                         readFailed = false;
                         retry.setVisibility(View.GONE);
                         if (sorting != state.recommendationSort) AssistRank.order(found, state.recommendationSort);
+                        selectionIndex = ordered;
                         images = current;
                         recommendationsLoaded = true;
                         result = found;
@@ -457,10 +486,12 @@ public final class AssistActivity extends BaseGalleryActivity {
                         if (restoreDraft) {
                             restoreReviewDraft = false;
                             state.staged.putAll(draft);
+                            if(draft.values().stream().anyMatch(item->!item.tracked))
+                                Ui.toast(this,"已恢复旧草稿，请在待应用清单复核原有选择");
                         }
                         review.syncGlobalIgnores(global, found.links);
                         foreground = displayed;
-                        render();
+                        if (!workflow.active()) render();
                         presenter.showProgress(job, readFailed);
                         finishRefresh();
                     }
@@ -469,6 +500,7 @@ public final class AssistActivity extends BaseGalleryActivity {
                 runOnUiThread(() -> {
                     if (alive() && request == generation) {
                         readFailed = true;
+                        workflow.readFailed();
                         foreground = null;
                         presenter.showStatus("读取推荐失败 · " + SidecarManager.message(e));
                         retry.setEnabled(true);
@@ -483,21 +515,11 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
 
     void persistReviewDraft() {
-        persistReviewDraft(new LinkedHashMap<>(state.staged));
+        persistReviewDraft(state.staged);
     }
 
     private void persistReviewDraft(Map<String, AssistStore.Confirmation> snapshot) {
-        Context app = getApplicationContext();
-        String session = state.reviewSession, scope = selection;
-        AssistEngine model = engine;
-        TaskUi.annotationWorker.execute(() -> {
-            try {
-                AssistReviewDraft.save(app, session, scope, model, snapshot);
-            } catch (java.io.IOException error) {
-                Log.w("AssistRecommendations", "Could not save the review draft", error);
-                runOnUiThread(() -> { if (alive()) Ui.toast(this, "无法保存核对草稿"); });
-            }
-        });
+        state.draftQueue.submit(getApplicationContext(),state.reviewSession,selection,engine,snapshot);
     }
 
     private Map<String, AssistStore.Confirmation> readReviewDraft(AssistStore current, List<Models.MediaItem> media) {
@@ -505,6 +527,7 @@ public final class AssistActivity extends BaseGalleryActivity {
             return AssistReviewDraft.read(this, state.reviewSession, selection, current, media);
         } catch (java.io.IOException error) {
             Log.w("AssistRecommendations", "Could not restore the review draft", error);
+            runOnUiThread(() -> { if (alive()) Ui.toast(this, "核对草稿损坏或无法读取，未恢复"); });
             return Map.of();
         }
     }
@@ -523,6 +546,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     private void finishRefresh() {
         refreshing = false;
         refreshBar.setVisibility(View.GONE);
+        if (!refreshQueued && !readFailed) workflow.loaded();
         presenter.updateBatchActions();
         resumeQueuedRefresh();
     }
@@ -615,6 +639,7 @@ public final class AssistActivity extends BaseGalleryActivity {
 
     @Override
     public void onBackPressed() {
+        if (workflow != null && workflow.back()) return;
         if (search != null && search.expanded()) {
             search.toggle();
             return;

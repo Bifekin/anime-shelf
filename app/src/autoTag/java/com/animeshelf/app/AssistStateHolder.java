@@ -18,6 +18,9 @@ import java.util.UUID;
  * recreation (Bundle) without retaining any Activity or View reference.
  */
 final class AssistStateHolder {
+    final AssistHomeState home = new AssistHomeState();
+    final AssistReviewDraft.Queue draftQueue = new AssistReviewDraft.Queue();
+    final AssistWorkflow.Memory flow = new AssistWorkflow.Memory();
     final Bundle reviewDrafts = new Bundle();
     final Map<String, AssistStore.Confirmation> staged = new LinkedHashMap<>();
     final Map<String, AssistRank.Row> ignored = new LinkedHashMap<>();
@@ -49,6 +52,7 @@ final class AssistStateHolder {
     String[] translations;
 
     void loadPreferences(Context context) {
+        home.load(context);
         SharedPreferences prefs = context.getSharedPreferences("assist", 0);
         recommendationSort = prefs.getInt("recommendationSort", AssistRank.SORT_CONFIDENCE);
         translateModelTags = prefs.getBoolean("translateModelTags", false);
@@ -57,6 +61,7 @@ final class AssistStateHolder {
     }
 
     void restoreFrom(Bundle state) {
+        home.restore(state);
         showRecommendations = state == null || state.getBoolean("recommendations", true);
         discovery = state != null && state.getBoolean("discovery");
         showCharacters = state != null && state.getBoolean("characters");
@@ -85,6 +90,7 @@ final class AssistStateHolder {
     }
 
     void saveTo(Bundle out) {
+        home.save(out);
         out.putBundle("assistBrowsing",browsing.save());
         out.putBoolean("recommendations", showRecommendations);
         out.putBoolean("discovery", discovery);

@@ -45,6 +45,7 @@ final class AssistDialogs {
     static final class Navigator {
         private final List<AlertDialog> pages=new ArrayList<>();
         private boolean active=true;
+        Runnable closed;
         boolean active(){return active;}
         void back(){if(!pages.isEmpty())pages.get(pages.size()-1).dismiss();}
         void close(){
@@ -52,13 +53,14 @@ final class AssistDialogs {
             List<AlertDialog> old=new ArrayList<>(pages);
             pages.clear();
             for(AlertDialog page:old)page.dismiss();
+            if(closed!=null)closed.run();
         }
         void push(AlertDialog dialog){
             if(!active)return;
             if(!pages.isEmpty())pages.get(pages.size()-1).hide();
             pages.add(dialog);dialog.setOnDismissListener(d->{
                 if(!pages.remove(dialog))return;
-                if(pages.isEmpty())active=false;else pages.get(pages.size()-1).show();
+                if(pages.isEmpty()){active=false;if(closed!=null)closed.run();}else pages.get(pages.size()-1).show();
             });dialog.show();
         }
         void root(AlertDialog dialog){

@@ -1,0 +1,122 @@
+package com.animeshelf.app;
+
+import java.util.*;
+import com.animeshelf.app.Models.MediaItem;
+
+/** Temporary edits for one candidate. Filtering never creates a negative example. */
+final class AssistCheckSelection {
+    static final int ALL=0, SELECTED=1, UNSELECTED=2, UNTAGGED=3;
+    static final int LOW_FIRST=0, HIGH_FIRST=1, LIBRARY=2;
+    final Set<Long> selected=new LinkedHashSet<>();
+    final Set<Long> included=new HashSet<>(),excluded=new HashSet<>();
+    final Set<Long> extras=new LinkedHashSet<>();
+    int filter,below,order,sample,offset;
+    long anchor=-1;
+    boolean initialized,joined,manual;
+    private Set<Long> sampleIds=Collections.emptySet();
+    private Change undo;
+    private record Change(Set<Long> selected,Set<Long> included,Set<Long> excluded){}
+    boolean hasFilter(){return filter!=0||below!=0||sample!=0;}
+    boolean canUndo(){return undo!=null;}
+    static boolean meets(int score,int threshold){
+        return score>=0&&score<=255&&100*score>=255*threshold;
+    }
+
+    void seed(List<MediaItem> images,AssistRank.Row row,AssistStore.Confirmation staged,Set<Long> prior){
+        Set<Long> valid=new HashSet<>();
+        for(MediaItem image:images)valid.add(image.id);
+        if(!initialized){
+            if(staged!=null){
+                for(MediaItem image:staged.images)if(valid.contains(image.id))selected.add(image.id);
+                // Old drafts contain positive decisions only. Do not regenerate unselected defaults.
+                for(MediaItem image:images)if(!selected.contains(image.id)&&row.scores.containsKey(image.id))
+                    excluded.add(image.id);
+                included.addAll(selected);
+            }else for(MediaItem image:images)if(row.scores.containsKey(image.id))selected.add(image.id);
+            initialized=true;
+        }
+        if(prior!=null)excluded.addAll(prior);
+        selected.retainAll(valid);
+        selected.removeAll(excluded);
+        included.removeAll(excluded);
+        undo=null;
+    }
+
+    void toggle(long id,boolean pick){
+        manual=true;
+        if(pick){selected.add(id);included.add(id);excluded.remove(id);}
+        else {selected.remove(id);included.remove(id);excluded.add(id);}
+    }
+
+    void viewer(Collection<Long> ids,List<MediaItem> valid){
+        Set<Long> picks=new HashSet<>(ids);
+        for(MediaItem image:valid)if(picks.contains(image.id)!=selected.contains(image.id))
+            toggle(image.id,picks.contains(image.id));
+    }
+
+    private void remember(){
+        manual=true;
+        undo=new Change(new LinkedHashSet<>(selected),new HashSet<>(included),new HashSet<>(excluded));
+    }
+    void undo(){
+        if(undo==null)return;
+        selected.clear();selected.addAll(undo.selected);
+        included.clear();included.addAll(undo.included);
+        excluded.clear();excluded.addAll(undo.excluded);
+        undo=null;
+    }
+    void reset(List<MediaItem> items,AssistRank.Row row){
+        remember();
+        selected.clear();included.clear();excluded.clear();
+        for(MediaItem image:items)if(row.scores.containsKey(image.id))selected.add(image.id);
+    }
+    void all(List<MediaItem> visible,boolean pick){
+        remember();
+        for(MediaItem image:visible){
+            if(pick)selected.add(image.id);else selected.remove(image.id);
+            included.remove(image.id);excluded.remove(image.id);
+        }
+    }
+    void supplement(List<MediaItem> items){
+        remember();
+        for(MediaItem image:items)if(!excluded.contains(image.id))toggle(image.id,true);
+    }
+    void high(List<MediaItem> visible,AssistRank.Row row,int percent){
+        remember();
+        for(MediaItem image:visible){
+            long id=image.id;
+            if(included.contains(id)||excluded.contains(id))continue;
+            int raw=row.scores.rawScore(id);
+            if(raw<0)continue;
+            if(meets(raw,percent))selected.add(id);else selected.remove(id);
+        }
+    }
+    boolean matches(MediaItem image,AssistRank.Row row,Set<Long> existing){
+        long id=image.id;
+        if(filter==SELECTED&&!selected.contains(id)||filter==UNSELECTED&&selected.contains(id)
+                ||filter==UNTAGGED&&existing.contains(id))return false;
+        if(below==0&&sample==0)return true;
+        int score=row.scores.rawScore(id);
+        if(score<0)return false;
+        if(below!=0&&meets(score,below))return false;
+        return sample==0||!meets(score,80)||sampleIds.contains(id);
+    }
+    void sample(List<MediaItem> images,AssistRank.Row row){
+        if(sample==0){sampleIds=Set.of();return;}
+        // Deterministic spread over the current order. Prefer separate stacks when already known.
+        List<Long> pool=new ArrayList<>();
+        Set<Long> stacks=new HashSet<>();
+        List<Long> repeated=new ArrayList<>();
+        for(MediaItem image:images)if(meets(row.scores.rawScore(image.id),80)){
+            if(image.stackId>0&&!stacks.add(image.stackId))repeated.add(image.id);
+            else pool.add(image.id);
+        }
+        if(pool.size()<12)pool.addAll(repeated);
+        sampleIds=new HashSet<>();
+        int size=pool.size(),n=Math.min(12,size);
+        for(int i=0;i<n;i++){
+            int from=i*size/n,span=(i+1)*size/n-from;
+            sampleIds.add(pool.get(from+Math.floorMod(row.key().hashCode()+sample-1,span)));
+        }
+    }
+}

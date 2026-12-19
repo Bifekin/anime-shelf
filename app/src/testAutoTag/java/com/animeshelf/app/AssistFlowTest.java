@@ -154,6 +154,7 @@ public class AssistFlowTest {
         try(var controller=org.robolectric.Robolectric.buildActivity(AssistActivity.class,intent).setup()){
             ActivitySmokeTest.drain();AssistActivity screen=controller.get();
             Rows rows=recommendationRows(screen.findViewById(android.R.id.content));clickRow(rows,"发现新特征");clickRow(rows,"twintails");
+            AssistReviewTest.settle();
             AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
             Grid matches=reviewGrid(dialog.getWindow().getDecorView());
             assertEquals(1,matches.count());assertEquals(a.id,matches.idAt(0));

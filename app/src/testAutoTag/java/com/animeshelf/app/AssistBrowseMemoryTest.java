@@ -118,6 +118,10 @@ public class AssistBrowseMemoryTest {
 
     private void assertGroupProgress(String firstLabel,int total){
         View bar=progress();
+        TextView quick=(TextView)((ViewGroup)rows.view.getParent()).getChildAt(3);
+        assertEquals(View.VISIBLE,quick.getVisibility());
+        assertTrue(quick.getContentDescription().toString().contains(total+" 项"));
+        assertTrue(quick.getY()+quick.getHeight()<=bar.getY());
         assertEquals(View.VISIBLE,bar.getVisibility());
         assertEquals(pinned.getY()+pinned.getHeight(),bar.getY()+bar.getHeight(),1f);
         assertTrue(bar.getWidth()>0);
@@ -195,6 +199,9 @@ public class AssistBrowseMemoryTest {
             layoutWindow(chrome+exact-12);
             assertTrue(pinned.getTranslationY()<0);
             assertEquals(View.VISIBLE,progress().getVisibility());
+            View quick=((ViewGroup)rows.view.getParent()).getChildAt(3);
+            assertTrue(quick.getY()<pinned.getHeight()/2f);
+            assertTrue(quick.getY()+quick.getHeight()<=progress().getY());
             assertEquals(pinned.getY()+pinned.getHeight(),progress().getY()+progress().getHeight(),1f);
             assertEquals(progress().getWidth(),(int)ReflectionHelpers.getField(progress(),"end"));
             rows.jump(next,-2);
@@ -288,6 +295,7 @@ public class AssistBrowseMemoryTest {
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(90));
             settle();
             assertEquals(322,rows.count());
+            assertTrue(rows.adapter.lines().get(0).extra().description().contains("320 项"));
             jump("差分特征 221");
             collapse("发现新特征");
             search.setText("");
