@@ -112,6 +112,11 @@ public class LibraryBackupV4Test {
 
         f.db.getWritableDatabase().execSQL("INSERT INTO similar_ignored_groups VALUES(?,?)",
                 new Object[]{live.id+","+trashed.id,123L});
+        LibraryQuery search=new LibraryQuery();
+        search.mode="album";
+        search.id=album;
+        ImageScope.saveSearch(f.db,search);
+        ImageScope.saveStack(f.db,ImageScope.stack(true,List.of("primary|DCIM/Camera","primary|Pictures/Old")));
         SearchSpec spec=new SearchSpec();spec.filters.put("stack","cover");
         new SearchHistory(f.c).save(null,"保留主图",spec);
         File archive=new File(f.dir,"v4-full.zip");
@@ -141,14 +146,22 @@ public class LibraryBackupV4Test {
             assertEquals(4,stage.getInt("archiveVersion"));
             BackupMedia.resolve(f.c,stage,null);
             f.db.getWritableDatabase().delete("similar_ignored_groups",null,null);
+            f.db.getWritableDatabase().delete("library_settings",ImageScopeArchive.KEYS,null);
+            f.db.getWritableDatabase().execSQL("INSERT INTO similar_inherited VALUES('obsolete',123)");
             f.c.getSharedPreferences("search_history",0).edit().clear().commit();
             LibraryBackup.restore(f.c,stage);
             var history=new SearchHistory(f.c);
             assertTrue(history.recent.isEmpty());
             assertEquals("保留主图",history.saved.get(0).name());
             assertEquals("cover",SearchSpec.parse(history.saved.get(0).query()).filters.get("stack"));
-            assertEquals(live.id+","+trashed.id,f.db.getReadableDatabase()
-                    .compileStatement("SELECT signature FROM similar_ignored_groups").simpleQueryForString());
+            // The trashed ID is absent in this snapshot. A future image must never inherit it.
+            assertEquals(0,new SimilarReview(f.c).ignoredCount());
+            assertEquals(0,f.db.getReadableDatabase().compileStatement(
+                    "SELECT count(*) FROM similar_inherited").simpleQueryForLong());
+            assertEquals(album,ImageScope.loadSearch(f.db).id);
+            var stackScope=ImageScope.loadStack(f.db);
+            assertTrue(ImageScope.excluded(stackScope));
+            assertEquals(List.of("primary|DCIM/Camera","primary|Pictures/Old"),ImageScope.folders(stackScope));
             Models.MediaItem restoredLive=f.db.getMedia(live.id);
             assertNotNull(restoredLive);
             assertNull(f.db.getMedia(trashed.id));
@@ -319,10 +332,50 @@ public class LibraryBackupV4Test {
         JSONObject stage=LibraryBackup.inspect(f.c,Uri.fromFile(legacy));
         try{
             BackupMedia.resolve(f.c,stage,null);
+            ImageScope.saveStack(f.db,ImageScope.stack(true,List.of("primary|DCIM/Camera")));
+            LibraryQuery oldSearch=new LibraryQuery();
+            oldSearch.mode="folder";
+            oldSearch.folder="primary|Pictures";
+            ImageScope.saveSearch(f.db,oldSearch);
             LibraryBackup.restore(f.c,stage);
+            assertEquals("filter",ImageScope.loadSearch(f.db).mode);
+            assertTrue(ImageScope.folders(ImageScope.loadStack(f.db)).isEmpty());
             assertNotNull(f.db.getMedia(fixture.item.id));
             assertEquals(0,new SimilarReview(f.c).ignoredCount());
             assertNull(new OriginStore(f.db).get(fixture.item.id).current());
+        }finally{LibraryBackup.discardStage(f.c,stage);}
+    }
+
+    @Test public void legacyV4RestoresOnlyDecisionsBackedByMediaInThatArchive() throws Exception {
+        File image=new File(fixture.source,"second.jpg");
+        Files.write(image.toPath(),new byte[]{3,4,5,6});
+        long second=register(image,"Pictures/Old").id;
+        String pair=fixture.item.id+","+second;
+        File source=fixture.archive("before-reused-id");
+        File database=new File(f.dir,"legacy-library.db");
+        byte[] manifest;
+        try(ZipFile zip=new ZipFile(source)){
+            manifest=zip.getInputStream(zip.getEntry("manifest.json")).readAllBytes();
+            Files.write(database.toPath(),zip.getInputStream(zip.getEntry("library.db")).readAllBytes());
+        }
+        try(SQLiteDatabase old=SQLiteDatabase.openDatabase(database.getPath(),null,SQLiteDatabase.OPEN_READWRITE)){
+            for(String signature:List.of(pair+","+(second+1),pair+","+(second+2),
+                    second+","+(second+1),pair+",bad",fixture.item.id+","+pair)){
+                old.execSQL("INSERT INTO similar_ignored_groups VALUES(?,123)",new Object[]{signature});
+            }
+        }
+        File legacy=new File(f.dir,"before-reused-id-v4.zip");
+        writeV4Zip(legacy,manifest,Files.readAllBytes(database.toPath()),true,null);
+        var stage=LibraryBackup.inspect(f.c,Uri.fromFile(legacy));
+        try{
+            // The target library can already own the number absent from the portable copy.
+            File unrelated=new File(fixture.source,"new.jpg");
+            Files.write(unrelated.toPath(),new byte[]{1,1,1,1});
+            assertEquals(second+1,register(unrelated,"Pictures/Old").id);
+            LibraryBackup.restore(f.c,stage);
+            assertEquals(1,new SimilarReview(f.c).ignoredCount());
+            assertEquals(pair,f.db.getReadableDatabase().compileStatement(
+                    "SELECT signature FROM similar_ignored_groups").simpleQueryForString());
         }finally{LibraryBackup.discardStage(f.c,stage);}
     }
 

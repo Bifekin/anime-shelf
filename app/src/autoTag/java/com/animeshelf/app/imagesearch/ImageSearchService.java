@@ -17,6 +17,8 @@ import com.animeshelf.app.PerformanceBudget;
 import com.animeshelf.app.AssistScanService;
 import com.animeshelf.app.AutoTagStore;
 import com.animeshelf.app.ImageSearchIndex;
+import com.animeshelf.app.ImageScope;
+import com.animeshelf.app.hidden.HiddenPrefs;
 import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.ModelTasks;
 import com.animeshelf.app.ModelTasksActivity;
@@ -69,11 +71,20 @@ public final class ImageSearchService extends Service {
     public static boolean modelBusy() { return running() || AssistScanService.running || com.animeshelf.app.TagInference.benchmarkRunning(); }
 
     public static boolean launch(Activity context, LibraryQuery scope, ImageSearchModel.Kind setup, Uri imported) {
+        return resume(context,scope.json(),setup,imported);
+    }
+
+    /** Keep the task's exact serialized selection through the model document picker. */
+    public static boolean resume(Activity context,String request,ImageSearchModel.Kind setup,Uri imported) {
+        if (request==null||request.isEmpty()) {
+            Ui.toast(context,"原任务范围不可用，请重新选择");
+            return false;
+        }
         if (modelBusy()) {
             Ui.toast(context,"已有模型任务正在处理，请先暂停或等待完成");
             return false;
         }
-        Intent intent=new Intent(context,ImageSearchService.class).putExtra("scope",scope.json());
+        Intent intent=new Intent(context,ImageSearchService.class).putExtra("scope",request);
         if (setup!=null) intent.putExtra("setup",setup.name());
         if (imported!=null) intent.setData(imported).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
@@ -135,13 +146,14 @@ public final class ImageSearchService extends Service {
         int done=0, failed=0, total=0;
         java.util.concurrent.atomic.AtomicLong lastCheck=new java.util.concurrent.atomic.AtomicLong(-400L);
         AtomicBoolean interrupted=new AtomicBoolean();
+        long visibility=HiddenPrefs.visibilityRevision();
         BooleanSupplier stop=()->{
-            if (pausing || Thread.currentThread().isInterrupted()) return true;
+            if (pausing || Thread.currentThread().isInterrupted() || visibility!=HiddenPrefs.visibilityRevision()) return true;
             long now=SystemClock.elapsedRealtime();
             long checked=lastCheck.get();
             if (now-checked>=400 && lastCheck.compareAndSet(checked,now)) {
                 AutoTagStore.Scan attempt=tasks.attempt(ModelTasks.IMAGE_SEARCH,token);
-                if (attempt==null || !"RUNNING".equals(attempt.state)) interrupted.set(true);
+                if (attempt==null || !"RUNNING".equals(attempt.state) || !scope.equals(attempt.scope)) interrupted.set(true);
             }
             return interrupted.get();
         };
@@ -156,7 +168,8 @@ public final class ImageSearchService extends Service {
         ScanWakeLock wakeLock=ScanWakeLock.acquire(this,"ImageSearchIndex");
         try (var budget=PerformanceBudget.batch(this)) {
             tasks.start(ModelTasks.IMAGE_SEARCH,token,scope);
-            LibraryQuery query=ImageSearchIndex.searchScope(LibraryQuery.parse(scope));
+            // Never replace an unknown, damaged or deleted task scope with the full library.
+            LibraryQuery query=ImageScope.task(engine.index.library,scope);
             ImageSearchIndex.Coverage coverage=engine.index.coverage(query);
             total=coverage.total();
             int readyCount=coverage.ready();
@@ -191,6 +204,10 @@ public final class ImageSearchService extends Service {
                 while (!stop.getAsBoolean()) {
                     if (!ModelTasks.waitForIdle(this,stop)) break;
                     List<Models.MediaItem> items=engine.index.pending(query,after,ceiling);
+                    // An app folder rename may have rewritten this task during the page query.
+                    // Recheck before decoding anything found under a now-obsolete exclusion.
+                    lastCheck.set(-400L);
+                    if (stop.getAsBoolean()) break;
                     if (items.isEmpty()) break;
                     int pageSize=items.size();
                     ArrayBlockingQueue<ImageSearchEngine.PreparedImage> queue=new ArrayBlockingQueue<>(PREP_QUEUE_CAPACITY);

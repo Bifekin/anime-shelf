@@ -539,7 +539,7 @@ public final class ImageSearchVectorCache {
 
     public static boolean isFullLibraryScope(LibraryQuery scope) {
         if (scope == null) return true;
-        return "filter".equals(scope.mode) && "all".equals(scope.filter)
+        return "filter".equals(scope.mode) && "all".equals(scope.filter) && scope.stackScope.isEmpty()
                 && scope.ratingBucket < 0
                 && (scope.text == null || scope.text.isEmpty())
                 && (scope.filename == null || scope.filename.isEmpty())

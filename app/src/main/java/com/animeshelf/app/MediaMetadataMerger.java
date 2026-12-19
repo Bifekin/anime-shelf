@@ -110,12 +110,13 @@ public final class MediaMetadataMerger {
     private static List<Models.MediaItem> similarRows(AppDatabase db, Choice choice) throws IOException {
         SQLiteDatabase sql = db.getReadableDatabase();
         String leader = Long.toString(choice.group.leader());
-        if (DatabaseUtils.longForQuery(sql, "SELECT COUNT(*) FROM similar_image_members WHERE run="
+        if (!ImageScope.current(sql)||DatabaseUtils.longForQuery(sql, "SELECT COUNT(*) FROM similar_image_members WHERE run="
                 + ImageSearchIndex.SIMILAR_RUN + " AND leader=?", new String[]{leader}) != choice.images.size())
             throw stale();
         return db.rawMedia(INDEXED
                 + " JOIN similar_image_members p ON p.media_id=m.id AND p.run=" + ImageSearchIndex.SIMILAR_RUN
-                + " WHERE p.leader=? AND NOT EXISTS(SELECT 1 FROM similar_ignored_groups WHERE signature=?) AND " + LIVE,
+                + " WHERE p.leader=? AND NOT " + SimilarIgnoreState.ignored("p.run","p.leader")
+                + " AND NOT EXISTS(SELECT 1 FROM similar_ignored_groups WHERE signature=?) AND " + LIVE,
                 new String[]{leader, choice.group.signature()}, false);
     }
 

@@ -6,7 +6,9 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteException;
 import android.database.sqlite.SQLiteStatement;
 import com.animeshelf.app.AppDatabase;
-import com.animeshelf.app.AutoTagStore;
+import com.animeshelf.app.ImageScope;
+import com.animeshelf.app.StackScopeState;
+import com.animeshelf.app.SimilarIgnoreState;
 import com.animeshelf.app.FileJobs;
 import com.animeshelf.app.ImageSearchIndex;
 import com.animeshelf.app.LibraryQuery;
@@ -26,13 +28,12 @@ import java.util.function.Consumer;
 public final class SimilarImageClusters {
     private static final int BATCH=1024;
     private static final String FEATURES=" WHERE m.id=e.media_id"
-            +" AND "+ImageSearchIndex.MATCH+" AND "+AutoTagStore.LIVE+" AND e.summary IS NOT NULL";
+            +" AND "+ImageSearchIndex.MATCH+" AND e.summary IS NOT NULL";
     public record Status(int compared,ImageSearchIndex.Coverage coverage) {}
     public record Progress(int compared,int total,boolean saving) {}
     private record Membership(long mediaId,long leaderId) {}
     private final Context context;
     private final ImageSearchIndex index;
-    private final LibraryQuery scope=new LibraryQuery();
 
     public SimilarImageClusters(Context context){
         this.context=context.getApplicationContext();
@@ -59,29 +60,23 @@ public final class SimilarImageClusters {
     }
 
     public Status status(){
+        return status(ImageScope.loadStack(index.library));
+    }
+
+    public Status status(LibraryQuery scope){
         return new Status(index.visibleSimilarCount(),index.coverage(scope));
     }
 
-    // The persistent run must survive visibility changes. Both readers visit media IDs in
-    // ascending order, so progress can skip hidden and pending rows with a single cursor.
     private static final class RunProgress {
-        final long[] hidden;
         final int total;
-        int nextHidden, compared, visible;
+        int compared;
 
-        RunProgress(long[] hidden,int total){
-            this.hidden=hidden;
+        RunProgress(int total){
             this.total=total;
         }
 
-        void record(long id){
-            compared++;
-            while(nextHidden<hidden.length&&hidden[nextHidden]<id)nextHidden++;
-            if(nextHidden==hidden.length||hidden[nextHidden]!=id)visible++;
-        }
-
         Progress snapshot(boolean saving){
-            return new Progress(visible,Math.max(total,visible),saving);
+            return new Progress(compared,Math.max(total,compared),saving);
         }
     }
 
@@ -91,12 +86,16 @@ public final class SimilarImageClusters {
 
     public void refresh(BooleanSupplier stopped,Consumer<Progress> progress,boolean allowMmap)throws Exception{
         long epoch=FileJobs.epoch(context);
+        var requested=StackScopeState.capture(db());
         for(int attempt=0;attempt<2;attempt++){
             check(stopped,epoch);
+            var inputs=StackScopeState.capture(db());
+            if(inputs.generation()!=requested.generation()||inputs.visibility()!=requested.visibility()
+                    ||!inputs.raw().equals(requested.raw()))throw new IndexChanged();
             removeInactive(stopped,epoch);
             long revision=index.revisionNumber();
             try{
-                buildRun(stopped,progress,allowMmap&&attempt==0,epoch,revision);
+                buildRun(stopped,progress,allowMmap&&attempt==0,epoch,revision,inputs);
                 return;
             }catch(VectorSimd.InvalidCache|SeriesFeatureReader.StaleSnapshot invalid){
                 ImageSearchVectorCache.markDirty();
@@ -146,19 +145,23 @@ public final class SimilarImageClusters {
     }
 
     private void buildRun(BooleanSupplier stopped,Consumer<Progress> progress,boolean allowMmap,
-                          long epoch,long revision)throws Exception{
+                          long epoch,long revision,StackScopeState.Inputs request)throws Exception{
         long ceiling=index.ceiling(),stacks=stackRevision();
-        RunProgress counts=new RunProgress(index.hiddenSearchIds(),index.coverage(scope).ready());
+        LibraryQuery scope=request.query();
+        ImageScope.checkVolumes(index.library,scope);
+        var eligible=index.scope(scope);
+        RunProgress counts=new RunProgress(index.coverage(scope).ready());
         progress.accept(counts.snapshot(false));
         check(stopped,epoch);
-        Previous prior=allowMmap?previous(STAMP_KEY,stacks,revision):null;
+        Previous prior=allowMmap&&StackScopeState.reusable(db(),request)?previous(STAMP_KEY,stacks,revision):null;
         if(prior!=null&&prior.revision==revision){
             long saved=android.database.DatabaseUtils.longForQuery(db(),
                     "SELECT count(*) FROM similar_image_members WHERE run=?",new String[]{prior.run});
             if(saved==prior.size&&index.visibleSimilarCount()==counts.total){
                 progress.accept(new Progress(counts.total,counts.total,true));
                 check(stopped,epoch);
-                if(index.revisionNumber()!=revision||stacks!=stackRevision())throw new IndexChanged();
+                if(index.revisionNumber()!=revision||stacks!=stackRevision()
+                        ||!request.equals(StackScopeState.capture(db())))throw new IndexChanged();
                 return;
             }
             prior=null;
@@ -169,7 +172,7 @@ public final class SimilarImageClusters {
         check(stopped,epoch);
         SeriesFeatureReader inputs=new SeriesFeatureReader(snapshot);
         File spool=new File(context.getCacheDir(),"similar-groups-"+run+".bin");
-        int capacity=Math.max(32,counts.total+counts.hidden.length);
+        int capacity=Math.max(32,counts.total);
         long[] ids=new long[capacity],previous=prior==null?null:new long[capacity];
         long[] leaders;
         try(SeriesMatcher matcher=new SeriesMatcher(spool,capacity)){
@@ -178,14 +181,19 @@ public final class SimilarImageClusters {
             String select="SELECT "+inputs.columns()+(prior==null?"":",old.leader")
                     +" FROM image_search_features e CROSS JOIN media m"
                     +(prior==null?"":" LEFT JOIN similar_image_members old ON old.media_id=e.media_id AND old.run=?")
-                    +FEATURES
+                    +FEATURES+" AND ("+eligible.where+")"
                     +" AND e.media_id>? AND e.media_id<=? AND e.digest IS NOT NULL"
                     +" ORDER BY e.media_id LIMIT "+BATCH;
+            ArrayList<String> bindings=new ArrayList<>();
+            if(prior!=null)bindings.add(prior.run);
+            bindings.addAll(eligible.args);
+            bindings.add("0");
+            bindings.add(Long.toString(ceiling));
+            String[] args=bindings.toArray(new String[0]);
             while(true){
                 check(stopped,epoch);
                 long last=after;
-                String start=Long.toString(after),end=Long.toString(ceiling);
-                String[] args=prior==null?new String[]{start,end}:new String[]{prior.run,start,end};
+                args[args.length-2]=Long.toString(after);
                 try(Cursor rows=db().rawQuery(select,args)){
                     while(rows.moveToNext()){
                         check(stopped,epoch);
@@ -202,11 +210,11 @@ public final class SimilarImageClusters {
                             previous[pos]=leader;
                             if(leader>0)retained++;
                         }
-                        counts.record(after);
+                        counts.compared++;
                     }
                 }
                 if(last==after)break;
-                progress.accept(new Progress(counts.visible/3,counts.total,false));
+                progress.accept(new Progress(counts.compared/3,counts.total,false));
             }
             check(stopped,epoch);
             // Each new feature increments the revision at least once. A replacement,
@@ -215,9 +223,8 @@ public final class SimilarImageClusters {
                 previous=Arrays.copyOf(previous,counts.compared);
             else previous=null;
             leaders=matcher.finish(stopped,n->{
-                int total=Math.max(counts.total,counts.visible);
-                int completed=(int)((long)counts.visible*n/Math.max(1,counts.compared));
-                progress.accept(new Progress((counts.visible+2*completed)/3,total,false));
+                int total=Math.max(counts.total,counts.compared);
+                progress.accept(new Progress((counts.compared+2*n)/3,total,false));
             },previous);
             // A large affected group may require a full comparison of the loaded features.
             if(matcher.rebuiltForReview())previous=null;
@@ -227,8 +234,7 @@ public final class SimilarImageClusters {
         check(stopped,epoch);
         if(leaders.length!=counts.compared)throw new java.io.IOException("分组结果不完整，请重试");
         if(stacks!=stackRevision())throw new IndexChanged();
-        List<SeriesIgnoreHistory.Change> ignored=previous==null
-                ?SeriesIgnoreHistory.prepare(db(),stopped):List.of();
+        var ignored=SimilarIgnoreState.prepare(db(),run,ids,leaders,counts.compared,stopped);
         progress.accept(counts.snapshot(true));
         List<Membership> batch=new ArrayList<>(BATCH);
         try{
@@ -242,24 +248,16 @@ public final class SimilarImageClusters {
         }catch(android.database.sqlite.SQLiteConstraintException stale){
             throw new IndexChanged(stale);
         }
-        // A forced refresh (e.g. a failed mmap read) must not revive a group that
-        // the upgrade retained. Reuse only verifiable, unchanged library revisions.
-        Previous source=previous==null?previous(STAMP_KEY,stacks,revision):null;
-        if(previous==null&&source==null)source=previous(REVIEW_STAMP,stacks,revision);
-        if(previous==null&&source==null)source=previous(LEGACY_STAMP,stacks,revision);
-        List<SeriesIgnoreHistory.Split> splits=source!=null&&source.revision==revision&&source.size==counts.compared
-                ?SeriesIgnoreHistory.pureSplits(db(),source.run,run,stopped):List.of();
         synchronized(SidecarManager.LOCK){
             check(stopped,epoch);
             SQLiteDatabase sql=db();
             sql.beginTransactionNonExclusive();
             try{
                 if(index.revisionNumber()!=revision||stacks!=stackRevision())throw new IndexChanged();
-                if(source!=null){
-                    SeriesIgnoreHistory.keepIgnored(sql,splits,source.run,run,stopped);
-                    sql.delete("library_settings","key IN (?,?)",new String[]{LEGACY_STAMP,REVIEW_STAMP});
-                }
-                SeriesIgnoreHistory.apply(sql,ignored,stopped);
+                if(!request.equals(StackScopeState.capture(sql))||!SimilarIgnoreState.publish(sql,ignored,stopped))
+                    throw new IndexChanged();
+                StackScopeState.publish(sql,run,request);
+                sql.delete("library_settings","key IN (?,?)",new String[]{LEGACY_STAMP,REVIEW_STAMP});
                 check(stopped,epoch);
                 sql.execSQL("INSERT OR REPLACE INTO similar_image_state(id,active_run,compared) VALUES(1,?,?)",
                         new Object[]{run,counts.compared});
@@ -295,6 +293,7 @@ public final class SimilarImageClusters {
     }
 
     private void removeInactive(BooleanSupplier stopped,long epoch)throws InterruptedException{
+        db().execSQL("DELETE FROM similar_inherited WHERE run<>COALESCE("+ImageSearchIndex.SIMILAR_RUN+",'')");
         List<String> oldRuns=new ArrayList<>();
         try(Cursor rows=db().rawQuery("SELECT DISTINCT run FROM similar_image_members"
                 +" WHERE run<>COALESCE("+ImageSearchIndex.SIMILAR_RUN+",'')",null)){

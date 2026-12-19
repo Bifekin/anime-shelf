@@ -112,10 +112,13 @@ public final class SimilarReview {
         if((mask&LibraryQuery.APPEND_STACK)!=0)having+=" AND "+append;
         if(!pendingOnly)return "SELECT leader,"+representative+flags+" FROM ("+source+") visible_rows"+having;
         String ordered=source+" ORDER BY p.leader,p.media_id LIMIT -1";
-        return "SELECT signatures.*, (ig.signature IS NOT NULL) ignored, (has_loose=1 AND ig.signature IS NULL) pending"
+        return "SELECT signatures.*, (ig.signature IS NOT NULL OR inherited.leader IS NOT NULL) ignored,"
+                +" (has_loose=1 AND ig.signature IS NULL AND inherited.leader IS NULL) pending"
                 +" FROM (SELECT leader,"+representative+flags+",group_concat(media_id) signature,"
                 +" MAX(stack_id=0) has_loose FROM ("+ordered+") visible_rows"+having+") signatures"
-                +" LEFT JOIN similar_ignored_groups ig ON ig.signature=signatures.signature";
+                +" LEFT JOIN similar_ignored_groups ig ON ig.signature=signatures.signature"
+                +" LEFT JOIN similar_inherited inherited ON inherited.run="+ImageSearchIndex.SIMILAR_RUN
+                +" AND inherited.leader=signatures.leader";
     }
 
     public List<Group> forLeaders(Collection<Long> leaders,LibraryQuery scope){
@@ -152,9 +155,13 @@ public final class SimilarReview {
             String restrict="p.run="+ImageSearchIndex.SIMILAR_RUN
                     +" AND p.leader IN("+StackRepository.marks(page.size())+")";
             String[] args=StackRepository.args(page);
-            try(Cursor c=sql.rawQuery("SELECT p.leader,COUNT(*) FROM similar_image_members p WHERE "+restrict
-                    +" GROUP BY p.leader",args)){
-                while(c.moveToNext())totals.put(c.getLong(0),c.getInt(1));
+            Set<Long> inherited=new HashSet<>();
+            try(Cursor c=sql.rawQuery("SELECT p.leader,COUNT(*),"+SimilarIgnoreState.ignored("p.run","p.leader")
+                    +" FROM similar_image_members p WHERE "+restrict+" GROUP BY p.leader",args)){
+                while(c.moveToNext()){
+                    totals.put(c.getLong(0),c.getInt(1));
+                    if(c.getInt(2)!=0)inherited.add(c.getLong(0));
+                }
             }
             try(Cursor c=sql.rawQuery("SELECT p.leader,p.media_id,m.volume,m.relative_path,m.document_parent,"
                     +"m.path,m.hidden,m.name,"+DIGEST+(classify?",m.stack_id":"")+" FROM similar_image_members p"
@@ -214,7 +221,7 @@ public final class SimilarReview {
                 // A partial selection never unlocks merging even when the whole group matched.
                 exact&=picked.size()==all.size();
                 groups.add(new Group(entry.getKey(),entry.getValue(),List.copyOf(all),
-                        List.copyOf(picked),ignored.contains(entry.getValue()),cross,exact,sameName));
+                        List.copyOf(picked),inherited.contains(entry.getKey())||ignored.contains(entry.getValue()),cross,exact,sameName));
             }
         }
         return groups;
@@ -359,119 +366,178 @@ public final class SimilarReview {
         return result;
     }
 
+    /** A direct ignore on disjoint groups has no other matching parents. For a same-run
+     * undo keep the few leader IDs instead of rebuilding all coverage for the gallery. */
+    private static final class Added extends java.util.AbstractMap<String,Long>{
+        final String run;
+        final long epoch;
+        final long[] leaders;
+        final Map<String,Long> records;
+        long revision;
+        Added(String run,long epoch,int count){
+            this.run=run;
+            this.epoch=epoch;
+            leaders=new long[count];
+            records=new LinkedHashMap<>();
+        }
+        void add(long leader,String signature,long created){
+            leaders[records.size()]=leader;
+            records.put(signature,created);
+        }
+        @Override public int size(){return records.size();}
+        @Override public Set<Map.Entry<String,Long>> entrySet(){return java.util.Collections.unmodifiableMap(records).entrySet();}
+        @Override public Long get(Object key){return records.get(key);}
+    }
+
+    private static final java.util.concurrent.atomic.AtomicLong lastReceipt=new java.util.concurrent.atomic.AtomicLong();
+
+    private static long newReceipt(){
+        long now=System.currentTimeMillis();
+        return lastReceipt.updateAndGet(previous->Math.max(now,previous+1));
+    }
+
+    /** Explicit workbench selections must still be the complete, visible published group. */
     public Map<String,Long> ignore(Collection<Group> groups){
-        SQLiteDatabase sql=db.getWritableDatabase();
-        Map<String,Long> added=new LinkedHashMap<>();
+        var sql=db.getWritableDatabase();
+        Added added;
         sql.beginTransactionNonExclusive();
         try{
-            long time=System.currentTimeMillis();
+            String run=BatchStore.run(sql);
+            added=new Added(run,FileJobs.epoch(context),groups.size());
+            long time=newReceipt();
             for(Group group:groups){
-                android.content.ContentValues row=new android.content.ContentValues();
-                row.put("signature",group.signature());
-                row.put("created_at",time);
-                if(sql.insertWithOnConflict("similar_ignored_groups",null,row,SQLiteDatabase.CONFLICT_IGNORE)!=-1)
-                    added.put(group.signature(),time);
+                if(group.ignored())continue;
+                if(group.selected().size()!=group.members().size())
+                    throw new IllegalStateException("请选择完整相似组后再忽略");
+                String query="SELECT signature FROM ("+clusterSql("all",List.of(group.leader()),true)+")"
+                        +" WHERE ignored=0 AND visible_count=(SELECT COUNT(*) FROM similar_image_members WHERE run=? AND leader=?)";
+                try(Cursor rows=sql.rawQuery(query,new String[]{run,""+group.leader()})){
+                    if(!rows.moveToFirst()||!group.signature().equals(rows.getString(0))
+                            ||!ImageScope.current(sql))throw new IllegalStateException("相似组已变化，请刷新后重试");
+                }
+                sql.execSQL("INSERT INTO similar_ignored_groups(signature,created_at) VALUES(?,?)",
+                        new Object[]{group.signature(),time});
+                SimilarIgnoreState.mark(sql,run,List.of(group.leader()));
+                added.add(group.leader(),group.signature(),time);
             }
+            added.revision=SimilarIgnoreState.revision(sql);
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
         return added;
     }
 
+    private boolean matches(SQLiteDatabase sql,String run,long epoch,StackScopeState.Inputs request,long revision){
+        return epoch==FileJobs.epoch(context)&&java.util.Objects.equals(run,BatchStore.run(sql))
+                &&request.equals(StackScopeState.capture(sql))
+                &&revision==SimilarIgnoreState.revision(sql)&&ImageScope.current(sql);
+    }
+
     public Map<String,Long> ignoreSelection(List<Long> leaders,List<Long> selected,LibraryQuery scope,
                                              String run,long epoch)throws IOException{
-        return updateIgnored(leaders,selected,scope,run,epoch,false);
-    }
-
-    public int unignoreSelection(List<Long> leaders,List<Long> selected,LibraryQuery scope,
-                                 String run,long epoch)throws IOException{
-        if(scope.similarState!=3)throw BatchStore.changed();
-        return updateIgnored(leaders,selected,scope,run,epoch,true).size();
-    }
-
-    /** A filtered thumbnail or an incomplete pick cannot change its siblings' status. */
-    private Map<String,Long> updateIgnored(List<Long> leaders,List<Long> selected,LibraryQuery scope,
-                                            String run,long epoch,boolean restore)throws IOException{
-        if(leaders.isEmpty()||selected!=null&&selected.isEmpty())return Map.of();
         var sql=db.getWritableDatabase();
-        long visibility=com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision();
-        var filter=scope.where(db);
-        var wanted=new HashSet<>(leaders);
-        Set<Long> picks=selected==null?null:new HashSet<>(selected);
-        // Only one aggregate for a large selection. Build the signature in the same order
-        // as the pending query, and reject partial hits before writing any ignore record.
-        var subset=leaders.size()<=StackRepository.PAGE?leaders:List.<Long>of();
-        // With no individual media filter, the group query already has the full ordered
-        // signature. Do not join and aggregate every member a second time.
-        boolean wholeGroups=scope.similarClusters()&&"all".equals(scope.filter)&&scope.volume.isEmpty()
-                &&scope.filename.isEmpty()&&scope.text.isEmpty()&&scope.matchedStack==0
-                &&(scope.similarState==1||scope.similarState==3);
-        String query;
-        if(wholeGroups){
-            query="SELECT leader,signature FROM ("+clusterSql(scope.filter,subset,true,scope.groupFilters(),false)
-                    +") WHERE "+(scope.similarState==1?"pending":"ignored")+"=1";
-        }else{
-            query="SELECT leader,group_concat(member) signature FROM (SELECT g.leader,m.id member,clusters.visible_count total FROM "
-                    +scope.from(subset,false)+" WHERE ("+filter.where+") ORDER BY g.leader,m.id LIMIT -1)"
-                    +" GROUP BY leader HAVING COUNT(*)=MAX(total) AND COUNT(*)>=2";
-        }
-        if(restore)query="SELECT hits.leader,hits.signature,ig.created_at FROM ("+query
-                +") hits JOIN similar_ignored_groups ig ON ig.signature=hits.signature";
-        var stamps=new ArrayList<Long>();
-        var signatures=new ArrayList<String>();
-        try(Cursor cursor=sql.rawQuery(query,filter.args.toArray(new String[0]))){
-            while(cursor.moveToNext()){
-                if(!wanted.contains(cursor.getLong(0)))continue;
-                String signature=cursor.getString(1);
-                if(picks==null||fullySelected(signature,picks)){
-                    signatures.add(signature);
-                    if(restore)stamps.add(cursor.getLong(2));
-                }
-            }
-        }
-        var added=new LinkedHashMap<String,Long>();
-        long time=System.currentTimeMillis();
-        for(int start=0;start<signatures.size();start+=StackRepository.PAGE){
+        var request=StackScopeState.capture(sql);
+        long revision=SimilarIgnoreState.revision(sql);
+        if(!matches(sql,run,epoch,request,revision))throw BatchStore.changed();
+        var entries=new ArrayList<>(chosen(leaders,selected,scope,false).entrySet());
+        var added=new Added(run,epoch,entries.size());
+        long time=newReceipt();
+        for(int start=0;start<entries.size();start+=StackRepository.PAGE){
             sql.beginTransactionNonExclusive();
             try{
-                if(epoch!=FileJobs.epoch(context)||!java.util.Objects.equals(run,BatchStore.run(sql))
-                        ||visibility!=com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision()){
+                if(!matches(sql,run,epoch,request,revision)){
                     if(added.isEmpty())throw BatchStore.changed();
                     break;
                 }
-                int end=Math.min(signatures.size(),start+StackRepository.PAGE);
-                if(restore){
-                    try(var remove=sql.compileStatement("DELETE FROM similar_ignored_groups WHERE signature=? AND created_at=?")){
-                        for(int i=start;i<end;i++){
-                            String signature=signatures.get(i);
-                            remove.bindString(1,signature);
-                            remove.bindLong(2,stamps.get(i));
-                            if(remove.executeUpdateDelete()==1)added.put(signature,time);
-                        }
-                    }
-                }else{
-                    // The writer transaction covers both the presence check and insert.
-                    // This receipt never includes previously ignored groups.
-                    var fresh=new java.util.LinkedHashSet<>(signatures.subList(start,end));
-                    try(var existing=sql.rawQuery("SELECT signature FROM similar_ignored_groups WHERE signature IN ("
-                            +StackRepository.marks(fresh.size())+")",fresh.toArray(new String[0]))){
-                        while(existing.moveToNext())fresh.remove(existing.getString(0));
-                    }
-                    if(!fresh.isEmpty()){
-                        String values=String.join(",",java.util.Collections.nCopies(fresh.size(),"(?,?)"));
-                        Object[] args=new Object[2*fresh.size()];
-                        int bind=0;
-                        for(String signature:fresh){
-                            args[bind++]=signature;
-                            args[bind++]=time;
-                        }
-                        sql.execSQL("INSERT INTO similar_ignored_groups(signature,created_at) VALUES "+values,args);
-                        for(String signature:fresh)added.put(signature,time);
-                    }
+                var page=entries.subList(start,Math.min(entries.size(),start+StackRepository.PAGE));
+                String values=String.join(",",java.util.Collections.nCopies(page.size(),"(?,?)"));
+                Object[] args=new Object[2*page.size()];
+                var keys=new ArrayList<Long>();
+                int bind=0;
+                for(var entry:page){
+                    String signature=entry.getValue();
+                    args[bind++]=signature;
+                    args[bind++]=time;
+                    added.add(entry.getKey(),signature,time);
+                    keys.add(entry.getKey());
                 }
+                sql.execSQL("INSERT INTO similar_ignored_groups(signature,created_at) VALUES "+values,args);
+                SimilarIgnoreState.mark(sql,run,keys);
+                added.revision=revision=SimilarIgnoreState.revision(sql);
                 sql.setTransactionSuccessful();
             }finally{sql.endTransaction();}
         }
         return added;
+    }
+
+    public SimilarIgnoreState.Removal previewUnignore(List<Long> leaders,List<Long> selected,LibraryQuery scope,
+                                                     String run,long epoch)throws IOException{
+        var sql=db.getReadableDatabase();
+        var request=StackScopeState.capture(sql);
+        long revision=SimilarIgnoreState.revision(sql);
+        if(scope.similarState!=3||!matches(sql,run,epoch,request,revision))throw BatchStore.changed();
+        var removal=SimilarIgnoreState.preview(sql,chosen(leaders,selected,scope,true),revision,run,epoch,request);
+        if(!matches(sql,run,epoch,request,revision))throw BatchStore.changed();
+        return removal;
+    }
+
+    public void changeIgnore(SimilarIgnoreState.Removal removal,boolean undo)throws IOException{
+        var sql=db.getWritableDatabase();
+        sql.beginTransactionNonExclusive();
+        try{
+            if(!matches(sql,removal.run,removal.epoch,removal.request,undo?removal.undoRevision:removal.revision))
+                throw BatchStore.changed();
+            SimilarIgnoreState.change(sql,removal,undo);
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+    }
+
+    // The direct path never grants permission to remove a larger parent decision.
+    int unignoreSelection(List<Long> leaders,List<Long> selected,LibraryQuery scope,
+                          String run,long epoch)throws IOException{
+        var removal=previewUnignore(leaders,selected,scope,run,epoch);
+        if(removal.needsConfirmation())throw BatchStore.changed();
+        changeIgnore(removal,false);
+        return removal.groups();
+    }
+
+    /** A filtered thumbnail or an incomplete pick cannot change its siblings' status. */
+    private Map<Long,String> chosen(List<Long> leaders,List<Long> selected,LibraryQuery scope,boolean restore){
+        if(!scope.similarClusters()||leaders.isEmpty()||selected!=null&&selected.isEmpty())return Map.of();
+        var sql=db.getReadableDatabase();
+        var wanted=new HashSet<>(leaders);
+        Set<Long> picks=selected==null?null:new HashSet<>(selected);
+        var subset=leaders.size()<=StackRepository.PAGE?leaders:List.<Long>of();
+        boolean wholeGroups="all".equals(scope.filter)&&scope.volume.isEmpty()&&scope.stackScope.isEmpty()
+                &&scope.filename.isEmpty()&&scope.text.isEmpty()&&scope.matchedStack==0
+                &&(scope.similarState==1||scope.similarState==3);
+        String query;
+        String[] args=null;
+        if(wholeGroups){
+            query="SELECT leader,signature,visible_count n FROM ("+clusterSql(scope.filter,subset,true,scope.groupFilters(),false)
+                    +") WHERE "+(restore?"ignored":"pending")+"=1";
+        }else{
+            var filter=scope.where(db);
+            args=filter.args.toArray(new String[0]);
+            query="SELECT leader,group_concat(member) signature,COUNT(*) n FROM (SELECT g.leader,m.id member,clusters.visible_count total FROM "
+                    +scope.from(subset,false)+" WHERE ("+filter.where+") ORDER BY g.leader,m.id LIMIT -1)"
+                    +" GROUP BY leader HAVING COUNT(*)=MAX(total) AND COUNT(*)>=2";
+        }
+        // Keep predicates on the completed aggregate. Older SQLite versions otherwise push
+        // the correlated signature check into HAVING and reject group_concat().
+        query="SELECT hits.leader,hits.signature FROM ("+query+" LIMIT -1) hits WHERE hits.n=(SELECT COUNT(*)"
+                +" FROM similar_image_members raw WHERE raw.run="+ImageSearchIndex.SIMILAR_RUN+" AND raw.leader=hits.leader)";
+        if(!restore&&!wholeGroups)query+=" AND NOT "+SimilarIgnoreState.ignored(ImageSearchIndex.SIMILAR_RUN,"hits.leader")
+                +" AND NOT EXISTS(SELECT 1 FROM similar_ignored_groups ig WHERE ig.signature=hits.signature)";
+        var signatures=new LinkedHashMap<Long,String>();
+        try(Cursor cursor=sql.rawQuery(query,args)){
+            while(cursor.moveToNext()){
+                long leader=cursor.getLong(0);
+                if(!wanted.contains(leader))continue;
+                String signature=cursor.getString(1);
+                if(picks==null||fullySelected(signature,picks))signatures.put(leader,signature);
+            }
+        }
+        return signatures;
     }
 
     private static boolean fullySelected(String signature,Set<Long> selected){
@@ -485,27 +551,25 @@ public final class SimilarReview {
         return true;
     }
 
-    public void undoIgnore(Map<String,Long> added){
+    public void undoIgnore(Map<String,Long> added)throws IOException{
+        if(added.isEmpty())return;
         var sql=db.getWritableDatabase();
-        var entries=new ArrayList<>(added.entrySet());
-        try(var remove=sql.compileStatement("DELETE FROM similar_ignored_groups WHERE signature=? AND created_at=?")){
-            for(int first=0;first<entries.size();first+=StackRepository.PAGE){
-                sql.beginTransactionNonExclusive();
-                try{
-                    for(int i=first;i<Math.min(first+StackRepository.PAGE,entries.size());i++){
-                        var entry=entries.get(i);
-                        remove.bindString(1,entry.getKey());
-                        remove.bindLong(2,entry.getValue());
-                        remove.executeUpdateDelete();
-                    }
-                    sql.setTransactionSuccessful();
-                }finally{sql.endTransaction();}
-            }
-        }
-    }
-
-    public void unignore(Group group){
-        db.getWritableDatabase().delete("similar_ignored_groups","signature=?",new String[]{group.signature()});
+        long epoch=FileJobs.epoch(context);
+        String run=BatchStore.run(sql);
+        long revision=SimilarIgnoreState.revision(sql);
+        long[] reset;
+        if(added instanceof Added receipt&&epoch!=receipt.epoch)throw BatchStore.changed();
+        if(added instanceof Added receipt&&run.equals(receipt.run)&&revision==receipt.revision)
+            reset=receipt.size()==receipt.leaders.length?receipt.leaders:java.util.Arrays.copyOf(receipt.leaders,receipt.size());
+        else reset=SimilarIgnoreState.undoTargets(sql,run,added);
+        sql.beginTransactionNonExclusive();
+        try{
+            if(epoch!=FileJobs.epoch(context)||!run.equals(BatchStore.run(sql))||revision!=SimilarIgnoreState.revision(sql))
+                throw BatchStore.changed();
+            SimilarIgnoreState.remove(sql,added);
+            SimilarIgnoreState.alter(sql,run,reset,false);
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
     }
 
     public int ignoredCount(){
@@ -514,12 +578,21 @@ public final class SimilarReview {
         }
     }
 
-    public void resetIgnored(){db.getWritableDatabase().delete("similar_ignored_groups",null,null);}
+    public void resetIgnored(){
+        var sql=db.getWritableDatabase();
+        sql.beginTransactionNonExclusive();
+        try{
+            sql.delete("similar_ignored_groups",null,null);
+            sql.delete("similar_inherited",null,null);
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+    }
 
     public StackResult stack(Group group,LibraryQuery scope)throws Exception{
         synchronized(SidecarManager.LOCK){
+            if(!ImageScope.current(db.getReadableDatabase()))throw BatchStore.changed();
             List<Group> current=loadGroups(List.of(group.leader()),scope,new HashSet<>(group.selected()));
-            if(current.size()!=1||!current.get(0).signature().equals(group.signature()))
+            if(current.size()!=1||current.get(0).ignored()||!current.get(0).signature().equals(group.signature()))
                 throw new IOException("相似组已变化，请刷新后重试");
             StackRepository repo=new StackRepository(db);
             List<Models.MediaItem> rows=repo.selected(group.selected(),null);

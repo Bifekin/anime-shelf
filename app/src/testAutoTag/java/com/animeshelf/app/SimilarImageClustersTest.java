@@ -98,7 +98,7 @@ public class SimilarImageClustersTest {
         assertEquals(updated,activeRun());
     }
 
-    @Test public void pureUpgradeSplitRetainsOneUndoableIgnoreWithoutIgnoringSubsets()throws Exception{
+    @Test public void pureUpgradeSplitInheritsOneUndoableReceiptWithoutRejoining()throws Exception{
         assertPureSplitIgnore("similar_series_v1");
     }
 
@@ -120,10 +120,12 @@ public class SimilarImageClustersTest {
         assertNotEquals(old,activeRun());
         assertEquals(1,review.ignoredCount());
         assertTrue(pending.ids(db).isEmpty());
-        assertEquals(List.of(a,b,c,d),group(a));
-        assertTrue(review.forLeaders(List.of(a),all).get(0).ignored());
+        assertEquals(List.of(a,b),group(a));
+        assertEquals(List.of(c,d),group(c));
+        assertTrue(review.forLeaders(List.of(a,c),all).stream().allMatch(SimilarReview.Group::ignored));
         clusters.refresh(()->false,p->{},false);
-        assertEquals(List.of(a,b,c,d),group(a));
+        assertEquals(List.of(a,b),group(a));
+        assertEquals(List.of(c,d),group(c));
         assertTrue(pending.ids(db).isEmpty());
         review.undoIgnore(receipt);
         assertEquals(0,review.ignoredCount());
@@ -179,7 +181,7 @@ public class SimilarImageClustersTest {
         assertEquals(0,db.getMedia(weak).stackId);
     }
 
-    @Test public void twoCleanChildrenAndOneMixedChildDoNotInheritAnIgnore()throws Exception{
+    @Test public void twoCleanChildrenInheritButMixedChildReopens()throws Exception{
         long a=add(1,100,0),b=add(2,100,0),c=add(3,0,100),d=add(4,0,100);
         byte[] third=new byte[6*ImageSearchIndex.DINO_DIMS];
         third[2]=100;
@@ -195,7 +197,10 @@ public class SimilarImageClustersTest {
         assertEquals(List.of(e,outside),group(e));
         LibraryQuery pending=SimilarImageClusters.gridQuery();
         pending.onlyPendingSimilar=true;
-        assertEquals(6,pending.ids(db).size());
+        assertEquals(java.util.Set.of(e,outside),java.util.Set.copyOf(pending.ids(db)));
+        var ignored=SimilarImageClusters.gridQuery();
+        ignored.similarState=3;
+        assertEquals(java.util.Set.of(a,b,c,d),java.util.Set.copyOf(ignored.ids(db)));
         assertEquals(1,review.ignoredCount());
     }
 
@@ -210,6 +215,7 @@ public class SimilarImageClustersTest {
         assertEquals(List.of(a,b),group(a));
         assertEquals(List.of(c,d),group(c));
         assertEquals(1,review.ignoredCount());
+        assertEquals(0,SimilarReview.pendingGroupCount(db));
     }
 
     @Test public void mixedGroupIsPublishedAsFourCompleteSetsWithoutStackingOrLosingImages()throws Exception{
@@ -426,7 +432,7 @@ public class SimilarImageClustersTest {
         }
     }
 
-    @Test public void progressAndSearchFollowVisibilityWithoutDiscardingSavedGroups()throws Exception{
+    @Test public void hiddenAndPendingAreExcludedBeforeMatchingAndVisibilityRequiresRefresh()throws Exception{
         long hidden=add(1,100,0), a=add(2,100,0), b=add(3,100,0);
         assertNotNull(ImageSearchVectorCache.openSnapshot(context,index,()->false));
         long pending=add(4,100,0);
@@ -446,18 +452,22 @@ public class SimilarImageClustersTest {
                     if(progress.saving())assertEquals(2,progress.compared());
                 },mmap);
                 assertEquals(2,clusters.status().compared());
-                assertEquals(List.of(a,b),group(hidden));
+                assertTrue(group(hidden).isEmpty());
+                assertEquals(List.of(a,b),group(a));
 
-                // Changing visibility must expose the saved member without running another scan.
+                // Retain descriptors but do not mix runs built with different visible inputs.
                 HiddenRepository.toggleInAppVisibility();
                 assertArrayEquals(new long[]{pending},index.hiddenSearchIds());
+                assertEquals(0,clusters.status().compared());
+                clusters.refresh(()->false,p->{},mmap);
                 assertEquals(3,clusters.status().compared());
                 assertEquals(List.of(hidden,a,b),group(hidden));
                 HiddenRepository.toggleInAppVisibility();
             }
             sql.execSQL("DELETE FROM hidden_records WHERE media_id=?",new Object[]{pending});
+            scan();
             assertEquals(3,clusters.status().compared());
-            assertEquals(List.of(a,b,pending),group(hidden));
+            assertEquals(List.of(a,b,pending),group(a));
         }finally{
             if(before!=HiddenPrefs.showHiddenInApp())HiddenRepository.toggleInAppVisibility();
         }
@@ -547,10 +557,12 @@ public class SimilarImageClustersTest {
             assertTrue(grid.getChildAt(0).performLongClick());
             drain(activity);
             assertEquals(java.util.Set.of(a,b),pager.adapter.getSelected());
-            assertNull(ActivitySmokeTest.text(activity.findViewById(android.R.id.content),"退出整理"));
+            android.widget.Button quick=ReflectionHelpers.getField(activity,"quick");
+            assertEquals(View.GONE,quick.getVisibility());
             activity.onBackPressed();
             assertFalse(pager.adapter.isSelectionMode());
-            assertNull(ActivitySmokeTest.text(activity.findViewById(android.R.id.content),"退出整理"));
+            assertEquals("退出整理",quick.getText().toString());
+            assertEquals(View.VISIBLE,quick.getVisibility());
             menu=activity.showMenu();
             assertEquals("退出整理",menu.getMenu().findItem(40).getTitle());
             menu.dismiss();
@@ -702,6 +714,111 @@ public class SimilarImageClustersTest {
         byte[] header=new byte[SimilarImageMatcher.HEADER];
         ByteBuffer.wrap(header).putInt(n);
         return new SimilarImageMatcher.Image(n,"digest-"+n,header,dino,copy);
+    }
+
+    @Test public void scopeSwitchUsesActualIdsAndKeepsOriginalIgnoreWithoutTouchingFeatures()throws Exception{
+        long a=add(1,100,0), b=add(2,100,0), c=add(3,100,0), d=add(4,100,0);
+        var sql=db.getWritableDatabase();
+        sql.execSQL("UPDATE media SET volume='primary',folder_key='Art',relative_path='Art/'");
+        sql.execSQL("UPDATE media SET folder_key='Art2',relative_path='Art2/' WHERE id>=?",new Object[]{c});
+        scan();
+        long revision=index.revisionNumber();
+        var review=new SimilarReview(context);
+        var all=SimilarImageClusters.gridQuery();
+        var pending=SimilarImageClusters.gridQuery();
+        pending.similarState=1;
+        assertEquals(1,review.ignore(review.forLeaders(List.of(a),all)).size());
+        var first=ImageScope.stack(false,List.of("primary|Art","primary|Art/Sub"));
+        ImageScope.saveStack(db,first);
+        assertFalse(ImageScope.current(sql));
+        assertTrue(all.ids(db).isEmpty());
+        assertEquals(2,index.coverage(first).ready());
+        assertTrue(index.pending(first,0,index.ceiling()).isEmpty());
+        scan();
+        assertEquals(List.of(a,b),group(a));
+        assertTrue(pending.ids(db).isEmpty());
+        String old=activeRun();
+        ImageScope.saveStack(db,ImageScope.stack(true,List.of("primary|Art")));
+        assertTrue(all.ids(db).isEmpty());
+        scan();
+        assertNotEquals(old,activeRun());
+        assertEquals(List.of(c,d),group(c));
+        assertTrue(pending.ids(db).isEmpty());
+        ImageScope.saveStack(db,new LibraryQuery());
+        scan();
+        assertEquals(List.of(a,b,c,d),group(a));
+        assertEquals(1,review.ignoredCount());
+        assertEquals(revision,index.revisionNumber());
+        long e=add(5,100,0);
+        scan();
+        assertEquals(5,pending.ids(db).size());
+        assertTrue(pending.ids(db).contains(e));
+    }
+
+    @Test public void renameAndMoveChangeInputsButRatingsAndFavoritesDoNot()throws Exception{
+        long a=add(1,100,0),b=add(2,100,0);
+        var sql=db.getWritableDatabase();
+        sql.execSQL("UPDATE media SET volume='primary'");
+        ImageScope.saveStack(db,ImageScope.stack(false,List.of("primary|Pictures")));
+        scan();
+        String run=activeRun();
+        sql.execSQL("UPDATE media SET rating=4,favorite=1");
+        scan();
+        assertEquals(run,activeRun());
+        sql.execSQL("UPDATE media SET name='series_01.png' WHERE id="+a);
+        scan();
+        assertNotEquals(run,activeRun());
+        assertEquals(List.of(a,b),group(a));
+        sql.execSQL("UPDATE media SET folder_key='Other',relative_path='Other/' WHERE id="+b);
+        assertFalse(ImageScope.current(sql));
+        assertTrue(group(a).isEmpty());
+        scan();
+        assertEquals(1,clusters.status().compared());
+    }
+
+    @Test public void changingScopeDuringPublicationCannotPublishTheOldTask()throws Exception{
+        add(1,100,0);add(2,100,0);scan();
+        String before=activeRun();
+        add(3,100,0);
+        assertThrows(java.io.IOException.class,()->clusters.refresh(()->false,p->{
+            if(p.saving())ImageScope.saveStack(db,ImageScope.stack(false,List.of("primary|Other")));
+        }));
+        assertEquals(before,activeRun());
+        assertFalse(ImageScope.current(db.getReadableDatabase()));
+        scan();
+        assertEquals(0,clusters.status().compared());
+    }
+
+    @Test public void twentyScopeChangesAndCancellationNeverAuthorizeAPartialOldStack()throws Exception{
+        long a=add(1,100,0),b=add(2,100,0),c=add(3,100,0),extra=add(4,100,0);
+        var sql=db.getWritableDatabase();
+        var stacks=new StackRepository(db);
+        long stack=stacks.group(List.of(a,b,c),null);
+        sql.execSQL("UPDATE media SET volume='primary',folder_key='Art',relative_path='Art/'");
+        sql.execSQL("UPDATE media SET folder_key='Art2',relative_path='Art2/' WHERE id="+c);
+        var inside=ImageScope.stack(true,List.of("primary|Art2"));
+        var whole=ImageScope.stack(false,List.of("primary|Art2","primary|Art"));
+        long revision=index.revisionNumber();
+        for(int i=0;i<20;i++){
+            boolean partial=(i&1)==0;
+            ImageScope.saveStack(db,partial?inside:whole);
+            if(i>0){
+                String saved=activeRun();
+                assertTrue(SimilarImageClusters.gridQuery().ids(db).isEmpty());
+                assertThrows(InterruptedException.class,()->clusters.refresh(()->true,p->{}));
+                assertEquals(saved,activeRun());
+            }
+            scan();
+            assertEquals(partial?3:4,clusters.status().compared());
+            if(partial){
+                assertTrue(group(c).isEmpty());
+                assertThrows(java.io.IOException.class,()->stacks.verifySimilarBoundary(sql,
+                        List.of(db.getMedia(a),db.getMedia(b),db.getMedia(extra)),a));
+            }
+        }
+        assertEquals(stack,db.getMedia(c).stackId);
+        assertEquals(0,db.getMedia(extra).stackId);
+        assertEquals(revision,index.revisionNumber());
     }
 
     private void scan()throws Exception{clusters.refresh(()->false,progress->{});}

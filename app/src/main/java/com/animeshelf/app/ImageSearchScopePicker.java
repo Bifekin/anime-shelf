@@ -21,9 +21,10 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.function.BiConsumer;
 
-/** Single-choice tree shared by the folder and album scopes. Built on the search metadata worker. */
+/** Shared tree for single-scope image search and multi-directory stack analysis. */
 public final class ImageSearchScopePicker {
     private final boolean folders;
     private final List<Row> rows = new ArrayList<>();
@@ -64,6 +65,12 @@ public final class ImageSearchScopePicker {
             return ("album".equals(current.mode) || "smart".equals(current.mode)) && current.id == album.id;
         }
 
+        boolean covered(Set<String> picks) {
+            for (Row p = parent; p != null; p = p.parent)
+                if (picks.contains(p.folder)) return true;
+            return false;
+        }
+
         LibraryQuery query() {
             LibraryQuery next = new LibraryQuery();
             if (folder != null) {
@@ -102,18 +109,34 @@ public final class ImageSearchScopePicker {
     }
 
     public AlertDialog show(Activity owner, LibraryQuery current, BiConsumer<LibraryQuery, String> selected) {
+        return show(owner, current, selected, null, null);
+    }
+
+    AlertDialog chooseFolders(Activity owner, Set<String> draft, Runnable accept) {
+        if (!folders) throw new IllegalStateException();
+        return show(owner, null, null, draft, accept);
+    }
+
+    private AlertDialog show(Activity owner, LibraryQuery current, BiConsumer<LibraryQuery, String> selected,
+                             Set<String> draft, Runnable accept) {
+        boolean multiple = draft != null;
         if (rows.isEmpty()) {
             Ui.toast(owner, owner.getString(folders ? R.string.image_search_scope_no_folders
                     : R.string.image_search_scope_no_albums));
             return null;
         }
         LinearLayout body = TagUi.column(owner);
+        SearchStyle ui = new SearchStyle(owner);
         int pad = Ui.dp(owner, 12);
         body.setPadding(pad, 0, pad, 0);
         EditText filter = TagUi.field(owner, owner.getString(R.string.image_search_scope_filter));
+        ui.searchField(filter);
         filter.setId(android.R.id.edit);
         body.addView(filter);
-        if (folders) body.addView(Ui.muted(owner, owner.getString(R.string.image_search_scope_folder_hint)));
+        TextView scopeHint = Ui.muted(owner, multiple ? "已选 " + draft.size() + " 个文件夹，含全部子目录"
+                : owner.getString(R.string.image_search_scope_folder_hint));
+        scopeHint.setPadding(0, ui.dp(6), 0, 0);
+        if (folders) body.addView(scopeHint);
         FrameLayout area = new FrameLayout(owner);
         int height = Math.max(120, Math.min(440, owner.getResources().getConfiguration().screenHeightDp - 256));
         body.addView(area, new LinearLayout.LayoutParams(-1, Ui.dp(owner, height)));
@@ -163,29 +186,50 @@ public final class ImageSearchScopePicker {
                 String title = !folders && row.album.smart
                         ? owner.getString(R.string.image_search_scope_smart_album, row.name) : row.name;
                 String hint = row.parent == null ? "" : row.parent.path();
-                boolean checked = row.selected(current);
-                View view = TagUi.choiceRow(owner, new TagUi.Choice(getItemId(i), title, hint), checked, false, recycled);
+                boolean covered = multiple && row.covered(draft);
+                if (covered) hint = "已由上级目录覆盖 · " + hint;
+                boolean checked = multiple ? covered || draft.contains(row.folder) : row.selected(current);
+                View view = TagUi.choiceRow(owner, new TagUi.Choice(getItemId(i), title, hint), checked, multiple, recycled);
                 TagUi.ChoiceViews labels = (TagUi.ChoiceViews) view.getTag();
                 labels.hint.setSingleLine(true);
-                labels.hint.setEllipsize(TextUtils.TruncateAt.START);
+                labels.hint.setEllipsize(covered ? TextUtils.TruncateAt.END : TextUtils.TruncateAt.START);
+                labels.check.setEnabled(!covered);
+                view.setAlpha(covered ? .64f : 1f);
                 FolderRulePicker.bindBranch(owner, view, title, searching ? 0 : row.depth,
                         !searching && row.branch, row.collapsed, () -> {
                             row.collapsed = !row.collapsed;
                             render("");
                         });
                 String label = row.label(owner);
-                view.setContentDescription(checked ? owner.getString(R.string.image_search_scope_selected, label) : label);
+                view.setContentDescription(covered ? "已由上级目录覆盖 · " + label :
+                        checked ? owner.getString(R.string.image_search_scope_selected, label) : label);
                 return view;
             }
         }
 
         TreeAdapter adapter = new TreeAdapter();
         list.setAdapter(adapter);
-        AlertDialog dialog = new GalleryDialogBuilder(owner)
+        var builder = new GalleryDialogBuilder(owner)
                 .setTitle(folders ? R.string.image_search_scope_pick_folder : R.string.image_search_scope_pick_album)
-                .setView(body).setNegativeButton(android.R.string.cancel, null).create();
+                .setView(body).setNegativeButton(android.R.string.cancel, null);
+        if (multiple) builder.setPositiveButton("完成", (d, w) -> accept.run()).setNeutralButton("清除", null);
+        AlertDialog dialog = builder.create();
         list.setOnItemClickListener((parent, view, position, id) -> {
             Row row = adapter.getItem(position);
+            if (multiple) {
+                if (row.covered(draft)) {
+                    Ui.toast(owner, "此目录已包含在上级目录中");
+                    return;
+                }
+                if (!draft.remove(row.folder)) {
+                    String prefix = row.folder.indexOf('|') == row.folder.length()-1 ? row.folder : row.folder + "/";
+                    draft.removeIf(key -> key.startsWith(prefix));
+                    draft.add(row.folder);
+                }
+                scopeHint.setText("已选 " + draft.size() + " 个文件夹，含全部子目录");
+                adapter.notifyDataSetChanged();
+                return;
+            }
             dialog.dismiss();
             selected.accept(row.query(), row.label(owner));
         });
@@ -198,10 +242,16 @@ public final class ImageSearchScopePicker {
             }
         });
         dialog.show();
+        ui.dialog(dialog);
+        if (multiple) dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            draft.clear();
+            scopeHint.setText("已选 0 个文件夹，含全部子目录");
+            adapter.notifyDataSetChanged();
+        });
         if (dialog.getWindow() != null) dialog.getWindow().setSoftInputMode(
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         for (int i = 0; i < rows.size(); i++) {
-            if (rows.get(i).selected(current)) {
+            if (multiple ? draft.contains(rows.get(i).folder) : rows.get(i).selected(current)) {
                 list.setSelection(Math.max(0, i - 1));
                 break;
             }

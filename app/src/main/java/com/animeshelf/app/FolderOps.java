@@ -103,6 +103,7 @@ final class FolderOps {
  rewrite(db,"hidden_records","orig_uri","file:"+oldPath,"file:"+newPath,false);
  // Rewrite only path-bearing values, never tag text or display names.
  rewrite(db,"folder_covers","folder",oldKey,newKey,false);rewrite(db,"library_settings","key","folderPin:"+oldKey,"folderPin:"+newKey,false);CategoryOrderEditor.renameFolder(db,oldKey,newKey);
+ ImageScopeArchive.rename(db,oldKey,newKey);
  try(Cursor q=db.rawQuery("SELECT id,path FROM folder_rules WHERE volume=? COLLATE NOCASE",new String[]{volume})){while(q.moveToNext())db.execSQL("UPDATE folder_rules SET path=? WHERE id=?",new Object[]{prefix(q.getString(1),oldRel,newRel),q.getLong(0)});}
  for(String[] col:new String[][]{{"bookmarks","spec"},{"custom_media_order","scope"},{"albums","rule_json"},{"file_journal","payload"}})rewriteJson(db,col[0],col[1],oldKey,newKey,oldRel,newRel,oldPath,newPath);
  for(String col:new String[]{"source","destination"})rewrite(db,"file_journal",col,"file:"+oldPath,"file:"+newPath,false);

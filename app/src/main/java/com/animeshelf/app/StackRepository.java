@@ -272,6 +272,9 @@ final class StackRepository {
     }
 
     long verifySimilarBoundary(SQLiteDatabase sql,List<Models.MediaItem> picked,long leader)throws IOException{
+        if(!ImageScope.current(sql)||android.database.DatabaseUtils.longForQuery(sql,
+                "SELECT COUNT(*) FROM similar_inherited WHERE run="+ImageSearchIndex.SIMILAR_RUN+" AND leader=?",
+                new String[]{Long.toString(leader)})!=0)throw BatchStore.changed();
         long existing=singleStack(picked);
         BatchStore.requireClosure(sql,picked,0);
         Set<Long> pickedIds=new LinkedHashSet<>();

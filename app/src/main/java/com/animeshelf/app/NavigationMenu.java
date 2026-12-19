@@ -154,7 +154,7 @@ public final class NavigationMenu {
     }
     private static void showCount(Activity activity,Dialog dialog,TextView badge,int index,int count){
         if(!dialog.isShowing()||activity.isFinishing()||activity.isDestroyed())return;
-        String value=Ui.integer(count);badge.setText(value);
+        String value=index==IMAGE_STACKS&&count<0?"待刷新":Ui.integer(count);badge.setText(value);
         String dest=label(activity,index);
         int description=index==IMAGE_STACKS?R.string.nav_desc_pending_groups
                 :index==FILE_TASKS||index==MODEL_TASKS?R.string.nav_desc_pending_tasks:R.string.nav_desc_count;

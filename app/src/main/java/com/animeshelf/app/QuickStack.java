@@ -114,7 +114,8 @@ final class QuickStack {
     }
 
     private void checkLibrary()throws IOException{
-        if(visibility!=visibilityRevision()||store.epoch!=FileJobs.epoch(store.context)||!run.equals(run(store.sql)))
+        if(visibility!=visibilityRevision()||store.epoch!=FileJobs.epoch(store.context)||!run.equals(run(store.sql))
+                ||!ImageScope.current(store.sql))
             throw new IOException("图库或相似索引已变化，请重新选择");
     }
 
@@ -182,6 +183,7 @@ final class QuickStack {
                         +"AND m.deleted=0 AND m.offline=0 AND m.is_video=0 AND m.hidden=0 AND m.excluded=0 "
                         +"AND m.stack_id=0 AND lower(COALESCE(m.mime,''))<>'image/webp'"
                         +com.animeshelf.app.hidden.HiddenSql.notPending("m")
+                        +" AND NOT "+SimilarIgnoreState.ignored("p.run","p.leader")
                         +" AND NOT EXISTS(SELECT 1 FROM review_claim WHERE resource='media:'||s.media)"
                         +" ORDER BY s.leader,"+StackSchema.DEFAULT_ORDER.replace("si.role","''")
                                 .replace("lower(m.mime)","lower(COALESCE(m.mime,''))")

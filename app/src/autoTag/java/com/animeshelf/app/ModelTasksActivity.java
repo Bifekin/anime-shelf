@@ -117,7 +117,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
         String scope="识别范围不可用";
         try{
             String key=selection(task);
-            if(imageSearch)scope=ImageSearchIndex.scopeLabel(store.library,LibraryQuery.parse(task.scope));
+            if(imageSearch)scope=ImageScope.label(store.library,ImageScope.task(store.library,task.scope));
             else if(key!=null)scope="选中的图片";
             else{
                 org.json.JSONObject request=new org.json.JSONObject(AssistEngine.payload(task.scope));
@@ -227,11 +227,11 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
     private void resume(AutoTagStore.Scan task,Uri uri,boolean mirror){
         if(ImageSearchService.modelBusy()){Ui.toast(this,"已有模型任务正在处理，请先暂停或等待完成");return;}
         if(imageSearch(task)){
-            LibraryQuery scope=LibraryQuery.parse(task.scope);
-            ImageSearchActivity.prepareModel(this,scope,model->{
+            TaskUi.loadRead(this,"核对任务范围",()->ImageScope.task(store.library,task.scope),
+                    ignored->ImageSearchActivity.prepareModelTask(this,task.scope,model->{
                 importTask=task.id;
                 startActivityForResult(AssistActivity.importIntent(),model==ImageSearchModel.Kind.DINO?IMPORT_DINO:IMPORT_SSCD);
-            });
+            }));
             return;
         }
         AssistEngine engine=AssistEngine.ofRequest(task.scope);
@@ -256,7 +256,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
         if(result!=RESULT_OK||data==null||data.getData()==null)return;
         AutoTagStore.Scan task=store.get(id);if(task==null)return;
         if(code==IMPORT)resume(task,data.getData(),false);
-        else ImageSearchService.launch(this,LibraryQuery.parse(task.scope),
+        else ImageSearchService.resume(this,task.scope,
                 code==IMPORT_DINO?ImageSearchModel.Kind.DINO:ImageSearchModel.Kind.SSCD,data.getData());
     }
     private void delete(AutoTagStore.Scan task){

@@ -95,7 +95,7 @@ final class BatchStore {
         sql.beginTransactionNonExclusive();
         try{
             String current=run(sql);
-            check(!current.isEmpty()&&current.equals(expectedRun)&&epoch==FileJobs.epoch(context));
+            check(!current.isEmpty()&&current.equals(expectedRun)&&epoch==FileJobs.epoch(context)&&ImageScope.current(sql));
             sql.execSQL("INSERT INTO review_batch(id,epoch,created,state,rule) VALUES(?,?,?,'RUNNING',?)",
                     new Object[]{batch,epoch,System.currentTimeMillis(),QUICK_RULE});
             List<Long> leaders=leader==null?new ArrayList<>():List.of(leader);
@@ -120,7 +120,8 @@ final class BatchStore {
                 restrict+=" AND m.id IN (SELECT id FROM batch_picks)";
             }
             sql.execSQL("INSERT INTO review_scope SELECT ?,g.leader,m.id,g.run,clusters.visible_count FROM "
-                    +scope.from(leaders,false)+" WHERE ("+w.where+")"+restrict,args.toArray());
+                    +scope.from(leaders,false)+" WHERE ("+w.where+") AND NOT "
+                    +SimilarIgnoreState.ignored("g.run","g.leader")+restrict,args.toArray());
             if(selection!=null)sql.execSQL("DELETE FROM batch_picks");
             sql.execSQL("INSERT INTO review_group(batch,leader,count,visible) SELECT batch,leader,COUNT(*),MAX(visible) FROM review_scope WHERE batch=? GROUP BY leader",new Object[]{batch});
             if(DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM review_group WHERE batch=?",new String[]{batch})==0)
@@ -158,10 +159,11 @@ final class BatchStore {
         return ids;
     }
     void checkScope(Group g,Collection<Long> ids)throws Exception{
-        check(epoch==FileJobs.epoch(context)&&!ids.isEmpty());
+        check(epoch==FileJobs.epoch(context)&&!ids.isEmpty()&&ImageScope.current(sql));
         String list=android.text.TextUtils.join(",",ids);
         long valid=DatabaseUtils.longForQuery(sql,"SELECT count(*) FROM review_scope s JOIN similar_image_members p ON p.media_id=s.media AND p.leader=s.leader "
-                +"WHERE s.batch=? AND s.leader=? AND s.media IN ("+list+") AND p.run="+ImageSearchIndex.SIMILAR_RUN,new String[]{g.batch,""+g.leader});
+                +"WHERE s.batch=? AND s.leader=? AND s.media IN ("+list+") AND p.run=s.run AND p.run="+ImageSearchIndex.SIMILAR_RUN
+                +" AND NOT "+SimilarIgnoreState.ignored("p.run","p.leader"),new String[]{g.batch,""+g.leader});
         check(valid==ids.size());
     }
     void state(Group g,String state,String reason){

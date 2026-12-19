@@ -58,7 +58,7 @@ public final class LibraryBackup {
             "bookmarks","edit_history","file_journal","sidecar_jobs","scan_state","folder_covers","custom_media_order","hidden_records","hidden_rules","media_stacks","media_stack_items","similar_ignored_groups","origin_config","media_origin","merge_payload","merge_receipt"};
     private static final Set<String> OPTIONAL_TABLES=Set.of("hidden_records","hidden_rules","media_stacks","media_stack_items","similar_ignored_groups","origin_config","media_origin","merge_payload","merge_receipt");
     private static final String[] ASSIST_TABLES={"assist_mapping","assist_personal","assist_rejected","assist_ignore_tags","assist_ignore_features","autotag_excluded"};
-    private static final String ORGANIZATION="(key LIKE 'folderPin:%' OR key LIKE 'ratingCover:%' OR key LIKE 'ratingPin:%' OR key LIKE 'modelPin:%' OR key LIKE 'modelCover:%' OR key LIKE 'tagPin:%' OR key LIKE 'tagOrder:%' OR key='folderOrder' OR key='bookmarkOrder')";
+    private static final String ORGANIZATION="(key LIKE 'folderPin:%' OR key LIKE 'ratingCover:%' OR key LIKE 'ratingPin:%' OR key LIKE 'modelPin:%' OR key LIKE 'modelCover:%' OR key LIKE 'tagPin:%' OR key LIKE 'tagOrder:%' OR key='folderOrder' OR key='bookmarkOrder' OR "+ImageScopeArchive.KEYS+")";
     static final String MANIFEST="manifest.json";
     static final String DATABASE="library.db";
     static final String COMPLETE="backup-complete";
@@ -362,6 +362,8 @@ public final class LibraryBackup {
                             FolderMigration.check(progress);
                             ImageSearchArchive.copyToPortable(db,"export_db");
                         }
+                        if(portableTables.contains("similar_ignored_groups"))
+                            ImageScopeArchive.projectIgnored(db,"export_db",progress);
                         for(String table:portableTables){
                             counts.put(table,queryCount(db,"export_db."+table));
                         }
@@ -386,6 +388,8 @@ public final class LibraryBackup {
                         for(String table:portableTables){
                             FolderMigration.check(progress);
                             copyTableByCursor(db,exportDb,table,hasDeletedCol?"deleted=0":null,unsupportedIds);
+                            if("similar_ignored_groups".equals(table))
+                                ImageScopeArchive.projectIgnored(exportDb,"main",progress);
                             counts.put(table,queryCount(exportDb,table));
                         }
                         if(includeModels){
@@ -795,6 +799,8 @@ public final class LibraryBackup {
         try(Cursor q=db.rawQuery("SELECT key,value FROM library_settings WHERE "+ORGANIZATION,null)){
             while(q.moveToNext()){
                 String key=q.getString(0),value=q.getString(1);
+                if(value==null&&(ImageScope.STACK_KEY.equals(key)||ImageScope.SEARCH_KEY.equals(key)))
+                    value=ImageScopeArchive.INVALID;
                 if(retiredModelSetting(key))continue;
                 if((!key.startsWith("ratingCover:")&&!key.startsWith("modelCover:"))||!unsupportedReference(unsupportedIds,value))out.put(key,value);
             }
@@ -1022,6 +1028,9 @@ public final class LibraryBackup {
                 validateStacks(staged,presentTables.contains("media_stacks"),presentTables.contains("media_stack_items"));
                 OriginStore.validateArchive(staged,presentTables);
                 MergeArchive.validate(staged,presentTables);
+                if(presentTables.contains("similar_ignored_groups"))
+                    ImageScopeArchive.projectIgnored(staged,"main",progress);
+                ImageScopeArchive.rewrite(staged,summary,Collections.emptyMap());
                 for(String table:TABLES){
                     if(presentTables.contains(table))counts.put(table,queryCount(staged,table));
                 }
@@ -1207,6 +1216,10 @@ public final class LibraryBackup {
                     db.delete("metadata_save_runs",null,null);
                     db.delete("sidecar_receipts",null,null);
                     db.delete("similar_image_state",null,null);
+                    db.delete("similar_inherited",null,null);
+                    db.delete("similar_scope_state",null,null);
+                    db.delete("scope_roots",null,null);
+                    db.delete("scope_definitions",null,null);
                     db.delete("duplicate_scan_state",null,null);
                     db.delete("album_stats_cache",null,null);
                     db.delete("tag_stats_cache",null,null);
@@ -1280,7 +1293,8 @@ public final class LibraryBackup {
                         while(keys.hasNext()){
                             String pin=keys.next();
                             if(retiredModelSetting(pin))continue;
-                            if(pin.startsWith("folderPin:")||pin.matches("ratingCover:[0-5]")||pin.matches("ratingPin:[0-5]")
+                            if(ImageScope.STACK_KEY.equals(pin)||ImageScope.SEARCH_KEY.equals(pin)
+                                    ||pin.startsWith("folderPin:")||pin.matches("ratingCover:[0-5]")||pin.matches("ratingPin:[0-5]")
                                     ||pin.startsWith("modelPin:")||pin.startsWith("modelCover:")
                                     ||pin.matches("tagPin:[0-9]+")
                                     ||pin.matches("tagOrder:-?[0-9]+")||pin.equals("folderOrder")||pin.equals(Bookmarks.ORDER)){

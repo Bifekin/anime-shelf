@@ -101,13 +101,23 @@ public final class ImageSearchIndex {
 
     private SQLiteDatabase db() { return library.getWritableDatabase(); }
 
-    private SmartRule.Sql scope(LibraryQuery query) {
+    public SmartRule.Sql scope(LibraryQuery query) {
         SmartRule.Sql base = query.where(library);
         return new SmartRule.Sql("("+base.where+") AND "+AutoTagStore.LIVE, base.args);
     }
 
+    SmartRule.Sql countScope(LibraryQuery query){
+        if(query.stackScope.isEmpty())return scope(query);
+        LibraryQuery base=LibraryQuery.parse(query.json());
+        base.stackScope="";
+        SmartRule.Sql visible=scope(base);
+        var args=new java.util.ArrayList<>(visible.args);
+        String members=DirectoryScope.countCondition(db(),query.stackScope,args);
+        return new SmartRule.Sql(visible.where+" AND "+members,args);
+    }
+
     public Coverage coverage(LibraryQuery query) {
-        SmartRule.Sql scope = scope(query);
+        SmartRule.Sql scope = countScope(query);
         try (Cursor rows = db().rawQuery("SELECT COUNT(*)-COUNT(e.media_id)+COUNT(e.summary),COUNT(e.summary)"
                 +" FROM media m"+JOIN+" WHERE "+scope.where, AutoTagStore.args(scope))) {
             rows.moveToFirst();
@@ -129,9 +139,9 @@ public final class ImageSearchIndex {
                 AutoTagStore.args(scope, after, ceiling));
     }
 
-    /** Count only current, visible members of the active run. The saved run also
-     * contains hidden images so toggling visibility does not require a rebuild. */
+    /** Count only current members of a compatible published scope. */
     public int visibleSimilarCount() {
+        if(!ImageScope.current(db()))return 0;
         String sql = "SELECT COUNT(*) FROM similar_image_members g JOIN media m ON m.id=g.media_id"
                 + " WHERE g.run=" + SIMILAR_RUN + " AND " + AutoTagStore.visible() + " AND " + INDEXED_IMAGE;
         return (int) android.database.DatabaseUtils.longForQuery(db(), sql, null);
@@ -505,6 +515,7 @@ public final class ImageSearchIndex {
 
     public static LibraryQuery searchScope(LibraryQuery source) {
         LibraryQuery clean = new LibraryQuery();
+        clean.stackScope=source.stackScope;
         switch (source.mode) {
             case "folder":
                 clean.mode = "folder";
@@ -523,6 +534,7 @@ public final class ImageSearchIndex {
     }
 
     public static String scopeLabel(AppDatabase library, LibraryQuery scope) {
+        if(!scope.stackScope.isEmpty())return ImageScope.label(library,scope);
         android.content.Context context = library.context();
         if ("folder".equals(scope.mode)) {
             String folder = SmartValues.folderLabel(scope.folder);

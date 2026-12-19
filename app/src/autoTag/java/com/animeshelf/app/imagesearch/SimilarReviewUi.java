@@ -4,6 +4,7 @@ import com.animeshelf.app.ActionSnackbar;
 import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.SidecarManager;
 import com.animeshelf.app.SimilarReview;
+import com.animeshelf.app.SimilarIgnoreState;
 import com.animeshelf.app.FileJobs;
 import com.animeshelf.app.TaskUi;
 import com.animeshelf.app.Ui;
@@ -32,7 +33,7 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
     void resetIgnored(int count){
         if(count==0)return;
         new com.animeshelf.app.GalleryDialogBuilder(activity).setTitle("重置已忽略的相似组")
-                .setMessage("清除 "+count+" 组忽略记录，相关相似组将重新参与待处理筛选。")
+                .setMessage("清除全部范围的 "+count+" 条历史忽略记录，相关相似组将重新参与待处理筛选。")
                 .setNegativeButton("取消",null).setPositiveButton("重置",(dialog,which)->
                         run(()->{store.resetIgnored();return true;},done->activity.refreshReview(false))).show();
     }
@@ -65,13 +66,35 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
         long epoch=FileJobs.epoch(activity);
         String run=activity.similarRun();
         if(scope.similarState==3){
-            run(()->store.unignoreSelection(leaders,selected,scope,run,epoch),count->{
-                inFlightClusters.removeAll(leaders);
-                if(count==0){Ui.toast(activity,"请选择完整的已忽略组");return;}
+            Runnable release=()->inFlightClusters.removeAll(leaders);
+            Consumer<SimilarIgnoreState.Removal> done=removal->{
+                release.run();
                 activity.refreshReview(selected!=null);
-                int skipped=leaders.size()-count;
-                Ui.toast(activity,"已取消忽略 "+count+" 组"+(skipped>0?"，跳过 "+skipped+" 组":""));
-            },()->inFlightClusters.removeAll(leaders));
+                int skipped=leaders.size()-removal.groups();
+                String message="已取消忽略 "+removal.groups()+" 组"+(skipped>0?"，跳过 "+skipped+" 组":"");
+                ActionSnackbar.show(activity,message,"撤销",UNDO_MS,
+                        ()->run(()->{store.changeIgnore(removal,true);return true;},ok->activity.refreshReview(false)));
+            };
+            run(()->{
+                var preview=store.previewUnignore(leaders,selected,scope,run,epoch);
+                if(preview.groups()>0&&!preview.needsConfirmation())store.changeIgnore(preview,false);
+                return preview;
+            },preview->{
+                if(preview.groups()==0){release.run();Ui.toast(activity,"请选择完整的已忽略组");return;}
+                if(!preview.needsConfirmation()){done.accept(preview);return;}
+                new com.animeshelf.app.GalleryDialogBuilder(activity).setTitle("取消忽略")
+                        .setMessage("所选 "+preview.groups()+" 组涉及 "+preview.sources()+" 条历史忽略记录，共关联 "
+                                +preview.media()+" 张图片。解除后，其他范围的相关分组也可能重新进入待处理。")
+                        .setOnCancelListener(dialog->release.run())
+                        .setNegativeButton("取消",(dialog,which)->release.run())
+                        .setPositiveButton("继续",(dialog,which)->{
+                            if(!activity.canReview()||!scope.json().equals(activity.currentQuery().json())){
+                                release.run();
+                                return;
+                            }
+                            run(()->{store.changeIgnore(preview,false);return preview;},done,release);
+                        }).show();
+            },release);
             return;
         }
         run(()->store.ignoreSelection(leaders,selected,scope,run,epoch),added->{
@@ -84,7 +107,11 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
             int skipped=leaders.size()-added.size();
             String message="已忽略 "+added.size()+" 组"+(skipped>0?"，跳过 "+skipped+" 组":"");
             ActionSnackbar.show(activity,message,"撤销",UNDO_MS,
-                    ()->run(()->{store.undoIgnore(added);return true;},done->activity.refreshReview(false)));
+                    ()->run(()->{
+                        if(epoch!=FileJobs.epoch(activity))throw new java.io.IOException("图库已变化，无法撤销");
+                        store.undoIgnore(added);
+                        return true;
+                    },done->activity.refreshReview(false)));
         },()->inFlightClusters.removeAll(leaders));
     }
 

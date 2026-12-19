@@ -225,6 +225,8 @@ public class AppDatabase extends SQLiteOpenHelper {
             ImageSearchIndex.install(db);
             ImageSearchIndex.installSimilarGroups(db);
             MenuCounts.install(db);
+            ImageScope.install(db);
+            SimilarIgnoreState.install(db);
         }
         try(Cursor row=db.rawQuery("SELECT value FROM library_settings WHERE key='file_epoch'",null)){
             fileEpoch=row.moveToFirst()?Long.parseLong(row.getString(0)):

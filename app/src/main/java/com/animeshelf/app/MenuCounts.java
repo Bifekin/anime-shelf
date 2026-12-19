@@ -40,10 +40,12 @@ final class MenuCounts {
                 +"(SELECT value FROM library_settings WHERE key='image_search_rev'),"
                 +"(SELECT active_run FROM similar_image_state WHERE id=1),"
                 +"(SELECT value FROM library_settings WHERE key='menu_ignore'),"
-                +"(SELECT value FROM library_settings WHERE key='menu_pending')",null)) {
+                +"(SELECT value FROM library_settings WHERE key='menu_pending'),"
+                +"(SELECT value FROM library_settings WHERE key='stack_scope_rev'),"
+                +"(SELECT value FROM library_settings WHERE key='stack_input_rev')",null)) {
             if (!c.moveToFirst()) throw new IllegalStateException("无法读取图库状态");
             return new Stamp(revision, db.fileEpoch(), HiddenPrefs.visibilityRevision(),
-                    c.getString(0)+"/"+c.getString(1)+"/"+c.getString(2)+"/"+c.getString(3), c.getLong(4));
+                    c.getString(0)+"/"+c.getString(1)+"/"+c.getString(2)+"/"+c.getString(3)+"/"+c.getString(5)+"/"+c.getString(6), c.getLong(4));
         }
     }
 
@@ -88,7 +90,8 @@ final class MenuCounts {
                 counts.put(TAGS,scalar(db,"SELECT COUNT(DISTINCT mt.tag_id) FROM media_tags mt JOIN media m"
                         +" ON m.id=mt.media_id WHERE m.offline=0 AND "+visible));
             if (cancelled.getAsBoolean()) return Map.of();
-            if (base || !now.stacks.equals(prev.stacks)) counts.put(IMAGE_STACKS,SimilarReview.pendingGroupCount(db));
+            if (base || !now.stacks.equals(prev.stacks))
+                counts.put(IMAGE_STACKS,ImageScope.current(sql)?SimilarReview.pendingGroupCount(db):-1);
             if (!now.equals(readStamp(db,sql))) continue;
             Map<Integer,Integer> result = java.util.Collections.unmodifiableMap(counts);
             if (cacheable) snapshot = new Snapshot(sql, now, result);

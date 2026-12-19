@@ -11,6 +11,7 @@ public final class LibraryQuery {
     public int ratingBucket=-1;
     public String mode="filter",filter="all",text="",folder="",rule="",sort="date",volume="",grouping="day";
     public String filename="";
+    public String stackScope="";
     public long id;
     long matchedStack;
     LibraryQuery stackPage(long stack){
@@ -45,6 +46,8 @@ public final class LibraryQuery {
     public Boolean ascending;
     public String json(){
         JSONObject o=new JSONObject();
+        if(!stackScope.isEmpty())try{o.put("stackScope",stackScope);}
+        catch(org.json.JSONException e){throw new IllegalArgumentException("无法保存图片范围",e);}
         try{if(matchedStack>0)o.put("matchedStack",matchedStack);if(groupConditions!=0)o.put("groupConditions",groupConditions);o.put("ratingBucket",ratingBucket);if(nestedFolderView)o.put("nestedFolderView",true);if(foldStacks)o.put("foldStacks",true);if(similarState!=0)o.put("similarState",similarState);if(onlyPendingSimilar)o.put("onlyPendingSimilar",true);if(onlyCrossDirectory)o.put("onlyCrossDirectory",true);if(!filename.isEmpty())o.put("filename",filename);if(!categoryCover)o.put("categoryCover",false);o.put("namePrefixChars",namePrefixChars);o.put("grouping",grouping);if(ascending!=null)o.put("ascending",ascending);o.put("mode",mode).put("filter",filter).put("text",text).put("folder",folder).put("rule",rule)
                 .put("id",id).put("sort",sort).put("volume",volume).put("descendants",descendants);}catch(Exception ignored){}
         return o.toString();
@@ -54,6 +57,7 @@ public final class LibraryQuery {
         try{JSONObject o=new JSONObject(s);q.matchedStack=o.optLong("matchedStack");q.filename=o.optString("filename","");q.mode=o.optString("mode","filter");q.filter=o.optString("filter","all");
             q.namePrefixChars=Math.max(1,Math.min(8,o.optInt("namePrefixChars",1)));q.grouping=o.optString("grouping","day");q.text=o.optString("text");q.folder=o.optString("folder");q.rule=o.optString("rule");q.id=o.optLong("id");
             q.ratingBucket=o.optInt("ratingBucket",-1);q.categoryCover=o.optBoolean("categoryCover",true);q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");q.nestedFolderView=o.optBoolean("nestedFolderView");q.foldStacks=o.optBoolean("foldStacks");q.similarState=o.optInt("similarState",0);q.onlyPendingSimilar=o.optBoolean("onlyPendingSimilar");q.onlyCrossDirectory=o.optBoolean("onlyCrossDirectory");
+            if(o.has("stackScope"))q.stackScope=o.getString("stackScope");
             q.groupFilters(o.optInt("groupConditions",0)|(q.onlyCrossDirectory?CROSS:0));
         }catch(Exception e){throw new IllegalArgumentException("浏览条件损坏");}return q;
     }
@@ -206,6 +210,7 @@ public final class LibraryQuery {
             a.add(Long.toString(matchedStack));
         }
         if(!volume.isEmpty()){w+=" AND m.volume=?";a.add(volume);}
+        if(!stackScope.isEmpty())w+=" AND "+ImageScope.predicate(db,stackScope,a);
         switch(mode){
             case "stack":w+=" AND m.stack_id>0 AND m.stack_id=?";a.add(Long.toString(id));break;
             // A small ID window should probe the membership key instead of materializing
@@ -240,6 +245,7 @@ public final class LibraryQuery {
                 break;
             case "duplicates":w+=" AND "+DuplicateFiles.match();if(!rule.isEmpty()){w+=" AND d.hash=?";a.add(rule);}break;
             case "similarClusters":
+                if(db!=null&&!ImageScope.current(db.getReadableDatabase()))w+=" AND 0";
                 w+=" AND "+SimilarReview.indexedImage();
                 if(similarState==2)w+=" AND m.stack_id>0";
                 else if(similarState==3)w+=" AND clusters.ignored=1";
@@ -247,6 +253,7 @@ public final class LibraryQuery {
                 else if(similarState!=0)w+=" AND 0";
                 break;
             case "similarImages":
+                if(db!=null&&!ImageScope.current(db.getReadableDatabase()))w+=" AND 0";
                 w+=" AND m.id IN(SELECT media_id FROM similar_image_members WHERE run="+ImageSearchIndex.SIMILAR_RUN
                         +" AND leader=?"+(rule.isEmpty()?"":" AND run=?")+") AND "+SimilarReview.indexedImage();
                 a.add(Long.toString(id));

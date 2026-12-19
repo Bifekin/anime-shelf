@@ -314,6 +314,7 @@ final class FolderMigration {
   File stage=LibraryBackup.stageFile(c,backup);
   int[] counts=new int[2]; // [0]=matched, [1]=missing
   Map<String,String> mappings=new LinkedHashMap<>();
+  Map<String,String> scopeMappings=new HashMap<>();
   try(SQLiteDatabase db=SQLiteDatabase.openDatabase(stage.getPath(),null,SQLiteDatabase.OPEN_READWRITE)){
    db.execSQL("CREATE TABLE IF NOT EXISTS migration_snapshot(folder TEXT PRIMARY KEY,record TEXT NOT NULL)");
    db.beginTransaction();
@@ -349,6 +350,7 @@ final class FolderMigration {
         mappings.put(old,key);
         for(String path:expected.paths)mappings.put(path,directory.getPath());
        }
+       scopeMappings.put(old,mappings.getOrDefault(old,old));
       }
       if(directory==null){
        if(backup.optInt("archiveVersion")<3)missing(db,id,sha,true);
@@ -368,7 +370,7 @@ final class FolderMigration {
      flushApplyBatch(db,batch,counts,progress,pool,buffers);
      batch.clear();
     }
-    rewriteScopes(db,backup,mappings,progress);
+    rewriteScopes(db,backup,mappings,progress,scopeMappings);
     check(progress);
     db.delete("folders",null,null);db.delete("scan_state",null,null);
     db.setTransactionSuccessful();
@@ -436,6 +438,11 @@ final class FolderMigration {
   rewriteScopes(db,backup,mappings,null);
  }
  static void rewriteScopes(SQLiteDatabase db,JSONObject backup,Map<String,String> mappings,TaskUi.Progress progress)throws Exception{
+   rewriteScopes(db,backup,mappings,progress,mappings);
+ }
+ static void rewriteScopes(SQLiteDatabase db,JSONObject backup,Map<String,String> mappings,TaskUi.Progress progress,
+                           Map<String,String> scopeMappings)throws Exception{
+   ImageScopeArchive.rewrite(db,backup,scopeMappings);
    if(mappings.isEmpty())return;
    List<String> keys=sortedKeys(mappings);
    Map<String,String> rewrites=new HashMap<>();

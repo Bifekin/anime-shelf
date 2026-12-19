@@ -25,6 +25,11 @@ import com.animeshelf.app.DisplayOptions;
 import com.animeshelf.app.ToolbarIcons;
 import com.animeshelf.app.FileTaskBanner;
 import com.animeshelf.app.Haptics;
+import com.animeshelf.app.ImageScope;
+import com.animeshelf.app.ImageSearchIndex;
+import com.animeshelf.app.SearchWrap;
+import com.animeshelf.app.StackScopePanel;
+import com.animeshelf.app.hidden.HiddenPrefs;
 import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.MarqueeTitleUi;
 import com.animeshelf.app.MediaAdapter;
@@ -68,7 +73,12 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     long stackChangeSource() { return stackChangeSource; }
 
     private final ExecutorService reader = Executors.newSingleThreadExecutor();
-    private final LibraryQuery scope = new LibraryQuery();
+    private LibraryQuery scope = new LibraryQuery();
+    private StackScopePanel panel;
+    private Button range,quick;
+    private boolean scopeLoaded,needsRefresh,invalidScope;
+    private long visibility=HiddenPrefs.visibilityRevision();
+    private String importScope;
     private SimilarImageClusters clusters;
     private SimilarImageClusters.Status saved;
     private MediaRecyclerView grid;
@@ -154,10 +164,25 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         status.setPadding(dp(10), dp(4), dp(10), dp(4));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         LinearLayout summary=new LinearLayout(this);
-        summary.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        summary.setOrientation(LinearLayout.VERTICAL);
         summary.setBaselineAligned(false);
-        summary.setPaddingRelative(0,dp(6),dp(10),dp(6));
-        summary.addView(status,new LinearLayout.LayoutParams(0,-2,1));
+        summary.setPaddingRelative(dp(10),dp(2),dp(10),dp(6));
+        status.setPadding(0,dp(3),0,dp(5));
+        summary.addView(status,new LinearLayout.LayoutParams(-1,-2));
+        SearchWrap actions=new SearchWrap(this);
+        summary.addView(actions,new LinearLayout.LayoutParams(-1,-2));
+        panel=new StackScopePanel(this,new ImageSearchIndex(AppDatabase.get(this)),this::changeScope);
+        range=Ui.button(this,"图片范围 ▾");
+        range.setSingleLine(true);
+        range.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        range.setMaxWidth(dp(148));
+        range.setEnabled(false);
+        range.setOnClickListener(v->{
+            if(!running&&!batches.busy()&&!review.busy())panel.show(scope);
+            else Ui.toast(this,"请等待当前任务结束再切换范围");
+        });
+        quick=Ui.button(this,"快速整理");
+        quick.setOnClickListener(v->setReviewMode(!similarReviewMode));
         crossFilter=Ui.button(this,getString(R.string.group_filter));
         crossFilter.setOnClickListener(v->showFilters());
         crossFilter.setOnLongClickListener(v->{
@@ -181,10 +206,11 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
                 batch(null,java.util.List.copyOf(adapter.getSelectedList()));
             }else batch(null,null);
         });
-        summary.addView(batch,new LinearLayout.LayoutParams(-2,-2));
-        var filterLayout=new LinearLayout.LayoutParams(-2,-2);
-        filterLayout.setMarginStart(dp(6));
-        summary.addView(crossFilter,filterLayout);
+        actions.addView(range,new LinearLayout.LayoutParams(-2,-2));
+        actions.addView(crossFilter,new LinearLayout.LayoutParams(-2,-2));
+        actions.addView(quick,new LinearLayout.LayoutParams(-2,-2));
+        actions.addView(batch,new LinearLayout.LayoutParams(-2,-2));
+        ActionStyle.similarFilter(batch,false);
         root.addView(summary,1,new LinearLayout.LayoutParams(-1,-2));
 
         grid = findViewById(R.id.grid);
@@ -279,6 +305,16 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             }
         });
         if(savedState!=null)pager.restoreSimilarAnchor(savedState);
+        if(savedState!=null){
+            importScope=savedState.getString("importScope");
+            String previous=savedState.getString("displayScope");
+            if(previous!=null){
+                scope=ImageScope.decode(previous,true);
+                scopeLoaded=savedState.getLong("scopeVisibility",-1)==visibility;
+                needsRefresh=savedState.getBoolean("needsRefresh");
+            }
+            panel.restore(savedState);
+        }
         pager.onLoadError(error -> {
             resultsLoaded = true;
             resultError = "无法读取分组 · " + SidecarManager.message(error);
@@ -294,6 +330,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
 
     LibraryQuery currentQuery() {
         LibraryQuery q = SimilarImageClusters.gridQuery();
+        q.stackScope=scope.stackScope;
         DisplayOptions.applyMedia(this,q);
         q.grouping="similarGroups";
         q.similarState=reviewState;
@@ -327,6 +364,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     }
 
     boolean canReview(){
+        if(!scopeLoaded||needsRefresh||invalidScope){Ui.toast(this,"请先确认范围并刷新分组");return false;}
         if(running){Ui.toast(this,"正在刷新分组，请稍候");return false;}
         if(pager==null||!pager.ready()){Ui.toast(this,"请等待列表载入");return false;}
         return !batches.busy();
@@ -355,6 +393,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         super.onStart();
         if (clusters == null) return;
         active = true;
+        invalidateHiddenSelection();
         batches.attach(this,this::batchFinished);
         batches.checkRecovery();
         IntentFilter filter = new IntentFilter(getPackageName() + CHANGED);
@@ -401,6 +440,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
 
     @Override
     protected void onDestroy() {
+        if(panel!=null)panel.close();
         if(batches!=null&&!isChangingConfigurations())batches.close();
         if(review!=null)review.close();
         if (pager != null) pager.close();
@@ -415,38 +455,112 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
 
     @Override
     protected void onFilesChanged(long stackSource) {
+        if(invalidateHiddenSelection()){reload(true);return;}
         refreshFileBanner();
         if (stackSource != stackChangeSource && !batches.busy()) reload(true);
     }
 
+    private boolean invalidateHiddenSelection(){
+        long now=HiddenPrefs.visibilityRevision();
+        if(now==visibility||adapter==null)return false;
+        visibility=now;
+        ++request;
+        ++filterToken;
+        returnId=0;
+        saved=null;
+        scopeLoaded=resultsLoaded=false;
+        if(adapter.isSelectionMode())adapter.setSelectionMode(false);
+        panel.close();
+        updateSelection();
+        renderStatus();
+        return true;
+    }
+
+    private void changeScope(LibraryQuery next){
+        if(!active||running||batches.busy()||review.busy())return;
+        if(!invalidScope&&scope.stackScope.equals(next.stackScope))return;
+        scopeLoaded=false;
+        range.setEnabled(false);
+        filterToken++;
+        resultsLoaded=false;
+        returnId=0;
+        if(adapter.isSelectionMode())adapter.setSelectionMode(false);
+        updateSelection();
+        message=null;
+        saved=null;
+        renderStatus();
+        ++request;
+        AppDatabase db=AppDatabase.get(this);
+        reader.execute(()->{
+            try{ImageScope.saveStack(db,next);}
+            catch(RuntimeException ex){
+                runOnUiThread(()->{if(active)Ui.toast(this,"保存范围失败 · "+SidecarManager.message(ex));});
+            }
+            runOnUiThread(()->reload(true));
+        });
+    }
+
     private void reload(boolean results) {
         if (!active || isDestroyed()) return;
+        invalidateHiddenSelection();
         if(indexReloadScheduled){
             status.removeCallbacks(reloadAfterIndexChange);
             indexReloadScheduled=false;
         }
-        if (results) {
-            LibraryQuery q = currentQuery();
-            if (pager.hasLoadedOrPending() && pager.activeQuery().json().equals(q.json())) {
-                pager.refreshVisible(grid);
-            } else {
-                pager.changeSimilarQuery(q);
-            }
+        // Retain the scroll anchor immediately, before an unrelated file notification or
+        // asynchronous coverage read can change the visible rows. The SQL checks the run.
+        boolean started=results&&scopeLoaded&&!invalidScope;
+        if(started){
+            LibraryQuery current=currentQuery();
+            if(pager.hasLoadedOrPending()&&pager.activeQuery().json().equals(current.json()))pager.refreshVisible(grid);
+            else pager.changeSimilarQuery(current);
         }
         int generation = ++request;
         reader.execute(() -> {
             if (generation != request) return;
             try {
-                SimilarImageClusters.Status model = clusters.status();
+                AppDatabase db=AppDatabase.get(this);
+                LibraryQuery target=ImageScope.loadStack(db);
+                ImageScope.checkVolumes(db,target);
+                boolean stale=!ImageScope.current(db.getReadableDatabase());
+                SimilarImageClusters.Status model = clusters.status(target);
                 runOnUiThread(() -> {
                     if (!active || isDestroyed() || generation != request) return;
+                    if(invalidateHiddenSelection()){reload(true);return;}
+                    boolean changed=!scopeLoaded||invalidScope||needsRefresh!=stale||!scope.stackScope.equals(target.stackScope);
+                    scopeLoaded=true;
+                    invalidScope=false;
+                    scope=target;
+                    needsRefresh=stale;
+                    range.setEnabled(!running);
+                    range.setText(StackScopePanel.label(target)+" ▾");
+                    ActionStyle.similarFilter(range,!target.stackScope.isEmpty());
+                    if(changed){
+                        if(adapter.isSelectionMode())adapter.setSelectionMode(false);
+                        resultsLoaded=false;
+                        resultError=null;
+                        updateSelection();
+                    }
                     saved = model;
+                    if((results&&!started)||changed||!pager.hasLoadedOrPending()||!pager.activeQuery().json().equals(currentQuery().json())){
+                        LibraryQuery q=currentQuery();
+                        if(!changed&&pager.hasLoadedOrPending()&&pager.activeQuery().json().equals(q.json()))pager.refreshVisible(grid);
+                        else pager.changeSimilarQuery(q);
+                    }
                     renderStatus();
                 });
             } catch (RuntimeException error) {
                 runOnUiThread(() -> {
                     if (active && generation == request) {
-                        status.setText("无法读取索引 · " + SidecarManager.message(error));
+                        invalidScope=true;
+                        scopeLoaded=false;
+                        saved=null;
+                        if(adapter.isSelectionMode())adapter.setSelectionMode(false);
+                        updateSelection();
+                        range.setText("重选范围 ▾");
+                        range.setEnabled(true);
+                        renderStatus();
+                        status.setText("无法读取范围 · " + SidecarManager.message(error));
                     }
                 });
             }
@@ -455,13 +569,15 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
 
     private void renderStatus() {
         grid.setSelectOnLongPress(!running);
-        batch.setEnabled(!running);
+        batch.setEnabled(!running&&scopeLoaded&&!needsRefresh&&reviewState!=3);
+        range.setEnabled(!running&&(scopeLoaded||invalidScope));
         var current = progress;
         ImageSearchService.Progress indexing = ImageSearchService.progress();
         String detail;
         if (indexing != null && indexing.scope().equals(scope.json())) detail = indexing.summary(this);
         else detail = saved == null ? "正在读取索引…" : "已索引 " + saved.coverage().ready() + " / " + saved.coverage().total() + " 张";
-        if(resultsLoaded&&resultError==null)detail+=" · "+(similarReviewMode?"整理 · ":"")
+        if(needsRefresh)detail+=" · 待刷新";
+        else if(resultsLoaded&&scopeLoaded&&resultError==null)detail+=" · "+(similarReviewMode?"整理 · ":"")
                 +SimilarFilterSheet.state(this,reviewState)+" "+grid.sectionCount()+" 组";
         if (running) {
             if (stopping) detail += "\n正在停止查找…";
@@ -470,11 +586,13 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             else detail += "\n正在比对 " + current.compared() + " / " + current.total() + " 张";
         } else if (message != null) detail += "\n" + message;
         status.setText(detail);
-        boolean hasImages = adapter.getCount() > 0;
+        boolean hasImages = scopeLoaded&&!needsRefresh&&resultsLoaded&&adapter.getCount()>0;
         grid.setVisibility(hasImages ? View.VISIBLE : View.GONE);
         empty.setVisibility(hasImages ? View.GONE : View.VISIBLE);
         String emptyMsg;
-        if (resultError != null) emptyMsg = resultError;
+        if(invalidScope)emptyMsg="请重新选择图片范围";
+        else if(needsRefresh&&!running)emptyMsg="当前范围需要重新生成分组";
+        else if (resultError != null) emptyMsg = resultError;
         else if (!resultsLoaded) emptyMsg = "正在载入分组…";
         else if (running) emptyMsg = "查找完成后将在这里显示分组";
         else if (saved == null) emptyMsg = "正在读取索引…";
@@ -486,10 +604,12 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         else if(reviewState!=0)emptyMsg=getString(R.string.group_state_empty,SimilarFilterSheet.state(this,reviewState));
         else emptyMsg="没有找到符合条件的相似图像";
         emptyTitle.setText(emptyMsg);
-        emptyHint.setText(R.string.group_clear);
+        boolean refresh=!running&&scopeLoaded&&saved!=null&&(needsRefresh||saved.compared()==0)&&saved.coverage().ready()>0;
+        boolean build=!running&&scopeLoaded&&saved!=null&&saved.coverage().total()>0&&saved.coverage().ready()==0;
+        emptyHint.setText(refresh?"刷新分组":build?"补建索引":getString(R.string.group_clear));
         emptyHint.setMinHeight(dp(48));
-        emptyHint.setOnClickListener(v->applyFilters(0,0));
-        emptyHint.setVisibility(groupFilters==0&&reviewState==0?View.GONE:View.VISIBLE);
+        emptyHint.setOnClickListener(v->{if(refresh)refresh();else if(build)prepareIndex();else applyFilters(0,0);});
+        emptyHint.setVisibility(!scopeLoaded||running||(!refresh&&!build&&(needsRefresh||groupFilters==0&&reviewState==0))?View.GONE:View.VISIBLE);
     }
 
     private int boundFilters=-1;
@@ -599,7 +719,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             heading.setContentDescription(null);
             if (titleCount != null) {
                 titleCount.setText(" (" + (pager == null ? 0 : pager.total) + ")");
-                titleCount.setVisibility(View.VISIBLE);
+                titleCount.setVisibility(scopeLoaded&&!needsRefresh&&resultsLoaded?View.VISIBLE:View.GONE);
             }
         }
         selectionTop.setVisibility(mode&&!similarReviewMode?View.VISIBLE:View.GONE);
@@ -613,10 +733,13 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         int stackable=0;
         for(int count:counts.values())if(count>=2)stackable++;
         batch.setText(mode?"堆叠所选":"批量堆叠");
+        quick.setText(similarReviewMode?"退出整理":"快速整理");
+        ActionStyle.similarFilter(quick,similarReviewMode);
+        quick.setVisibility(mode?View.GONE:View.VISIBLE);
         batch.setVisibility(mode&&similarReviewMode?View.GONE:View.VISIBLE);
         stackSelected.setText(counts.size()>1?"按组堆叠":"堆叠");
         stackSelected.setContentDescription(stackSelected.getText()+"，"+stackable+" 组");
-        stackSelected.setEnabled(stackable>0);
+        stackSelected.setEnabled(stackable>0&&reviewState!=3);
         boolean restore=reviewState==3;
         ignoreSelected.setText(restore?"取消忽略":"忽略");
         ignoreSelected.setContentDescription(ignoreSelected.getText()+"所选 "+counts.size()+" 组");
@@ -663,7 +786,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
                 return true;
             });
             items.add(2, 3, 20, running ? (stopping ? "正在停止…" : "停止查找")
-                    : saved != null && saved.compared() > 0 ? "刷新分组" : "开始查找")
+                    : needsRefresh||saved != null && saved.compared() > 0 ? "刷新分组" : "开始查找")
                     .setEnabled(running ? !stopping : canRefresh() && saved != null && saved.coverage().ready() > 0)
                     .setOnMenuItemClickListener(item -> {
                         refresh();
@@ -688,7 +811,9 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             startActivity(new Intent(this, ModelTasksActivity.class));
             return;
         }
-        ImageSearchActivity.prepareModel(this, scope, model -> startActivityForResult(AssistActivity.importIntent(),
+        if(!scopeLoaded)return;
+        importScope=scope.json();
+        ImageSearchActivity.prepareModelTask(this, importScope, model -> startActivityForResult(AssistActivity.importIntent(),
                 model == ImageSearchModel.Kind.DINO ? IMPORT_DINO : IMPORT_SSCD));
     }
 
@@ -710,7 +835,8 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             return;
         }
         if ((request == IMPORT_DINO || request == IMPORT_SSCD) && data != null && data.getData() != null) {
-            ImageSearchService.launch(this, scope,
+            if(importScope==null){Ui.toast(this,"请重新选择索引范围");return;}
+            ImageSearchService.resume(this, importScope,
                     request == IMPORT_DINO ? ImageSearchModel.Kind.DINO : ImageSearchModel.Kind.SSCD, data.getData());
         }
     }
@@ -767,6 +893,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     }
 
     private void openImage(Models.MediaItem media) {
+        if(!scopeLoaded||needsRefresh)return;
         // An item still bound while a filter is loading belongs to the displayed query.
         LibraryQuery group=pager.query.mode.equals("similarClusters")?LibraryQuery.parse(pager.query.json()):currentQuery();
         group.mode="similarImages";
@@ -780,6 +907,13 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
 
     @Override
     protected void onSaveInstanceState(Bundle out) {
+        if(panel!=null)panel.save(out);
+        out.putString("importScope",importScope);
+        if(scopeLoaded){
+            out.putString("displayScope",scope.json());
+            out.putLong("scopeVisibility",visibility);
+            out.putBoolean("needsRefresh",needsRefresh);
+        }
         if(pager!=null)pager.saveSimilarAnchor(out);
         out.putBoolean("similarReviewMode",similarReviewMode);
         out.putInt("reviewState",reviewState);

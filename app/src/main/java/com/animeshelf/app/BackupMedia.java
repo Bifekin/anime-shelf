@@ -141,8 +141,9 @@ final class BackupMedia {
                     inventory(context,db,scanner,progress);
                     matchInventory(context,db,bindStmt,occupiedUris,progress,pool,buffers);
                 }
-                Map<String,String> folders=changedFolders(db);
-                FolderMigration.rewriteScopes(db,backup,folders);
+                Map<String,String> scopeFolders=new HashMap<>();
+                Map<String,String> folders=changedFolders(db,scopeFolders);
+                FolderMigration.rewriteScopes(db,backup,folders,progress,scopeFolders);
                 FolderMigration.check(progress);
                 int count=scalar(db,"SELECT COUNT(*) FROM media WHERE scan_token="+VERIFIED_TOKEN);
                 backup.put("migrationMatched",count).put("migrationVerified",count)
@@ -458,14 +459,26 @@ final class BackupMedia {
                 +" AND same.name="+alias+".name AND same.size="+alias+".size AND same.hash="+alias+".hash)=1";
     }
 
-    private static Map<String,String> changedFolders(SQLiteDatabase db) {
+    private static Map<String,String> changedFolders(SQLiteDatabase db,Map<String,String> scopeFolders) {
         Map<String,String> result=new LinkedHashMap<>();
-        String source="o.volume||'|'||o.folder_key",destination="m.volume||'|'||m.folder_key";
-        try (Cursor rows=db.rawQuery("WITH verified AS (SELECT "+source+" AS source,MIN("+destination+") AS destination"
-                +" FROM old_locations o JOIN media m ON m.id=o.id GROUP BY "+source+" HAVING MIN(m.scan_token)="+VERIFIED_TOKEN
-                +" AND MAX(m.scan_token)="+VERIFIED_TOKEN+" AND COUNT(DISTINCT "+destination+")=1)"
-                +" SELECT MIN(source),destination FROM verified GROUP BY destination HAVING COUNT(*)=1 AND MIN(source)<>destination",null)) {
-            while (rows.moveToNext()) result.put(rows.getString(0),rows.getString(1));
+        String source="o.volume||'|'||CASE WHEN o.at_root THEN '' ELSE o.folder_key END";
+        String destination="m.volume||'|'||CASE WHEN m.relative_path='' THEN '' ELSE m.folder_key END";
+        // A split, partial or many-to-one move cannot safely redirect a remembered exclusion.
+        // Keep unchanged folders as evidence when a selected parent has no direct images.
+        try (Cursor rows=db.rawQuery("WITH locations AS (SELECT "+source+" AS src,"+destination+" AS dst,"
+                +"m.scan_token="+VERIFIED_TOKEN+" AS matched FROM old_locations o JOIN media m ON m.id=o.id),"
+                +" folders AS (SELECT src,MIN(dst) target,MIN(matched) AND MIN(dst)=MAX(dst) certain,"
+                +" MAX(matched AND src<>dst) moved FROM locations GROUP BY src),"
+                +" unique_targets AS (SELECT target FROM folders WHERE certain GROUP BY target HAVING COUNT(*)=1)"
+                +" SELECT src,target,certain AND target IN (SELECT target FROM unique_targets),moved FROM folders",null)) {
+            while (rows.moveToNext()) {
+                String from=rows.getString(0),to=rows.getString(1);
+                if(rows.getInt(3)==0)scopeFolders.put(from,from);
+                else if(rows.getInt(2)!=0){
+                    result.put(from,to);
+                    scopeFolders.put(from,to);
+                }else scopeFolders.put(from,null);
+            }
         }
         return result;
     }
