@@ -10,11 +10,13 @@ import java.util.function.BiConsumer;
 /** The sheet edits a draft. Only Apply changes the grid and its selection. */
 public final class SimilarFilterSheet {
     private static final int[] STATES={R.string.group_any,R.string.group_pending,R.string.group_stacked,R.string.group_ignored};
+    private static final int[] KINDS={R.string.group_any,R.string.group_new_stack,R.string.group_append_stack};
+    private static final int[] KIND_MASKS={0,LibraryQuery.NEW_STACK,LibraryQuery.APPEND_STACK};
     private static final int[] DIRECTORIES={R.string.group_any,R.string.group_cross,R.string.group_same};
     private final SearchStyle ui;
     private final LinearLayout body;
     private final boolean compact;
-    private final RadioButton[] states=new RadioButton[4],directories=new RadioButton[3];
+    private final RadioButton[] states=new RadioButton[4],kinds=new RadioButton[3],directories=new RadioButton[3];
     private final CheckBox named,exact;
     private final TextView hint;
 
@@ -32,6 +34,7 @@ public final class SimilarFilterSheet {
         hint=ui.text(ui.str(R.string.group_stack_hint),12,ui.muted,false);
         hint.setPadding(0,ui.dp(6),0,0);
         if(!compact)body.addView(hint);
+        radios(R.string.group_action_kind,kinds,KINDS);
         radios(R.string.group_dirs,directories,DIRECTORIES);
         var extra=section(R.string.group_extra);
         named=check(extra,R.string.group_named);
@@ -84,6 +87,7 @@ public final class SimilarFilterSheet {
     }
     private void set(int state,int mask){
         choose(states,states[state]);
+        choose(kinds,kinds[(mask&LibraryQuery.APPEND_STACK)!=0?2:(mask&LibraryQuery.NEW_STACK)!=0?1:0]);
         choose(directories,directories[mask&3]);
         ActionStyle.similarFilter(named,(mask&LibraryQuery.NAMED)!=0);
         ActionStyle.similarFilter(exact,(mask&LibraryQuery.EXACT)!=0);
@@ -98,6 +102,7 @@ public final class SimilarFilterSheet {
         var dialog=new GalleryDialogBuilder(a).setTitle(R.string.group_filter_title)
                 .setView(scroll).setNeutralButton(R.string.group_reset,null)
                 .setPositiveButton(R.string.group_apply,(d,w)->apply.accept(checked(panel.directories)
+                        |KIND_MASKS[checked(panel.kinds)]
                         |(panel.named.isChecked()?LibraryQuery.NAMED:0)
                         |(panel.exact.isChecked()?LibraryQuery.EXACT:0),checked(panel.states))).show();
         dialog.getButton(-3).setOnClickListener(v->panel.set(0,0));

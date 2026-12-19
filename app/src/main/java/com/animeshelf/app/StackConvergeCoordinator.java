@@ -145,6 +145,22 @@ final class StackConvergeCoordinator {
         JSONObject proof=action.optJSONObject("primaryProof");
         if(proof!=null)files.requireSourceSnapshot(rows.get(0),proof.toString());
         else files.sourceSnapshot(rows.get(0));
+        if(action.has("appendStack")){
+            long stack=action.getLong("appendStack");
+            if(stack<=0||rows.get(0).stackId!=stack||
+                    StackRepository.appendCover(files.db.getReadableDatabase(),stack)!=primary)
+                throw new IOException("原堆叠或封面已变化，请刷新后再补入");
+        }
+    }
+
+    // Check the frozen boundary even if the file job resumes without BatchRunner.
+    private static void requireAppendMembers(JSONObject action,List<Models.MediaItem> rows,boolean replay)throws Exception{
+        if(!action.has("appendStack"))return;
+        long stack=action.getLong("appendStack");
+        if(replay&&rows.stream().allMatch(m->m.stackId==stack))return;
+        var prior=new java.util.HashSet<>(BatchStore.ids(action.getJSONArray("priorMembers")));
+        for(var row:rows)BatchStore.check(row.stackId==(prior.remove(row.id)?stack:0));
+        BatchStore.check(prior.isEmpty());
     }
 
     /** Check the whole selection once per execution attempt, after journal recovery.
@@ -167,6 +183,7 @@ final class StackConvergeCoordinator {
                 var repo=new StackRepository(files.db);
                 var rows=repo.selected(ids,new LibraryQuery());
                 if(rows.size()!=ids.size())throw new IOException("所选图片已变化，请重新核对");
+                requireAppendMembers(action,rows,false);
                 if(action.has("batchUnit"))BatchStore.requireClosure(files.db.getReadableDatabase(),rows,0);
                 if(leader==0){
                     if(!selectionSignature(ids).equals(action.getString("signature")))
@@ -226,6 +243,7 @@ final class StackConvergeCoordinator {
         if(primary>0&&!readyIds.contains(primary))throw new IOException("目标目录中的主图不可用，请核对后重试");
         if(action.has("batchUnit")){
             if(ready.size()!=ids.size())throw new IOException("批次尚有未移动的成员，暂不堆叠");
+            requireAppendMembers(action,ready,true);
             BatchStore.requireClosure(AppDatabase.get(context).getReadableDatabase(),ready,0);
         }
         if(ready.size()<2)return 0;

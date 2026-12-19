@@ -53,6 +53,72 @@ public class SimilarImageClustersTest {
         ReflectionHelpers.setStaticField(SimilarImagesActivity.class,"message",null);
     }
 
+    private String activeRun(){
+        return android.database.DatabaseUtils.stringForQuery(db.getReadableDatabase(),
+                "SELECT active_run FROM similar_image_state WHERE id=1",null);
+    }
+
+    @Test public void newVariationCanMatchOnlyTheNonCoverWithoutChangingTheStack()throws Exception{
+        long original=add(1,100,0),alternate=add(2,0,100);
+        long oldStack=new StackRepository(db).group(List.of(original,alternate),null);
+        scan();
+        String initial=activeRun();
+        scan();
+        assertEquals("An unchanged refresh must keep the published run",initial,activeRun());
+        long incoming=add(3,2,100);
+        assertEquals(List.of(original,alternate),group(original));
+        scan();
+        assertNotEquals(initial,activeRun());
+        assertEquals(List.of(original,alternate,incoming),group(original));
+        assertEquals(oldStack,db.getMedia(alternate).stackId);
+        assertEquals(0,db.getMedia(incoming).stackId);
+        clusters.refresh(()->false,p->{},false);
+        assertEquals(List.of(original,alternate,incoming),group(original));
+        long appended=new StackRepository(db).groupSimilar(List.of(original,alternate,incoming),original);
+        assertEquals(oldStack,appended);
+        String afterSearch=activeRun();
+        scan();
+        assertNotEquals(afterSearch,activeRun());
+        assertEquals(oldStack,db.getMedia(incoming).stackId);
+        assertEquals(0,new SimilarReview(context).forLeaders(List.of(original),SimilarImageClusters.gridQuery())
+                .get(0).members().stream().filter(id->db.getMedia(id).stackId==0).count());
+    }
+
+    @Test public void competingUserStacksStaySeparateAndAChangingStackRetriesPublication()throws Exception{
+        long one=add(1,100,0),two=add(2,100,0),three=add(3,100,0),four=add(4,100,0);
+        StackRepository repo=new StackRepository(db);
+        long left=repo.group(List.of(one,two),null);
+        AtomicBoolean changed=new AtomicBoolean();
+        clusters.refresh(()->false,p->{
+            if(p.saving()&&changed.compareAndSet(false,true)){
+                try{repo.group(List.of(three,four),null);}
+                catch(Exception error){throw new AssertionError(error);}
+            }
+        });
+        assertTrue(changed.get());
+        assertEquals(List.of(one,two),group(one));
+        assertEquals(List.of(three,four),group(three));
+        assertEquals(left,db.getMedia(one).stackId);
+        assertNotEquals(left,db.getMedia(three).stackId);
+        long ambiguous=add(5,100,0);
+        scan();
+        assertFalse(group(one).contains(ambiguous));
+        assertFalse(group(three).contains(ambiguous));
+    }
+
+    @Test public void replacementOfAnIndexedRowAtConstantCountDoesNotReuseItsOldDecision()throws Exception{
+        long a=add(1,100,0),b=add(2,100,0);
+        scan();
+        assertEquals(List.of(a,b),group(a));
+        byte[] replacement=new byte[6*ImageSearchIndex.DINO_DIMS];
+        replacement[1]=100;
+        var feature=index.cached(b);
+        assertTrue(index.save(db.getMedia(b),new ImageSearchIndex.Features("changed",feature.summary(),
+                feature.local(),replacement,feature.sscd())));
+        scan();
+        assertTrue(groupCounts().isEmpty());
+    }
+
     @Test public void purgeAndReindexSamePathCannotReviveOldMemberships()throws Exception{
         long keep=add(1,100,0),old=add(2,100,0);
         scan();
@@ -332,6 +398,29 @@ public class SimilarImageClustersTest {
             menu.dismiss();
             assertEquals("图片 1.png",caption(grid).getText().toString());
         }
+    }
+
+    @Test public void ignoreFollowsPermanentRemovalButDoesNotForgetOfflineMembersOrHideNewLinks()throws Exception{
+        long a=add(1,100,0),b=add(2,100,0),c=add(3,100,0);
+        scan();
+        SimilarReview review=new SimilarReview(context);
+        LibraryQuery all=SimilarImageClusters.gridQuery();
+        LibraryQuery pending=SimilarImageClusters.gridQuery();
+        pending.onlyPendingSimilar=true;
+        review.ignore(review.forLeaders(List.of(a),all));
+        var sql=db.getWritableDatabase();
+        sql.execSQL("UPDATE media SET offline=1 WHERE id=?",new Object[]{b});
+        scan();
+        assertEquals(a+","+b+","+c,android.database.DatabaseUtils.stringForQuery(sql,
+                "SELECT signature FROM similar_ignored_groups",null));
+        sql.delete("media","id=?",new String[]{String.valueOf(b)});
+        scan();
+        assertTrue(pending.ids(db).isEmpty());
+        assertEquals(a+","+c,android.database.DatabaseUtils.stringForQuery(sql,
+                "SELECT signature FROM similar_ignored_groups",null));
+        long d=add(4,100,0);
+        scan();
+        assertEquals(List.of(a,c,d),pending.ids(db));
     }
 
     @Test public void ignoreSurvivesLeaderChangesAndNewMembersReopenGroup()throws Exception{

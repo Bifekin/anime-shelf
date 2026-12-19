@@ -36,7 +36,7 @@ public final class SimilarImageMatcher implements Closeable {
     private static final int CHUNK_SLOTS=1024;
     private static final int MAX_POOL_CHUNKS=48; // ~48 MB soft RAM cap (49,152 representatives)
     private static final int MAX_POOL_SLOTS=CHUNK_SLOTS*MAX_POOL_CHUNKS;
-    private static final int[][] SEMANTIC_PROJECTIONS=projections(DINO,97013), COPY_PROJECTIONS=projections(COPY,19087);
+    static final int[][] SEMANTIC_PROJECTIONS=projections(DINO,97013), COPY_PROJECTIONS=projections(COPY,19087);
 
     public record Image(long id,String digest,byte[] header,byte[] semantic,byte[] copy) {}
     public record Leader(long id,String digest) {}
@@ -341,10 +341,14 @@ public final class SimilarImageMatcher implements Closeable {
     }
 
     private static long signs(byte[] vector,int[][] projections){
+        return signs(vector,0,projections);
+    }
+
+    static long signs(byte[] vector,int offset,int[][] projections){
         long value=0;
         for(int bit=0;bit<projections.length;bit++){
             int sum=0;
-            for(int component:projections[bit])sum+=component>0?vector[component-1]:-vector[-component-1];
+            for(int component:projections[bit])sum+=component>0?vector[offset+component-1]:-vector[offset-component-1];
             if(sum>0)value|=1L<<bit;
         }
         return value;
@@ -373,7 +377,7 @@ public final class SimilarImageMatcher implements Closeable {
         return (float)((double)dot*(double)invA*(double)invB);
     }
 
-    private static long readBeLong(byte[] b,int off){
+    static long readBeLong(byte[] b,int off){
         return ((long)(b[off]&0xff)<<56)
                 |((long)(b[off+1]&0xff)<<48)
                 |((long)(b[off+2]&0xff)<<40)
@@ -384,14 +388,14 @@ public final class SimilarImageMatcher implements Closeable {
                 |(long)(b[off+7]&0xff);
     }
 
-    private static long digestHash1(String s){
+    static long digestHash1(String s){
         if(s==null||s.isEmpty())return 0L;
         long h=0xcbf29ce484222325L;
         for(int i=0;i<s.length();i++)h=(h^s.charAt(i))*0x100000001b3L;
         return h==0L?1L:h;
     }
 
-    private static long digestHash2(String s){
+    static long digestHash2(String s){
         if(s==null||s.isEmpty())return 0L;
         long h=0x84222325cbf29ce4L^((long)s.length()*0x9e3779b97f4a7c15L);
         for(int i=s.length()-1;i>=0;i--)h=(h^(s.charAt(i)+0x9e37))*0x100000001b3L;

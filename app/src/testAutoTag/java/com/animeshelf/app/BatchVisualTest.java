@@ -246,7 +246,7 @@ public class BatchVisualTest {
             var filter=SimilarFilterSheet.show(host.get(),new ScrollView(host.get()),2,LibraryQuery.CROSS|LibraryQuery.NAMED,(mask,state)->{});
             var panel=filter.getWindow().getDecorView();
             draw(key+"-filters",panel,w,h);
-            for(String name:new String[]{"全部","待处理","已堆叠","已忽略","仅跨目录","仅同目录","同名","完全同图"})
+            for(String name:new String[]{"全部","待处理","已堆叠","已忽略","新建堆叠","补充已有堆叠","仅跨目录","仅同目录","同名","完全同图"})
                 checkFilterLabel((TextView)ActivitySmokeTest.text(panel,name));
             View named=ActivitySmokeTest.text(panel,"同名");
             View exact=ActivitySmokeTest.text(panel,"完全同图");
@@ -299,6 +299,13 @@ public class BatchVisualTest {
                 assertNotNull(ActivitySmokeTest.text(root,kind==QuickStack.Kind.COPIES?"仅堆叠":"跳过本组"));
                 dialog.dismiss();
             }
+            var move=wb.ask(new QuickStack.Prompt(QuickStack.Kind.MOVE,0,3,"Pictures/Illustration/作品集",false,true));
+            var movePanel=move.getWindow().getDecorView();
+            draw(key+"-append-move",movePanel,w,h);
+            assertNotNull(ActivitySmokeTest.text(movePanel,"将 3 张图片移到已有堆叠的封面目录"));
+            assertNotNull(ActivitySmokeTest.text(movePanel,"Pictures/Illustration/作品集"));
+            checkDialogAction(move.getButton(-1));
+            move.dismiss();
             var header=new MediaGroupHeader(host.get());
             header.bind("第 128 组",6,"",7);
             header.review(true,false,0,6,null,v->{},v->{});
@@ -322,6 +329,18 @@ public class BatchVisualTest {
             assertEquals(7,ignore.getTop());
             assertEquals(0,((TextView)ignore).getLayout().getEllipsisCount(0));
             assertTrue(((View)ignore.getParent()).getRight()<=w);
+            header.bind("第 128 组",8,"",7,6);
+            header.review(true,false,0,8,null,v->{},v->{});
+            header.setRestoreIgnored(false);
+            draw(key+"-append",header,w,48);
+            assertTrue(header.getContentDescription().toString().contains("已有 6 · 新增 2"));
+            assertSame(stack,ActivitySmokeTest.text(header,"补入"));
+            assertEquals(34,stack.getHeight());
+            assertTrue(((View)ignore.getParent()).getRight()<=w);
+            header.bind("第 129 组",6,"",0);
+            header.review(true,false,0,6,null,v->{},v->{});
+            assertSame(stack,ActivitySmokeTest.text(header,"堆叠"));
+            assertFalse(header.getContentDescription().toString().contains("新增"));
             header.review(false,false,0,0,null,null,null);
             assertEquals(34,header.getLayoutParams().height);
             wb.close();

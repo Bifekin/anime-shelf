@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -96,7 +97,10 @@ public final class SimilarReview {
                 +" AND length(MIN(digest))=64 AND MIN(digest) NOT GLOB '*[^0-9a-f]*'"
                 +" AND COUNT(*)=(SELECT COUNT(*) FROM similar_image_members raw WHERE raw.run="+ImageSearchIndex.SIMILAR_RUN
                 +" AND raw.leader=visible_rows.leader)";
-        String flags=badges?",CASE WHEN "+cross+" THEN 1 ELSE 0 END"
+        // Only the visible members of one old stack plus loose images form an append suggestion.
+        String append="MIN(stack_id)=0 AND MIN(NULLIF(stack_id,0))=MAX(stack_id)";
+        String flags=badges?",CASE WHEN "+append+" THEN SUM(stack_id>0) ELSE 0 END AS existing_count,"
+                +"CASE WHEN "+cross+" THEN 1 ELSE 0 END"
                 +" + CASE WHEN "+exact+" THEN 2 ELSE 0 END"
                 +" + CASE WHEN "+named+" THEN 4 ELSE 0 END AS review_flags":"";
         String having=" GROUP BY leader HAVING COUNT(*)>=2";
@@ -104,6 +108,8 @@ public final class SimilarReview {
         if((mask&2)!=0)having+=" AND "+same;
         if((mask&4)!=0)having+=" AND "+named;
         if((mask&8)!=0)having+=" AND "+exact;
+        if((mask&LibraryQuery.NEW_STACK)!=0)having+=" AND MAX(stack_id)=0";
+        if((mask&LibraryQuery.APPEND_STACK)!=0)having+=" AND "+append;
         if(!pendingOnly)return "SELECT leader,"+representative+flags+" FROM ("+source+") visible_rows"+having;
         String ordered=source+" ORDER BY p.leader,p.media_id LIMIT -1";
         return "SELECT signatures.*, (ig.signature IS NOT NULL) ignored, (has_loose=1 AND ig.signature IS NULL) pending"
@@ -139,6 +145,10 @@ public final class SimilarReview {
             Map<Long,List<Long>> members=new LinkedHashMap<>();
             Map<Long,String> directories=new LinkedHashMap<>(), names=new LinkedHashMap<>(), hashes=new LinkedHashMap<>();
             Map<Long,Integer> totals=new LinkedHashMap<>();
+            int mask=scope.groupFilters();
+            boolean classify=(mask&(LibraryQuery.NEW_STACK|LibraryQuery.APPEND_STACK))!=0;
+            Map<Long,Long> stackByGroup=classify?new HashMap<>():null;
+            Set<Long> withLoose=classify?new HashSet<>():null;
             String restrict="p.run="+ImageSearchIndex.SIMILAR_RUN
                     +" AND p.leader IN("+StackRepository.marks(page.size())+")";
             String[] args=StackRepository.args(page);
@@ -147,7 +157,7 @@ public final class SimilarReview {
                 while(c.moveToNext())totals.put(c.getLong(0),c.getInt(1));
             }
             try(Cursor c=sql.rawQuery("SELECT p.leader,p.media_id,m.volume,m.relative_path,m.document_parent,"
-                    +"m.path,m.hidden,m.name,"+DIGEST+" FROM similar_image_members p"
+                    +"m.path,m.hidden,m.name,"+DIGEST+(classify?",m.stack_id":"")+" FROM similar_image_members p"
                     +" JOIN media m ON m.id=p.media_id"+INDEXED+" WHERE "+restrict+" AND "+visible(scope.filter)
                     +" ORDER BY p.leader,p.media_id",args)){
                 while(c.moveToNext()){
@@ -157,6 +167,11 @@ public final class SimilarReview {
                     if(!key.endsWith("|未分类"))directories.put(id,key);
                     names.put(id,c.getString(7).toLowerCase(java.util.Locale.ROOT));
                     if(c.getInt(6)==0&&!c.isNull(8))hashes.put(id,c.getString(8).toLowerCase(java.util.Locale.ROOT));
+                    if(classify){
+                        long leader=c.getLong(0),stack=c.getLong(9);
+                        if(stack==0)withLoose.add(leader);
+                        else stackByGroup.merge(leader,stack,(a,b)->a.equals(b)?a:-1L);
+                    }
                 }
             }
             Map<Long,String> signatures=new LinkedHashMap<>();
@@ -191,7 +206,9 @@ public final class SimilarReview {
                     if(exact&&!digest.equals(hashes.get(id)))exact=false;
                 }
                 boolean cross=places.size()>1,sameName=filenames.size()<all.size();
-                int mask=scope.groupFilters();
+                if((mask&LibraryQuery.NEW_STACK)!=0&&stackByGroup.containsKey(entry.getKey()))continue;
+                if((mask&LibraryQuery.APPEND_STACK)!=0&&(!withLoose.contains(entry.getKey())
+                        ||stackByGroup.getOrDefault(entry.getKey(),0L)<=0))continue;
                 if(((mask&LibraryQuery.CROSS)!=0&&!cross)||((mask&LibraryQuery.SAME)!=0&&(unknown||cross))
                         ||((mask&LibraryQuery.NAMED)!=0&&!sameName)||((mask&LibraryQuery.EXACT)!=0&&!exact))continue;
                 // A partial selection never unlocks merging even when the whole group matched.

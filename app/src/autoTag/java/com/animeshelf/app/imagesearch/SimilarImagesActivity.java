@@ -314,7 +314,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     }
 
     void batch(Long leader,java.util.List<Long> selected){
-        if(pager==null||!pager.ready()){Ui.toast(this,"请等待列表载入");return;}
+        if(!canReview()||review.busy())return;
         if(leader==null&&(selected==null?pager.total:selected.size())<2){
             Ui.toast(this,"请至少选择同一相似组的两张图片");
             return;
@@ -323,7 +323,17 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     }
 
     void selectGroup(String key){
-        if(pager!=null&&pager.ready())pager.selectGroup(key,this::updateSelection);
+        if(canReview())pager.selectGroup(key,this::updateSelection,()->!running&&!batches.busy());
+    }
+
+    boolean canReview(){
+        if(running){Ui.toast(this,"正在刷新分组，请稍候");return false;}
+        if(pager==null||!pager.ready()){Ui.toast(this,"请等待列表载入");return false;}
+        return !batches.busy();
+    }
+
+    private boolean canRefresh(){
+        return !adapter.isSelectionMode()&&!batches.busy()&&!review.busy();
     }
 
     void refreshReview(boolean clearSelection){
@@ -444,6 +454,8 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     }
 
     private void renderStatus() {
+        grid.setSelectOnLongPress(!running);
+        batch.setEnabled(!running);
         var current = progress;
         ImageSearchService.Progress indexing = ImageSearchService.progress();
         String detail;
@@ -482,15 +494,17 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
 
     private int boundFilters=-1;
     private void bindFilters(){
-        int key=groupFilters|(reviewState<<4);
+        int key=groupFilters|(reviewState<<6);
         if(boundFilters==key)return;
         boundFilters=key;
         int count=Integer.bitCount(groupFilters)+(reviewState==0?0:1);
-        String badge=new String[]{""," ①"," ②"," ③"," ④"}[count];
+        String badge=new String[]{""," ①"," ②"," ③"," ④"," ⑤"}[count];
         String text=getString(R.string.group_filter)+badge;
         if(!text.contentEquals(crossFilter.getText()))crossFilter.setText(text);
         ActionStyle.similarFilter(crossFilter,count>0);
         StringBuilder label=new StringBuilder(text).append(" · ").append(SimilarFilterSheet.state(this,reviewState));
+        if((groupFilters&LibraryQuery.NEW_STACK)!=0)label.append(" · ").append(getString(R.string.group_new_stack));
+        if((groupFilters&LibraryQuery.APPEND_STACK)!=0)label.append(" · ").append(getString(R.string.group_append_stack));
         if((groupFilters&LibraryQuery.CROSS)!=0)label.append(" · ").append(getString(R.string.group_cross));
         if((groupFilters&LibraryQuery.SAME)!=0)label.append(" · ").append(getString(R.string.group_same));
         if((groupFilters&LibraryQuery.NAMED)!=0)label.append(" · ").append(getString(R.string.group_named));
@@ -505,8 +519,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         next.groupFilters(draft);
         next.similarState=state;
         next.onlyPendingSimilar=state==1;
-        int oldDir=groupFilters&3,newDir=draft&3;
-        boolean narrower=(state!=reviewState&&state!=0)||(newDir!=0&&newDir!=oldDir)||(draft&~groupFilters&12)!=0;
+        boolean narrower=(state!=reviewState&&state!=0)||(draft&~groupFilters)!=0;
         if(!narrower||adapter.getSelected().isEmpty()){
             commitFilters(draft,state);
             return;
@@ -639,10 +652,10 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             items.removeItem(2);
             items.add(3,40,22,similarReviewMode?"退出整理":"快速整理堆叠")
                     .setOnMenuItemClickListener(item->{setReviewMode(!similarReviewMode);return true;});
-            if(batches.canRecover())items.add(3,54,26,"继续未完成的文件任务")
-                    .setOnMenuItemClickListener(item->{batches.recover();return true;});
+            if(batches.canRecover())items.add(3,54,26,"继续未完成的文件任务").setEnabled(!running)
+                    .setOnMenuItemClickListener(item->{if(!running)batches.recover();return true;});
             int ignored=review.ignoredCount();
-            items.add(3,42,24,"重置已忽略的相似组（"+ignored+"）").setEnabled(ignored>0)
+            items.add(3,42,24,"重置已忽略的相似组（"+ignored+"）").setEnabled(ignored>0&&!running)
                     .setOnMenuItemClickListener(item->{review.resetIgnored(ignored);return true;});
             items.add(1, 12, 3, "切换文件短路径可见").setOnMenuItemClickListener(item -> {
                 display.edit().putBoolean(PATHS, !display.getBoolean(PATHS, false)).apply();
@@ -651,7 +664,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             });
             items.add(2, 3, 20, running ? (stopping ? "正在停止…" : "停止查找")
                     : saved != null && saved.compared() > 0 ? "刷新分组" : "开始查找")
-                    .setEnabled(running ? !stopping : saved != null && saved.coverage().ready() > 0)
+                    .setEnabled(running ? !stopping : canRefresh() && saved != null && saved.coverage().ready() > 0)
                     .setOnMenuItemClickListener(item -> {
                         refresh();
                         return true;
@@ -706,6 +719,10 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         if (running) {
             stopping = true;
             renderStatus();
+            return;
+        }
+        if(!canRefresh()){
+            Ui.toast(this,adapter.isSelectionMode()?"请先退出多选":"请等待整理完成");
             return;
         }
         Context app = getApplicationContext();

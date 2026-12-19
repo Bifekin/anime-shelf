@@ -24,6 +24,8 @@ public final class Models {
         /** Group hints for the similar-image browser, independent of stack membership. */
         public static final int CROSS_DIRECTORY=1, IDENTICAL=2, SAME_NAME=4;
         public int similarFlags;
+        /** Visible members of the existing stack when this group offers additions. */
+        public int similarExisting;
         public String similarName,similarPath;
         public String uri = "";
         public String path = "";

@@ -11,7 +11,11 @@ import static com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision;
 /** One user invocation. The two answers stay in memory and never enter the file journal. */
 final class QuickStack {
     enum Kind { COPIES, MOVE }
-    record Prompt(Kind kind,int sets,int count,String directory,boolean remember) {}
+    record Prompt(Kind kind,int sets,int count,String directory,boolean remember,boolean append) {
+        Prompt(Kind kind,int sets,int count,String directory,boolean remember){
+            this(kind,sets,count,directory,remember,false);
+        }
+    }
     record Answer(boolean yes,boolean remember) {}
     record Undo(long stack,List<Long> members) {}
     record Progress(int completed,int total,int stacked,int skipped,int moved,int trashed,String detail) {}
@@ -31,6 +35,7 @@ final class QuickStack {
     private Group current;
     private List<Long> ids;
     private List<Models.MediaItem> rows;
+    private long appendCover;
     private Map<Long,String> copies;
     private BatchPlan plan;
     private Boolean mergeDefault,merge;
@@ -85,6 +90,7 @@ final class QuickStack {
         if(candidates.isEmpty())return Map.of();
         Map<Long,String> hashes=SimilarReview.indexedDigests(store.sql,candidates);
         Map<String,Integer> counts=new HashMap<>();
+        Set<String> oldCopies=new HashSet<>();
         for(var m:rows){
             if(stop)return Map.of();
             if(sizes.getOrDefault(m.size,0)<2)continue;
@@ -94,6 +100,12 @@ final class QuickStack {
                 hash=StorageAccess.hash(store.context,android.net.Uri.parse(m.uri),()->stop,hashBuffer);
                 if(!MediaMetadataMerger.isValidSha256(hash))throw new IOException("无法核对同图，已保留原文件");
                 hashes.put(m.id,hash);
+            }
+            // Keep all existing members, even when several are byte-identical.
+            // Only one of them is needed as a keeper for incoming duplicates.
+            if(appendCover>0&&m.stackId>0&&!oldCopies.add(hash)){
+                hashes.remove(m.id);
+                continue;
             }
             counts.merge(hash,1,Integer::sum);
         }
@@ -242,6 +254,8 @@ final class QuickStack {
         ids=store.members(current);
         rows=stacks.selected(ids,null);
         check(rows.size()==ids.size());
+        appendCover=StackRepository.appendTarget(store.sql,rows);
+        if(appendCover>0)requireClosure(store.sql,rows,0);
         merge=mergeDefault;
         move=moveDefault;
         copies=Boolean.FALSE.equals(merge)?Map.of():duplicates();
@@ -287,15 +301,19 @@ final class QuickStack {
                 if(stop)break;
                 if(merge==null){
                     int sets=new HashSet<>(copies.values()).size();
-                    return question=new Prompt(Kind.COPIES,sets,copies.size()-sets,"",multiple);
+                    return question=new Prompt(Kind.COPIES,sets,copies.size()-sets,"",multiple,appendCover>0);
                 }
                 if(!merge&&stacks.canGroup(rows)){
                     if(!stackLocal())break;
                 }else{
-                    if(plan==null)plan=BatchPlan.inspect(store,current,store.get(runner.batch),merge?copies:Map.of());
+                    if(plan==null){
+                        plan=BatchPlan.inspect(store,current,store.get(runner.batch),merge?copies:Map.of());
+                        check(plan.appendCover==appendCover);
+                        plan.checkMembership(store,rows);
+                    }
                     if(plan.moves>0&&!move){
                         var target=plan.members.get(plan.target);
-                        return question=new Prompt(Kind.MOVE,0,plan.moves,target.getString("dir"),multiple);
+                        return question=new Prompt(Kind.MOVE,0,plan.moves,target.getString("dir"),multiple,appendCover>0);
                     }
                     if(stop)break;
                     checkLibrary();
@@ -339,6 +357,14 @@ final class QuickStack {
             checkLibrary();
             store.checkScope(current,ids);
             if(store.jobs.busy(ids,store.epoch))throw new IOException("已有文件任务占用");
+            if(appendCover>0||!copies.isEmpty()){
+                var live=stacks.selected(ids,null);
+                check(live.size()==rows.size());
+                Map<Long,Long> original=new HashMap<>();
+                for(var row:rows)original.put(row.id,row.stackId);
+                for(var row:live)check(original.get(row.id)==row.stackId);
+                check(StackRepository.appendTarget(store.sql,live)==appendCover);
+            }
             boolean fresh=rows.stream().allMatch(m->m.stackId==0);
             long stack=stacks.groupSimilar(ids,current.leader());
             if(total==1&&fresh)undo=new Undo(stack,List.copyOf(ids));

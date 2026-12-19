@@ -126,6 +126,7 @@ final class BatchRunner {
                     var plan=new BatchPlan(g.plan());
                     var rows=new StackRepository(s.db).selected(plan.survivors,null);
                     check(rows.size()==plan.survivors.size()&&!s.jobs.busy(plan.survivors,s.epoch));
+                    plan.checkMembership(s,rows);
                     for(var m:rows)BatchMerge.match(files,m,plan.members.get(m.id));
                     requireClosure(s.sql,rows,0);
                 }
@@ -172,13 +173,17 @@ final class BatchRunner {
             var repo=new StackRepository(s.db);
             var rows=repo.selected(p.survivors,null);
             check(rows.size()==p.survivors.size());
+            p.checkMembership(s,rows);
             requireClosure(s.sql,rows,0);
             var primary=p.members.get(p.target);
             List<Long> move=new ArrayList<>();
             for(var item:rows){
                 JSONObject frozen=p.members.get(item.id);
                 BatchMerge.match(files,item,frozen);
-                if(!StackConvergeCoordinator.key(files.storage.directory(item)).equals(primary.getString("dir")))move.add(item.id);
+                if(!StackConvergeCoordinator.key(files.storage.directory(item)).equals(primary.getString("dir"))){
+                    check(item.stackId==0);
+                    move.add(item.id);
+                }
             }
             check(move.size()==p.moves);
             if(move.isEmpty()){
@@ -196,6 +201,11 @@ final class BatchRunner {
                     .put("ids",new JSONArray(p.survivors)).put("directory",dest.token()).put("similarLeader",g.leader())
                     .put("primaryId",p.target).put("primaryProof",primary.getJSONObject("snapshot"))
                     .put("directoryOnly",true).put("numberConflicts",true);
+            if(p.appendCover>0){
+                JSONArray prior=new JSONArray();
+                for(var row:rows)if(row.stackId>0)prior.put(row.id);
+                post.put("appendStack",primary.getLong("oldStack")).put("priorMembers",prior);
+            }
             BatchMerge.enqueue(s.sql,g,request,new JSONObject().put("operation","MOVE").put("epoch",s.epoch)
                     .put("moving",new JSONArray(move)).put("post",post).toString());
         }

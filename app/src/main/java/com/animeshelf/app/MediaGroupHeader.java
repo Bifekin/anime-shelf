@@ -18,6 +18,7 @@ public class MediaGroupHeader extends LinearLayout {
     private LinearLayout rightActions;
     private TextView btnStack,btnIgnore,check;
     private TextView crossDirectory,identical,sameName;
+    private String appendLabel,shortAppendLabel;
 
     public MediaGroupHeader(Context context){
         super(context);
@@ -36,6 +37,8 @@ public class MediaGroupHeader extends LinearLayout {
         title.setTextSize(14);
         leftArea.addView(title,new LayoutParams(0,-2,1));
         count=new TextView(context);
+        count.setSingleLine();
+        count.setEllipsize(TextUtils.TruncateAt.END);
         count.setTextColor(0xd9ffffff);
         count.setTextSize(12);
         count.setPaddingRelative(Ui.dp(context,4),0,0,0);
@@ -59,6 +62,7 @@ public class MediaGroupHeader extends LinearLayout {
         if(!active&&rightActions==null)return;
         if(rightActions==null)createActions();
         rightActions.setVisibility(active?VISIBLE:GONE);
+        if(active)btnStack.setText(appendLabel==null?"堆叠":"补入");
         btnStack.setVisibility(active&&!selecting?VISIBLE:GONE);
         btnIgnore.setVisibility(active&&!selecting?VISIBLE:GONE);
         btnStack.setOnClickListener(active&&!selecting?stack:null);
@@ -111,20 +115,28 @@ public class MediaGroupHeader extends LinearLayout {
     }
 
     @Override protected void onMeasure(int widthSpec,int heightSpec){
-        if(crossDirectory!=null&&MeasureSpec.getMode(widthSpec)!=MeasureSpec.UNSPECIFIED){
-            int free=MeasureSpec.getSize(widthSpec)-getPaddingLeft()-getPaddingRight()-Ui.dp(getContext(),78);
-            if(rightActions!=null&&rightActions.getVisibility()==VISIBLE){
+        if((crossDirectory!=null||appendLabel!=null)&&MeasureSpec.getMode(widthSpec)!=MeasureSpec.UNSPECIFIED){
+            int free=MeasureSpec.getSize(widthSpec)-getPaddingLeft()-getPaddingRight();
+            boolean buttons=rightActions!=null&&rightActions.getVisibility()==VISIBLE;
+            if(buttons){
                 rightActions.measure(MeasureSpec.makeMeasureSpec(0,MeasureSpec.UNSPECIFIED),heightSpec);
                 free-=rightActions.getMeasuredWidth()+Ui.dp(getContext(),8);
-                // Large type needs more room for the group name and count than a fixed allowance.
-                int heading=(int)Math.ceil(title.getPaint().measureText(title.getText(),0,title.length()))
-                        +(int)Math.ceil(count.getPaint().measureText(count.getText(),0,count.length()))
-                        +count.getPaddingStart();
-                free-=Math.max(0,heading-Ui.dp(getContext(),78));
             }
-            free=fit(identical,Models.MediaItem.IDENTICAL,free);
-            free=fit(crossDirectory,Models.MediaItem.CROSS_DIRECTORY,free);
-            fit(sameName,Models.MediaItem.SAME_NAME,free);
+            if(appendLabel!=null){
+                int room=free-Ui.dp(getContext(),62)-count.getPaddingStart()-count.getPaddingEnd();
+                String label=count.getPaint().measureText(appendLabel)<=room?appendLabel:shortAppendLabel;
+                if(!label.contentEquals(count.getText()))count.setText(label);
+            }
+            if(crossDirectory!=null){
+                int heading=Ui.dp(getContext(),78);
+                if(buttons||appendLabel!=null)heading=Math.max(heading,
+                        (int)Math.ceil(title.getPaint().measureText(title.getText(),0,title.length()))
+                        +(int)Math.ceil(count.getPaint().measureText(count.getText(),0,count.length()))
+                        +count.getPaddingStart()+count.getPaddingEnd());
+                free=fit(identical,Models.MediaItem.IDENTICAL,free-heading);
+                free=fit(crossDirectory,Models.MediaItem.CROSS_DIRECTORY,free);
+                fit(sameName,Models.MediaItem.SAME_NAME,free);
+            }
         }
         super.onMeasure(widthSpec,heightSpec);
     }
@@ -141,8 +153,16 @@ public class MediaGroupHeader extends LinearLayout {
     }
 
     public void bind(String heading,int total,String action,int flags){
+        bind(heading,total,action,flags,0);
+    }
+
+    public void bind(String heading,int total,String action,int flags,int existing){
         title.setText(heading);
-        count.setText(String.format(Locale.getDefault(),"%d",total));
+        boolean append=existing>0&&existing<total;
+        appendLabel=append?"已有 "+existing+" · 新增 "+(total-existing):null;
+        shortAppendLabel=append?existing+" +"+(total-existing):null;
+        count.setPaddingRelative(count.getPaddingStart(),0,append?Ui.dp(getContext(),2):0,0);
+        count.setText(append?appendLabel:String.format(Locale.getDefault(),"%d",total));
         badges=flags;
         boolean cross=(flags&Models.MediaItem.CROSS_DIRECTORY)!=0;
         boolean exact=(flags&Models.MediaItem.IDENTICAL)!=0;
@@ -157,7 +177,7 @@ public class MediaGroupHeader extends LinearLayout {
             identical.setVisibility(exact?VISIBLE:GONE);
             sameName.setVisibility(duplicateName?VISIBLE:GONE);
         }
-        setContentDescription(heading+"，"+total+" 项"+(cross?"，跨目录":"")
+        setContentDescription(heading+"，"+total+" 项"+(append?"，"+appendLabel:"")+(cross?"，跨目录":"")
                 +(exact?"，完全同图":"")+(duplicateName?"，同名":"")+action);
     }
 

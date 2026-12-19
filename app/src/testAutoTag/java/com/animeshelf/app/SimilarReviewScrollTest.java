@@ -117,6 +117,50 @@ public class SimilarReviewScrollTest {
 
     private int generation() { return ReflectionHelpers.getField(pager, "generation"); }
 
+    @Test public void refreshDoesNotOverlapSelectionOrBatchActions() throws Exception {
+        try (var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()) {
+            var activity=host.get();
+            enterReview(activity);
+            var key=grid.recyclerAdapter().getItem(headerOf(FIRST_GROUP)).key;
+            MediaRecyclerAdapter.GroupReview review=ReflectionHelpers.getField(activity,"review");
+            BatchWorkbench work=ReflectionHelpers.getField(activity,"batches");
+            review.select(key);
+            settle();
+            assertEquals(2,pager.adapter.getSelected().size());
+            var menu=activity.showMenu();
+            assertFalse(menu.getMenu().findItem(3).isEnabled());
+            menu.dismiss();
+            review.select(key);
+            settle();
+            assertFalse(pager.adapter.isSelectionMode());
+            try {
+                ReflectionHelpers.setField(work,"busy",true);
+                menu=activity.showMenu();
+                assertFalse(menu.getMenu().findItem(3).isEnabled());
+                menu.dismiss();
+            } finally {
+                ReflectionHelpers.setField(work,"busy",false);
+            }
+            try {
+                ReflectionHelpers.setStaticField(SimilarImagesActivity.class,"running",true);
+                ReflectionHelpers.callInstanceMethod(activity,"renderStatus");
+                Button action=ReflectionHelpers.getField(activity,"batch");
+                assertFalse(action.isEnabled());
+                review.stack(key);
+                review.select(key);
+                review.ignore(key);
+                settle();
+                assertFalse(work.busy());
+                assertFalse(pager.adapter.isSelectionMode());
+                assertEquals(0,new SimilarReview(activity).ignoredCount());
+                assertEquals(GROUPS,grid.sectionCount());
+            } finally {
+                ReflectionHelpers.setStaticField(SimilarImagesActivity.class,"running",false);
+                ReflectionHelpers.callInstanceMethod(activity,"renderStatus");
+            }
+        }
+    }
+
     @Test public void filterSurvivesRotationAtThirteenthGroup() throws Exception {
         try (var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()) {
             enterReview(host.get());

@@ -75,7 +75,7 @@ final class BatchStore {
         for(var e:stacks.entrySet()){
             if(lone==e.getKey()&&e.getValue()==1)continue;
             if(DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM media_stack_items WHERE stack_id=?",
-                    new String[]{""+e.getKey()})!=e.getValue())throw new IOException("旧堆叠包含未授权成员，保留全部");
+                    new String[]{""+e.getKey()})!=e.getValue())throw new IOException("原堆叠未完整选中，请清除筛选并选中全部原成员再补入");
         }
     }
     static String run(SQLiteDatabase db){

@@ -56,17 +56,18 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         public final long expandedStackId;
         public final boolean expandedStackCover;
         public final int similarFlags;
+        public final int similarExisting;
 
         public static Entry prefix(int prefixIndex, Object token) {
-            return new Entry(false, prefixIndex, token, null, null, 0, null, -1, 0, false, 0);
+            return new Entry(false, prefixIndex, token, null, null, 0, null, -1, 0, false, 0, 0);
         }
 
         public static Entry header(String key, String label, int count) {
-            return header(key, label, count, 0);
+            return header(key, label, count, 0, 0);
         }
 
-        private static Entry header(String key, String label, int count, int flags) {
-            return new Entry(true, -1, null, key, label, count, null, -1, 0, false, flags);
+        private static Entry header(String key, String label, int count, int flags, int existing) {
+            return new Entry(true, -1, null, key, label, count, null, -1, 0, false, flags, existing);
         }
 
         public static Entry media(Models.MediaItem item, int mediaIndex) {
@@ -74,12 +75,12 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         }
 
         static Entry media(Models.MediaItem item,int index,long stack,boolean cover){
-            return new Entry(false,-1,null,null,null,0,item,index,stack,cover,0);
+            return new Entry(false,-1,null,null,null,0,item,index,stack,cover,0,0);
         }
 
         private Entry(boolean header, int prefixIndex, Object prefixToken,
                       String key, String label, int count, Models.MediaItem media, int mediaIndex,
-                      long expandedStackId, boolean expandedStackCover, int similarFlags) {
+                      long expandedStackId, boolean expandedStackCover, int similarFlags, int similarExisting) {
             this.header = header;
             this.prefixIndex = prefixIndex;
             this.prefixToken = prefixToken;
@@ -91,6 +92,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             this.expandedStackId=expandedStackId;
             this.expandedStackCover=expandedStackCover;
             this.similarFlags=similarFlags;
+            this.similarExisting=similarExisting;
         }
 
         public boolean isPrefix() {
@@ -158,7 +160,8 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             return a.prefixIndex == b.prefixIndex && a.prefixToken == b.prefixToken;
         }
         if (a.header) {
-            return a.count == b.count && a.similarFlags == b.similarFlags && Objects.equals(a.label, b.label);
+            return a.count == b.count && a.similarFlags == b.similarFlags
+                    && a.similarExisting == b.similarExisting && Objects.equals(a.label, b.label);
         }
         return a.mediaIndex==b.mediaIndex&&sameMediaPresentation(a, b) && sameBadges(a.media, b.media);
     }
@@ -306,7 +309,8 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         int mediaIndex=0;
         for (MediaSections.Row row : rows) {
             if (row.header) {
-                entries.add(Entry.header(row.key, row.label, row.count, items.get(row.start).similarFlags));
+                var first=items.get(row.start);
+                entries.add(Entry.header(row.key, row.label, row.count, first.similarFlags, first.similarExisting));
             } else {
                 for (int i = row.start; i < row.end; i++) {
                     Models.MediaItem item=items.get(i);
@@ -821,7 +825,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             GroupReview review=groupReview;
             boolean rapid=review!=null;
             boolean canHold = !rapid&&onGroupLongClick != null;
-            hh.header.bind(e.label, e.count, rapid || (canHold && groupTitleSelects) ? "，长按选择或取消本组" : canHold ? "，长按查看分组操作" : "", e.similarFlags);
+            hh.header.bind(e.label, e.count, rapid || (canHold && groupTitleSelects) ? "，长按选择或取消本组" : canHold ? "，长按查看分组操作" : "", e.similarFlags, e.similarExisting);
             hh.header.setClickable(false);
             hh.header.setOnLongClickListener(canHold ? v -> {
                 onGroupLongClick.accept(e.key, v);

@@ -260,8 +260,8 @@ final class StackRepository {
                     }
                     for(long stack:confirmed.membership.values())if(MOVING.containsKey(stack))throw BatchStore.changed();
                 }
-                if(leader>0)verifySimilarBoundary(sql,picked,leader);
-                long stack = merge(sql, picked);
+                long existing=leader>0 ? verifySimilarBoundary(sql,picked,leader) : 0;
+                long stack = existing>0 ? append(sql,existing,picked) : merge(sql,picked);
                 LibrarySchema.bumpStackRevision(sql);
                 sql.setTransactionSuccessful();
                 return stack;
@@ -271,7 +271,8 @@ final class StackRepository {
         }
     }
 
-    void verifySimilarBoundary(SQLiteDatabase sql,List<Models.MediaItem> picked,long leader)throws IOException{
+    long verifySimilarBoundary(SQLiteDatabase sql,List<Models.MediaItem> picked,long leader)throws IOException{
+        long existing=singleStack(picked);
         BatchStore.requireClosure(sql,picked,0);
         Set<Long> pickedIds=new LinkedHashSet<>();
         Set<Long> stacks=new LinkedHashSet<>();
@@ -295,6 +296,62 @@ final class StackRepository {
                     if(pickedIds.contains(id)&&!matched.contains(id))throw new IOException("相似组已变化，请刷新后重试");
             }
         }
+        return existing;
+    }
+
+    // Only an explicit gallery merge may combine two user-created stacks.
+    static long singleStack(List<Models.MediaItem> rows)throws IOException{
+        long stack=0;
+        for(var row:rows)if(row.stackId>0){
+            if(stack!=0&&stack!=row.stackId)
+                throw new IOException("涉及多个已有堆叠，请只选一个完整堆叠和要补入的散图");
+            stack=row.stackId;
+        }
+        return stack;
+    }
+
+    static long appendTarget(SQLiteDatabase sql,List<Models.MediaItem> rows)throws IOException{
+        long stack=singleStack(rows);
+        // A re-check of an already assembled stack keeps the original duplicate workflow.
+        return stack>0&&rows.stream().anyMatch(m->m.stackId==0)?appendCover(sql,stack):0;
+    }
+
+    static long appendCover(SQLiteDatabase sql,long stack)throws IOException{
+        if(stack==0)return 0;
+        try(Cursor c=sql.rawQuery("SELECT s.cover_media_id FROM media_stacks s "
+                +"JOIN media_stack_items i ON i.stack_id=s.id AND i.media_id=s.cover_media_id "
+                +"WHERE s.id=? AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=s.id)",
+                new String[]{Long.toString(stack)})){
+            if(c.moveToFirst())return c.getLong(0);
+        }
+        throw new IOException("原堆叠或封面已变化，请刷新后再补入");
+    }
+
+    private long append(SQLiteDatabase sql,long stack,List<Models.MediaItem> rows)throws IOException{
+        // Keep the existing header, member roles and stack-scoped sort preferences.
+        // A completed cross-directory request may replay before its receipt is written.
+        if(rows.stream().noneMatch(m->m.stackId==0))return stack;
+        if(MOVING.containsKey(stack))throw BatchStore.changed();
+        appendCover(sql,stack);
+        long position=android.database.DatabaseUtils.longForQuery(sql,
+                "SELECT MAX(sort_order) FROM media_stack_items WHERE stack_id=?",args(List.of(stack)));
+        String scope=CustomOrder.stackScope(stack);
+        long custom=android.database.DatabaseUtils.longForQuery(sql,
+                "SELECT COALESCE(MAX(position),-1) FROM custom_media_order WHERE scope=?",new String[]{scope});
+        try(SQLiteStatement insert=sql.compileStatement(
+                "INSERT INTO media_stack_items(media_id,stack_id,role,sort_order) VALUES(?,?,?,?)")){
+            insert.bindLong(2,stack);
+            for(var row:rows)if(row.stackId==0){
+                insert.bindLong(1,row.id);
+                insert.bindString(3,losslessWebp(row)?"lossless":"");
+                insert.bindLong(4,++position);
+                insert.executeInsert();
+                if(custom>=0)sql.execSQL("INSERT OR REPLACE INTO custom_media_order(scope,media_id,position) VALUES(?,?,?)",
+                        new Object[]{scope,row.id,++custom});
+            }
+        }
+        sql.execSQL("UPDATE media_stacks SET updated_at=? WHERE id=?",new Object[]{System.currentTimeMillis(),stack});
+        return stack;
     }
 
     private long merge(SQLiteDatabase sql, List<Models.MediaItem> picked) throws IOException {

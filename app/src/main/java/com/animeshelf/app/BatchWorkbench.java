@@ -200,7 +200,7 @@ public final class BatchWorkbench {
         var column=TagUi.column(a);
         column.setPadding(ui.side,ui.dp(10),ui.side,ui.dp(6));
         String info=copies?"本组有 "+p.sets()+" 套完全相同的图片，共 "+p.count()+" 张副本。"
-                :"将 "+p.count()+" 张图片移到最早修改的图片所在目录";
+                :"将 "+p.count()+" 张图片移到"+(p.append()?"已有堆叠的封面目录":"最早修改的图片所在目录");
         column.addView(ui.text(info,15,ui.ink,false));
         if(!copies){
             var path=ui.text(p.directory(),14,ui.accent,true);
@@ -208,8 +208,13 @@ public final class BatchWorkbench {
             path.setPadding(0,ui.dp(8),0,0);
             column.addView(path);
         }
-        var hint=ui.text(copies?"每套保留修改时间最早的一份，合并标注后将其余副本移入回收站。其他版本仍会堆叠。"
-                :"图片或 XMP 重名时自动编号，封面按原规则选择。",13,ui.muted,false);
+        String copyHint=p.append()||p.remember()
+                ?"补入时优先保留已有堆叠内的图片。其他同图组保留修改时间最早的一份。合并标注后回收其余副本。"
+                :"每套保留修改时间最早的一份，合并标注后将其余副本移入回收站。其他版本仍会堆叠。";
+        String moveHint=p.append()||p.remember()
+                ?"补入时只移动新图到原封面目录。新建时以最早修改的图片为准。图片或 XMP 重名自动编号。"
+                :"图片或 XMP 重名时自动编号，封面按原规则选择。";
+        var hint=ui.text(copies?copyHint:moveHint,13,ui.muted,false);
         hint.setPadding(0,ui.dp(8),0,ui.dp(6));column.addView(hint);
         CheckBox remember=new CheckBox(a);
         if(p.remember()){
@@ -223,7 +228,7 @@ public final class BatchWorkbench {
         var result=new GalleryDialogBuilder(a,copies)
                 .setTitle(copies?"发现完全相同的图片":"跨目录堆叠").setView(scroll)
                 .setNegativeButton(copies?"仅堆叠":"跳过本组",(d,i)->{if(d==dialog)respond(false,remember.isChecked());})
-                .setPositiveButton(copies?"合并并回收":"移动并堆叠",(d,i)->{if(d==dialog)respond(true,remember.isChecked());})
+                .setPositiveButton(copies?"合并并回收":p.append()?"移动并补入":"移动并堆叠",(d,i)->{if(d==dialog)respond(true,remember.isChecked());})
                 .setOnCancelListener(d->stop()).show();
         ui.dialog(result);
         if(bulk)result.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);

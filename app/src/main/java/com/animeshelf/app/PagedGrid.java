@@ -1833,6 +1833,9 @@ public final class PagedGrid implements AutoCloseable {
         changed.accept(total);
     }
     public void selectGroup(String groupKey,Runnable onComplete){
+        selectGroup(groupKey,onComplete,()->true);
+    }
+    public void selectGroup(String groupKey,Runnable onComplete,java.util.function.BooleanSupplier stillAllowed){
         if(!initialized||closed||groupKey==null||index.isEmpty()||"none".equals(query.grouping))return;
         if(inlineExpandAll){selectInlineScope(groupKey,true,onComplete);return;}
         final int token=generation;
@@ -1841,7 +1844,7 @@ public final class PagedGrid implements AutoCloseable {
             try{
                 List<Long> groupIds=MediaSections.groupIds(db,spec,groupKey);
                 activity.runOnUiThread(()->{
-                    if(!current(token)||groupIds.isEmpty())return;
+                    if(!current(token)||groupIds.isEmpty()||!stillAllowed.getAsBoolean())return;
                     List<Long> cards=groupIds;
                     if(!expandedStacks.isEmpty()){
                         Set<Long> representatives=new HashSet<>(groupIds);

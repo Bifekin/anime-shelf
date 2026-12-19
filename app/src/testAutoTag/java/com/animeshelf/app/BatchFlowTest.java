@@ -86,6 +86,163 @@ public class BatchFlowTest {
     private QuickStack quickAll()throws Exception{
         return new QuickStack(new BatchStore(context),SimilarImageClusters.gridQuery(),"scan",null,null,v->{});
     }
+
+    @Test public void localAppendKeepsStackIdentityCoverAndCustomOrder()throws Exception{
+        var old=image("first","old.jpg",3,keep.id);
+        var incoming=image("first","next.jpg",4,keep.id);
+        time(incoming,1500000000000L);
+        var repo=new StackRepository(db);
+        long id=repo.group(List.of(keep.id,old.id),null);
+        repo.covers(Map.of(id,old.id),null);
+        LibraryQuery order=new LibraryQuery();
+        order.mode="stack";
+        order.id=id;
+        CustomOrder.save(db,order,List.of(old.id,keep.id));
+        sql.execSQL("UPDATE media_stack_items SET role='lossless',sort_order=17 WHERE media_id=?",new Object[]{old.id});
+        var q=new QuickStack(new BatchStore(context),SimilarImageClusters.gridQuery(),"scan",null,
+                List.of(keep.id,old.id,incoming.id),v->{});
+        q.chooseBatchMode(false);
+        assertNull(q.advance(null));
+        q.finish(0);
+        assertNull(q.error,q.error);
+        assertEquals(1,q.stacked);
+        assertNull(q.undo);
+        assertEquals(0,q.moved);
+        assertEquals(0,db.getMedia(copy.id).stackId);
+        assertEquals(id,db.getMedia(incoming.id).stackId);
+        assertEquals(old.id,repo.groups(List.of(id),null).get(0).cover());
+        assertEquals(17,DatabaseUtils.longForQuery(sql,"SELECT sort_order FROM media_stack_items "
+                +"WHERE role='lossless' AND media_id="+old.id,null));
+        assertEquals(18,DatabaseUtils.longForQuery(sql,"SELECT sort_order FROM media_stack_items "
+                +"WHERE media_id="+incoming.id,null));
+        order.sort="custom";
+        assertEquals(List.of(old.id,keep.id,incoming.id),order.ids(db));
+    }
+
+    @Test public void appendMovesOnlyIncomingEvenIfOlderAndRechecksCover()throws Exception{
+        var old=image("first","cover.jpg",3,keep.id);
+        var repo=new StackRepository(db);
+        long id=repo.group(List.of(keep.id,old.id),null);
+        repo.covers(Map.of(id,old.id),null);
+        time(copy,1500000000000L);
+        var q=quickAll();
+        q.chooseBatchMode(false);
+        var prompt=q.advance(null);
+        assertEquals(QuickStack.Kind.MOVE,prompt.kind());
+        assertTrue(prompt.append());
+        assertEquals(1,prompt.count());
+        assertTrue(prompt.directory().endsWith("first"));
+        repo.covers(Map.of(id,keep.id),null);
+        assertNull(q.advance(new QuickStack.Answer(true,false)));
+        q.finish(0);
+        assertEquals(1,q.skipped);
+        assertTrue(new File(copy.path).isFile());
+        assertEquals(0,db.getMedia(copy.id).stackId);
+
+        q=quickAll();
+        q.chooseBatchMode(false);
+        assertEquals(1,q.advance(null).count());
+        assertNull(q.advance(new QuickStack.Answer(true,false)));
+        q.finish(0);
+        assertNull(q.error,q.error);
+        assertEquals(1,q.moved);
+        assertEquals(1,q.stacked);
+        assertEquals(keep.id,repo.groups(List.of(id),null).get(0).cover());
+        assertEquals(id,db.getMedia(copy.id).stackId);
+        assertEquals(new File(root,"first/same (1).jpg"),new File(db.getMedia(copy.id).path));
+        assertEquals(keep.path,db.getMedia(keep.id).path);
+        assertEquals(old.path,db.getMedia(old.id).path);
+    }
+
+    @Test public void confirmedAppendRetainsTheOriginalStackWhenFileReceiptIsReplayed()throws Exception{
+        var old=image("first","cover.jpg",3,keep.id);
+        var repo=new StackRepository(db);
+        long id=repo.group(List.of(keep.id,old.id),null);
+        repo.covers(Map.of(id,old.id),null);
+        time(copy,1500000000000L);
+        var runner=confirmed(null,false);
+        finish(runner);
+        var group=runner.s.group(runner.batch,keep.id);
+        var payload=new JSONObject(runner.payload(BatchRunner.request(group,-1)));
+        assertEquals(List.of(copy.id),BatchStore.ids(payload.getJSONArray("moving")));
+        JSONObject post=payload.getJSONObject("post");
+        assertEquals(id,post.getLong("appendStack"));
+        assertEquals(old.id,post.getLong("primaryId"));
+        assertEquals(3,StackConvergeCoordinator.finish(context,post.toString()));
+        assertEquals(3,StackRepository.memberCount(sql,id));
+        assertEquals(id,db.getMedia(copy.id).stackId);
+        assertEquals(old.id,repo.groups(List.of(id),null).get(0).cover());
+    }
+
+    @Test public void explicitlyRecheckingAnExistingStackStillAsksAndHonorsCopyConsent()throws Exception{
+        var duplicate=image("first","duplicate.jpg",1,keep.id);
+        time(keep,1500000000000L);
+        List<Long> pair=List.of(keep.id,duplicate.id);
+        new StackRepository(db).group(pair,null);
+        var q=new QuickStack(new BatchStore(context),SimilarImageClusters.gridQuery(),"scan",null,pair,v->{});
+        var prompt=q.advance(null);
+        assertEquals(QuickStack.Kind.COPIES,prompt.kind());
+        assertFalse(prompt.append());
+        assertEquals(0,db.mediaState(duplicate.id));
+        assertNull(q.advance(new QuickStack.Answer(true,false)));
+        q.finish(0);
+        assertNull(q.error,q.error);
+        assertEquals(1,q.trashed);
+        assertEquals(1,db.mediaState(duplicate.id));
+        assertEquals(0,db.mediaState(keep.id));
+        assertEquals(0,db.mediaState(copy.id));
+    }
+
+    @Test public void appendOnlyRecyclesNewByteCopiesAndRetainsOtherNewVersions()throws Exception{
+        var old=image("first","cover.jpg",1,keep.id);
+        var next=image("first","diff.jpg",2,keep.id);
+        var repo=new StackRepository(db);
+        long id=repo.group(List.of(keep.id,old.id),null);
+        repo.covers(Map.of(id,old.id),null);
+        time(copy,1500000000000L);
+        db.addTagToMedia(copy.id,"补图来源","MANUAL",1);
+        var q=quickAll();
+        var prompt=q.advance(null);
+        assertEquals(QuickStack.Kind.COPIES,prompt.kind());
+        assertTrue(prompt.append());
+        assertEquals(1,prompt.count());
+        assertNull(q.advance(new QuickStack.Answer(true,false)));
+        q.finish(0);
+        assertNull(q.error,q.error);
+        assertEquals(1,q.trashed);
+        assertEquals(0,q.moved);
+        assertEquals(1,db.mediaState(copy.id));
+        assertEquals(0,db.mediaState(keep.id));
+        assertEquals(0,db.mediaState(old.id));
+        assertEquals(1,db.getTagsForMedia(keep.id).size()+db.getTagsForMedia(old.id).size());
+        assertEquals(old.id,repo.groups(List.of(id),null).get(0).cover());
+        assertEquals(id,db.getMedia(next.id).stackId);
+        assertEquals(3,StackRepository.memberCount(sql,id));
+    }
+
+    @Test public void appendRejectsIncompleteOrCompetingStacksAndAllowsExplicitGalleryMerge()throws Exception{
+        var old=image("first","cover.jpg",2,keep.id);
+        var extra=image("first","other.jpg",3,keep.id);
+        var extra2=image("first","other2.jpg",4,keep.id);
+        var repo=new StackRepository(db);
+        long id=repo.group(List.of(keep.id,old.id),null);
+        var q=new QuickStack(new BatchStore(context),SimilarImageClusters.gridQuery(),"scan",null,
+                List.of(keep.id,extra.id),v->{});
+        assertNull(q.advance(null));
+        q.finish(0);
+        assertEquals(1,q.skipped);
+        assertEquals(0,db.getMedia(extra.id).stackId);
+        long other=repo.group(List.of(extra.id,extra2.id),null);
+        q=quickAll();
+        assertNull(q.advance(null));
+        q.finish(0);
+        assertEquals(1,q.skipped);
+        assertTrue(new File(copy.path).isFile());
+        assertEquals(2,StackRepository.memberCount(sql,id));
+        assertEquals(2,StackRepository.memberCount(sql,other));
+        long merged=repo.group(List.of(keep.id,extra.id),null);
+        assertEquals(4,StackRepository.memberCount(sql,merged));
+    }
     private void time(Models.MediaItem m,long value)throws Exception{
         assertTrue(new File(m.path).setLastModified(value));
         sql.execSQL("UPDATE media SET date_modified=? WHERE id=?",new Object[]{value,m.id});

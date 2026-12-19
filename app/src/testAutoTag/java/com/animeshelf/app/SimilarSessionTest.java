@@ -309,6 +309,77 @@ public class SimilarSessionTest {
         }
     }
 
+    @Test public void appendAndNewStackFiltersUseWholeVisibleGroupsAndFreezeOnlyPicks()throws Exception{
+        for(int i=1;i<=10;i++){
+            int group=i<=3?1:i<=5?4:6;
+            add(i,group,i==3?"B":"A",i+".jpg",i,null);
+        }
+        var stacks=new StackRepository(db);
+        stacks.groupSimilar(List.of(1L,2L),1);
+        stacks.groupSimilar(List.of(6L,7L),6);
+        stacks.groupSimilar(List.of(8L,9L),6);
+        var review=new SimilarReview(db.context());
+        var q=SimilarImageClusters.gridQuery();
+        q.similarState=1;
+        q.groupFilters(LibraryQuery.NEW_STACK);
+        assertEquals(List.of(4L,5L),q.ids(db));
+        assertEquals(4L,review.forLeaders(List.of(1L,4L,6L),q).get(0).leader());
+        q.groupFilters(LibraryQuery.APPEND_STACK);
+        q=LibraryQuery.parse(q.json());
+        assertEquals(LibraryQuery.APPEND_STACK,q.groupFilters());
+        assertEquals(List.of(1L,2L,3L),q.ids(db));
+        assertEquals(2,q.outsideSelection(db,Set.of(1L,4L,6L)));
+        assertEquals(2,q.page(db,2,1).get(0).similarExisting);
+        assertEquals(1,review.forLeaders(List.of(1L,4L,6L),q).size());
+        q.groupFilters(LibraryQuery.APPEND_STACK|LibraryQuery.CROSS);
+        var batchStore=new BatchStore(db.context());
+        String batch=batchStore.freeze(q,List.of(1L,3L),null,"order");
+        assertEquals(List.of(1L,3L),batchStore.members(batchStore.group(batch,1)));
+        q.filename="3.jpg";
+        assertEquals(List.of(3L),q.ids(db));
+        assertEquals(0,q.page(db,0,1).get(0).similarExisting);
+        q.filename="";
+        var receipt=review.ignoreSelection(List.of(1L,4L),null,q,"order",batchStore.epoch);
+        assertEquals(Set.of("1,2,3"),receipt.keySet());
+        assertEquals(0,q.count(db));
+        q.similarState=3;
+        assertEquals(List.of(1L,2L,3L),q.ids(db));
+        q.similarState=2;
+        assertEquals(List.of(1L,2L),q.ids(db));
+        assertEquals(0,q.page(db,0,1).get(0).similarExisting);
+        q.similarState=0;
+        q.groupFilters(LibraryQuery.APPEND_STACK);
+        sql.execSQL("UPDATE media SET hidden=1 WHERE id=3");
+        assertTrue(q.ids(db).isEmpty());
+        assertTrue(review.forLeaders(List.of(1L),q).isEmpty());
+    }
+
+    @Test public void appendFilterDraftSurvivesRotationAndCountsFiveConditions()throws Exception{
+        add(1,1,"A","a.jpg",1,"a".repeat(64));
+        add(2,1,"A","b.jpg",2,"a".repeat(64));
+        add(3,1,"B","a.jpg",3,"a".repeat(64));
+        new StackRepository(db).groupSimilar(List.of(1L,2L),1);
+        try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
+            var owner=host.get();settle(owner);
+            android.widget.Button filter=ReflectionHelpers.getField(owner,"crossFilter");
+            filter.performClick();
+            var panel=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            var content=panel.getWindow().getDecorView();
+            for(String label:List.of("新建堆叠","补充已有堆叠","仅跨目录","同名","完全同图"))
+                ActivitySmokeTest.text(content,label).performClick();
+            assertFalse(((android.widget.RadioButton)ActivitySmokeTest.text(content,"新建堆叠")).isChecked());
+            panel.getButton(-1).performClick();
+            settle(owner);
+            assertTrue(filter.getText().toString().contains("⑤"));
+            assertTrue(filter.getContentDescription().toString().contains("补充已有堆叠"));
+            host.recreate();settle(host.get());
+            PagedGrid grid=ReflectionHelpers.getField(host.get(),"pager");
+            assertEquals(LibraryQuery.CROSS|LibraryQuery.NAMED|LibraryQuery.EXACT|LibraryQuery.APPEND_STACK,
+                    grid.query.groupFilters());
+            assertEquals(3,grid.total);
+        }
+    }
+
     @Test public void partialStacksAreVisibleBeforeAndAfterWholeGroupIgnore()throws Exception{
         for(int i=1;i<=6;i++)add(i,1,"A",i+".jpg",i,null);
         var stacks=new StackRepository(db);

@@ -15,12 +15,14 @@ final class BatchPlan {
     final List<Long> survivors=new ArrayList<>();
     int trash,stacks,moves;
     long target;
+    final long appendCover;
     BatchPlan(JSONObject doc)throws Exception{
         // Never reinterpret historical visual choices as approval to recycle.
         check(doc.optBoolean("quick")&&doc.optBoolean("stack")&& !doc.has("manualUnit")
                 && !doc.has("offers")&& !doc.has("keepAll")&& !doc.has("manual")
                 && (!doc.has("excluded")||doc.getJSONArray("excluded").length()==0));
         this.doc=doc;
+        appendCover=doc.optLong("appendCover");
         JSONArray images=doc.getJSONArray("images");
         check(images.length()>=2&&images.length()<=999);
         for(int i=0;i<images.length();i++){
@@ -41,6 +43,8 @@ final class BatchPlan {
         rows.sort(Comparator.comparingLong(m->m.id));
         FileOperations files=new FileOperations(store.context);
         JSONObject doc=new JSONObject().put("merge",!copies.isEmpty()).put("stack",true).put("quick",true);
+        long cover=StackRepository.appendTarget(store.sql,rows);
+        if(cover>0)doc.put("appendCover",cover);
         JSONArray images=new JSONArray();doc.put("images",images);
         Set<String> owners=new HashSet<>();
         long metadataSize=0;
@@ -83,12 +87,21 @@ final class BatchPlan {
         }
         return new BatchPlan(doc);
     }
+
+    void checkMembership(BatchStore store,List<Models.MediaItem> rows)throws Exception{
+        for(var row:rows)check(row.stackId==members.get(row.id).getLong("oldStack"));
+        long existing=StackRepository.singleStack(rows);
+        if(appendCover>0){
+            check(existing>0&&StackRepository.appendCover(store.sql,existing)==appendCover);
+        }
+    }
     void preflight(BatchStore store,Group group)throws Exception{
         check(members.keySet().equals(new LinkedHashSet<>(store.members(group))));
         store.checkScope(group,members.keySet());
         check(!store.jobs.busy(members.keySet(),store.epoch));
         var rows=MediaMetadataMerger.ordinaryRows(store.db,new ArrayList<>(members.keySet()));
         check(rows.size()==members.size());
+        checkMembership(store,rows);
         Map<Long,Models.MediaItem> byId=new HashMap<>();
         for(var m:rows)byId.put(m.id,m);
         for(JSONObject unit:units){
@@ -96,7 +109,7 @@ final class BatchPlan {
             for(long id:ids(unit.getJSONArray("ids")))picked.add(byId.get(id));
             requireClosure(store.sql,picked,unit.getLong("keep"));
         }
-        if(stacks>0)requireClosure(store.sql,rows,0);
+        if(stacks>0||appendCover>0)requireClosure(store.sql,rows,0);
         if(moves>0){
             StorageAccess storage=new StorageAccess(store.context);
             StackConvergeCoordinator.writable(storage,storage.fromToken(members.get(target).getString("token")));
@@ -139,17 +152,28 @@ final class BatchPlan {
         for(List<Long> group:copies.values()){
             if(group.size()<2)continue;
             long keep=oldest(group);
+            if(appendCover>0)for(long id:group){
+                if(members.get(id).getLong("oldStack")>0){keep=id;break;}
+            }
             units.add(new JSONObject().put("ids",new JSONArray(group)).put("keep",keep)
                     .put("reason","文件内容完全相同").put("mode",EXACT).put("explicit",false));
-            for(long id:group)if(id!=keep)donors.add(id);
+            for(long id:group)if(id!=keep){
+                if(appendCover>0)check(members.get(id).optLong("oldStack")==0);
+                donors.add(id);
+            }
         }
         trash=donors.size();
         for(long id:members.keySet())if(!donors.contains(id))survivors.add(id);
-        if(survivors.size()>1){
+        if(survivors.size()>1&&(appendCover==0||survivors.stream().anyMatch(id->members.get(id).optLong("oldStack")==0))){
             stacks=1;
-            target=oldest(survivors);
+            target=appendCover==0?oldest(survivors):appendCover;
+            if(!members.containsKey(target))throw new IOException("请选中原堆叠全部成员再补入");
             String directory=members.get(target).getString("dir");
-            for(long id:survivors)if(!directory.equals(members.get(id).getString("dir")))moves++;
+            for(long id:survivors)if(!directory.equals(members.get(id).getString("dir"))){
+                if(members.get(id).optLong("oldStack")!=0)
+                    throw new IOException("已有堆叠的目录不一致，已保留全部原图");
+                moves++;
+            }
         }
     }
 }

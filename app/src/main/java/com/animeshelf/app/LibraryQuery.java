@@ -25,12 +25,13 @@ public final class LibraryQuery {
     public boolean foldStacks, onlyPendingSimilar, onlyCrossDirectory;
     /** 0 all (or legacy pending), 1 pending, 2 stacked, 3 ignored. */
     public int similarState;
-    public static final int CROSS=1,SAME=2,NAMED=4,EXACT=8;
+    public static final int CROSS=1,SAME=2,NAMED=4,EXACT=8,NEW_STACK=16,APPEND_STACK=32;
     private int groupConditions;
     public int groupFilters(){return groupConditions|(onlyCrossDirectory?CROSS:0);}
     public void groupFilters(int mask){
         onlyCrossDirectory=(mask&CROSS)!=0;
         groupConditions=mask&(NAMED|EXACT|(onlyCrossDirectory?0:SAME));
+        groupConditions|=(mask&APPEND_STACK)!=0?APPEND_STACK:mask&NEW_STACK;
     }
 
     public int outsideSelection(AppDatabase db,Set<Long> selected){
@@ -455,6 +456,8 @@ public final class LibraryQuery {
         if("stack".equals(mode))return "m.*,(m.id=stack_group.cover_media_id) AS stack_primary";
         if("duplicates".equals(mode))return "m.*,d.hash AS duplicate_hash";
         return similarClusters()?"m.*,clusters.review_flags AS similar_flags,"
+                +(similarState!=2&&filename.isEmpty()&&text.isEmpty()&&volume.isEmpty()&&matchedStack==0
+                    ?"clusters.existing_count AS similar_existing,":"")
                 +"CASE WHEN m.stack_id>0 THEN (SELECT s.cover_media_id=m.id FROM media_stacks s WHERE s.id=m.stack_id)"
                 +" ELSE 0 END AS stack_primary,g.leader AS similar_leader,rep.date_modified AS rep_date,rep.name AS rep_name,"
                 +"rep.relative_path AS rep_path,rep.size AS rep_size,rep.rating AS rep_rating":"m.*";

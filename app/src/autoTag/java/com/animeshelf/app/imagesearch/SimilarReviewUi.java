@@ -38,6 +38,7 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
     }
 
     int ignoredCount(){return store.ignoredCount();}
+    boolean busy(){return !inFlightClusters.isEmpty();}
 
     private void groupAction(long leader,boolean stack){
         if(stack){activity.batch(leader,null);return;}
@@ -58,6 +59,7 @@ final class SimilarReviewUi implements MediaRecyclerAdapter.GroupReview {
     }
 
     private void ignoreGroups(List<Long> leaders,List<Long> selected,LibraryQuery scope){
+        if(!activity.canReview())return;
         if(leaders.stream().anyMatch(inFlightClusters::contains))return;
         inFlightClusters.addAll(leaders);
         long epoch=FileJobs.epoch(activity);
