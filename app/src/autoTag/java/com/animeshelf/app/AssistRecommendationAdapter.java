@@ -2,6 +2,8 @@ package com.animeshelf.app;
 
 import android.app.Activity;
 import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
@@ -24,7 +26,17 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
     private static final int INLINE_DIFF_LIMIT=256;
 
     record Line(String key,String text,boolean group,int tintEnd,String reference,String score,
-                Runnable click,Runnable longClick) {
+                Runnable click,Runnable longClick,float proportion) {
+        Line(String key,String text,boolean group,int tintEnd,String reference,String score,
+                Runnable click,Runnable longClick){
+            this(key,text,group,tintEnd,reference,score,click,longClick,-1f);
+        }
+
+        boolean browsable(){
+            return key.startsWith("r:") || key.startsWith("p:rejected:")
+                    || key.startsWith("p:localIgnored:") || key.startsWith("p:globalIgnored:");
+        }
+
         int type() {
             if(group)return GROUP;
             if(key.startsWith("sub:"))return SUBHEADING;
@@ -32,7 +44,7 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
         }
 
         boolean sameContent(Line other) {
-            return group==other.group&&tintEnd==other.tintEnd&&text.equals(other.text)
+            return group==other.group&&tintEnd==other.tintEnd&&text.equals(other.text)&&proportion==other.proportion
                     &&Objects.equals(reference,other.reference)&&Objects.equals(score,other.score)
                     &&(click==null)==(other.click==null)&&(longClick==null)==(other.longClick==null);
         }
@@ -60,6 +72,33 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
     }
 
     List<Line> lines() { return lines; }
+
+    /** Paint on the existing divider. No new view, touch target, or layout per tag. */
+    final class DataLines extends RecyclerView.ItemDecoration {
+        private final Paint paint=new Paint();
+        private final int inset=Ui.dp(activity,16), stroke=Ui.dp(activity,1);
+
+        DataLines(){
+            paint.setColor(GalleryPalette.accent(activity));
+            paint.setAlpha(64);
+        }
+
+        @Override public void onDraw(Canvas canvas,RecyclerView parent,RecyclerView.State state){
+            boolean rtl=parent.getLayoutDirection()==View.LAYOUT_DIRECTION_RTL;
+            for(int i=0;i<parent.getChildCount();i++){
+                View child=parent.getChildAt(i);
+                int position=parent.getChildAdapterPosition(child);
+                if(position<=0||position>lines.size())continue;
+                float fraction=lines.get(position-1).proportion();
+                if(fraction<=0)continue;
+                int left=child.getLeft()+inset,right=child.getRight()-inset;
+                int length=Math.round((right-left)*fraction);
+                if(length<=0)continue;
+                int bottom=parent.getLayoutManager().getDecoratedBottom(child)+Math.round(child.getTranslationY());
+                canvas.drawRect(rtl?right-length:left,bottom-stroke,rtl?right:left+length,bottom,paint);
+            }
+        }
+    }
 
     void submit(List<Line> next,Consumer<Runnable> publish) {
         List<Line> before=lines;

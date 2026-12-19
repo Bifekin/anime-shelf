@@ -75,6 +75,13 @@ final class AssistThumbnailAdapter extends RecyclerView.Adapter<AssistThumbnailA
         notifyItemRemoved(position);
     }
 
+    void append(List<Models.MediaItem> added){
+        if(added.isEmpty())return;
+        int start=items.size();
+        items.addAll(added);
+        notifyItemRangeInserted(start,added.size());
+    }
+
     /** Filters and page appends preserve the order of shared media, so only runs of IDs enter or leave. */
     void show(List<Models.MediaItem> next){
         Set<Long> oldIds=new HashSet<>(),newIds=new HashSet<>();

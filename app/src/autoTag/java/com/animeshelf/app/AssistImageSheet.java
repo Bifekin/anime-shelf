@@ -3,8 +3,6 @@ package com.animeshelf.app;
 import android.app.*;
 import android.view.*;
 import android.widget.*;
-import androidx.recyclerview.widget.GridLayoutManager;
-import androidx.recyclerview.widget.RecyclerView;
 import java.util.*;
 import java.util.function.LongConsumer;
 
@@ -17,12 +15,13 @@ final class AssistImageSheet {
     final Set<Long> checked;
     final AlertDialog dialog;
     final LinearLayout body,actions;
-    final RecyclerView grid;
+    final AssistThumbnailGrid grid;
+    private AssistThumbnailGrid.Anchor moreAnchor;
     private final AssistThumbnailAdapter thumbnails;
     private final TextView heading;
     final TextView count;
     AssistDialogs.Navigator navigation=new AssistDialogs.Navigator();
-    Set<Long> existing=Collections.emptySet();
+    Set<Long> existing=new HashSet<>();
     private Map<Long,Integer> scores=Collections.emptyMap();
     private LongConsumer editablePreview;
     private final List<java.util.function.Consumer<View>> callbacks=new ArrayList<>();
@@ -54,9 +53,7 @@ final class AssistImageSheet {
         more.setVisibility(View.GONE);
         quickRow.addView(more,new LinearLayout.LayoutParams(-2,-2));
         body.addView(quickRow,new LinearLayout.LayoutParams(-1,-2));
-        grid=new RecyclerView(activity);
-        grid.setLayoutManager(new GridLayoutManager(activity,AssistThumbnailAdapter.COLUMNS));
-        grid.setItemAnimator(null);
+        grid=new AssistThumbnailGrid(activity);
         body.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
         actions=new SearchWrap(activity,Gravity.END);
         body.addView(actions,new LinearLayout.LayoutParams(-1,-2));
@@ -71,6 +68,18 @@ final class AssistImageSheet {
         });
         grid.setAdapter(thumbnails);
         sync();
+    }
+
+    AssistImageSheet browseProgress(){
+        // The count and optional quick row already reserve 8dp and 6dp below their content.
+        // Reuse that padding irrespective of wrapping without changing dialog or grid height.
+        BrowseProgress line=new BrowseProgress(activity);
+        int height=BrowseProgress.height(activity);
+        var params=new LinearLayout.LayoutParams(-1,height);
+        params.topMargin=-height;
+        body.addView(line,body.indexOfChild(grid),params);
+        grid.track(line);
+        return this;
     }
 
     AssistImageSheet copyTitle(String label){
@@ -88,8 +97,12 @@ final class AssistImageSheet {
 
     private void toggle(int position,long id){
         if(!checked.remove(id))checked.add(id);
-        if(filterMode==FILTER_SELECTED&&!checked.contains(id))thumbnails.hide(position);
-        else thumbnails.checkChanged(position);
+        if(filterMode==FILTER_SELECTED&&!checked.contains(id)){
+            var anchor=grid.anchor();
+            thumbnails.hide(position);
+            if(anchor!=null&&position<=anchor.position())
+                grid.restore(anchor,anchor.position()-(position<anchor.position()?1:0));
+        }else thumbnails.checkChanged(position);
         sync();
     }
 
@@ -177,14 +190,22 @@ final class AssistImageSheet {
         updateChecks();
     }
 
+    private boolean included(Models.MediaItem item){
+        if(filterMode==FILTER_UNLABELED)return !existing.contains(item.id);
+        return filterMode!=FILTER_SELECTED||checked!=null&&checked.contains(item.id);
+    }
+
     private void applyFilter(){
+        var anchor=grid.anchor();
+        int target=0;
         List<Models.MediaItem> visible=new ArrayList<>();
         for(Models.MediaItem item:images){
-            if(filterMode==FILTER_UNLABELED&&existing.contains(item.id))continue;
-            if(filterMode==FILTER_SELECTED&&(checked==null||!checked.contains(item.id)))continue;
-            visible.add(item);
+            // Counting preceding survivors also gives the next item if the anchor drops out.
+            if(anchor!=null&&item.id==anchor.id())target=visible.size();
+            if(included(item))visible.add(item);
         }
         thumbnails.show(visible);
+        grid.restore(anchor,target);
     }
 
     private void updateFilterChips(){
@@ -199,21 +220,30 @@ final class AssistImageSheet {
     void more(Runnable load){
         more.setVisibility(View.VISIBLE);
         updateQuickRow();
-        more.setOnClickListener(v->load.run());
+        more.setOnClickListener(v->{moreAnchor=grid.anchor();load.run();});
     }
 
     void append(AssistStore.ReviewImages page,boolean hasMore){
+        var anchor=grid.forAppend(moreAnchor);
+        moreAnchor=null;
+        boolean rebuild=images.size()<=1||existing.isEmpty()&&!page.tagged().isEmpty();
         images.addAll(page.eligible());
-        existing.addAll(page.tagged());
+        if(!page.tagged().isEmpty())existing.addAll(page.tagged());
         more.setVisibility(hasMore?View.VISIBLE:View.GONE);
-        quickActions.removeAllViews();
-        filterSelectedButton=null;
-        filterUnlabeledButton=null;
-        quickBuilt=false;
-        buildQuickActions();
-        applyFilter();
-        updateChecks();
+        if(rebuild){
+            quickActions.removeAllViews();
+            filterSelectedButton=null;
+            filterUnlabeledButton=null;
+            quickBuilt=false;
+            buildQuickActions();
+        }else updateQuickRow();
+        // Existing rows and their selections do not change on append. Filter only the new page.
+        var added=new ArrayList<Models.MediaItem>(page.eligible().size());
+        for(var item:page.eligible())if(included(item))added.add(item);
+        thumbnails.append(added);
+        sync();
         sizeGrid();
+        if(anchor!=null)grid.restore(anchor,anchor.position());
     }
 
     private void updateQuickRow(){

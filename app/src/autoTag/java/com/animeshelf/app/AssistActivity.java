@@ -40,6 +40,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     private String selection, spec;
     private List<Long> ids;
     private List<Models.MediaItem> images = Collections.emptyList();
+    private boolean recommendationsLoaded;
     private AssistStore store;
     private AssistEngine engine;
     private AssistRank.Result result = new AssistRank.Result();
@@ -261,7 +262,11 @@ public final class AssistActivity extends BaseGalleryActivity {
     String currentSpec() { return spec; }
     AssistStateHolder stateHolder() { return state; }
 
+    boolean recommendationsLoaded() { return recommendationsLoaded; }
+
     private void loadEngine(AssistEngine selected) {
+        recommendationsLoaded = false;
+        state.browsing.bind(selection + "|" + selected.id);
         foreground = null;
         engine = selected;
         store = new AssistStore(AppDatabase.get(this), engine);
@@ -320,17 +325,19 @@ public final class AssistActivity extends BaseGalleryActivity {
     protected void onDestroy() {
         generation++;
         foreground = null;
-        if (presenter != null) presenter.cancelSearch();
+        if (presenter != null) presenter.close();
         super.onDestroy();
     }
 
     @Override
     public Object onRetainNonConfigurationInstance() {
+        if (presenter != null) presenter.savePage();
         return state;
     }
 
     @Override
     protected void onSaveInstanceState(Bundle out) {
+        if (presenter != null) presenter.savePage();
         if (state != null) state.saveTo(out);
         if (search != null) {
             out.putBoolean("recommendationSearch", search.expanded());
@@ -361,7 +368,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
 
     void render() {
-        presenter.render(-1);
+        presenter.render();
     }
 
     void refresh() {
@@ -444,6 +451,7 @@ public final class AssistActivity extends BaseGalleryActivity {
                         retry.setVisibility(View.GONE);
                         if (sorting != state.recommendationSort) AssistRank.order(found, state.recommendationSort);
                         images = current;
+                        recommendationsLoaded = true;
                         result = found;
                         state.rejected = exclusions;
                         if (restoreDraft) {

@@ -96,7 +96,7 @@ final class AssistReviewController {
             if (row.scores.containsKey(image.id)) matches.add(image);
         }
         matches.sort(Comparator.<Models.MediaItem>comparingInt(image -> row.scores.get(image.id)).reversed());
-        AssistImageSheet sheet = candidateSheet(row, row.title + " · 推荐图片", matches, null).copyTitle(row.title);
+        AssistImageSheet sheet = candidateSheet(row, row.title + " · 推荐图片", matches, null).browseProgress().copyTitle(row.title);
         boolean artist = AssistRank.artist(row.feature);
         String create = artist ? "新建画师标签" : AssistRank.role(row.feature) ? "新建角色标签" : "新建标签";
         sheet.open("新建标签", () -> AssistDialogs.input(activity, sheet.navigation, create, row.title, (form, value) -> {
@@ -388,19 +388,25 @@ final class AssistReviewController {
         Set<Long> loaded = new HashSet<>(mediaIds(sheet.images));
         AssistStore current = activity.currentStore();
         int[] offset = {0};
+        record Page(AssistStore.ReviewImages found, int end) {}
         sheet.more(() -> activity.work(() -> {
             int end = offset[0];
             List<Models.MediaItem> page = new ArrayList<>();
-            while (end < scope.size() && page.size() < 128) {
-                Models.MediaItem image = scope.get(end++);
-                if (!row.scores.containsKey(image.id) && !loaded.contains(image.id)) page.add(image);
+            while (end < scope.size()) {
+                Models.MediaItem image = scope.get(end);
+                if (!row.scores.containsKey(image.id) && !loaded.contains(image.id)) {
+                    if (page.size() == 128) break;
+                    page.add(image);
+                }
+                end++;
             }
             AssistStore.ReviewImages found = current.reviewImages(page, tag, row.tag > 0 ? null : feature, count -> {});
-            offset[0] = end;
-            return found;
-        }, found -> {
-            if (!sheet.dialog.isShowing()) return;
-            sheet.append(found, offset[0] < scope.size());
+            return new Page(found, end);
+        }, page -> {
+            // Only commit the cursor if this exact sheet can still consume its page.
+            if (!sheet.dialog.isShowing() || !sheet.navigation.active() || current != activity.currentStore()) return;
+            sheet.append(page.found(), page.end() < scope.size());
+            offset[0] = page.end();
         }));
     }
 
@@ -431,7 +437,7 @@ final class AssistReviewController {
                 state.reviewDrafts.remove(draftKey);
             }
         }
-        AssistImageSheet review = candidateSheet(row, name + " · 核对标签", found.eligible(), checked).copyTitle(name);
+        AssistImageSheet review = candidateSheet(row, name + " · 核对标签", found.eligible(), checked).browseProgress().copyTitle(name);
         review.existing = found.tagged();
         loadRemaining(review, row, tag, feature);
         review.editInViewer(id -> openReviewViewer(review, draftKey, name, id));

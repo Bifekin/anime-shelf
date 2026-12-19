@@ -44,6 +44,8 @@ final class AssistStateHolder {
     int recommendationSort = AssistRank.SORT_CONFIDENCE;
     boolean translateModelTags;
     boolean showConfidence = true;
+    boolean showDataLine = true;
+    final AssistBrowseMemory browsing = new AssistBrowseMemory();
     String[] translations;
 
     void loadPreferences(Context context) {
@@ -51,6 +53,7 @@ final class AssistStateHolder {
         recommendationSort = prefs.getInt("recommendationSort", AssistRank.SORT_CONFIDENCE);
         translateModelTags = prefs.getBoolean("translateModelTags", false);
         showConfidence = prefs.getBoolean("showConfidence", true);
+        showDataLine = prefs.getBoolean("showDataLine", true);
     }
 
     void restoreFrom(Bundle state) {
@@ -60,6 +63,7 @@ final class AssistStateHolder {
         showArtists = state != null && state.getBoolean("artists");
         showRatings = state != null && state.getBoolean("ratings");
         if (state == null) return;
+        browsing.restore(state.getBundle("assistBrowsing"));
         pendingImport = state.getString("import");
         sessionTaskToken = state.getString("sessionTaskToken");
         reviewingKey = state.getString("reviewingKey");
@@ -81,6 +85,7 @@ final class AssistStateHolder {
     }
 
     void saveTo(Bundle out) {
+        out.putBundle("assistBrowsing",browsing.save());
         out.putBoolean("recommendations", showRecommendations);
         out.putBoolean("discovery", discovery);
         out.putBoolean("characters", showCharacters);

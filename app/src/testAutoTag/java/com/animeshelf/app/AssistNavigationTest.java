@@ -292,6 +292,40 @@ public class AssistNavigationTest {
         }
     }
 
+    private static float dataLine(Rows rows,String title){
+        return rows.adapter.lines().get(indexOf(rows,title+" · ")-1).proportion();
+    }
+    @Test public void dataLineFollowsSortScoreVisibilityAndItsOwnPreference()throws Exception{
+        long tag=f.db.createTag("蓝天");
+        f.store.link("blue_sky",tag);
+        f.image("a","blue_sky=240");
+        f.image("b","blue_sky=180");
+        f.image("c","kimono=230");
+        try(var host=f.open()){
+            View root=host.get().findViewById(android.R.id.content);
+            Rows rows=recommendationRows(root);
+            assertEquals(.82f,dataLine(rows,"蓝天"),.0001f);
+            for(var line:rows.adapter.lines())if(!line.key().startsWith("r:"))assertTrue(line.proportion()<0);
+            description(root,"辅助标注选项").performClick();
+            popup("显示置信度");
+            assertTrue(dataLine(rows,"蓝天")<0);
+            for(int sort:new int[]{AssistRank.SORT_COUNT,AssistRank.SORT_NAME,AssistRank.SORT_COUNT}){
+                description(root,"辅助标注选项").performClick();
+                SubMenu sorting=item(ShadowPopupMenu.getLatestPopupMenu().getMenu(),"推荐标签排序方式").getSubMenu();
+                assertTrue(sorting.performIdentifierAction(300+sort,0));
+                settle();
+                if(sort==AssistRank.SORT_NAME)assertTrue(dataLine(rows,"蓝天")<0);
+                else assertEquals(2f/3,dataLine(rows,"蓝天"),.0001f);
+            }
+            description(root,"辅助标注选项").performClick();
+            assertTrue(item(ShadowPopupMenu.getLatestPopupMenu().getMenu(),"显示标签数据线").isChecked());
+            popup("显示标签数据线");
+            assertTrue(dataLine(rows,"蓝天")<0);
+        }
+        try(var host=f.open()){
+            assertTrue(dataLine(recommendationRows(host.get().findViewById(android.R.id.content)),"蓝天")<0);
+        }
+    }
     @Test public void ordinaryTagShowsTheMeanAndEachIndividualScore()throws Exception{
         long sky=f.db.createTag("蓝天");
         f.store.link("blue_sky",sky);
@@ -710,7 +744,7 @@ public class AssistNavigationTest {
             List<String> actual=new ArrayList<>();for(int n=0;n<menu.size();n++)actual.add(menu.getItem(n).getTitle().toString());
             List<String> expected=new ArrayList<>(List.of("模型配置","模型任务管理"));
             expected.add("模型加速配置");
-            expected.addAll(List.of("全局","标签映射","全局忽略标签管理","翻译模型标签","显示置信度","对当前所选图片操作","撤销上一批标签标注","推荐标签排序方式"));
+            expected.addAll(List.of("全局","标签映射","全局忽略标签管理","翻译模型标签","显示置信度","显示标签数据线","对当前所选图片操作","撤销上一批标签标注","推荐标签排序方式"));
             assertEquals(expected,actual);
             for(String heading:List.of("模型配置","全局","对当前所选图片操作"))assertFalse(item(menu,heading).isEnabled());
         }
