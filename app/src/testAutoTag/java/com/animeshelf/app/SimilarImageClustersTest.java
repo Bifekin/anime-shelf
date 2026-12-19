@@ -58,6 +58,129 @@ public class SimilarImageClustersTest {
                 "SELECT active_run FROM similar_image_state WHERE id=1",null);
     }
 
+    // Simulate a v1 result with the same feature/stack revisions as the next v2 scan.
+    // Rows after the old group are deliberately ungrouped.
+    private String legacyRun(long leader,long last){
+        String run=activeRun();
+        var sql=db.getWritableDatabase();
+        sql.execSQL("UPDATE similar_image_members SET leader=CASE WHEN media_id<=? THEN ? ELSE media_id END WHERE run=?",
+                new Object[]{last,leader,run});
+        sql.execSQL("UPDATE library_settings SET key='similar_series_v1' WHERE key='similar_series_v2'");
+        assertEquals(1,android.database.DatabaseUtils.longForQuery(sql,
+                "SELECT COUNT(*) FROM library_settings WHERE key='similar_series_v1'",null));
+        return run;
+    }
+
+    @Test public void rulesUpgradeRebuildsGroupsOnceAndKeepsFeaturesAndCancelledRun()throws Exception{
+        long a=add(1,100,0),b=add(2,100,0),c=add(3,0,100),d=add(4,0,100);
+        scan();
+        String old=legacyRun(a,d);
+        long revision=index.revisionNumber();
+        AtomicBoolean stopped=new AtomicBoolean();
+        assertThrows(InterruptedException.class,()->clusters.refresh(stopped::get,p->{
+            if(p.saving())stopped.set(true);
+        }));
+        assertEquals(old,activeRun());
+        assertEquals(List.of(a,b,c,d),group(a));
+
+        scan();
+        String updated=activeRun();
+        assertNotEquals(old,updated);
+        assertEquals(List.of(a,b),group(a));
+        assertEquals(List.of(c,d),group(c));
+        assertEquals(revision,index.revisionNumber());
+        assertEquals(4,index.coverage(new LibraryQuery()).ready());
+        scan();
+        assertEquals(updated,activeRun());
+    }
+
+    @Test public void pureUpgradeSplitRetainsOneUndoableIgnoreWithoutIgnoringSubsets()throws Exception{
+        long a=add(1,100,0),b=add(2,100,0),c=add(3,0,100),d=add(4,0,100);
+        scan();
+        String old=legacyRun(a,d);
+        SimilarReview review=new SimilarReview(context);
+        LibraryQuery all=SimilarImageClusters.gridQuery();
+        LibraryQuery pending=SimilarImageClusters.gridQuery();
+        pending.onlyPendingSimilar=true;
+        var receipt=review.ignore(review.forLeaders(List.of(a),all));
+        assertEquals(1,receipt.size());
+        scan();
+        assertNotEquals(old,activeRun());
+        assertEquals(1,review.ignoredCount());
+        assertTrue(pending.ids(db).isEmpty());
+        assertEquals(List.of(a,b,c,d),group(a));
+        assertTrue(review.forLeaders(List.of(a),all).get(0).ignored());
+        clusters.refresh(()->false,p->{},false);
+        assertEquals(List.of(a,b,c,d),group(a));
+        assertTrue(pending.ids(db).isEmpty());
+        review.undoIgnore(receipt);
+        assertEquals(0,review.ignoredCount());
+        assertEquals(4,pending.ids(db).size());
+        clusters.refresh(()->false,p->{},false);
+        assertEquals(List.of(a,b),group(a));
+        assertEquals(List.of(c,d),group(c));
+        assertEquals(4,pending.ids(db).size());
+    }
+
+    @Test public void twoCleanChildrenAndOneMixedChildDoNotInheritAnIgnore()throws Exception{
+        long a=add(1,100,0),b=add(2,100,0),c=add(3,0,100),d=add(4,0,100);
+        byte[] third=new byte[6*ImageSearchIndex.DINO_DIMS];
+        third[2]=100;
+        long e=addCustom(5,third,new byte[ImageSearchIndex.SSCD_DIMS]);
+        long outside=addCustom(6,third,new byte[ImageSearchIndex.SSCD_DIMS]);
+        scan();
+        legacyRun(a,e);
+        SimilarReview review=new SimilarReview(context);
+        review.ignore(review.forLeaders(List.of(a),SimilarImageClusters.gridQuery()));
+        scan();
+        assertEquals(List.of(a,b),group(a));
+        assertEquals(List.of(c,d),group(c));
+        assertEquals(List.of(e,outside),group(e));
+        LibraryQuery pending=SimilarImageClusters.gridQuery();
+        pending.onlyPendingSimilar=true;
+        assertEquals(6,pending.ids(db).size());
+        assertEquals(1,review.ignoredCount());
+    }
+
+    @Test public void changedFeatureRevisionCannotCarryAnOldIgnoredGroupingAcrossUpgrade()throws Exception{
+        long a=add(1,100,0),b=add(2,100,0),c=add(3,0,100),d=add(4,0,100);
+        scan();
+        legacyRun(a,d);
+        SimilarReview review=new SimilarReview(context);
+        review.ignore(review.forLeaders(List.of(a),SimilarImageClusters.gridQuery()));
+        assertTrue(index.save(db.getMedia(d),index.cached(d)));
+        scan();
+        assertEquals(List.of(a,b),group(a));
+        assertEquals(List.of(c,d),group(c));
+        assertEquals(1,review.ignoredCount());
+    }
+
+    @Test public void mixedGroupIsPublishedAsFourCompleteSetsWithoutStackingOrLosingImages()throws Exception{
+        long[] ids=new long[33];
+        for(int i=0;i<ids.length;i++){
+            byte[] dino=new byte[6*ImageSearchIndex.DINO_DIMS];
+            dino[0]=86;
+            if(i>0)dino[1+(i-1)%4]=51;
+            dino[32+i]=3;
+            ids[i]=addCustom(i+1,dino,new byte[ImageSearchIndex.SSCD_DIMS]);
+        }
+        long revision=index.revisionNumber();
+        scan();
+        assertEquals(4,groupCounts().size());
+        assertEquals(33,SimilarImageClusters.gridQuery().ids(db).size());
+        for(int i=1;i<=4;i++){
+            var family=new java.util.ArrayList<Long>();
+            for(int j=i;j<=32;j+=4)family.add(ids[j]);
+            assertTrue(group(i==1?ids[0]:ids[i]).containsAll(family));
+        }
+        assertEquals(0,android.database.DatabaseUtils.longForQuery(db.getReadableDatabase(),
+                "SELECT COUNT(*) FROM media WHERE stack_id<>0",null));
+        String saved=activeRun();
+        scan();
+        assertEquals(saved,activeRun());
+        assertEquals(revision,index.revisionNumber());
+    }
+
     @Test public void newVariationCanMatchOnlyTheNonCoverWithoutChangingTheStack()throws Exception{
         long original=add(1,100,0),alternate=add(2,0,100);
         long oldStack=new StackRepository(db).group(List.of(original,alternate),null);

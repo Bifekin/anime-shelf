@@ -12,10 +12,16 @@ final class SeriesSimilarity {
     private final float[] matches = new float[LANES * LANES];
     private int loaded = -1;
     long verified;
+    // Non-zero only when matched corners alone allowed a pair through the gate.
+    byte regional;
 
     SeriesSimilarity(SeriesFeatures data) { this.data = data; }
 
     int score(int i, int j) throws IOException {
+        return score(i, j, 0);
+    }
+
+    int score(int i, int j, int commonCorners) throws IOException {
         if (loaded != i) {
             data.read(i, left);
             loaded = i;
@@ -37,17 +43,21 @@ final class SeriesSimilarity {
         // A repeated frame/background must not contribute multiple votes. Require distinct
         // source and target corners with different content for the second vote.
         float local = 0, independent = 0, crop = 0;
+        int matchedCorners = 0;
+        regional = 0;
         if (copy < .83f && semantic < .94f) {
             int bestX = -1, bestY = -1;
             for (int x = MEAN; x < LANES; x++) {
-                if (data.signs[x][i] == 0) continue;
+                if (data.signs[x][i] == 0 || (commonCorners & (1 << x)) != 0) continue;
                 for (int y = MEAN; y < LANES; y++) {
-                    if (data.signs[y][j] == 0 || signatureDistance(i, x, j, y) > 18) continue;
+                    if (data.signs[y][j] == 0 || (commonCorners & (1 << y)) != 0
+                            || signatureDistance(i, x, j, y) > 18) continue;
                     float sim = data.cosine(i, left, x, j, right, y);
                     if (x == MEAN || y == MEAN) {
                         if (x != y) crop = Math.max(crop, sim);
                     } else {
                         matches[x * LANES + y] = sim;
+                        if (sim >= .77f) matchedCorners |= (1 << x) | (1 << y);
                         if (sim > local) {
                             local = sim;
                             bestX = x;
@@ -73,6 +83,8 @@ final class SeriesSimilarity {
                 || crop >= .89f && (semantic >= .42f || copy >= .26f);
         boolean related = hint && (semantic >= .69f || copy >= .54f) && (local >= .70f || copy >= .28f);
         if (!direct && !regions && !shape && !related) return 0;
+        if (regions && !direct && !shape && !related && crop < .89f)
+            regional = (byte) matchedCorners;
 
         float whole = Math.max(semantic, copy) * .78f + Math.max(0, semantic) * .12f + Math.max(0, copy) * .10f;
         float regional = regions ? Math.max(.48f * local + .38f * independent, .84f * crop) : 0;

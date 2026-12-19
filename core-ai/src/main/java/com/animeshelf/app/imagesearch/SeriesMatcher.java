@@ -14,13 +14,43 @@ import java.util.function.IntConsumer;
  * The caller owns and removes the temporary spool after close.
  */
 public final class SeriesMatcher implements Closeable {
-    private static final int EDGES = 8;
-    private static final int STRONG = 895;
+    static final int EDGES = 8;
+    static final int STRONG = 895;
     private final SeriesFeatures data;
     private boolean finished;
     private long verified, visited;
 
+    public enum Review { OFF, OBSERVE, HUB, REGION, SPLIT, FULL }
+
+    private final Review review;
+    private final int minGroup, budgetPercent;
+    private long extra, replayed, discarded;
+    private int reviewed, adjusted, uncertain;
+    private boolean rebuilt;
+
+    /** Disjoint costs: initial/retained matching, rebuilding cached neighbours, cross-checks and discarded append work. */
+    public long extraComparisons() { return extra; }
+    public long replayComparisons() { return replayed; }
+    public long discardedComparisons() { return discarded; }
+    public int unresolvedHubs() { return uncertain; }
+    public int reviewedGroups() { return reviewed; }
+    public int adjustedGroups() { return adjusted; }
+    public boolean rebuiltForReview() { return rebuilt; }
+
     public SeriesMatcher(File spool, int expectedRows) throws IOException {
+        this(spool, expectedRows, Review.FULL);
+    }
+
+    public SeriesMatcher(File spool, int expectedRows, Review review) throws IOException {
+        this(spool, expectedRows, review, 24, 5);
+    }
+
+    // For paired offline measurements only. There is no user setting or per-library tuning.
+    SeriesMatcher(File spool, int expectedRows, Review review, int minGroup, int budgetPercent) throws IOException {
+        this.review = java.util.Objects.requireNonNull(review);
+        if (minGroup < 8 || budgetPercent < 0 || budgetPercent > 100) throw new IllegalArgumentException();
+        this.minGroup = minGroup;
+        this.budgetPercent = budgetPercent;
         data = new SeriesFeatures(spool, expectedRows);
     }
 
@@ -53,6 +83,18 @@ public final class SeriesMatcher implements Closeable {
         int n = data.size;
         if (n == 0) return new long[0];
         int[] order = orderedRows();
+        long[] result = group(stopped, progress, previousLeaders, order);
+        if (result != null) return result;
+        // An oversized touched group or ambiguous cached copies need the original
+        // alias/anchor pass. Reuse the feature spool; never publish the partial pass.
+        rebuilt = true;
+        check(stopped);
+        return group(stopped, ignored -> {}, null, order);
+    }
+
+    private long[] group(BooleanSupplier stopped, IntConsumer progress, long[] previousLeaders,
+                         int[] order) throws IOException {
+        int n = data.size;
         Groups groups = new Groups(data, order, previousLeaders);
         check(stopped);
         int[] aliases = groups.aliases(order);
@@ -74,10 +116,24 @@ public final class SeriesMatcher implements Closeable {
             }
             if (((k + 1) & 255) == 0 || k + 1 == n) progress.accept(k + 1);
         }
-        verified = similarity.verified;
-        visited = candidates.visited;
         check(stopped);
         groups.rescue(order, aliases, stopped);
+        check(stopped);
+        if (review != Review.OFF && n >= minGroup) {
+            SeriesGroupReview guard = new SeriesGroupReview(groups, review, minGroup, budgetPercent, stopped);
+            if (!guard.apply(order, aliases, previousLeaders, candidates, similarity)) {
+                discarded = similarity.verified;
+                visited = candidates.visited;
+                return null;
+            }
+            extra = guard.extra;
+            replayed = guard.replayed;
+            uncertain = guard.uncertain;
+            reviewed = guard.reviewed;
+            adjusted = guard.adjusted;
+        }
+        verified = similarity.verified - extra - replayed;
+        visited += candidates.visited;
         check(stopped);
         return groups.leaders(aliases);
     }
@@ -88,7 +144,7 @@ public final class SeriesMatcher implements Closeable {
 
     @Override public void close() throws IOException { data.close(); }
 
-    private static void check(BooleanSupplier stopped) throws InterruptedIOException {
+    static void check(BooleanSupplier stopped) throws InterruptedIOException {
         if (Thread.currentThread().isInterrupted() || stopped.getAsBoolean())
             throw new InterruptedIOException("套系匹配已停止");
     }
@@ -144,10 +200,12 @@ public final class SeriesMatcher implements Closeable {
         }
     }
 
-    private static final class Groups {
+    static final class Groups {
         final SeriesFeatures data;
         final int[] root, sizes, neighbour, score;
+        final byte[] regional;
         final boolean[] locked, disputed, trusted;
+        final boolean[] cachedDuplicates;
         // Vote scratch belongs to this single-threaded pass, not to each pair.
         final int[] group = new int[EDGES], best = new int[EDGES], votes = new int[EDGES];
 
@@ -160,8 +218,10 @@ public final class SeriesMatcher implements Closeable {
             locked = new boolean[n];
             trusted = new boolean[n];
             disputed = new boolean[n];
+            cachedDuplicates = previous == null ? null : new boolean[n];
             neighbour = new int[n * EDGES];
             score = new int[n * EDGES];
+            regional = new byte[n * EDGES];
             Positions stacks = new Positions(n, data.stacks, null);
             if (previous != null && previous.length < n) throw new IOException("旧分组记录不完整");
             Positions prior = previous == null ? null : new Positions(n, previous, null);
@@ -196,6 +256,7 @@ public final class SeriesMatcher implements Closeable {
                 int d = digest.first(i), r = raster.first(i);
                 if (root[d] != root[i]) disputed[d] = true;
                 if (root[r] != root[i]) disputed[r] = true;
+                if (cachedDuplicates != null && (d != i || r != i)) cachedDuplicates[root[i]] = true;
             }
             for (int i : order) if (!locked[i]) {
                 int d = digest.first(i), r = raster.first(i);
@@ -213,25 +274,39 @@ public final class SeriesMatcher implements Closeable {
             return alias;
         }
 
-        void record(int i, int j, int match) {
+        void record(int i, int j, int match, byte corners) {
             if (match <= 0 || disputed[i] || disputed[j]) return;
             int from = i * EDGES, pos = from + EDGES - 1;
             if (score[pos] >= match) return;
             for (int k = from; k <= pos && score[k] >= match; k++) if (neighbour[k] == j) return;
             while (pos > from && score[pos - 1] < match) {
                 score[pos] = score[pos - 1];
+                regional[pos] = regional[pos - 1];
                 neighbour[pos] = neighbour[pos - 1];
                 pos--;
             }
             score[pos] = match;
+            regional[pos] = corners;
             neighbour[pos] = j;
         }
 
-        int reverseEdge(int i, int j) {
+        private int reverseEdge(int i, int j) {
             for (int p = j * EDGES; p < (j + 1) * EDGES && score[p] != 0; p++) {
-                if (neighbour[p] == i) return score[p];
+                if (neighbour[p] == i) return p;
             }
-            return 0;
+            return -1;
+        }
+
+        int measure(int i, int j, SeriesSimilarity similarity) throws IOException {
+            int known = reverseEdge(i, j);
+            if (known < 0) known = reverseEdge(j, i);
+            int match = known >= 0 ? score[known] : similarity.score(i, j);
+            byte evidence = known >= 0 ? regional[known] : similarity.regional;
+            record(i, j, match, evidence);
+            // A verified strong reverse edge can recover a peer missed by directional
+            // bucket limits. It is not an independent observation.
+            if (match >= STRONG && root[j] < 0) record(j, i, match, evidence);
+            return match;
         }
 
         void compare(int i, int[] candidates, int n, SeriesSimilarity similarity) throws IOException {
@@ -244,13 +319,7 @@ public final class SeriesMatcher implements Closeable {
                     int j = candidates[p], anchor = root[j];
                     int stage = locked[j] ? 0 : anchor == j ? 1 : 2;
                     if (stage != pass || disputed[j] || (strong >= 0 && anchor == strong)) continue;
-                    int known = reverseEdge(i, j);
-                    if (known == 0) known = reverseEdge(j, i);
-                    int match = known != 0 ? known : similarity.score(i, j);
-                    record(i, j, match);
-                    // Directional bucket limits can hide the first image from its later
-                    // peer. Retain the measured strong reverse edge, never a mere hint.
-                    if (match >= STRONG && anchor < 0) record(j, i, match);
+                    int match = measure(i, j, similarity);
                     if (match >= STRONG && stage < 2) strong = anchor;
                 }
             }

@@ -2,7 +2,10 @@ package com.animeshelf.app.imagesearch;
 
 import java.io.File;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.Random;
+import com.animeshelf.app.imagesearch.SeriesMatcher.Review;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -41,7 +44,7 @@ public class SeriesScaleTest {
     }
 
     private static void report(String mode, int groups, long[] leaders, long nanos,
-                               long visited, long checked, long reads, long bytes) {
+                               long visited, long checked, long reads, long bytes, String review) {
         int recovered = 0, crossed = 0;
         for (int i = groups * 4; i < leaders.length; i++) {
             if (leaders[i] == leaders[i % groups]) recovered++;
@@ -51,13 +54,16 @@ public class SeriesScaleTest {
         System.out.println("SERIES " + mode + " n=" + leaders.length + " elapsed_ms=" + nanos / 1_000_000L
                 + " found=" + recovered + "/" + total + " wrong=" + crossed
                 + " visits=" + visited + " scored=" + checked
-                + " spillReadBytes=" + reads + " spillBytes=" + bytes);
+                + " spillReadBytes=" + reads + " spillBytes=" + bytes + review);
         assertTrue("Separate synthetic families incorrectly joined", crossed == 0);
         if ("anchored".equals(mode)) assertTrue(recovered >= total * .97);
     }
 
     @Test public void isolatedSeriesAndLateVariants() throws Exception {
-        int n = "100000".equals(System.getenv("SERIES_SCALE")) ? 100000 : 10000;
+        int n = Integer.parseInt(System.getenv().getOrDefault("SERIES_SCALE", "10000"));
+        int rounds = Integer.parseInt(System.getenv().getOrDefault("SERIES_ROUNDS", "1"));
+        assertTrue(n == 10000 || n == 50000 || n == 100000);
+        assertTrue(rounds > 0 && rounds <= 20);
         int groups = n / 10;
         Input f = new Input();
         File spool = temp.newFile();
@@ -71,28 +77,62 @@ public class SeriesScaleTest {
                 leaders[i] = baseline.classify(item).id();
                 nanos += System.nanoTime() - start;
             }
-            report("A", groups, leaders, nanos, -1, baseline.verifiedCandidates(), -1, spool.length());
+            report("legacy", groups, leaders, nanos, -1, baseline.verifiedCandidates(), -1, spool.length(), "");
+        } finally {
+            Files.deleteIfExists(spool.toPath());
         }
         for (boolean known : new boolean[]{false, true}) {
-            File file = temp.newFile();
-            try (SeriesMatcher matcher = new SeriesMatcher(file, n)) {
-                long nanos = 0;
-                for (int i = 0; i < n; i++) {
-                    f.fill(i + 1, groups);
-                    long start = System.nanoTime();
-                    matcher.add(i + 1, null, f.header.array(), f.dino, f.copy,
-                            known && i < groups * 4 ? i % groups + 1 : 0);
-                    nanos += System.nanoTime() - start;
+            // Mixed-order pairs, one warm-up pair before repeated measurements.
+            long[][] elapsed = new long[2][rounds];
+            Review[] modes = {Review.OFF, Review.FULL};
+            for (int r = rounds > 1 ? -1 : 0; r < rounds; r++) {
+                long[] first = null;
+                for (int j = 0; j < 2; j++) {
+                    int k = j ^ (r & 1);
+                    Sample sample = run(n, known, modes[k], r);
+                    if (r >= 0) elapsed[k][r] = sample.nanos;
+                    if (first == null) first = sample.leaders;
+                    else assertArrayEquals("Normal families changed", first, sample.leaders);
                 }
-                long start = System.nanoTime();
-                long[] leaders = matcher.finish(() -> false);
-                nanos += System.nanoTime() - start;
-                report(known ? "anchored" : "fresh", groups, leaders, nanos,
-                        matcher.visitedCandidates(), matcher.verifiedCandidates(),
-                        matcher.spoolBytesRead(), file.length());
-                assertTrue(matcher.verifiedCandidates() <= 32L * n);
-                assertTrue(matcher.visitedCandidates() <= 512L * n);
             }
+            for (int i = 0; i < modes.length; i++) {
+                long[] times = elapsed[i];
+                Arrays.sort(times);
+                double median = (times[(rounds - 1) / 2] + times[rounds / 2]) / 2_000_000d;
+                System.out.println("SERIES_PAIR " + modes[i] + " n=" + n + " known=" + known
+                        + " rounds=" + rounds + " medianMs=" + median + " minMs=" + times[0] / 1e6
+                        + " maxMs=" + times[rounds - 1] / 1e6);
+            }
+        }
+    }
+
+    private record Sample(long[] leaders, long nanos) {}
+
+    private Sample run(int n, boolean known, Review mode, int round) throws Exception {
+        int groups = n / 10;
+        Input f = new Input();
+        File file = temp.newFile();
+        try (SeriesMatcher matcher = new SeriesMatcher(file, n, mode)) {
+            long nanos = 0;
+            for (int i = 0; i < n; i++) {
+                f.fill(i + 1, groups);
+                long start = System.nanoTime();
+                matcher.add(i + 1, null, f.header.array(), f.dino, f.copy,
+                        known && i < groups * 4 ? i % groups + 1 : 0);
+                nanos += System.nanoTime() - start;
+            }
+            long start = System.nanoTime();
+            long[] leaders = matcher.finish(() -> false);
+            nanos += System.nanoTime() - start;
+            report(known ? "anchored" : "fresh", groups, leaders, nanos,
+                    matcher.visitedCandidates(), matcher.verifiedCandidates(), matcher.spoolBytesRead(), file.length(),
+                    " mode=" + mode + " round=" + round + " reviewed=" + matcher.reviewedGroups()
+                            + " adjusted=" + matcher.adjustedGroups() + " extra=" + matcher.extraComparisons());
+            assertTrue(matcher.verifiedCandidates() <= 32L * n);
+            assertTrue(matcher.visitedCandidates() <= 512L * n);
+            return new Sample(leaders, nanos);
+        } finally {
+            Files.deleteIfExists(file.toPath());
         }
     }
 }

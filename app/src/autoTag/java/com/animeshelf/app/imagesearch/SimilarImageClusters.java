@@ -116,7 +116,9 @@ public final class SimilarImageClusters {
         IndexChanged(Throwable cause){super("图库索引正在变化，请在扫描或补建完成后重新查找",cause);}
     }
 
-    private static final String STAMP_KEY="similar_series_v1";
+    // The grouping algorithm changed. The six-block feature index did not.
+    private static final String STAMP_KEY="similar_series_v2";
+    private static final String LEGACY_STAMP="similar_series_v1";
     private record Previous(String run,int size,long revision) {}
 
     private long stackRevision(){
@@ -127,10 +129,10 @@ public final class SimilarImageClusters {
 
     // The receipt is disposable. A restore, a different library, old algorithm or
     // stack edit always falls back to a new grouping, never to another library's IDs.
-    private Previous previous(long stacks,long revision){
+    private Previous previous(String key,long stacks,long revision){
         if(revision<0)return null;
         try(Cursor r=db().rawQuery("SELECT active_run,compared,(SELECT value FROM library_settings WHERE key=?)"
-                +" FROM similar_image_state WHERE id=1",new String[]{STAMP_KEY})){
+                +" FROM similar_image_state WHERE id=1",new String[]{key})){
             if(!r.moveToFirst()||r.isNull(2))return null;
             String prefix=index.databaseId()+"/"+r.getString(0)+"/"+stacks+"/";
             String stamp=r.getString(2);
@@ -148,7 +150,7 @@ public final class SimilarImageClusters {
         RunProgress counts=new RunProgress(index.hiddenSearchIds(),index.coverage(scope).ready());
         progress.accept(counts.snapshot(false));
         check(stopped,epoch);
-        Previous prior=allowMmap?previous(stacks,revision):null;
+        Previous prior=allowMmap?previous(STAMP_KEY,stacks,revision):null;
         if(prior!=null&&prior.revision==revision){
             long saved=android.database.DatabaseUtils.longForQuery(db(),
                     "SELECT count(*) FROM similar_image_members WHERE run=?",new String[]{prior.run});
@@ -216,6 +218,8 @@ public final class SimilarImageClusters {
                 int completed=(int)((long)counts.visible*n/Math.max(1,counts.compared));
                 progress.accept(new Progress((counts.visible+2*completed)/3,total,false));
             },previous);
+            // A large affected group may require a full comparison of the loaded features.
+            if(matcher.rebuiltForReview())previous=null;
         }catch(java.io.InterruptedIOException cancelled){
             throw new InterruptedException();
         }finally{spool.delete();}
@@ -237,12 +241,22 @@ public final class SimilarImageClusters {
         }catch(android.database.sqlite.SQLiteConstraintException stale){
             throw new IndexChanged(stale);
         }
+        // A forced refresh (e.g. a failed mmap read) must not revive a group that
+        // the upgrade retained. Reuse only verifiable, unchanged library revisions.
+        Previous source=previous==null?previous(STAMP_KEY,stacks,revision):null;
+        if(previous==null&&source==null)source=previous(LEGACY_STAMP,stacks,revision);
+        List<SeriesIgnoreHistory.Split> splits=source!=null&&source.revision==revision&&source.size==counts.compared
+                ?SeriesIgnoreHistory.pureSplits(db(),source.run,run,stopped):List.of();
         synchronized(SidecarManager.LOCK){
             check(stopped,epoch);
             SQLiteDatabase sql=db();
             sql.beginTransactionNonExclusive();
             try{
                 if(index.revisionNumber()!=revision||stacks!=stackRevision())throw new IndexChanged();
+                if(source!=null){
+                    SeriesIgnoreHistory.keepIgnored(sql,splits,source.run,run,stopped);
+                    sql.delete("library_settings","key=?",new String[]{LEGACY_STAMP});
+                }
                 SeriesIgnoreHistory.apply(sql,ignored,stopped);
                 check(stopped,epoch);
                 sql.execSQL("INSERT OR REPLACE INTO similar_image_state(id,active_run,compared) VALUES(1,?,?)",
