@@ -229,7 +229,7 @@ public class LibraryBackupV3Test {
         return result;
     }
 
-    private void mediaStore(File... files){
+    static void mediaStore(File... files){
         ShadowContentResolver.registerProviderInternal("media",new ContentProvider(){
             @Override public boolean onCreate(){return true;}
             @Override public Cursor query(Uri uri,String[] projection,String selection,String[] args,String sort){

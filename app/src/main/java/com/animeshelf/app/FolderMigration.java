@@ -324,7 +324,10 @@ final class FolderMigration {
     String last=null,destinationVolume=null,destinationFolder=null;
     File directory=null;
     List<ApplyCandidate> batch=new ArrayList<>(HASH_BATCH);
-    try(Cursor rows=db.rawQuery("SELECT id,volume,folder_key,name,size,relative_path,hash FROM media WHERE deleted=0 ORDER BY volume,folder_key,id",null)){
+    // A bind can change both sort keys. Keep the original order across CursorWindow refills.
+    db.execSQL("CREATE TEMP TABLE migration_inputs AS SELECT id FROM media WHERE deleted=0 ORDER BY volume,folder_key,id");
+    try(Cursor rows=db.rawQuery("SELECT m.id,m.volume,m.folder_key,m.name,m.size,m.relative_path,m.hash"
+      +" FROM migration_inputs i JOIN media m ON m.id=i.id ORDER BY i.rowid",null)){
      while(rows.moveToNext()){
       check(progress);
       long id=rows.getLong(0),size=rows.getLong(4);
@@ -360,7 +363,7 @@ final class FolderMigration {
        batch.clear();
       }
      }
-    }
+    }finally{db.execSQL("DROP TABLE temp.migration_inputs");}
     if(!batch.isEmpty()){
      flushApplyBatch(db,batch,counts,progress,pool,buffers);
      batch.clear();
@@ -405,6 +408,30 @@ final class FolderMigration {
   }
  }
 
+ // OR REPLACE may remove later rows. Close each page before editing and seek by
+ // the last rowid, so changing a scope cannot reorder a live cursor or shift offsets.
+ private record ScopeRow(long id,String value) {}
+ private static void visitScopes(SQLiteDatabase db,String table,String expression,TaskUi.Progress progress,
+                                 java.util.function.Consumer<ScopeRow> writer)throws Exception{
+  String sql="SELECT rowid,"+expression+" FROM "+table;
+  final int pageSize=128;
+  List<ScopeRow> page=new ArrayList<>(pageSize);
+  String[] args=null;
+  while(true){
+   check(progress);
+   page.clear();
+   try(Cursor rows=db.rawQuery(sql+(args==null?"":" WHERE rowid>?")+" ORDER BY rowid LIMIT "+pageSize,args)){
+    while(rows.moveToNext())page.add(new ScopeRow(rows.getLong(0),rows.getString(1)));
+   }
+   for(ScopeRow row:page){
+    check(progress);
+    writer.accept(row);
+   }
+   if(page.size()<pageSize)return;
+   args=new String[]{Long.toString(page.get(page.size()-1).id())};
+  }
+ }
+
  static void rewriteScopes(SQLiteDatabase db,JSONObject backup,Map<String,String> mappings)throws Exception{
   rewriteScopes(db,backup,mappings,null);
  }
@@ -415,11 +442,9 @@ final class FolderMigration {
    String organization=backup.optString("organization",null);
    for(String[] field:new String[][]{{"albums","rule_json"},{"bookmarks","spec"},{"custom_media_order","scope"},{"folder_covers","folder"}}){
     String updateSql="UPDATE "+(field[0].equals("custom_media_order")||field[0].equals("folder_covers")?"OR REPLACE ":"")+field[0]+" SET "+field[1]+"=? WHERE rowid=?";
-    try(Cursor rows=db.rawQuery("SELECT rowid,"+field[1]+" FROM "+field[0],null);
-        SQLiteStatement update=db.compileStatement(updateSql)){
-     while(rows.moveToNext()){
-      check(progress);
-      String before=rows.getString(1);if(before==null)continue;
+    try(SQLiteStatement update=db.compileStatement(updateSql)){
+     visitScopes(db,field[0],field[1],progress,row->{
+      String before=row.value();if(before==null)return;
       String cacheKey=field[0]+"|"+before;
       String after=rewrites.get(cacheKey);
       if(after==null){
@@ -429,25 +454,23 @@ final class FolderMigration {
       }
       if(!before.equals(after)){
        update.bindString(1,after);
-       update.bindLong(2,rows.getLong(0));
+       update.bindLong(2,row.id());
        update.executeUpdateDelete();
       }
-     }
+     });
     }
    }
-   try(Cursor rows=db.rawQuery("SELECT id,volume,path FROM folder_rules",null);
-       SQLiteStatement update=db.compileStatement("UPDATE OR REPLACE folder_rules SET volume=?,path=? WHERE id=?")){
-    while(rows.moveToNext()){
-     check(progress);
-     String before=rows.getString(1)+"|"+rows.getString(2),after=rewrite(before,mappings,keys);
+   try(SQLiteStatement update=db.compileStatement("UPDATE OR REPLACE folder_rules SET volume=?,path=? WHERE id=?")){
+    visitScopes(db,"folder_rules","volume||'|'||path",progress,row->{
+     String before=row.value(),after=rewrite(before,mappings,keys);
      if(!after.equals(before)){
       int split=after.indexOf('|');
       update.bindString(1,after.substring(0,split));
       update.bindString(2,after.substring(split+1));
-      update.bindLong(3,rows.getLong(0));
+      update.bindLong(3,row.id());
       update.executeUpdateDelete();
      }
-    }
+    });
    }
    if(organization!=null){
     check(progress);

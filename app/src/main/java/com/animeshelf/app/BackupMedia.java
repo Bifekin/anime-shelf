@@ -120,8 +120,11 @@ final class BackupMedia {
                 if(hasHidden){
                     db.execSQL("UPDATE media SET scan_token="+VERIFIED_TOKEN+" WHERE hidden=1");
                 }
-                db.execSQL("CREATE TEMP TABLE old_locations AS SELECT id,volume,folder_key,name,size,date_modified,path,hash FROM media"
-                        +(hasHidden?" WHERE hidden=0":""));
+                // CursorWindow refills re-run the query. Snapshot eligibility before bind()
+                // changes scan_token, uri and relative_path, without duplicating long paths.
+                db.execSQL("CREATE TEMP TABLE old_locations AS SELECT id,volume,folder_key,name,size,date_modified,path,hash,"
+                        +"relative_path='' AS at_root,scan_token=0 AND uri NOT LIKE 'offline:migration-proof/%' AS pending FROM media"
+                        +(hasHidden?" WHERE hidden=0":"")+" ORDER BY id");
                 db.execSQL("CREATE INDEX old_location_proof ON old_locations(name,size,hash)");
                 db.execSQL("CREATE INDEX old_location_slot ON old_locations(volume,folder_key,name,size,hash)");
                 db.execSQL("CREATE INDEX IF NOT EXISTS restore_media_slot ON media(volume,folder_key,name,scan_token)");
@@ -226,16 +229,15 @@ final class BackupMedia {
         List<ExactCandidate> batch=new ArrayList<>(HASH_BATCH);
         long now=System.currentTimeMillis();
         int fastMatched=0, strictChecked=0;
-        try (Cursor rows=db.rawQuery("SELECT o.id,o.volume,o.folder_key,o.name,o.size,o.date_modified,o.path,o.hash,m.relative_path"
-                +" FROM old_locations o JOIN media m ON m.id=o.id"
-                +" WHERE o.hash IS NOT NULL AND m.scan_token=0 AND m.uri NOT LIKE 'offline:migration-proof/%'"
-                +" AND "+uniqueSlot("o")+" ORDER BY o.id",null)) {
+        try (Cursor rows=db.rawQuery("SELECT o.id,o.volume,o.folder_key,o.name,o.size,o.date_modified,o.path,o.hash,o.at_root"
+                +" FROM old_locations o WHERE o.hash IS NOT NULL AND o.pending"
+                +" AND "+uniqueSlot("o")+" ORDER BY o.rowid",null)) {
             while (rows.moveToNext()) {
                 FolderMigration.check(progress);
                 String volume=rows.getString(1),folder=rows.getString(2),name=rows.getString(3),digest=rows.getString(7);
                 if (volume==null || !volume.matches("(?i)primary|external_primary|[a-f0-9]{4}-[a-f0-9]{4}")
                         || !validDigest(digest) || name.isEmpty() || name.contains("/") || name.contains("\\")) continue;
-                if (rows.getString(8)!=null && rows.getString(8).isEmpty()) folder="";
+                if (rows.getInt(8)!=0) folder="";
                 String dirKey=volume+"|"+folder;
                 if (rejectedDirs.contains(dirKey)) continue;
                 File directory=canonicalDirs.get(dirKey);
@@ -375,17 +377,21 @@ final class BackupMedia {
     private static void matchInventory(Context context,SQLiteDatabase db,SQLiteStatement bindStmt,Set<String> occupiedUris,
             TaskUi.Progress progress,ExecutorService pool,ThreadLocal<byte[]> buffers) throws Exception {
         List<InventoryCandidate> batch=new ArrayList<>(HASH_BATCH);
-        try (Cursor rows=db.rawQuery("SELECT uri,path,bytes FROM candidates",null);
-             SQLiteStatement save=db.compileStatement("UPDATE candidates SET digest=? WHERE uri=?")) {
-            while (rows.moveToNext()) {
+        try (SQLiteStatement save=db.compileStatement("UPDATE candidates SET digest=? WHERE uri=?")) {
+            long after=0;
+            while (true) {
                 FolderMigration.check(progress);
-                batch.add(new InventoryCandidate(rows.getString(0),new File(rows.getString(1)),rows.getLong(2)));
-                if (batch.size()>=HASH_BATCH) {
-                    flushInventoryBatch(context,save,batch,progress,pool,buffers);
-                    batch.clear();
+                try (Cursor rows=db.rawQuery("SELECT rowid,uri,path,bytes FROM candidates WHERE rowid>? ORDER BY rowid LIMIT "+HASH_BATCH,
+                        new String[]{Long.toString(after)})) {
+                    while (rows.moveToNext()) {
+                        after=rows.getLong(0);
+                        batch.add(new InventoryCandidate(rows.getString(1),new File(rows.getString(2)),rows.getLong(3)));
+                    }
                 }
+                if (batch.isEmpty()) break;
+                flushInventoryBatch(context,save,batch,progress,pool,buffers);
+                batch.clear();
             }
-            if (!batch.isEmpty()) flushInventoryBatch(context,save,batch,progress,pool,buffers);
         }
         matchCandidates(db,bindStmt,occupiedUris,progress,true);
         matchCandidates(db,bindStmt,occupiedUris,progress,false);
@@ -426,9 +432,14 @@ final class BackupMedia {
                 +" AND (other.hash=o.hash OR other.hash IS NULL))=1"
                 +" AND (SELECT COUNT(*) FROM candidates d WHERE d.name=c.name AND d.bytes=c.bytes"
                 +" AND (d.digest=c.digest OR d.digest IS NULL))=1";
-        try (Cursor rows=db.rawQuery("SELECT o.id,c.name,c.volume,c.folder,c.uri,c.path,c.mtime FROM old_locations o"
+        // Freeze just the two IDs for this pass. The second pass must see the results
+        // of the first, but neither may shrink its own cursor as rows are verified.
+        FolderMigration.check(progress);
+        db.execSQL("CREATE TEMP TABLE restore_matches AS SELECT o.id AS media_id,c.rowid AS candidate_id FROM old_locations o"
                 +" JOIN candidates c ON "+proof+identity+" JOIN media m ON m.id=o.id"
-                +" WHERE m.scan_token=0 AND m.uri NOT LIKE 'offline:migration-proof/%' ORDER BY o.id",null)) {
+                +" WHERE m.scan_token=0 AND m.uri NOT LIKE 'offline:migration-proof/%' ORDER BY o.id");
+        try (Cursor rows=db.rawQuery("SELECT r.media_id,c.name,c.volume,c.folder,c.uri,c.path,c.mtime"
+                +" FROM restore_matches r JOIN candidates c ON c.rowid=r.candidate_id ORDER BY r.rowid",null)) {
             while (rows.moveToNext()) {
                 FolderMigration.check(progress);
                 String uri=rows.getString(4),path=rows.getString(5);
@@ -437,6 +448,8 @@ final class BackupMedia {
                 bind(bindStmt,rows.getLong(0),rows.getString(1),rows.getString(2),rows.getString(3),uri,path,
                         file.isFile()?file.lastModified():rows.getLong(6));
             }
+        } finally {
+            db.execSQL("DROP TABLE temp.restore_matches");
         }
     }
 
