@@ -95,7 +95,7 @@ public final class SeriesMatcher implements Closeable {
     private long[] group(BooleanSupplier stopped, IntConsumer progress, long[] previousLeaders,
                          int[] order) throws IOException {
         int n = data.size;
-        Groups groups = new Groups(data, order, previousLeaders);
+        Groups groups = new Groups(data, order, previousLeaders, review == Review.FULL);
         check(stopped);
         int[] aliases = groups.aliases(order);
         SeriesCandidates candidates = new SeriesCandidates(data);
@@ -204,12 +204,15 @@ public final class SeriesMatcher implements Closeable {
         final SeriesFeatures data;
         final int[] root, sizes, neighbour, score;
         final byte[] regional;
+        final boolean[] weakSupplement;
         final boolean[] locked, disputed, trusted;
         final boolean[] cachedDuplicates;
         // Vote scratch belongs to this single-threaded pass, not to each pair.
         final int[] group = new int[EDGES], best = new int[EDGES], votes = new int[EDGES];
 
-        Groups(SeriesFeatures data, int[] order, long[] previous) throws IOException {
+        final int[] competing = new int[EDGES];
+
+        Groups(SeriesFeatures data, int[] order, long[] previous, boolean refineSupplements) throws IOException {
             this.data = data;
             int n = data.size;
             root = new int[n];
@@ -233,8 +236,10 @@ public final class SeriesMatcher implements Closeable {
                         throw new IOException("已有堆叠关系已变化，请刷新分组");
                 }
             }
+            boolean hasStacks = false;
             for (int i : order) {
                 if (data.stacks[i] > 0) {
+                    hasStacks = true;
                     root[i] = stacks.first(i);
                 } else if (prior != null && previous[i] > 0) {
                     root[i] = prior.first(i);
@@ -244,6 +249,7 @@ public final class SeriesMatcher implements Closeable {
                     sizes[root[i]]++;
                 }
             }
+            weakSupplement = refineSupplements && hasStacks ? new boolean[n * EDGES] : null;
         }
 
         int[] aliases(int[] order) {
@@ -274,7 +280,7 @@ public final class SeriesMatcher implements Closeable {
             return alias;
         }
 
-        void record(int i, int j, int match, byte corners) {
+        void record(int i, int j, int match, byte corners, boolean weak) {
             if (match <= 0 || disputed[i] || disputed[j]) return;
             int from = i * EDGES, pos = from + EDGES - 1;
             if (score[pos] >= match) return;
@@ -282,11 +288,13 @@ public final class SeriesMatcher implements Closeable {
             while (pos > from && score[pos - 1] < match) {
                 score[pos] = score[pos - 1];
                 regional[pos] = regional[pos - 1];
+                if (weakSupplement != null) weakSupplement[pos] = weakSupplement[pos - 1];
                 neighbour[pos] = neighbour[pos - 1];
                 pos--;
             }
             score[pos] = match;
             regional[pos] = corners;
+            if (weakSupplement != null) weakSupplement[pos] = weak;
             neighbour[pos] = j;
         }
 
@@ -302,10 +310,12 @@ public final class SeriesMatcher implements Closeable {
             if (known < 0) known = reverseEdge(j, i);
             int match = known >= 0 ? score[known] : similarity.score(i, j);
             byte evidence = known >= 0 ? regional[known] : similarity.regional;
-            record(i, j, match, evidence);
+            boolean weak = weakSupplement != null
+                    && (known >= 0 ? weakSupplement[known] : similarity.weakSupplement);
+            record(i, j, match, evidence, weak);
             // A verified strong reverse edge can recover a peer missed by directional
             // bucket limits. It is not an independent observation.
-            if (match >= STRONG && root[j] < 0) record(j, i, match, evidence);
+            if (match >= STRONG && root[j] < 0) record(j, i, match, evidence, weak);
             return match;
         }
 
@@ -337,22 +347,39 @@ public final class SeriesMatcher implements Closeable {
                 while (k < n && group[k] != anchor) k++;
                 if (k == n) {
                     group[n] = anchor;
-                    best[n] = score[p];
+                    best[n] = 0;
+                    competing[n] = 0;
                     votes[n++] = 0;
                 }
-                votes[k]++;
+                if (weakSupplement != null && data.stacks[anchor] > 0) {
+                    // Unconfirmed suggestions don't get a user-stack vote on the
+                    // rescue pass or after an incremental refresh. Keep near copies.
+                    if (data.stacks[j] == 0 && score[p] < STRONG) continue;
+                    if (weakSupplement[p]) {
+                        // A near tie must not turn into a win just because the other
+                        // stack fell a fraction below the new admission threshold.
+                        competing[k] = Math.max(competing[k], score[p] + 12);
+                        continue;
+                    }
+                }
+                if (votes[k]++ == 0) best[k] = score[p];
             }
 
-            int winner = -1, top = 0, otherLocked = 0;
+            int winner = -1, top = 0, otherLocked = 0, marginal = 0;
             for (int k = 0; k < n; k++) {
+                if (votes[k] == 0) {
+                    marginal = Math.max(marginal, competing[k]);
+                    continue;
+                }
                 int rank = best[k] + Math.min(votes[k] - 1, 2) * 18 + (locked[group[k]] ? 12 : 0);
                 if (rank > top) {
-                    if (winner >= 0 && locked[winner]) otherLocked = top;
+                    if (winner >= 0 && locked[winner]) otherLocked = Math.max(otherLocked, top);
                     winner = group[k];
                     top = rank;
                 } else if (locked[group[k]]) otherLocked = Math.max(otherLocked, rank);
             }
-            if (otherLocked > 0 && top - otherLocked <= 15 && locked[winner]) {
+            if (winner >= 0 && data.stacks[winner] > 0) otherLocked = Math.max(otherLocked, marginal);
+            if (winner >= 0 && otherLocked > 0 && top - otherLocked <= 15 && locked[winner]) {
                 // Do not auto-attach a tie to one of two independently curated anchors.
                 disputed[i] = true;
                 winner = -1;

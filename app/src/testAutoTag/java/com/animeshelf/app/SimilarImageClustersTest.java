@@ -58,16 +58,20 @@ public class SimilarImageClustersTest {
                 "SELECT active_run FROM similar_image_state WHERE id=1",null);
     }
 
-    // Simulate a v1 result with the same feature/stack revisions as the next v2 scan.
-    // Rows after the old group are deliberately ungrouped.
     private String legacyRun(long leader,long last){
+        return legacyRun(leader,last,"similar_series_v1");
+    }
+
+    // Keep the previous rule's feature and stack revisions. Rows after the old
+    // group are deliberately ungrouped, so only a change of rules forces a scan.
+    private String legacyRun(long leader,long last,String key){
         String run=activeRun();
         var sql=db.getWritableDatabase();
         sql.execSQL("UPDATE similar_image_members SET leader=CASE WHEN media_id<=? THEN ? ELSE media_id END WHERE run=?",
                 new Object[]{last,leader,run});
-        sql.execSQL("UPDATE library_settings SET key='similar_series_v1' WHERE key='similar_series_v2'");
+        sql.execSQL("UPDATE library_settings SET key=? WHERE key='similar_series_v3'",new Object[]{key});
         assertEquals(1,android.database.DatabaseUtils.longForQuery(sql,
-                "SELECT COUNT(*) FROM library_settings WHERE key='similar_series_v1'",null));
+                "SELECT COUNT(*) FROM library_settings WHERE key=?",new String[]{key}));
         return run;
     }
 
@@ -95,9 +99,17 @@ public class SimilarImageClustersTest {
     }
 
     @Test public void pureUpgradeSplitRetainsOneUndoableIgnoreWithoutIgnoringSubsets()throws Exception{
+        assertPureSplitIgnore("similar_series_v1");
+    }
+
+    @Test public void ignoredLooseGroupFromV2StillKeepsItsUndoReceipt()throws Exception{
+        assertPureSplitIgnore("similar_series_v2");
+    }
+
+    private void assertPureSplitIgnore(String key)throws Exception{
         long a=add(1,100,0),b=add(2,100,0),c=add(3,0,100),d=add(4,0,100);
         scan();
-        String old=legacyRun(a,d);
+        String old=legacyRun(a,d,key);
         SimilarReview review=new SimilarReview(context);
         LibraryQuery all=SimilarImageClusters.gridQuery();
         LibraryQuery pending=SimilarImageClusters.gridQuery();
@@ -120,6 +132,51 @@ public class SimilarImageClustersTest {
         assertEquals(List.of(a,b),group(a));
         assertEquals(List.of(c,d),group(c));
         assertEquals(4,pending.ids(db).size());
+    }
+
+    @Test public void upgradeCannotUseAnIgnoredV2GroupToReattachAWeakSupplement()throws Exception{
+        long cover=add(1,100,0),alternate=add(2,0,100),weak=add(3,82,57);
+        long stack=new StackRepository(db).group(List.of(cover,alternate),null);
+        scan();
+        String old=legacyRun(cover,weak,"similar_series_v2");
+        long revision=index.revisionNumber();
+        var review=new SimilarReview(context);
+        var receipt=review.ignore(review.forLeaders(List.of(cover),SimilarImageClusters.gridQuery()));
+        assertEquals(1,receipt.size());
+
+        scan();
+        String fresh=activeRun();
+        assertNotEquals(old,fresh);
+        assertEquals(List.of(cover,alternate),group(cover));
+        assertEquals(revision,index.revisionNumber());
+        assertEquals(0,db.getMedia(weak).stackId);
+        assertEquals(stack,db.getMedia(cover).stackId);
+        assertEquals(stack,db.getMedia(alternate).stackId);
+        assertEquals(1,review.ignoredCount());
+        scan();
+        assertEquals(fresh,activeRun());
+        review.undoIgnore(receipt);
+        assertEquals(0,review.ignoredCount());
+
+        long strong=add(4,2,100);
+        scan();
+        assertEquals(List.of(cover,alternate,strong),group(cover));
+        assertEquals(0,db.getMedia(strong).stackId);
+        clusters.refresh(()->false,p->{},false);
+        assertEquals(List.of(cover,alternate,strong),group(cover));
+    }
+
+    @Test public void newlyIndexedWeakSingleMatchStaysOutOnAppendAndFullRefresh()throws Exception{
+        long cover=add(1,100,0),alternate=add(2,0,100);
+        long stack=new StackRepository(db).group(List.of(cover,alternate),null);
+        scan();
+        long weak=add(3,82,57);
+        scan();
+        assertEquals(List.of(cover,alternate),group(cover));
+        clusters.refresh(()->false,p->{},false);
+        assertEquals(List.of(cover,alternate),group(cover));
+        assertEquals(stack,db.getMedia(alternate).stackId);
+        assertEquals(0,db.getMedia(weak).stackId);
     }
 
     @Test public void twoCleanChildrenAndOneMixedChildDoNotInheritAnIgnore()throws Exception{

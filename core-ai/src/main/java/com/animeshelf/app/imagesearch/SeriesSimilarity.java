@@ -14,6 +14,8 @@ final class SeriesSimilarity {
     long verified;
     // Non-zero only when matched corners alone allowed a pair through the gate.
     byte regional;
+    // Pair eligibility is checked before name, vote and locked-group bonuses.
+    boolean weakSupplement;
 
     SeriesSimilarity(SeriesFeatures data) { this.data = data; }
 
@@ -45,6 +47,7 @@ final class SeriesSimilarity {
         float local = 0, independent = 0, crop = 0;
         int matchedCorners = 0;
         regional = 0;
+        weakSupplement = false;
         if (copy < .83f && semantic < .94f) {
             int bestX = -1, bestY = -1;
             for (int x = MEAN; x < LANES; x++) {
@@ -83,6 +86,14 @@ final class SeriesSimilarity {
                 || crop >= .89f && (semantic >= .42f || copy >= .26f);
         boolean related = hint && (semantic >= .69f || copy >= .54f) && (local >= .70f || copy >= .28f);
         if (!direct && !regions && !shape && !related) return 0;
+        if (data.stacks[j] > 0 && data.stacks[i] == 0) {
+            // Keep shape, crop and independent-corner evidence. Tighten only the
+            // borderline whole-image and name-assisted routes into a real stack.
+            boolean clear = semantic >= .84f || copy >= .71f || (semantic >= .64f && copy >= .41f);
+            boolean sequence = hint && (semantic >= .72f || copy >= .57f)
+                    && (local >= .73f || copy >= .31f);
+            weakSupplement = !clear && !sequence && !shape && !regions;
+        }
         if (regions && !direct && !shape && !related && crop < .89f)
             regional = (byte) matchedCorners;
 

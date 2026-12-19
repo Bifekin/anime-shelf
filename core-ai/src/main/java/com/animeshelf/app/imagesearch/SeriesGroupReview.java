@@ -47,14 +47,8 @@ final class SeriesGroupReview {
             if ((k & 255) == 0) check(stopped);
             int i = order[k], anchor = groups.root[i];
             if (aliases[i] != i || groups.sizes[anchor] < minimum) continue;
-            if (data.stacks[anchor] != 0) {
-                // A previous recommendation is not a user-confirmed reference. If this
-                // append relied solely on a weak cached suggestion, replay it once with
-                // only real stacks locked, retaining the ordinary one-hop rescue rules.
-                if (previous != null && mode == Review.FULL && !groups.locked[i]
-                        && weakCachedOnly(i, anchor)) return false;
-                continue;
-            }
+            // The matcher already checked each addition, including cached suggestions.
+            if (data.stacks[anchor] != 0) continue;
             if (first == null) {
                 first = new int[n];
                 Arrays.fill(first, -1);
@@ -112,17 +106,6 @@ final class SeriesGroupReview {
             if (inspect(head, anchor, similarity)) adjusted++;
         }
         return true;
-    }
-
-    private boolean weakCachedOnly(int i, int anchor) {
-        boolean cached = false;
-        for (int p = i*EDGES; p < (i+1)*EDGES && groups.score[p] > 0; p++) {
-            int j = groups.neighbour[p];
-            if (groups.root[j] != anchor) continue;
-            if (data.stacks[j] != 0 || groups.score[p] >= SeriesMatcher.STRONG) return false;
-            if (groups.locked[j]) cached = true;
-        }
-        return cached;
     }
 
     private int find(int i) {

@@ -36,9 +36,15 @@ final class SeriesIgnoreHistory {
                 + " ORDER BY leader,media_id LIMIT -1) GROUP BY leader HAVING COUNT(*)>1)"
                 + " SELECT g.leader,i.signature,i.created_at FROM old_groups g"
                 + " JOIN splits s ON s.leader=g.leader AND s.n=g.n"
-                + " JOIN similar_ignored_groups i ON i.signature=g.signature";
+                + " JOIN similar_ignored_groups i ON i.signature=g.signature"
+                // A stricter supplement rule may just have rejected a loose image.
+                // Preserve the ignore receipt, but never undo that rejection by
+                // reconstructing a recommendation around a real user stack.
+                + " WHERE NOT EXISTS(SELECT 1 FROM similar_image_members prior"
+                + " JOIN media m ON m.id=prior.media_id WHERE prior.run=?"
+                + " AND prior.leader=g.leader AND m.stack_id>0)";
         List<Split> splits = new ArrayList<>();
-        try (Cursor rows = db.rawQuery(query, new String[]{oldRun, newRun, oldRun})) {
+        try (Cursor rows = db.rawQuery(query, new String[]{oldRun, newRun, oldRun, oldRun})) {
             while (rows.moveToNext()) {
                 if (stopped.getAsBoolean()) throw new InterruptedException();
                 splits.add(new Split(rows.getLong(0), rows.getString(1), rows.getLong(2)));

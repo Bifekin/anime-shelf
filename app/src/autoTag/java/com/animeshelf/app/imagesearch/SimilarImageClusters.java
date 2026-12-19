@@ -117,7 +117,8 @@ public final class SimilarImageClusters {
     }
 
     // The grouping algorithm changed. The six-block feature index did not.
-    private static final String STAMP_KEY="similar_series_v2";
+    private static final String STAMP_KEY="similar_series_v3";
+    private static final String REVIEW_STAMP="similar_series_v2";
     private static final String LEGACY_STAMP="similar_series_v1";
     private record Previous(String run,int size,long revision) {}
 
@@ -244,6 +245,7 @@ public final class SimilarImageClusters {
         // A forced refresh (e.g. a failed mmap read) must not revive a group that
         // the upgrade retained. Reuse only verifiable, unchanged library revisions.
         Previous source=previous==null?previous(STAMP_KEY,stacks,revision):null;
+        if(previous==null&&source==null)source=previous(REVIEW_STAMP,stacks,revision);
         if(previous==null&&source==null)source=previous(LEGACY_STAMP,stacks,revision);
         List<SeriesIgnoreHistory.Split> splits=source!=null&&source.revision==revision&&source.size==counts.compared
                 ?SeriesIgnoreHistory.pureSplits(db(),source.run,run,stopped):List.of();
@@ -255,7 +257,7 @@ public final class SimilarImageClusters {
                 if(index.revisionNumber()!=revision||stacks!=stackRevision())throw new IndexChanged();
                 if(source!=null){
                     SeriesIgnoreHistory.keepIgnored(sql,splits,source.run,run,stopped);
-                    sql.delete("library_settings","key=?",new String[]{LEGACY_STAMP});
+                    sql.delete("library_settings","key IN (?,?)",new String[]{LEGACY_STAMP,REVIEW_STAMP});
                 }
                 SeriesIgnoreHistory.apply(sql,ignored,stopped);
                 check(stopped,epoch);

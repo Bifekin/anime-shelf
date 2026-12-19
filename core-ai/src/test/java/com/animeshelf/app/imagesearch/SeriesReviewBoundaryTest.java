@@ -164,7 +164,7 @@ public class SeriesReviewBoundaryTest {
                 }
                 long[] out = matcher.finish(() -> false, ignored -> {}, prior);
                 for (int i=0; i<24; i++) assertEquals(1, out[i]);
-                assertEquals(mode == SeriesMatcher.Review.FULL, matcher.rebuiltForReview());
+                assertFalse("Reject the weak vote before placement without a full replay", matcher.rebuiltForReview());
                 assertEquals(mode == SeriesMatcher.Review.FULL ? 25 : 1, out[24]);
             }
         }
