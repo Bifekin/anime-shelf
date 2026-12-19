@@ -222,7 +222,7 @@ public class AssistQuickVisualTest {
             assertEquals(44,body.getPaddingTop());
             assertEquals(60,body.getPaddingBottom());
             root=capture("quick",quick);
-            for(String name:List.of("全选","清空","高置信","筛选","查看其余图片","上一个","跳过","确认并继续")){
+            for(String name:List.of("全选","清空","高置信","筛选","查看其余图片","上一项","下一项","确认并继续")){
                 var text=(android.widget.TextView)ActivitySmokeTest.text(root,name);
                 assertNotNull(name,text);
                 var bounds=new android.graphics.Rect();

@@ -21,6 +21,9 @@ final class AssistReviewPane {
     private final boolean quick;
     private final SearchWrap navigation;
     private boolean opened,attached;
+    private int shownStep=-1;
+    private boolean returned,pressedNext;
+    private long lastIndirectNext=-1;
     boolean loading;
     int version;
     AssistSelectionIndex index;
@@ -124,6 +127,38 @@ final class AssistReviewPane {
         var first=sheet.grid.anchor();
         if(first!=null){check.anchor=first.id();check.offset=first.offset();}
     }
+    void suspendNavigation(){
+        returned=true;
+        pressedNext=false;
+        lastIndirectNext=-1;
+        sheet.dialog.getWindow().getDecorView().cancelPendingInputEvents();
+        sheet.grid.stopScroll();
+        remember();
+        // Invalidate both halves of a press. A posted performClick can outlive its window.
+        for(LinearLayout group:List.of(navigation,sheet.actions)){
+            for(int i=0;i<group.getChildCount();i++){
+                View button=group.getChildAt(i);
+                button.cancelLongPress();
+                button.setPressed(false);
+                button.setEnabled(false);
+            }
+        }
+    }
+    void restoreNavigation(){
+        if(loading){
+            sheet.actions.removeAllViews();
+            navigationButtons();
+            action("重试",true,flow::retry);
+        }else{
+            bindActions();
+            count();
+        }
+    }
+    void preparing(String label){
+        // Foreground validation already hid this grid. Keep a single stable placeholder.
+        if(quick&&loading&&shownStep==flow.memory.open.at&&navigation.getChildCount()==0)return;
+        loading("正在准备「"+label+"」…");
+    }
     void loading(String text){
         version++;
         loading=true;
@@ -134,8 +169,9 @@ final class AssistReviewPane {
         sheet.actions.removeAllViews();
         if(quick)navigation.removeAllViews();
         primary=null;
-        if(quick&&flow.active()){
+        if(quick&&flow.active()&&shownStep!=flow.memory.open.at){
             var route=flow.memory.open;
+            shownStep=route.at;
             context.setVisibility(View.VISIBLE);
             context.setText(a.getString(R.string.assist_quick_step,route.group,route.at+1,route.keys.size()));
             String key=route.keys.get(route.at);
@@ -159,10 +195,44 @@ final class AssistReviewPane {
     }
     private void navigationButtons(){
         navigation.removeAllViews();
-        Button previous=action(navigation,"上一个",false,()->flow.move(-1,false));
+        Button previous=action(navigation,"上一项",false,()->{
+            lastIndirectNext=-1;
+            flow.move(-1,false);
+        });
         previous.setEnabled(flow.memory.open.at>0);
         previous.setAlpha(previous.isEnabled()?1:.45f);
-        action(navigation,"跳过",false,()->flow.move(1,false));
+        pressedNext=false;
+        Button next=action(navigation,"下一项",false,this::next);
+        next.setContentDescription("下一项，暂不确认当前标签");
+        if(returned)observePress(next);
+    }
+    // These observers never consume or synthesize a click. The platform Button must remain
+    // the sole caller of performClick for touch, keyboard and accessibility activation.
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private void observePress(Button next){
+        next.setOnTouchListener((v,event)->{
+            if(v.getParent()==navigation){
+                if(event.getActionMasked()==MotionEvent.ACTION_DOWN)pressedNext=true;
+                if(event.getActionMasked()==MotionEvent.ACTION_CANCEL)pressedNext=false;
+            }
+            return false;
+        });
+        next.setOnKeyListener((v,key,event)->{
+            if(v.getParent()==navigation&&event.getAction()==KeyEvent.ACTION_DOWN&&event.getRepeatCount()==0
+                    &&(key==KeyEvent.KEYCODE_ENTER||key==KeyEvent.KEYCODE_DPAD_CENTER||key==KeyEvent.KEYCODE_SPACE))
+                pressedNext=true;
+            return false;
+        });
+    }
+    private void next(){
+        // One activation per item is not enough: an unsolicited burst can target successive
+        // newly bound buttons. Coalesce only indirect repeats following a task switch.
+        if(returned&&!pressedNext){
+            long now=android.os.SystemClock.uptimeMillis(),previous=lastIndirectNext;
+            lastIndirectNext=now;
+            if(previous>=0&&now-previous<ViewConfiguration.getDoubleTapTimeout())return;
+        }else lastIndirectNext=-1;
+        flow.move(1,false);
     }
     void bind(Row row,AssistWorkflow.Target target,AssistStore.ReviewImages result,AssistCheckSelection edit){
         version++;loading=false;menu.setEnabled(true);
@@ -213,6 +283,14 @@ final class AssistReviewPane {
         }
         filter=quickButton("筛选",this::filters);
         if(quick)sheet.quickActions.addView(sheet.more,new LinearLayout.LayoutParams(-2,-2));
+        bindActions();
+        order();
+        check.sample(sheet.images,row);
+        render(true,check.anchor,check.offset);
+        if(!opened){opened=true;sheet.show(sheet.navigation);}
+        else sheet.sizeGrid();
+    }
+    private void bindActions(){
         sheet.actions.removeAllViews();
         primary=null;
         if(quick)navigationButtons();
@@ -229,11 +307,6 @@ final class AssistReviewPane {
             }
             primary=action(quick?"确认并继续":"加入本批",true,()->flow.confirm(this));
         }
-        order();
-        check.sample(sheet.images,row);
-        render(true,check.anchor,check.offset);
-        if(!opened){opened=true;sheet.show(sheet.navigation);}
-        else sheet.sizeGrid();
     }
 
     Integer rawScore(long id){
@@ -273,7 +346,7 @@ final class AssistReviewPane {
         }
         int bound=version;
         button.setOnClickListener(v->{
-            if(bound==version&&sheet.navigation.active()&&v.isEnabled())fn.run();
+            if(bound==version&&v.getParent()==container&&v.isEnabled()&&sheet.navigation.top(sheet.dialog))fn.run();
         });
         container.addView(button,new LinearLayout.LayoutParams(-2,-2));
         return button;

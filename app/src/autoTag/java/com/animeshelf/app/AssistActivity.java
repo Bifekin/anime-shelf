@@ -156,13 +156,14 @@ public final class AssistActivity extends BaseGalleryActivity {
         refreshBar.setVisibility(View.GONE);
         root.addView(refreshBar, new LinearLayout.LayoutParams(-1, -2));
         toolbar.getChildAt(0).setOnClickListener(v -> onBackPressed());
+        ImageButton searchButton = ToolbarIcons.button(this, "search", "搜索推荐标签", () -> {});
+        searchButton.setId(R.id.btnSearch);
+        toolbar.addView(searchButton);
         ImageButton sort = ToolbarIcons.button(this, "sort", "推荐标签排序方式", () -> {});
         sort.setId(R.id.btnSort);
         sort.setImageDrawable(new ToolbarIcons.Icon("sort", android.graphics.Color.WHITE));
         sort.setOnClickListener(presenter::sortMenu);
         toolbar.addView(sort);
-        ImageButton searchButton = ToolbarIcons.button(this, "search", "搜索推荐标签", () -> {});
-        toolbar.addView(searchButton);
         apply = Ui.button(this, "应用标注");
         apply.setContentDescription("应用已确认标签");
         apply.setOnClickListener(v -> presenter.apply());
@@ -333,6 +334,18 @@ public final class AssistActivity extends BaseGalleryActivity {
         scheduleProgress();
         refresh();
         presenter.loadTranslations();
+    }
+
+    @Override
+    protected void onPause() {
+        if (workflow != null) workflow.pauseInput();
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (workflow != null) workflow.resumeInput();
     }
 
     @Override

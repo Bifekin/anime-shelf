@@ -571,7 +571,7 @@ public class AssistReviewTest {
             action("查看其余图片");
             assertEquals(2,grid.count());
             assertTrue(grid.tap(1));
-            action("跳过");
+            action("下一项");
             assertTrue(owner.stateHolder().staged.isEmpty());
             row(recommendationRows(owner.findViewById(android.R.id.content)),"蓝天 · ");settle();
             var reopened=reviewGrid(dialog().getWindow().getDecorView());

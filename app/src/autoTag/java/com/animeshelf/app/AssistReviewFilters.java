@@ -18,13 +18,16 @@ final class AssistReviewFilters {
     private int filter,below,sample,order;
     private RadioButton custom;
     private TextView sampleNote,shuffle;
-    private final int bound;
+    private final AssistCheckSelection source;
+    private final String candidate;
+    private final long target;
 
     AssistReviewFilters(AssistReviewPane pane,boolean scores){
         this.pane=pane;
         ui=new SearchStyle(pane.a);
-        bound=pane.version;
-        var source=pane.check;
+        source=pane.check;
+        candidate=pane.row.key();
+        target=pane.target.id();
         filter=source.filter;below=source.below;sample=source.sample;order=source.order;
         body=TagUi.column(pane.a);
         body.setPadding(ui.side,ui.dp(2),ui.side,ui.dp(8));
@@ -101,10 +104,7 @@ final class AssistReviewFilters {
         scroll.addView(body);
         var dialog=new GalleryDialogBuilder(pane.a).setTitle("筛选图片")
                 .setView(scroll).setNeutralButton("重置",null).setNegativeButton("取消",null)
-                .setPositiveButton("应用",(d,w)->{
-                    if(bound==pane.version&&!pane.loading&&pane.sheet.navigation.active())
-                        pane.applyFilters(filter,below,sample,order);
-                }).create();
+                .setPositiveButton("应用",null).create();
         pane.sheet.navigation.push(dialog);
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
             filter=ALL;sample=below=0;order=pane.check.order;update();
@@ -112,6 +112,18 @@ final class AssistReviewFilters {
         ui.dialog(dialog);
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(ui.accent);
         Button apply=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        apply.setOnClickListener(v->{
+            if(!pane.sheet.navigation.top(dialog))return;
+            // Reloading after an app switch replaces the view binding, not the user's draft.
+            if(pane.loading){
+                Ui.toast(pane.a,"当前标签尚不可用，请稍后重试或取消筛选");
+                return;
+            }
+            if(pane.check!=source||!candidate.equals(pane.row.key())||pane.target.id()!=target){
+                Ui.toast(pane.a,"核对对象已变化，请重新筛选");
+            }else pane.applyFilters(filter,below,sample,order);
+            dialog.dismiss();
+        });
         ui.surface(apply,ui.fill,4,0);
         apply.setTextColor(ui.onFill);
         apply.setMinimumWidth(ui.dp(56));

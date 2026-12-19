@@ -138,7 +138,7 @@ public class AssistSessionTest {
         f.image("a","hatsune_miku=245","kantoku=100");
         try(var host=f.open()){
             Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));row(rows,"角色候选");row(rows,"hatsune miku · ");assertEquals(1,grid().count());
-            assertNotNull(ActivitySmokeTest.text(dialog().getWindow().getDecorView(),"新建标签"));assertNull(ActivitySmokeTest.text(dialog().getWindow().getDecorView(),"跳过"));
+            assertNotNull(ActivitySmokeTest.text(dialog().getWindow().getDecorView(),"新建标签"));assertNull(ActivitySmokeTest.text(dialog().getWindow().getDecorView(),"下一项"));
             description(dialog().getWindow().getDecorView(),"关闭核对窗口").performClick();row(rows,"画师候选");row(rows,"kantoku · ");assertEquals(1,grid().count());assertNotNull(ActivitySmokeTest.text(dialog().getWindow().getDecorView(),"新建标签"));
         }
     }

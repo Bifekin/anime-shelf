@@ -158,7 +158,7 @@ public class AssistFlowTest {
             AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
             Grid matches=reviewGrid(dialog.getWindow().getDecorView());
             assertEquals(1,matches.count());assertEquals(a.id,matches.idAt(0));
-            assertNull(ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"跳过"));
+            assertNull(ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"下一项"));
             matches.tap(0);
             Intent viewer=org.robolectric.Shadows.shadowOf(screen).getNextStartedActivity();
             assertEquals(ViewerActivity.class.getName(),viewer.getComponent().getClassName());assertTrue(viewer.getBooleanExtra("readOnlyReview",false));

@@ -47,6 +47,9 @@ final class AssistDialogs {
         private boolean active=true;
         Runnable closed;
         boolean active(){return active;}
+        boolean top(AlertDialog dialog){
+            return active&&!pages.isEmpty()&&pages.get(pages.size()-1)==dialog&&dialog.isShowing();
+        }
         void back(){if(!pages.isEmpty())pages.get(pages.size()-1).dismiss();}
         void close(){
             active=false;

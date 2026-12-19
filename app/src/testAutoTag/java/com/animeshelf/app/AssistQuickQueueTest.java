@@ -51,7 +51,7 @@ public class AssistQuickQueueTest {
                     new AssistDialogs.Navigator(),null);
             assertNull(flow.memory.single);
             assertNotNull(containing(root,"候选 0"));
-            var skip=ActivitySmokeTest.text(root,"跳过");
+            var skip=ActivitySmokeTest.text(root,"下一项");
             assertTrue(skip.performClick());
             skip.performClick();
             flow.move(1,false); // No new candidate is bound yet.
@@ -61,15 +61,15 @@ public class AssistQuickQueueTest {
             assertNotNull(containing(root,"2 / 4"));
             assertNotNull(containing(root,"没有可核对的图片"));
             owner.stateHolder().ignored.put(rows.get(0).key(),rows.get(0));
-            var back=ActivitySmokeTest.text(root,"上一个");
+            var back=ActivitySmokeTest.text(root,"上一项");
             assertTrue(back.performClick());
             back.performClick();
             advance();
             assertEquals(0,route.at);
             assertNotNull(containing(root,"已忽略"));
-            assertFalse(ActivitySmokeTest.text(root,"上一个").isEnabled());
+            assertFalse(ActivitySmokeTest.text(root,"上一项").isEnabled());
             for(int step=1;step<=3;step++){
-                assertTrue(ActivitySmokeTest.text(root,"跳过").performClick());
+                assertTrue(ActivitySmokeTest.text(root,"下一项").performClick());
                 advance();
                 assertEquals(step,route.at);
                 assertEquals(step,route.skipped.size());
@@ -89,7 +89,7 @@ public class AssistQuickQueueTest {
             var rows=candidates(owner,4);
             flow.start("发现新特征",rows,false);
             advance();
-            action("跳过");
+            action("下一项");
             var route=flow.memory.open;
             assertEquals(1,route.at);
             // Real rankings do not contain the synthetic candidates inserted above.
@@ -103,7 +103,7 @@ public class AssistQuickQueueTest {
             assertNotNull(containing(root,"2 / 4"));
             action("重试");
             assertEquals(1,route.at);
-            action("上一个");
+            action("上一项");
             assertEquals(0,route.at);
             assertTrue(restored.active());
             assertTrue(host.get().stateHolder().staged.isEmpty());
@@ -126,14 +126,14 @@ public class AssistQuickQueueTest {
             var root=dialog().getWindow().getDecorView();
             assertTrue(containing(root,"并继续").performClick());advance();
             assertEquals(1,route.confirmed.size());
-            action("上一个");
+            action("上一项");
             action("清空");
             assertTrue(containing(root,"移出本批").performClick());advance();
             assertEquals(1,route.at);
             assertTrue(owner.stateHolder().staged.isEmpty());
             assertTrue(route.confirmed.isEmpty());
             assertEquals(Set.of(rows.get(0).key()),route.skipped);
-            action("跳过");
+            action("下一项");
             assertFalse(owner.workflow().active());
         }
     }
@@ -152,7 +152,7 @@ public class AssistQuickQueueTest {
             advance();
             var root=dialog().getWindow().getDecorView();
             assertTrue(reviewGrid(root).tap(0));
-            action("跳过");
+            action("下一项");
             assertTrue(containing(root,"并继续").performClick());settle();
             assertEquals(Set.of(other.key()),owner.stateHolder().staged.keySet());
             assertTrue(description(owner.findViewById(android.R.id.content),"应用已确认标签").performClick());settle();
@@ -185,11 +185,11 @@ public class AssistQuickQueueTest {
             assertTrue(grid.tap(0));
             assertTrue(containing(root,"并继续").performClick());advance();
             assertTrue(flow.memory.excluded.get(first.key()).contains(excluded));
-            action("上一个");
+            action("上一项");
             assertNotNull(containing(root,"已选 1 / 2"));
             assertTrue(grid.tap(0));
-            action("跳过");
-            action("上一个");
+            action("下一项");
+            action("上一项");
             assertNotNull(containing(root,"已选 2 / 2"));
             host.recreate();settle();advance();
             var restored=host.get().workflow();
@@ -200,7 +200,7 @@ public class AssistQuickQueueTest {
             assertTrue(containing(root,"并继续").performClick());advance();
             assertEquals(2,host.get().stateHolder().staged.get(first.key()).images.size());
             assertFalse(restored.memory.excluded.get(first.key()).contains(excluded));
-            action("跳过");
+            action("下一项");
         }
     }
 
@@ -220,7 +220,7 @@ public class AssistQuickQueueTest {
             flow.start("推荐标签",List.of(first),true);
             advance();
             assertTrue(reviewGrid(dialog().getWindow().getDecorView()).tap(0));
-            action("跳过");
+            action("下一项");
             var edited=flow.memory.edits.get(first.key());
             assertEquals(1,edited.selected.size());
             flow.pending();settle();
@@ -318,11 +318,11 @@ public class AssistQuickQueueTest {
             assertTrue(reviewGrid(root).tap(0));
             for(int i=0;i<10;i++){
                 Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(250));
-                assertTrue(ActivitySmokeTest.text(root,"跳过").performClick());advance();
+                assertTrue(ActivitySmokeTest.text(root,"下一项").performClick());advance();
             }
             assertNotNull(containing(root,"11 / 13"));
             for(int i=0;i<10;i++){
-                assertTrue(ActivitySmokeTest.text(root,"上一个").performClick());advance();
+                assertTrue(ActivitySmokeTest.text(root,"上一项").performClick());advance();
             }
             assertNotNull(containing(root,"1 / 13"));
             assertNotNull(containing(root,"已选 1 / 2 张"));

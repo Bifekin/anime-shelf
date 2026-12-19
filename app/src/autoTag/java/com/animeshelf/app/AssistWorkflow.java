@@ -39,7 +39,7 @@ final class AssistWorkflow {
     private AssistRank.Result indexed;
     private AssistReviewPane pane;
     private volatile int generation;
-    private boolean disposed,paused,navigationReady;
+    private boolean disposed,paused,navigationReady,inputPaused;
     private Prepared prefetched;
     private record Prepared(String key,AssistSelectionIndex index,AssistStore.ReviewImages found,AssistRecommendationCache.ReviewRevision revision){}
 
@@ -155,6 +155,21 @@ final class AssistWorkflow {
     boolean reviewing(){return active()||memory.single!=null||pane!=null;}
     private String currentKey(){return active()?memory.open.keys.get(memory.open.at):memory.single;}
     void remember(){if(pane!=null)pane.remember();}
+    // A short task switch can pause and resume without ever stopping the Activity.
+    // Suspend input independently of the background read generation in that case.
+    void pauseInput(){
+        inputPaused=true;
+        if(active()&&pane!=null)pane.suspendNavigation();
+    }
+    void resumeInput(){
+        if(!inputPaused||disposed)return;
+        inputPaused=false;
+        if(!paused&&active()&&pane!=null&&navigationReady)pane.restoreNavigation();
+    }
+    private boolean canNavigate(){
+        return active()&&navigationReady&&!inputPaused&&!paused&&!disposed&&pane!=null
+                &&pane.sheet.navigation.top(pane.sheet.dialog);
+    }
     void pause(){pending.cancel();remember();paused=true;generation++;prefetched=null;}
     void destroy(){
         disposed=true;generation++;prefetched=null;
@@ -213,7 +228,7 @@ final class AssistWorkflow {
         else Ui.toast(a,summary);
     }
     void move(int step,boolean confirmed){
-        if(!active()||!navigationReady||paused||disposed)return;
+        if(!canNavigate())return;
         Route route=memory.open;
         if(step<0&&route.at==0)return;
         navigationReady=false;
@@ -256,7 +271,7 @@ final class AssistWorkflow {
         Row live=resolve(key);
         // Only an explicit action may move the cursor, including after a refresh or a back step.
         if(live==null||state.ignored.containsKey(key)||state.ignored.containsKey(live.key())){
-            if(active())unavailable(live==null?"候选已变化，请重试或跳过":"此候选已忽略");
+            if(active())unavailable(live==null?"候选已变化，请重试或查看下一项":"此候选已忽略");
             else if(pane!=null)pane.sheet.navigation.close();
             else closed();
             return;
@@ -268,7 +283,7 @@ final class AssistWorkflow {
         AssistCheckSelection choice=memory.edits.get(key);
         Confirmation prior=state.staged.get(AssistRank.rowKey(target.id,item.feature));
         Set<Long> retained=extras(choice,prior);
-        if(pane!=null)pane.loading("正在准备「"+target.label+"」…");
+        if(pane!=null)pane.preparing(target.label);
 
         TaskUi.interactionWorker.execute(()->{
             if(ticket!=generation)return;
@@ -361,7 +376,7 @@ final class AssistWorkflow {
     private void bind(Row row,Target target,AssistStore.ReviewImages found,AssistDialogs.Navigator nav){
         String key=currentKey();
         if(found.eligible().isEmpty()&&active()){
-            unavailable("当前候选没有可核对的图片，请重试或跳过");
+            unavailable("当前候选没有可核对的图片，请重试或查看下一项");
             return;
         }
         var edit=memory.edits.computeIfAbsent(key,k->{
@@ -430,7 +445,7 @@ final class AssistWorkflow {
         a.persistReviewDraft();
     }
     void confirm(AssistReviewPane view){
-        if(pane!=view||view.loading||paused||disposed||active()&&!navigationReady||!a.requireRecommendations())return;
+        if(pane!=view||view.loading||paused||inputPaused||disposed||active()&&!canNavigate()||!a.requireRecommendations())return;
         Row row=view.row;
         Target target=view.target;
         long tag=target.id();

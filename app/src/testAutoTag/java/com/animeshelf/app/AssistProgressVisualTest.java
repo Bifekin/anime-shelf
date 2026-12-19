@@ -106,6 +106,12 @@ public class AssistProgressVisualTest {
             settle();
             rows.jump(0,0);
             draw(key+"-start",root,w,h,false);
+            View search=root.findViewById(R.id.btnSearch);
+            View sortIcon=root.findViewById(R.id.btnSort);
+            View menu=description(root,"辅助标注选项");
+            assertSame(description(root,"搜索推荐标签"),search);
+            assertTrue(search.getRight()<=sortIcon.getLeft());
+            assertTrue(sortIcon.getRight()<=menu.getLeft());
             assertTrue(rows.count()>35);
             TextView join=(TextView)description(root,"加入本批，蓝天");
             assertNotNull(join);
