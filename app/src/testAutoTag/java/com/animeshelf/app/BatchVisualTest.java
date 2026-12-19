@@ -196,9 +196,7 @@ public class BatchVisualTest {
             draw("home-all",content,390,844);
             assertFalse(filter.isSelected());
             checkFilterLabel(filter);
-            var menu=screen.showMenu();
-            assertTrue(menu.getMenu().performIdentifierAction(40,0));
-            menu.dismiss();
+            assertTrue(ActivitySmokeTest.text(content,"快速整理").performClick());
             settle(screen);
             draw("home-quick",content,390,844);
             PagedGrid pager=ReflectionHelpers.getField(screen,"pager");

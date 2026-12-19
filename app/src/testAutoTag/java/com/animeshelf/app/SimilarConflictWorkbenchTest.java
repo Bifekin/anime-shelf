@@ -117,9 +117,7 @@ public class SimilarConflictWorkbenchTest {
     }
     private static AlertDialog selectBatch(SimilarImagesActivity activity)throws Exception{
         idle(activity);
-        var menu=activity.showMenu();
-        assertTrue(menu.getMenu().performIdentifierAction(40,0));
-        menu.dismiss();
+        press(ActivitySmokeTest.text(activity.findViewById(android.R.id.content),"快速整理"));
         idle(activity);
         PagedGrid pager=ReflectionHelpers.getField(activity,"pager");
         pager.selectAll();
@@ -441,8 +439,8 @@ public class SimilarConflictWorkbenchTest {
         assertEquals(2,store.ignoreSelection(List.of(a,b),null,q,"demo",FileJobs.epoch(context)).size());
         try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
             var owner=host.get();idle(owner);
-            var menu=owner.showMenu();
-            assertTrue(menu.getMenu().performIdentifierAction(40,0));menu.dismiss();idle(owner);
+            press(ActivitySmokeTest.text(owner.findViewById(android.R.id.content),"快速整理"));
+            idle(owner);
             Button filter=ReflectionHelpers.getField(owner,"crossFilter");
             press(filter);
             var sheet=ShadowAlertDialog.getLatestAlertDialog();

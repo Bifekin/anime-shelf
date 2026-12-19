@@ -536,8 +536,9 @@ public class SimilarImageClustersTest {
             assertEquals(a,viewer.getLongExtra("selectedId",-1));
             assertEquals(a,LibraryQuery.parse(viewer.getStringExtra("query")).id);
             var menu=activity.showMenu();
-            assertTrue(menu.getMenu().performIdentifierAction(40,0));
+            assertNull(menu.getMenu().findItem(40));
             menu.dismiss();
+            assertTrue(ActivitySmokeTest.text(activity.findViewById(android.R.id.content),"快速整理").performClick());
             drain(activity);
             GalleryInteractionTest.layout(grid,360,540);
             header=(ViewGroup)grid.getChildAt(0);
@@ -564,7 +565,7 @@ public class SimilarImageClustersTest {
             assertEquals("退出整理",quick.getText().toString());
             assertEquals(View.VISIBLE,quick.getVisibility());
             menu=activity.showMenu();
-            assertEquals("退出整理",menu.getMenu().findItem(40).getTitle());
+            assertNull(menu.getMenu().findItem(40));
             menu.dismiss();
             activity.onBackPressed();
             drain(activity);

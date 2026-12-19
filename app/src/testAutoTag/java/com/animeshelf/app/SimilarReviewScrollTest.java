@@ -78,9 +78,8 @@ public class SimilarReviewScrollTest {
         reader = ReflectionHelpers.getField(activity, "reader");
         grid = ReflectionHelpers.getField(activity, "grid");
         settle();
-        var menu = activity.showMenu();
-        assertTrue(menu.getMenu().performIdentifierAction(40, 0));
-        menu.dismiss();
+        Button quick = ReflectionHelpers.getField(activity, "quick");
+        assertTrue(quick.performClick());
         settle();
         assertEquals(GROUPS, grid.sectionCount());
         assertTrue(pager.query.onlyPendingSimilar);

@@ -773,8 +773,6 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         return MediaBrowseUi.menu(this, selectBtn, currentQuery(), this::presentation, () -> {}, menu -> {
             var items = menu.getMenu();
             items.removeItem(2);
-            items.add(3,40,22,similarReviewMode?"退出整理":"快速整理堆叠")
-                    .setOnMenuItemClickListener(item->{setReviewMode(!similarReviewMode);return true;});
             if(batches.canRecover())items.add(3,54,26,"继续未完成的文件任务").setEnabled(!running)
                     .setOnMenuItemClickListener(item->{if(!running)batches.recover();return true;});
             int ignored=review.ignoredCount();

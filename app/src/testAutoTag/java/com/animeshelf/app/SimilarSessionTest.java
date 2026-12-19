@@ -162,7 +162,7 @@ public class SimilarSessionTest {
         }finally{slow.countDown();}
     }
 
-    @Test public void displayedOrderIsAlsoTheViewerOrder(){
+    @Test public void displayedOrderIsAlsoTheViewerOrder() throws Exception {
         add(7,7,"A","a.jpg",20,null);
         add(42,7,"A","z.jpg",10,null);
         add(105,7,"A","m.jpg",30,null);
@@ -170,6 +170,7 @@ public class SimilarSessionTest {
         add(4,3,"B","b.jpg",40,null);
         try(var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()){
             var owner=host.get();
+            settle(owner);
             LibraryQuery scope=ReflectionHelpers.callInstanceMethod(owner,"currentQuery");
             List<Long> displayed=MediaSections.groupIds(db,scope,"7");
             assertEquals(List.of(42L,7L,105L),displayed);
@@ -178,6 +179,7 @@ public class SimilarSessionTest {
                 item.similarLeader=7;
                 ReflectionHelpers.callInstanceMethod(owner,"openImage",ReflectionHelpers.ClassParameter.from(Models.MediaItem.class,item));
                 Intent launch=Shadows.shadowOf(owner).getNextStartedActivity();
+                assertNotNull(launch);
                 assertEquals(id,launch.getLongExtra("selectedId",0));
                 var opened=LibraryQuery.parse(launch.getStringExtra("query")).ids(db);
                 assertEquals(displayed,opened);
@@ -490,12 +492,17 @@ public class SimilarSessionTest {
             settle(a);
             assertEquals(2,grid.total);
             assertEquals(2,grid.query.similarState);
+            android.widget.Button quick=ReflectionHelpers.getField(a,"quick");
             for(int pass=0;pass<2;pass++){
                 var menu=a.showMenu();
+                assertNull(menu.getMenu().findItem(40));
                 assertNull(menu.getMenu().findItem(41));
                 assertNull(menu.getMenu().findItem(53));
-                menu.getMenu().performIdentifierAction(40,0);
-                menu.dismiss();settle(a);
+                menu.dismiss();
+                assertEquals(pass==0?"快速整理":"退出整理",quick.getText().toString());
+                assertTrue(quick.performClick());
+                settle(a);
+                assertEquals(pass==0?"退出整理":"快速整理",quick.getText().toString());
                 assertEquals(2,grid.query.similarState);
                 assertEquals(2,grid.total);
             }
