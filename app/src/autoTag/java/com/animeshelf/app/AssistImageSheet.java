@@ -32,13 +32,7 @@ final class AssistImageSheet {
         return raw<0?null:raw;
     }
     private LongConsumer editablePreview;
-    Button reviewButton;
-    void reviewButton(Runnable callback){
-        reviewButton=AssistDialogs.button(activity,"核对");
-        ActionStyle.choice(reviewButton,false);
-        reviewButton.setOnClickListener(v->callback.run());
-        ((LinearLayout)heading.getParent()).addView(reviewButton,1,new LinearLayout.LayoutParams(-2,-2));
-    }
+    private Runnable onReview;
     private final List<java.util.function.Consumer<View>> callbacks=new ArrayList<>();
     private final List<String> labels=new ArrayList<>();
     private final Set<Integer> attached=new HashSet<>();
@@ -276,6 +270,7 @@ final class AssistImageSheet {
     AssistImageSheet scores(Map<Long,Integer> scores){this.scores=scores;return this;}
     AssistImageSheet action(String label,Runnable callback){labels.add(label);callbacks.add(v->callback.run());return this;}
     AssistImageSheet open(String label,Runnable callback){return popup(label,v->callback.run());}
+    AssistImageSheet review(Runnable callback){onReview=callback;return this;}
     AssistImageSheet popup(String label,java.util.function.Consumer<View> callback){attached.add(labels.size());labels.add(label);callbacks.add(callback);return this;}
     AssistImageSheet details(String text){
         ScrollView scroll=new ScrollView(activity);TextView description=Ui.muted(activity,text);scroll.addView(description);
@@ -308,9 +303,16 @@ final class AssistImageSheet {
         if(pane!=null){navigation.push(dialog);sizeGrid();return dialog;}
         buildQuickActions();
         for(int i=0;i<labels.size();i++){int index=i;Button button=AssistDialogs.button(activity,labels.get(i));
-            if(reviewButton!=null)ActionStyle.compactSize(button,0,34);
+            if(onReview!=null)ActionStyle.compactSize(button,0,34);
             actions.addView(button,new LinearLayout.LayoutParams(-2,-2));
             button.setOnClickListener(v->{if(!attached.contains(index))dialog.dismiss();callbacks.get(index).accept(v);});
+        }
+        if(onReview!=null){
+            actions.setPadding(0,Ui.dp(activity,6),0,0);
+            Button confirm=AssistDialogs.button(activity,"核对");
+            ActionStyle.primary(confirm);
+            confirm.setOnClickListener(v->{if(pane==null&&navigation.top(dialog))onReview.run();});
+            actions.addView(confirm,new LinearLayout.LayoutParams(-2,-2));
         }
         sync();navigation.push(dialog);
         sizeGrid();

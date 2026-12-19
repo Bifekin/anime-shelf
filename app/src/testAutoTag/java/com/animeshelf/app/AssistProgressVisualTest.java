@@ -151,6 +151,18 @@ public class AssistProgressVisualTest {
             View images=dialog().getWindow().getDecorView();
             assertEquals(48,reviewGrid(images).count());
             draw(key+"-preview",images,dialogWidth,h,true);
+            var check=(TextView)ActivitySmokeTest.text(images,"核对");
+            assertNotNull(check);
+            var footer=(SearchWrap)check.getParent();
+            assertEquals(3,footer.getChildCount());
+            assertSame(footer.getChildAt(2),check);
+            assertEquals(footer.getWidth()-footer.getPaddingRight(),check.getRight());
+            assertTrue(check.getTop()>=Ui.dp(owner,6));
+            assertTrue(check.getTop()>=footer.getChildAt(1).getTop());
+            assertEquals(GalleryPalette.of(owner).onFill,check.getCurrentTextColor());
+            assertNotNull(ActivitySmokeTest.text(images,"忽略标签"));
+            assertNull(ActivitySmokeTest.text(images,"关联标签"));
+            assertNull(ActivitySmokeTest.text(images,"新建标签"));
             dialog().dismiss();
             settle();
             row(rows,"蓝天 · ");

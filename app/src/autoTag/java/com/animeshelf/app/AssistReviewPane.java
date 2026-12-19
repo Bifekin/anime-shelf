@@ -47,7 +47,6 @@ final class AssistReviewPane {
         nav.closed=flow::closed;
         LinearLayout header=(LinearLayout)sheet.heading.getParent();
         menu=ToolbarIcons.button(a,"moreHorizontal","核对选项",this::options);
-        if(sheet.reviewButton!=null)header.removeView(sheet.reviewButton);
         header.addView(menu,1);
         context=Ui.muted(a,"");
         context.setTextSize(12);

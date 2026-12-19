@@ -71,14 +71,6 @@ final class AssistDialogs {
             List<AlertDialog> old=new ArrayList<>(pages);pages.clear();for(AlertDialog page:old)page.dismiss();push(dialog);
         }
     }
-    static void input(Activity activity,Navigator nav,String title,String initial,BiConsumer<AlertDialog,String> saved){
-        LinearLayout body=TagUi.column(activity);body.setPadding(Ui.dp(activity,20),0,Ui.dp(activity,20),Ui.dp(activity,8));
-        EditText input=TagUi.field(activity,"标签名称");input.setText(initial);body.addView(input);
-        AlertDialog dialog=new GalleryDialogBuilder(activity).setTitle(title).setView(body).setNegativeButton("取消",null).setPositiveButton("保存",null).create();
-        nav.push(dialog);dialog.getButton(-1).setOnClickListener(v->{String name=input.getText().toString().trim();if(name.isEmpty()){input.setError("请输入标签名称");return;}saved.accept(dialog,name);});
-        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-    }
-
     private static final class SearchListAdapter extends BaseAdapter {
         private final LayoutInflater inflater;
         private List<String> items=Collections.emptyList();

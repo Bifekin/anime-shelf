@@ -3,24 +3,19 @@ package com.animeshelf.app;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
-import android.os.SystemClock;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.Menu;
 import android.view.View;
 import android.widget.ArrayAdapter;
-import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.PopupMenu;
-import android.widget.TextView;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -30,43 +25,19 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.function.IntConsumer;
 import java.util.zip.Inflater;
 
-/** Owns candidate review sheets, accept/reject/ignore flows, tag association, and viewer handoff. */
+/** Candidate review, ignore and correction actions, and viewer handoff. */
 final class AssistReviewController {
-    private record LinkedReview(AssistRank.Row row, Models.Tag tag, AssistStore.ReviewImages images) {}
-
     private final AssistActivity activity;
     private final AssistStateHolder state;
 
     private AssistImageSheet reviewingSheet;
-    private final Map<String, LinkedReview> readyAssociations = new LinkedHashMap<>();
-    private boolean associationRunning;
     private volatile int previewTicket;
-    private LinearLayout associationBar;
-    private TextView associationStatus;
-    private Button associationReview;
 
     AssistReviewController(AssistActivity activity, AssistStateHolder state) {
         this.activity = activity;
         this.state = state;
-    }
-
-    void bindAssociationBar(LinearLayout bar, TextView status, Button review) {
-        this.associationBar = bar;
-        this.associationStatus = status;
-        this.associationReview = review;
-        review.setOnClickListener(this::openAssociation);
-    }
-
-    boolean isAssociationRunning() {
-        return associationRunning;
-    }
-
-    void clearAssociations() {
-        readyAssociations.clear();
-        updateAssociation(null);
     }
 
     void syncGlobalIgnores(List<AssistStore.Ignore> rules, Map<String, Long> links) {
@@ -117,25 +88,9 @@ final class AssistReviewController {
 
     private void previewCandidate(AssistRank.Row row,List<Models.MediaItem> matches) {
         AssistImageSheet sheet = candidateSheet(row, row.title + " · 推荐图片", matches, null).browseProgress().copyTitle(row.title);
-        boolean artist = AssistRank.artist(row.feature);
-        String create = artist ? "新建画师标签" : AssistRank.role(row.feature) ? "新建角色标签" : "新建标签";
-        sheet.reviewButton(()->activity.workflow().fromPreview(row,sheet));
-        sheet.open("新建标签", () -> AssistDialogs.input(activity, sheet.navigation, create, row.title, (form, value) -> {
-            String name = value.trim();
-            if (name.isEmpty()) { Ui.toast(activity, "请输入标签名称"); return; }
-            activity.work(() -> activity.currentStore().createLinkedTag(row.feature.key(), name), created -> {
-                Models.Tag tag = created.tag();
-                if (created.created()) state.createdTags.add(tag.id);
-                boolean continueReview = form.isShowing();
-                if (continueReview) form.dismiss();
-                activity.definitionChanged(continueReview
-                        ? () -> { if (sheet.dialog.isShowing()) choose(row, tag.id, row.feature.key(), tag.name, sheet.navigation); }
-                        : null);
-            });
-        }));
-        sheet.open("关联标签", () -> chooseExisting(artist, sheet.navigation, (form, tag) -> associate(row, tag, sheet.navigation)))
-                .popup("忽略标签", anchor -> ignoreMenu(row, false, anchor, sheet.dialog::dismiss))
-                .open("不符合", () -> rejectCandidate(row, matches, sheet.navigation));
+        sheet.popup("忽略标签", anchor -> ignoreMenu(row, false, anchor, sheet.dialog::dismiss))
+                .open("不符合", () -> rejectCandidate(row, matches, sheet.navigation))
+                .review(() -> activity.workflow().fromPreview(row, sheet));
         sheet.show();
     }
 
@@ -381,10 +336,7 @@ final class AssistReviewController {
     }
 
     private void choose(AssistRank.Row row, long tag, String feature, String name) {
-        choose(row, tag, feature, name, new AssistDialogs.Navigator());
-    }
-
-    private void choose(AssistRank.Row row, long tag, String feature, String name, AssistDialogs.Navigator navigation) {
+        AssistDialogs.Navigator navigation = new AssistDialogs.Navigator();
         if (name.isEmpty()) { Ui.toast(activity, "请输入标签名称"); return; }
         AssistStore current = activity.currentStore();
         String stageKey = AssistRank.rowKey(tag, row.feature);
@@ -398,14 +350,8 @@ final class AssistReviewController {
                 try { extra.addAll(SelectionStore.read(activity, draft)); }
                 catch (IOException unavailable) { /* The review reports an expired draft when it opens. */ }
             }
-            return prepareReview(current, index, row, tag, feature, extra, ignored -> {});
+            return current.reviewImages(index.candidates(row, extra), tag, row.tag > 0 ? null : feature, ignored -> {});
         }, found -> { if(activity.index()==index&&navigation.active())showReview(row, tag, feature, name, found, navigation); });
-    }
-
-    private static AssistStore.ReviewImages prepareReview(AssistStore current, AssistSelectionIndex index,
-                                                          AssistRank.Row row, long tag, String feature,
-                                                          Set<Long> retained, IntConsumer progress) {
-        return current.reviewImages(index.candidates(row,retained),tag,row.tag>0?null:feature,progress);
     }
 
     String reviewKey(String stageKey, String name) {
@@ -467,74 +413,6 @@ final class AssistReviewController {
             }
         }
         activity.workflow().detail(row,tag,name,found,navigation,checked);
-    }
-
-    private void associate(AssistRank.Row row, Models.Tag tag, AssistDialogs.Navigator navigation) {
-        if (!activity.requireRecommendations()) return;
-        AssistStore current = activity.currentStore();
-        AssistSelectionIndex index=activity.index();
-        int total = row.scores.size();
-        navigation.close();
-        associationRunning = true;
-        activity.render();
-        updateAssociation("正在关联「" + tag.name + "」…");
-        TaskUi.associationWorker.execute(() -> {
-            boolean saved = false;
-            try {
-                current.link(row.feature.key(), tag.id);
-                saved = true;
-                activity.sendBroadcast(new Intent(activity.getPackageName() + ".FILES_CHANGED").setPackage(activity.getPackageName()));
-                activity.runOnUiThread(() -> { if (activity.alive()) updateAssociation("正在准备「" + tag.name + "」 · 0 / " + total + " 张"); });
-                long[] lastUpdate = {0};
-                AssistStore.ReviewImages found = prepareReview(current, index, row, tag.id, row.feature.key(), Set.of(), done -> {
-                    long now = SystemClock.elapsedRealtime();
-                    if (done != total && now - lastUpdate[0] < 150) return;
-                    lastUpdate[0] = now;
-                    activity.runOnUiThread(() -> {
-                        if (activity.alive()) updateAssociation("正在准备「" + tag.name + "」 · " + done + " / " + total + " 张");
-                    });
-                });
-                activity.runOnUiThread(() -> finishAssociation(true, new LinkedReview(row, tag, found), null));
-            } catch (Exception error) {
-                boolean linked = saved;
-                activity.runOnUiThread(() -> finishAssociation(linked, null, SidecarManager.message(error)));
-            }
-        });
-    }
-
-    private void finishAssociation(boolean saved, LinkedReview ready, String error) {
-        if (!activity.alive()) return;
-        associationRunning = false;
-        if (saved) { activity.reportChange(); activity.refresh(); }
-        if (ready != null) readyAssociations.put(ready.row().feature.key(), ready);
-        updateAssociation(error == null ? null : (saved ? "标签已关联，读取核对图片失败 · " : "关联失败 · ") + error);
-        activity.render();
-        activity.resumeQueuedRefresh();
-    }
-
-    void updateAssociation(String status) {
-        if (associationBar == null) return;
-        boolean ready = !readyAssociations.isEmpty();
-        associationStatus.setText(status != null ? status : readyAssociations.size() + " 项关联待核对");
-        associationBar.setVisibility(status != null || ready ? View.VISIBLE : View.GONE);
-        associationReview.setVisibility(ready ? View.VISIBLE : View.GONE);
-    }
-
-    private void openAssociation(View anchor) {
-        if (readyAssociations.isEmpty() || !activity.requireRecommendations()) return;
-        if (readyAssociations.size() == 1) { openAssociation(readyAssociations.keySet().iterator().next()); return; }
-        PopupMenu menu = new PopupMenu(activity, anchor);
-        readyAssociations.forEach((key, value) -> menu.getMenu().add(value.tag().name + " · " + value.row().title)
-                .setOnMenuItemClickListener(item -> { openAssociation(key); return true; }));
-        menu.show();
-    }
-
-    private void openAssociation(String key) {
-        if (!activity.requireRecommendations()) return;
-        LinkedReview ready = readyAssociations.remove(key);
-        if (ready == null) return;
-        if (!associationRunning) updateAssociation(null);
-        showReview(ready.row(), ready.tag().id, key, ready.tag().name, ready.images(), new AssistDialogs.Navigator());
     }
 
     private static List<Long> mediaIds(List<Models.MediaItem> items) {

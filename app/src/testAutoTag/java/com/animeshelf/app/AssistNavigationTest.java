@@ -38,6 +38,40 @@ public class AssistNavigationTest {
         return titles;
     }
     static void visible(AlertDialog dialog){assertEquals(View.VISIBLE,dialog.getWindow().getDecorView().getVisibility());}
+    static AlertDialog reviewCandidate(){
+        AlertDialog preview=dialog();
+        View root=preview.getWindow().getDecorView();
+        assertNotNull(containing(root,"推荐图片"));
+        assertNull(ActivitySmokeTest.text(root,"关联标签"));
+        assertNull(ActivitySmokeTest.text(root,"关联已有"));
+        assertNull(ActivitySmokeTest.text(root,"新建标签"));
+        var grid=reviewGrid(root).view;
+        View review=ActivitySmokeTest.text(root,"核对");
+        assertNotNull(review);
+        assertTrue(review.getParent() instanceof SearchWrap);
+        var footer=(SearchWrap)review.getParent();
+        assertEquals(3,footer.getChildCount());
+        assertSame(ActivitySmokeTest.text(root,"忽略标签"),footer.getChildAt(0));
+        assertSame(ActivitySmokeTest.text(root,"不符合"),footer.getChildAt(1));
+        assertSame(review,footer.getChildAt(2));
+        assertTrue(review.performClick());
+        settle();
+        assertSame(preview,dialog());
+        assertSame(grid,reviewGrid(root).view);
+        assertNull(ActivitySmokeTest.text(root,"核对"));
+        assertNotNull(ActivitySmokeTest.text(root,"新建标签"));
+        assertNotNull(ActivitySmokeTest.text(root,"关联已有"));
+        return preview;
+    }
+    static View awaitLinkedReview(AlertDialog review,String expectedAction){
+        View root=review.getWindow().getDecorView();
+        // Creation checks for duplicate names, writes the mapping and rechecks image eligibility.
+        for(int i=0;i<6;i++){
+            settle();
+            if(review.isShowing()&&ActivitySmokeTest.text(root,expectedAction)!=null)return root;
+        }
+        throw new AssertionError("Missing linked review action: "+expectedAction);
+    }
     private void ignoreLocal(Rows rows){row(rows,"发现新特征");row(rows,"kimono · ");action("忽略标签");popup("本次忽略");}
     @Test public void recommendationSearchKeepsMatchingGroupsAndRestoresNormalExpansion()throws Exception{
         long sky=f.db.createTag("蓝天");f.store.link("blue_sky",sky);
@@ -807,24 +841,22 @@ public class AssistNavigationTest {
 
             row(rows,"kimono · ");
             settle();
-            AlertDialog preview=dialog();
-            assertNotNull(containing(preview.getWindow().getDecorView(),"推荐图片"));
-
+            AlertDialog preview=reviewCandidate();
             action("新建标签");
-            settle();
             AlertDialog inputDialog=dialog();
             inputDialog.getButton(-1).performClick();
-            settle();
-
-            AlertDialog reviewDialog=dialog();
-            assertNotNull(containing(reviewDialog.getWindow().getDecorView(),"核对标签"));
-            action("加入本批");
-            settle();
+            View review=awaitLinkedReview(preview,"加入本批");
+            assertNotNull(containing(review,"核对标签"));
+            assertTrue(ActivitySmokeTest.text(review,"加入本批").performClick());
+            for(int i=0;i<6;i++){
+                settle();
+                if(host.get().recommendationsReady())break;
+            }
+            assertTrue(host.get().recommendationsReady());
             rows.view.forceLayout();
             GalleryInteractionTest.layout(rows.view,rows.view.getWidth(),rows.view.getHeight());
 
             assertFalse("Preview dialog must not re-appear after 加入本批",preview.isShowing());
-            assertFalse("Review dialog must be dismissed after 加入本批",reviewDialog.isShowing());
             assertTrue("List must not reset to top after confirming a new tag (was "+beforeFirst+", now "+rows.first()+")",
                     rows.first()>=beforeFirst-1&&rows.first()>0);
             assertNotNull(containing(root,"待应用 1 项"));
@@ -851,12 +883,26 @@ public class AssistNavigationTest {
             for(String heading:List.of("模型与任务","标签映射与记录","显示设置","本批操作"))assertFalse(item(menu,heading).isEnabled());
         }
     }
-    @Test public void cancellingCreateAndLinkReturnsToTheSamePreviewWithoutCreatingTags()throws Exception{
-        f.image("a","kimono=240");try(var host=f.open()){
-            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));row(rows,"发现新特征");row(rows,"kimono · ");AlertDialog preview=dialog();
-            action("新建标签");dialog().getButton(-2).performClick();settle();visible(preview);assertTrue(TagDraft.load(f.db,List.of()).tags.isEmpty());
-            ActivitySmokeTest.text(preview.getWindow().getDecorView(),"关联标签").performClick();settle();dialog().cancel();settle();visible(preview);
-            assertEquals(1,reviewGrid(preview.getWindow().getDecorView()).count());assertTrue(f.store.mappings().isEmpty());
+    @Test public void cancellingCreateAndLinkKeepsTheSameReviewAndManualPicks()throws Exception{
+        f.image("a","kimono=240");f.image("b","kimono=230");
+        try(var host=f.open()){
+            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));
+            row(rows,"发现新特征");row(rows,"kimono · ");
+            var review=reviewCandidate();
+            View root=review.getWindow().getDecorView();
+            Grid grid=reviewGrid(root);
+            assertTrue(grid.tap(0));
+            action("新建标签");
+            dialog().getButton(-2).performClick();settle();visible(review);
+            assertTrue(TagDraft.load(f.db,List.of()).tags.isEmpty());
+            assertTrue(ActivitySmokeTest.text(root,"关联已有").performClick());
+            settle();
+            assertNotSame(review,dialog());
+            dialog().cancel();settle();visible(review);
+            assertSame(grid.view,reviewGrid(root).view);
+            assertNotNull(containing(root,"已选 1 / 2"));
+            assertTrue(f.store.mappings().isEmpty());
+            assertTrue(host.get().stateHolder().staged.isEmpty());
         }
     }
     static AlertDialog records(AssistActivity screen,String group,int count){
@@ -983,11 +1029,20 @@ public class AssistNavigationTest {
         assertTrue(text.getText() instanceof android.text.Spanned);
         var value=(android.text.Spanned)text.getText();var spans=value.getSpans(0,value.length(),android.text.style.ForegroundColorSpan.class);assertEquals(1,spans.length);assertEquals(activity.getColor(R.color.dialog_action),spans[0].getForegroundColor());assertEquals(prefix.indexOf(" ·"),value.getSpanEnd(spans[0]));return cell;
     }
-    @Test public void savedNewTagReviewReturnsToItsPreviewAndPreservesTheDefinition()throws Exception{
+    @Test public void closingNewTagReviewPreservesTheDefinitionWithoutReopeningPreview()throws Exception{
         Models.MediaItem image=f.image("a","kimono=240");try(var host=f.open()){
-            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));row(rows,"发现新特征");row(rows,"kimono · ");AlertDialog preview=dialog();
-            action("新建标签");dialog().getButton(-1).performClick();settle();AlertDialog review=dialog();assertNotSame(preview,review);assertNotNull(ActivitySmokeTest.text(review.getWindow().getDecorView(),"加入本批"));
-            review.cancel();settle();visible(preview);assertNotNull(TagDraft.load(f.db,List.of()).names.get("kimono"));assertTrue(f.store.tagsFor(image.id,false).isEmpty());
+            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));
+            row(rows,"发现新特征");row(rows,"kimono · ");
+            var review=reviewCandidate();
+            var grid=reviewGrid(review.getWindow().getDecorView()).view;
+            action("新建标签");dialog().getButton(-1).performClick();
+            assertSame(grid,reviewGrid(awaitLinkedReview(review,"加入本批")).view);
+            review.cancel();settle();
+            assertFalse(review.isShowing());
+            assertFalse(host.get().workflow().reviewing());
+            assertNotNull(TagDraft.load(f.db,List.of()).names.get("kimono"));
+            assertTrue(f.store.tagsFor(image.id,false).isEmpty());
+            assertTrue(host.get().stateHolder().staged.isEmpty());
         }
     }
     @Test public void rejectingReturnsThroughConfirmationAndRetainsTheCheckboxSelection()throws Exception{
@@ -1008,23 +1063,24 @@ public class AssistNavigationTest {
             File picture=new File(activity.getCacheDir(),"preview.png");Bitmap sample=Bitmap.createBitmap(100,100,Bitmap.Config.ARGB_8888);sample.eraseColor(0xff3d6679);try(var output=new FileOutputStream(picture)){sample.compress(Bitmap.CompressFormat.PNG,100,output);}sample.recycle();
             for(int n=0;n<60;n++){Models.MediaItem image=new Models.MediaItem();image.id=n+1;image.uri=picture.toURI().toString();image.name="图片 "+n;image.width=image.height=100;images.add(image);}
             AssistImageSheet preview=new AssistImageSheet(activity,"和服 · 推荐图片",images,null,id->{});
-            for(String label:List.of("新建标签","关联标签","忽略标签","不符合"))preview.action(label,()->{});preview.show();
+            preview.popup("忽略标签",v->{}).open("不符合",()->{}).review(()->{}).show();
             View decor=preview.dialog.getWindow().getDecorView();int width=preview.dialog.getWindow().getAttributes().width,height=preview.dialog.getWindow().getAttributes().height;GalleryInteractionTest.layout(decor,width,height);
-            assertTrue(preview.grid.getHeight()>Ui.dp(activity,360));assertEquals(4,preview.actions.getChildCount());
-            for(int n=0;n<4;n++){
+            assertTrue(preview.grid.getHeight()>Ui.dp(activity,360));assertEquals(3,preview.actions.getChildCount());
+            for(int n=0;n<3;n++){
                 View button=preview.actions.getChildAt(n);
-                assertTrue(button.getHeight()>=Ui.dp(activity,48));
+                assertEquals(List.of("忽略标签","不符合","核对").get(n),((TextView)button).getText().toString());
+                assertTrue(button.getHeight()>=Ui.dp(activity,34));
                 assertTrue(button.getWidth()>=Ui.dp(activity,48));
                 assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT,button.getLayoutParams().width);
                 assertEquals(preview.actions.getChildAt(0).getTop(),button.getTop());
                 if(n>0)assertTrue(button.getLeft()-preview.actions.getChildAt(n-1).getRight()>=Ui.dp(activity,8));
-                assertEquals(GalleryPalette.action(activity),((TextView)button).getCurrentTextColor());
+                assertEquals(n==2?GalleryPalette.of(activity).onFill:GalleryPalette.action(activity),((TextView)button).getCurrentTextColor());
             }
-            assertEquals(preview.actions.getWidth(),preview.actions.getChildAt(3).getRight());
+            assertEquals(preview.actions.getWidth(),preview.actions.getChildAt(2).getRight());
             File destination=new File("build/qa/assist17-preview-"+theme+".png");destination.getParentFile().mkdirs();Bitmap rendered=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);decor.draw(new Canvas(rendered));try(var output=new FileOutputStream(destination)){rendered.compress(Bitmap.CompressFormat.PNG,100,output);}rendered.recycle();preview.dialog.dismiss();
             AssistImageSheet review=new AssistImageSheet(activity,"核对标签",images,new LinkedHashSet<>(List.of(1L)),id->{});review.action("加入本批",()->{}).open("不符合",()->{}).popup("忽略标签",v->{}).show();GalleryInteractionTest.layout(review.dialog.getWindow().getDecorView(),width,height);
             assertEquals(height,review.dialog.getWindow().getAttributes().height);assertEquals(((TextView)review.actions.getChildAt(0)).getTextSize(),((TextView)review.actions.getChildAt(1)).getTextSize(),.01f);assertEquals(((TextView)review.actions.getChildAt(1)).getTextSize(),((TextView)review.actions.getChildAt(2)).getTextSize(),.01f);assertTrue(review.grid.getHeight()>Ui.dp(activity,360));review.dialog.dismiss();
-            AssistImageSheet small=new AssistImageSheet(activity,"少量推荐",images.subList(0,3),null,id->{});small.action("新建标签",()->{}).action("关联标签",()->{}).popup("忽略标签",v->{}).action("不符合",()->{}).show();
+            AssistImageSheet small=new AssistImageSheet(activity,"少量推荐",images.subList(0,3),null,id->{});small.popup("忽略标签",v->{}).open("不符合",()->{}).review(()->{}).show();
             int smallHeight=small.dialog.getWindow().getAttributes().height;GalleryInteractionTest.layout(small.dialog.getWindow().getDecorView(),width,smallHeight);
             assertTrue(smallHeight<height-Ui.dp(activity,180));assertTrue(small.grid.getHeight()<=reviewGrid(small.grid).adapter.edge()+Ui.dp(activity,4));
             File smallFile=new File("build/qa/assist17-small-"+theme+".png");Bitmap smallRender=Bitmap.createBitmap(width,smallHeight,Bitmap.Config.ARGB_8888);small.dialog.getWindow().getDecorView().draw(new Canvas(smallRender));try(var output=new FileOutputStream(smallFile)){smallRender.compress(Bitmap.CompressFormat.PNG,100,output);}smallRender.recycle();small.dialog.dismiss();

@@ -13,6 +13,8 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowToast;
 import static org.junit.Assert.*;
 import static com.animeshelf.app.AssistReviewTest.*;
+import static com.animeshelf.app.AssistNavigationTest.awaitLinkedReview;
+import static com.animeshelf.app.AssistNavigationTest.reviewCandidate;
 
 @RunWith(RobolectricTestRunner.class) @Config(sdk={29,34})
 public class AssistSessionTest {
@@ -21,52 +23,99 @@ public class AssistSessionTest {
     @After public void stop(){f.stop();}
     static Grid grid(){return reviewGrid(dialog().getWindow().getDecorView());}
     private void apply(AssistActivity activity){description(activity.findViewById(android.R.id.content),"应用已确认标签").performClick();settle();dialog().getButton(-1).performClick();settle();}
+    private static void awaitRecommendations(AssistActivity activity){
+        for(int i=0;i<6;i++){
+            settle();
+            if(activity.recommendationsReady())return;
+        }
+        fail("Recommendations were not published after editing a mapping");
+    }
     @Test public void creatingARecommendationTagPersistsItsDefinitionBeforeApplyingImages()throws Exception{
         Models.MediaItem image=f.image("a","kimono=240");
         try(var host=f.open()){
-            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));row(rows,"发现新特征");row(rows,"kimono · ");action("新建标签");
-            dialog().getButton(-1).performClick();settle();long id=TagDraft.load(f.db,List.of()).names.get("kimono");
+            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));
+            row(rows,"发现新特征");row(rows,"kimono · ");
+            var review=reviewCandidate();
+            action("新建标签");
+            assertTrue(dialog().getButton(-1).performClick());
+            View root=awaitLinkedReview(review,"加入本批");
+            long id=TagDraft.load(f.db,List.of()).names.get("kimono");
             assertTrue(id>0);assertEquals(Long.valueOf(id),f.store.mappings().get("kimono"));assertTrue(f.store.tagsFor(image.id,false).isEmpty());
-            description(dialog().getWindow().getDecorView(),"关闭核对窗口").performClick();settle();
+            assertTrue(description(root,"关闭核对窗口").performClick());settle();
+            assertFalse(review.isShowing());
+            assertTrue(host.get().stateHolder().staged.isEmpty());
             assertNotNull(f.db.getTag(id));assertTrue(f.store.tagsFor(image.id,false).isEmpty());
+        }
+    }
+    @Test public void linkingAnExistingTagKeepsManualExclusionsUntilApply()throws Exception{
+        long tag=f.db.createTag("服饰");
+        f.image("a","kimono=245");f.image("b","kimono=230");
+        try(var host=f.open()){
+            AssistActivity activity=host.get();
+            Rows rows=recommendationRows(activity.findViewById(android.R.id.content));
+            row(rows,"发现新特征");row(rows,"kimono · ");
+            var review=reviewCandidate();
+            Grid original=grid();
+            long removed=original.idAt(0),kept=original.idAt(1);
+            assertTrue(original.tap(0));
+            action("关联已有");
+            row(child(dialog().getWindow().getDecorView(),ListView.class),"服饰");
+            View root=awaitLinkedReview(review,"加入本批");
+            assertSame(original.view,reviewGrid(root).view);
+            assertNotNull(containing(root,"已选 1 / 2"));
+            assertEquals(Long.valueOf(tag),f.store.mappings().get("kimono"));
+            assertTrue(activity.stateHolder().staged.isEmpty());
+            assertTrue(ActivitySmokeTest.text(root,"加入本批").performClick());
+            awaitRecommendations(activity);
+            assertEquals(1,activity.stateHolder().staged.size());
+            var staged=activity.stateHolder().staged.values().iterator().next();
+            assertEquals(1,staged.images.size());
+            assertEquals(kept,staged.images.get(0).id);
+            assertTrue(f.store.tagsFor(removed,false).isEmpty());
+            assertTrue(f.store.tagsFor(kept,false).isEmpty());
+            apply(activity);
+            awaitRecommendations(activity);
+            assertEquals(Set.of(tag),f.store.tagsFor(kept,false));
+            assertTrue(f.store.tagsFor(removed,false).isEmpty());
+            assertFalse(f.store.rejected("kimono",removed));
         }
     }
     @Test public void anotherFeatureCanMapToANewlyAppliedTagWithoutAnEmptyGrid()throws Exception{
         Models.MediaItem a=f.image("a","blue_sky=240","cloud=235"),b=f.image("b","blue_sky=240","cloud=235");
         try(var host=f.open()){
             AssistActivity activity=host.get();Rows rows=recommendationRows(activity.findViewById(android.R.id.content));
-            row(rows,"发现新特征");row(rows,"blue sky · ");action("新建标签");child(dialog().getWindow().getDecorView(),EditText.class).setText("天空类");dialog().getButton(-1).performClick();settle();action("加入本批");apply(activity);
+            row(rows,"发现新特征");row(rows,"blue sky · ");
+            var skyReview=reviewCandidate();
+            action("新建标签");
+            child(dialog().getWindow().getDecorView(),EditText.class).setText("天空类");
+            assertTrue(dialog().getButton(-1).performClick());
+            assertTrue(ActivitySmokeTest.text(awaitLinkedReview(skyReview,"加入本批"),"加入本批").performClick());
+            awaitRecommendations(activity);
+            assertTrue(f.store.tagsFor(a.id,false).isEmpty());
+            assertTrue(f.store.tagsFor(b.id,false).isEmpty());
+            assertEquals(1,activity.stateHolder().staged.size());
+            apply(activity);
+            awaitRecommendations(activity);
             long tag=TagDraft.load(f.db,List.of()).names.get("天空类");assertEquals(Set.of(tag),f.store.tagsFor(a.id,false));
-            row(rows,"cloud · ");action("关联标签");
+            row(rows,"cloud · ");
+            var cloudReview=reviewCandidate();
+            var originalGrid=grid().view;
+            action("关联已有");
             AlertDialog picker=dialog();
-            var release=new java.util.concurrent.CountDownLatch(1);
-            TaskUi.associationWorker.execute(()->{
-                try{release.await(10,java.util.concurrent.TimeUnit.SECONDS);}
-                catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
-            });
-            View root=activity.findViewById(android.R.id.content);
-            try{
-                row(child(picker.getWindow().getDecorView(),ListView.class),"天空类");
-                assertFalse(picker.isShowing());
-                assertNotNull(containing(root,"正在关联"));
-                assertNull(f.store.mappings().get("cloud"));
-                row(rows,"角色候选");
-                int hidden=AssistNavigationTest.indexOf(rows,"没有把握足够的角色候选");
-                assertTrue(hidden>=0);
-                row(rows,"cloud · ");
-                assertTrue(dialog().isShowing());
-                assertNotNull(containing(dialog().getWindow().getDecorView(),"推荐图片"));
-                dialog().dismiss();
-            }finally{release.countDown();}
-            settle();
+            assertNull(f.store.mappings().get("cloud"));
+            row(child(picker.getWindow().getDecorView(),ListView.class),"天空类");
+            View root=awaitLinkedReview(cloudReview,"无新增");
+            assertFalse(picker.isShowing());
             assertEquals(Long.valueOf(tag),f.store.mappings().get("cloud"));
-            assertNotNull(containing(root,"1 项关联待核对"));
-            assertTrue(ActivitySmokeTest.text(root,"核对关联").performClick());
-            assertEquals(2,grid().count());assertNotNull(containing(dialog().getWindow().getDecorView(),"已标 2 张不重复加入"));
-            Grid grid=grid();View tile=grid.bind(0);assertTrue(tile.getContentDescription().toString().contains("已有此标签"));
-            assertFalse(ActivitySmokeTest.text(dialog().getWindow().getDecorView(),"无新增").isEnabled());
-            assertTrue(description(dialog().getWindow().getDecorView(),"关闭核对窗口").performClick());
-            settle();
+            assertNull(ActivitySmokeTest.text(activity.findViewById(android.R.id.content),"核对关联"));
+            Grid grid=reviewGrid(root);
+            assertSame(originalGrid,grid.view);
+            assertEquals(2,grid.count());
+            assertNotNull(containing(root,"已标 2 张不重复加入"));
+            assertTrue(grid.bind(0).getContentDescription().toString().contains("已有此标签"));
+            assertFalse(ActivitySmokeTest.text(root,"无新增").isEnabled());
+            assertTrue(description(root,"关闭核对窗口").performClick());
+            awaitRecommendations(activity);
             assertNotNull(containing(activity.findViewById(android.R.id.content),"待应用 0 项"));
             assertEquals(Set.of(tag),f.store.tagsFor(a.id,false));assertEquals(Set.of(tag),f.store.tagsFor(b.id,false));
             List<AssistMappingManager.Group> groups=AssistMappingManager.groups(f.store);assertEquals(1,groups.size());assertEquals(List.of("blue_sky","cloud"),groups.get(0).features());
@@ -137,9 +186,18 @@ public class AssistSessionTest {
     @Test public void characterAndArtistRowsUseTheSamePreviewSurface()throws Exception{
         f.image("a","hatsune_miku=245","kantoku=100");
         try(var host=f.open()){
-            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));row(rows,"角色候选");row(rows,"hatsune miku · ");assertEquals(1,grid().count());
-            assertNotNull(ActivitySmokeTest.text(dialog().getWindow().getDecorView(),"新建标签"));assertNull(ActivitySmokeTest.text(dialog().getWindow().getDecorView(),"下一项"));
-            description(dialog().getWindow().getDecorView(),"关闭核对窗口").performClick();row(rows,"画师候选");row(rows,"kantoku · ");assertEquals(1,grid().count());assertNotNull(ActivitySmokeTest.text(dialog().getWindow().getDecorView(),"新建标签"));
+            Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));
+            for(String[] candidate:List.of(new String[]{"角色候选","hatsune miku · "},new String[]{"画师候选","kantoku · "})){
+                row(rows,candidate[0]);row(rows,candidate[1]);
+                assertEquals(1,grid().count());
+                var review=reviewCandidate();
+                View root=review.getWindow().getDecorView();
+                assertNull(ActivitySmokeTest.text(root,"下一项"));
+                assertTrue(description(root,"关闭核对窗口").performClick());settle();
+                assertFalse(review.isShowing());
+            }
+            assertTrue(f.store.mappings().isEmpty());
+            assertTrue(host.get().stateHolder().staged.isEmpty());
         }
     }
     @Test public void applyingAnAlreadyReviewedArtistNeverOverwritesOrRecreatesEditedMappings()throws Exception{

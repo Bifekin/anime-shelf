@@ -24,7 +24,6 @@ public final class TaskUi {
     static final ExecutorService interactionWorker=serial("LibraryReads");
     static final ExecutorService quickWriteWorker=serial("QuickTagWrites");
     static final ExecutorService recommendationWorker=serial("ModelRecommendations");
-    static final ExecutorService associationWorker=serial("ModelAssociations");
     static final ExecutorService annotationWorker=serial("ModelAnnotations");
     static final ExecutorService presentationWorker=serial("ListUpdates");
     static final ThreadPoolExecutor albumReadWorker=createAlbumReadWorker();

@@ -252,7 +252,6 @@ final class AssistBatchPresenter {
             viewport.publish(lines,page,ready,applyChange);
             publishing=false;
             updateBatchActions();
-            activity.afterPublished();
         });
         updateBatchActions();
     }
@@ -735,7 +734,7 @@ final class AssistBatchPresenter {
     }
 
     void chooseEngine() {
-        if (AssistScanService.running || review.isAssociationRunning() || activity.isBusy() || applying || !state.staged.isEmpty()) {
+        if (AssistScanService.running || activity.isBusy() || !state.staged.isEmpty()) {
             Ui.toast(activity, "请先暂停识别或处理已加入本批的标签");
             return;
         }

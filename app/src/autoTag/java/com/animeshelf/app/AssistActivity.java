@@ -67,7 +67,6 @@ public final class AssistActivity extends BaseGalleryActivity {
     private TextView refreshStatus;
     private ProgressBar refreshProgress;
     private LinearLayout refreshBar;
-    private Runnable afterRefresh;
     private boolean restoreReviewDraft;
     private volatile int generation;
 
@@ -213,18 +212,6 @@ public final class AssistActivity extends BaseGalleryActivity {
         root.addView(presenter.filters(), new LinearLayout.LayoutParams(-1, -2));
         root.addView(listBody, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        LinearLayout associationBar = new LinearLayout(this);
-        associationBar.setGravity(Gravity.CENTER_VERTICAL);
-        associationBar.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 8), 0);
-        TextView associationStatus = Ui.muted(this, "");
-        associationStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        associationBar.addView(associationStatus, new LinearLayout.LayoutParams(0, -2, 1));
-        Button associationReview = Ui.button(this, "核对关联");
-        associationBar.addView(associationReview, new LinearLayout.LayoutParams(-2, Ui.dp(this, 48)));
-        associationBar.setVisibility(View.GONE);
-        root.addView(associationBar);
-        review.bindAssociationBar(associationBar, associationStatus, associationReview);
-
         TextView batchStatus = Ui.muted(this, "");
         batchStatus.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
         batchStatus.setVisibility(View.GONE);
@@ -268,19 +255,11 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
 
     private boolean mutationRunning() {
-        return busy || review.isAssociationRunning() || presenter.isApplying();
+        return busy || presenter.isApplying();
     }
 
     void resumeQueuedRefresh() {
         if (refreshQueued) refresh();
-        else afterPublished();
-    }
-
-    void afterPublished() {
-        if (!alive() || !registered || refreshQueued || afterRefresh == null || !recommendationsReady()) return;
-        Runnable next = afterRefresh;
-        afterRefresh = null;
-        next.run();
     }
     AssistStore currentStore() { return store; }
     AssistEngine currentEngine() { return engine; }
@@ -309,7 +288,6 @@ public final class AssistActivity extends BaseGalleryActivity {
             next.select(this);
             getIntent().removeExtra("taskModel");
             getIntent().removeExtra("autoStarted");
-            review.clearAssociations();
             result = new AssistRank.Result();
             state.ignored.clear();
             state.sessionTaskToken = null;
@@ -398,10 +376,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         setResult(RESULT_OK);
     }
 
-    void definitionChanged() { definitionChanged(null); }
-
-    void definitionChanged(Runnable next) {
-        afterRefresh = next;
+    void definitionChanged() {
         reportChange();
         sendBroadcast(new Intent(getPackageName() + ".FILES_CHANGED").setPackage(getPackageName()));
         refresh();

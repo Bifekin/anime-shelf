@@ -35,26 +35,23 @@ public class AssistForegroundTest {
         }finally{f.stop();}
     }
 
-    @Test public void continuationWaitsForLargeListPublication()throws Exception{
+    @Test public void definitionChangeKeepsActionsLockedUntilLargeListPublication()throws Exception{
         var f=new AssistReviewTest();f.setup();f.image("a","kimono=240");
         try(var host=f.open()){
             var activity=host.get();
             f.db.getWritableDatabase().execSQL("WITH RECURSIVE s(i) AS(SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<300)"
                     +" INSERT INTO assist_ignore_features(feature,label) SELECT 'key'||i,'entry'||i FROM s");
-            AtomicInteger callbacks=new AtomicInteger();
             var hold=new java.util.concurrent.CountDownLatch(1);
             var worker=TaskUi.presentationWorker.submit(()->hold.await(20,java.util.concurrent.TimeUnit.SECONDS));
             try{
-                activity.definitionChanged(()->{
-                    assertTrue(activity.recommendationsReady());
-                    callbacks.incrementAndGet();
-                });
+                activity.definitionChanged();
                 TaskUi.recommendationWorker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
                 org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-                assertFalse(activity.recommendationsReady());assertEquals(0,callbacks.get());
+                assertFalse(activity.recommendationsReady());
             }finally{hold.countDown();}
             assertTrue(worker.get());AssistReviewTest.settle();
-            assertEquals(1,callbacks.get());
+            assertTrue(activity.recommendationsReady());
+            assertEquals(300,activity.stateHolder().globalIgnores.size());
         }finally{f.stop();}
     }
 

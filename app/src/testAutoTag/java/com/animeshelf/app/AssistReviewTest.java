@@ -1,6 +1,8 @@
 package com.animeshelf.app;
 
 import static com.animeshelf.app.AssistRecyclerTestUi.*;
+import static com.animeshelf.app.AssistNavigationTest.awaitLinkedReview;
+import static com.animeshelf.app.AssistNavigationTest.reviewCandidate;
 
 import android.app.*;
 import android.content.*;
@@ -87,8 +89,12 @@ public class AssistReviewTest {
             assertTrue(ActivitySmokeTest.text(root,"全部").performClick());settle();
             row(rows,"蓝天 · ");settle();action("加入本批");
             assertEquals("蓝天 · 1/2 · 已核对 1 张",rows.textAt(AssistNavigationTest.indexOf(rows,"蓝天 · ")));
-            row(rows,"发现新特征");row(rows,"kimono · ");action("新建标签");
-            dialog().getButton(-1).performClick();settle();action("加入本批");
+            row(rows,"发现新特征");row(rows,"kimono · ");
+            var candidate=reviewCandidate();
+            action("新建标签");
+            assertTrue(dialog().getButton(-1).performClick());
+            assertTrue(ActivitySmokeTest.text(awaitLinkedReview(candidate,"加入本批"),"加入本批").performClick());
+            settle();
             assertEquals("kimono · 2/2 · 已核对 2 张",rows.textAt(AssistNavigationTest.indexOf(rows,"kimono · ")));
             assertNotNull(containing(root,"待应用 2 项"));assertTrue(apply.isEnabled());apply.performClick();settle();
             assertEquals("应用 2 项标签",Shadows.shadowOf(dialog()).getTitle());
@@ -123,7 +129,9 @@ public class AssistReviewTest {
             View root=host.get().findViewById(android.R.id.content);Rows rows=recommendationRows(root);
             row(rows,"发现新特征");row(rows,"kimono · ");AlertDialog preview=dialog();
             assertNotNull(reviewGrid(preview.getWindow().getDecorView()));assertNull(ActivitySmokeTest.text(preview.getWindow().getDecorView(),"预览"));
-            assertNotNull(ActivitySmokeTest.text(preview.getWindow().getDecorView(),"新建标签"));
+            assertNull(ActivitySmokeTest.text(preview.getWindow().getDecorView(),"新建标签"));
+            assertNull(ActivitySmokeTest.text(preview.getWindow().getDecorView(),"关联标签"));
+            assertNotNull(ActivitySmokeTest.text(preview.getWindow().getDecorView(),"核对"));
             description(preview.getWindow().getDecorView(),"关闭核对窗口").performClick();settle();assertFalse(preview.isShowing());assertSame(preview,dialog());
             row(rows,"kimono · ");preview=dialog();action("忽略标签");PopupMenu submenu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
             assertEquals(2,submenu.getMenu().size());submenu.dismiss();settle();assertSame(preview,dialog());assertTrue(preview.isShowing());
@@ -796,17 +804,16 @@ public class AssistReviewTest {
         try(var host=open()){
             View root=host.get().findViewById(android.R.id.content);Rows rows=recommendationRows(root);
             row(rows,"蓝天 · ");settle();action("加入本批");
-            row(rows,"发现新特征");row(rows,"sky · ");action("新建标签");
+            row(rows,"发现新特征");row(rows,"sky · ");
+            var alias=reviewCandidate();
+            action("新建标签");
             child(dialog().getWindow().getDecorView(),EditText.class).setText("蓝天");
             dialog().getButton(-1).performClick();
-            // Creating the alias, publishing recommendations and loading the sheet are separate jobs.
-            for(int attempt=0;attempt<12;attempt++){
-                ActivitySmokeTest.drain();
-                AlertDialog sheet=dialog();
-                if(sheet!=null&&sheet.isShowing()&&ActivitySmokeTest.text(sheet.getWindow().getDecorView(),"加入本批")!=null)break;
-            }
-            assertTrue(dialog().isShowing());
-            action("加入本批");
+            settle();
+            assertEquals("已有同名标签",Shadows.shadowOf(dialog()).getTitle());
+            assertTrue(dialog().getButton(-1).performClick());
+            assertTrue(ActivitySmokeTest.text(awaitLinkedReview(alias,"加入本批"),"加入本批").performClick());
+            settle();
             assertNotNull(containing(root,"待应用 1 项"));description(root,"应用已确认标签").performClick();settle();
             assertEquals("应用 1 项标签",Shadows.shadowOf(dialog()).getTitle());assertTrue(message().contains("蓝天 · 1 张"));assertFalse(message().contains("新增 · 蓝天"));assertTrue(message().contains("新增 1 条关联"));dialog().getButton(-2).performClick();
         }
