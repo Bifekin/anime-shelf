@@ -529,7 +529,8 @@ public class FileOperations {
             capabilityDir=new StorageAccess.Ref(null,dest.file.getParentFile());
         String sourceCanonical=SidecarManager.canonicalName(m),sourceFull=SidecarManager.legacyName(m);
         String canonicalName=SidecarManager.baseName(name)+".xmp",fullName=name+".xmp";
-        TransferDirectories.Listing from=directories.get(source),to=directories.get(dest);
+        String sourceName=m.hidden?new File(m.path).getName():m.name;
+        TransferDirectories.Listing from=directories.get(source,sourceName),to=directories.get(dest);
         // File.toURI() checks directory metadata. Reuse these identities for this transfer only.
         String sourceToken=source.token(),destToken=dest.token();
         File journalDir=storage.journalDir();
@@ -554,7 +555,7 @@ public class FileOperations {
             }
             throw new TargetConflict("目标已有同名图片："+name);
         }
-        StorageAccess.Ref image=from.named(m.hidden?new File(m.path).getName():m.name);
+        StorageAccess.Ref image=from.named(sourceName);
         StorageAccess.Ref canonical=from.named(sourceCanonical),full=sourceFull==null?null:from.named(sourceFull);
         StorageAccess.Ref xmp=SidecarManager.paired(storage,canonical,full);boolean legacy=full!=null&&xmp!=null&&xmp.token().equals(full.token());
         if(image==null)throw new IOException("图片或 XMP 不可读取");

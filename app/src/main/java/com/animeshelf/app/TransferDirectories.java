@@ -2,6 +2,7 @@ package com.animeshelf.app;
 
 import android.webkit.MimeTypeMap;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.attribute.FileTime;
@@ -20,11 +21,20 @@ final class TransferDirectories {
     TransferDirectories(StorageAccess storage) { this.storage = storage; }
 
     Listing get(StorageAccess.Ref directory) throws Exception {
+        return get(directory, null);
+    }
+
+    Listing get(StorageAccess.Ref directory, String expectedSource) throws Exception {
         StorageAccess.Ref dir = storage.resolved(directory);
         FileTime stamp = dir.file == null ? null : Files.getLastModifiedTime(dir.file.toPath());
         String token = dir.token();
         Listing known = cache.get(token);
-        if (stamp != null && known != null && stamp.equals(known.stamp)) return known;
+        if (stamp != null && known != null && stamp.equals(known.stamp)) {
+            // Another image can appear in the same directory clock tick. Refresh its
+            // siblings too so XMP ownership and name conflicts use the same listing.
+            if (expectedSource == null || known.names.containsKey(expectedSource)
+                    || !new File(dir.file, expectedSource).isFile()) return known;
+        }
         Listing result = new Listing(dir, stamp, storage.list(dir));
         enumerations++;
         if (stamp != null) cache.put(token, result);

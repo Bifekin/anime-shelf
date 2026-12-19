@@ -315,6 +315,26 @@ public class FileTransfer99Test {
         assertFalse(new File(item.path).exists());
     }
 
+    @Test public void newSourceAndSidecarAreVisibleWhenDirectoryStampDoesNotAdvance() throws Exception {
+        LocalMoves files = new LocalMoves();
+        Models.MediaItem first = media("first.png");
+        files.transfer(first, target(), first.name, true, false, null);
+        var stamp = Files.getLastModifiedTime(source.toPath());
+
+        Models.MediaItem next = media("next.png");
+        File xmp = new File(source, "next.xmp");
+        byte[] expected = "<x:xmpmeta xmlns:x='adobe:ns:meta/'/>".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        Files.write(xmp.toPath(), expected);
+        Files.setLastModifiedTime(source.toPath(), stamp);
+        assertEquals(stamp, Files.getLastModifiedTime(source.toPath()));
+
+        files.transfer(next, target(), next.name, true, false, null);
+        assertArrayEquals(ORIGINAL, Files.readAllBytes(target(next).toPath()));
+        assertArrayEquals(expected, Files.readAllBytes(new File(destination, "next.xmp").toPath()));
+        assertFalse(new File(next.path).exists());
+        assertFalse(xmp.exists());
+    }
+
     @Test public void trashReusesCrossVolumeAndPublicationProbesAcrossPrivateBuckets()throws Exception{
         int[] attempts=new int[2];
         LocalMoves files=new LocalMoves(){
