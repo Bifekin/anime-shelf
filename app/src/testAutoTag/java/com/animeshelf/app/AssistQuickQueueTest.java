@@ -25,6 +25,239 @@ public class AssistQuickQueueTest {
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
     }
 
+    private List<AssistRank.Row> candidates(AssistActivity owner,int count){
+        var rows=new ArrayList<AssistRank.Row>();
+        for(int i=0;i<count;i++){
+            var row=new AssistRank.Row(0,new AssistRank.Feature(i,"queue_"+i,0),"候选 "+i);
+            row.add(f.images.get(0).id,230);
+            rows.add(row);
+        }
+        owner.currentResult().novel.addAll(rows);
+        return rows;
+    }
+
+    @Test public void previousStopsOnIgnoredEntryAndConsecutiveEmptyEntriesEachNeedOneTap()throws Exception{
+        try(var host=f.open()){
+            var owner=host.get();
+            var flow=owner.workflow();
+            var rows=candidates(owner,4);
+            for(int i=1;i<=2;i++)assertEquals(1,f.store.reject(rows.get(i).feature.key(),0,f.images,false).size());
+            flow.start("发现新特征",rows,false);
+            advance();
+            var route=flow.memory.open;
+            var root=dialog().getWindow().getDecorView();
+            // A separate single-item request initiated before this queue may complete late.
+            flow.detail(rows.get(3),0,"迟到的单项核对",new AssistStore.ReviewImages(f.images,Set.of()),
+                    new AssistDialogs.Navigator(),null);
+            assertNull(flow.memory.single);
+            assertNotNull(containing(root,"候选 0"));
+            var skip=ActivitySmokeTest.text(root,"跳过");
+            assertTrue(skip.performClick());
+            skip.performClick();
+            flow.move(1,false); // No new candidate is bound yet.
+            advance();
+            assertEquals(1,route.at);
+            assertEquals(Set.of(rows.get(0).key()),route.skipped);
+            assertNotNull(containing(root,"2 / 4"));
+            assertNotNull(containing(root,"没有可核对的图片"));
+            owner.stateHolder().ignored.put(rows.get(0).key(),rows.get(0));
+            var back=ActivitySmokeTest.text(root,"上一个");
+            assertTrue(back.performClick());
+            back.performClick();
+            advance();
+            assertEquals(0,route.at);
+            assertNotNull(containing(root,"已忽略"));
+            assertFalse(ActivitySmokeTest.text(root,"上一个").isEnabled());
+            for(int step=1;step<=3;step++){
+                assertTrue(ActivitySmokeTest.text(root,"跳过").performClick());
+                advance();
+                assertEquals(step,route.at);
+                assertEquals(step,route.skipped.size());
+                assertNotNull(containing(root,(step+1)+" / 4"));
+            }
+            assertTrue(flow.active());
+            assertTrue(route.confirmed.isEmpty());
+            assertTrue(owner.stateHolder().staged.isEmpty());
+            dialog().dismiss();settle();
+        }
+    }
+
+    @Test public void vanishedCandidatesStayAtCurrentPositionThroughReloadAndRecreation()throws Exception{
+        try(var host=f.open()){
+            var owner=host.get();
+            var flow=owner.workflow();
+            var rows=candidates(owner,4);
+            flow.start("发现新特征",rows,false);
+            advance();
+            action("跳过");
+            var route=flow.memory.open;
+            assertEquals(1,route.at);
+            // Real rankings do not contain the synthetic candidates inserted above.
+            host.recreate();settle();
+            var restored=host.get().workflow();
+            assertSame(route,restored.memory.open);
+            assertEquals(1,route.at);
+            assertEquals(Set.of(rows.get(0).key()),route.skipped);
+            var root=dialog().getWindow().getDecorView();
+            assertNotNull(containing(root,"候选已变化"));
+            assertNotNull(containing(root,"2 / 4"));
+            action("重试");
+            assertEquals(1,route.at);
+            action("上一个");
+            assertEquals(0,route.at);
+            assertTrue(restored.active());
+            assertTrue(host.get().stateHolder().staged.isEmpty());
+            dialog().dismiss();settle();
+        }
+    }
+
+    @Test public void revisitingAndRemovingAnItemClearsItsConfirmationCount()throws Exception{
+        long sky=f.db.createTag("蓝天");
+        f.store.link("blue_sky",sky);
+        f.store.link("kimono",f.db.createTag("和服"));
+        f.image("two","kimono=246");
+        try(var host=f.open()){
+            var owner=host.get();
+            var rows=owner.currentResult().known;
+            assertEquals(2,rows.size());
+            owner.workflow().start("推荐标签",rows,false);
+            advance();
+            var route=owner.workflow().memory.open;
+            var root=dialog().getWindow().getDecorView();
+            assertTrue(containing(root,"并继续").performClick());advance();
+            assertEquals(1,route.confirmed.size());
+            action("上一个");
+            action("清空");
+            assertTrue(containing(root,"移出本批").performClick());advance();
+            assertEquals(1,route.at);
+            assertTrue(owner.stateHolder().staged.isEmpty());
+            assertTrue(route.confirmed.isEmpty());
+            assertEquals(Set.of(rows.get(0).key()),route.skipped);
+            action("跳过");
+            assertFalse(owner.workflow().active());
+        }
+    }
+
+    @Test public void applyingAnotherTagKeepsSkippedManualExclusions()throws Exception{
+        long sky=f.db.createTag("蓝天"),kimono=f.db.createTag("和服");
+        f.store.link("blue_sky",sky);
+        f.store.link("kimono",kimono);
+        var second=f.image("two","kimono=246");
+        try(var host=f.open()){
+            var owner=host.get();
+            var first=owner.currentResult().known.stream().filter(r->r.tag==sky).findFirst().orElseThrow();
+            var other=owner.currentResult().known.stream().filter(r->r.tag==kimono).findFirst().orElseThrow();
+            var flow=owner.workflow();
+            flow.start("推荐标签",List.of(first,other),false);
+            advance();
+            var root=dialog().getWindow().getDecorView();
+            assertTrue(reviewGrid(root).tap(0));
+            action("跳过");
+            assertTrue(containing(root,"并继续").performClick());settle();
+            assertEquals(Set.of(other.key()),owner.stateHolder().staged.keySet());
+            assertTrue(description(owner.findViewById(android.R.id.content),"应用已确认标签").performClick());settle();
+            assertTrue(dialog().getButton(-1).performClick());settle();
+            assertEquals(Set.of(kimono),f.store.tagsFor(second.id,false));
+            assertTrue(owner.stateHolder().staged.isEmpty());
+            var retained=flow.memory.edits.get(first.key());
+            assertNotNull(retained);
+            assertTrue(retained.manual);
+            assertTrue(retained.excluded.contains(f.images.get(0).id));
+            assertFalse(flow.memory.edits.containsKey(other.key()));
+        }
+    }
+
+    @Test public void reselectingAnExcludedPhotoSurvivesBacktrackingAndRecreation()throws Exception{
+        long sky=f.db.createTag("蓝天"),kimono=f.db.createTag("和服");
+        f.store.link("blue_sky",sky);
+        f.store.link("kimono",kimono);
+        f.image("two","blue_sky=225","kimono=245");
+        try(var host=f.open()){
+            var owner=host.get();
+            var first=owner.currentResult().known.stream().filter(r->r.tag==sky).findFirst().orElseThrow();
+            var other=owner.currentResult().known.stream().filter(r->r.tag==kimono).findFirst().orElseThrow();
+            var flow=owner.workflow();
+            flow.start("推荐标签",List.of(first,other),false);
+            advance();
+            var root=dialog().getWindow().getDecorView();
+            var grid=reviewGrid(root);
+            long excluded=grid.idAt(0);
+            assertTrue(grid.tap(0));
+            assertTrue(containing(root,"并继续").performClick());advance();
+            assertTrue(flow.memory.excluded.get(first.key()).contains(excluded));
+            action("上一个");
+            assertNotNull(containing(root,"已选 1 / 2"));
+            assertTrue(grid.tap(0));
+            action("跳过");
+            action("上一个");
+            assertNotNull(containing(root,"已选 2 / 2"));
+            host.recreate();settle();advance();
+            var restored=host.get().workflow();
+            root=dialog().getWindow().getDecorView();
+            assertNotNull(containing(root,"已选 2 / 2"));
+            assertEquals(Set.of(first.key()),restored.unconfirmedKeys());
+            assertEquals(1,host.get().stateHolder().staged.get(first.key()).images.size());
+            assertTrue(containing(root,"并继续").performClick());advance();
+            assertEquals(2,host.get().stateHolder().staged.get(first.key()).images.size());
+            assertFalse(restored.memory.excluded.get(first.key()).contains(excluded));
+            action("跳过");
+        }
+    }
+
+    @Test public void undoRemoveAllRestoresManualDecisionsAndAppliesOnlyConfirmedTargets()throws Exception{
+        long sky=f.db.createTag("蓝天"),kimono=f.db.createTag("和服");
+        f.store.link("blue_sky",sky);
+        f.store.link("kimono",kimono);
+        var second=f.image("two","blue_sky=252","kimono=246");
+        try(var host=f.open()){
+            var owner=host.get();
+            var first=owner.currentResult().known.stream().filter(r->r.tag==sky).findFirst().orElseThrow();
+            var other=owner.currentResult().known.stream().filter(r->r.tag==kimono).findFirst().orElseThrow();
+            var flow=owner.workflow();
+            flow.shortcut(first);settle();
+            flow.shortcut(other);settle();
+            assertEquals(2,owner.stateHolder().staged.size());
+            flow.start("推荐标签",List.of(first),true);
+            advance();
+            assertTrue(reviewGrid(dialog().getWindow().getDecorView()).tap(0));
+            action("跳过");
+            var edited=flow.memory.edits.get(first.key());
+            assertEquals(1,edited.selected.size());
+            flow.pending();settle();
+            var root=dialog().getWindow().getDecorView();
+            assertNotNull(containing(root,"预计新增 1 条关联"));
+            assertNotNull(containing(root,"1 项调整未确认"));
+            action("移出全部");
+            assertTrue(owner.stateHolder().staged.isEmpty());
+            assertTrue(flow.memory.edits.isEmpty());
+            action("撤销移出");
+            assertSame(edited,flow.memory.edits.get(first.key()));
+            assertEquals(Set.of(first.key()),flow.unconfirmedKeys());
+            assertNotNull(containing(root,"预计新增 1 条关联"));
+            assertNotNull(containing(root,"1 项调整未确认"));
+            assertEquals(2,child(root,android.widget.ListView.class).getCount());
+            action("应用标注");
+            assertTrue(dialog().getButton(-1).performClick());settle();
+            assertTrue(f.store.tagsFor(f.images.get(0).id,false).isEmpty());
+            assertEquals(Set.of(kimono),f.store.tagsFor(second.id,false));
+            assertEquals(Set.of(first.key()),owner.stateHolder().staged.keySet());
+            for(int attempt=0;attempt<5&&!owner.recommendationsReady();attempt++){
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100));
+                settle();
+            }
+            assertTrue(owner.recommendationsReady());
+            flow.pending();settle();
+            root=dialog().getWindow().getDecorView();
+            assertNotNull(containing(root,"预计新增 0 条关联"));
+            assertFalse(ActivitySmokeTest.text(root,"应用标注").isEnabled());
+            var list=child(root,android.widget.ListView.class);
+            var item=list.getAdapter().getView(0,null,list);
+            assertTrue(containing(item,"蓝天 · 调整未确认").performClick());settle();
+            assertNotNull(containing(dialog().getWindow().getDecorView(),"已选 1 / 2"));
+            dialog().dismiss();settle();
+        }
+    }
+
     @Test public void oneGridAndNoHomeRebuildDuringOneHundredConfirmations()throws Exception{
         List<AssistRank.Row> entries=new ArrayList<>();
         for(int i=0;i<100;i++){

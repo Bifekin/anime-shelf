@@ -9,13 +9,17 @@ final class AssistCheckSelection {
     static final int LOW_FIRST=0, HIGH_FIRST=1, LIBRARY=2;
     final Set<Long> selected=new LinkedHashSet<>();
     final Set<Long> included=new HashSet<>(),excluded=new HashSet<>();
+    // A draft only records positives. Its complement is protected, never evidence of a negative.
+    final Set<Long> manualRemovals=new HashSet<>();
+    private final Set<Long> reselected=new HashSet<>();
     final Set<Long> extras=new LinkedHashSet<>();
     int filter,below,order,sample,offset;
     long anchor=-1;
     boolean initialized,joined,manual;
     private Set<Long> sampleIds=Collections.emptySet();
     private Change undo;
-    private record Change(Set<Long> selected,Set<Long> included,Set<Long> excluded){}
+    private record Change(Set<Long> selected,Set<Long> included,Set<Long> excluded,
+                          Set<Long> manualRemovals,Set<Long> reselected,boolean manual){}
     boolean hasFilter(){return filter!=0||below!=0||sample!=0;}
     boolean canUndo(){return undo!=null;}
     static boolean meets(int score,int threshold){
@@ -35,17 +39,31 @@ final class AssistCheckSelection {
             }else for(MediaItem image:images)if(row.scores.containsKey(image.id))selected.add(image.id);
             initialized=true;
         }
-        if(prior!=null)excluded.addAll(prior);
+        // An earlier confirmation can still exclude an image the user has just reselected.
+        // Keep that local decision through a back step or recreation without changing the draft.
+        if(!manual)reselected.clear();
+        if(prior!=null)for(Long id:prior)if(!reselected.contains(id)||!selected.contains(id))excluded.add(id);
         selected.retainAll(valid);
         selected.removeAll(excluded);
+        reselected.retainAll(selected);
         included.removeAll(excluded);
+        manualRemovals.retainAll(valid);
+        manualRemovals.retainAll(excluded);
         undo=null;
     }
 
     void toggle(long id,boolean pick){
         manual=true;
-        if(pick){selected.add(id);included.add(id);excluded.remove(id);}
-        else {selected.remove(id);included.remove(id);excluded.add(id);}
+        if(pick){select(id);included.add(id);}
+        else {selected.remove(id);included.remove(id);reselected.remove(id);excluded.add(id);manualRemovals.add(id);}
+    }
+    private void select(long id){
+        selected.add(id);
+        resetExclusion(id);
+    }
+    private void resetExclusion(long id){
+        if(excluded.remove(id))reselected.add(id);
+        manualRemovals.remove(id);
     }
 
     void viewer(Collection<Long> ids,List<MediaItem> valid){
@@ -55,26 +73,33 @@ final class AssistCheckSelection {
     }
 
     private void remember(){
+        undo=new Change(new LinkedHashSet<>(selected),new HashSet<>(included),new HashSet<>(excluded),
+                new HashSet<>(manualRemovals),new HashSet<>(reselected),manual);
         manual=true;
-        undo=new Change(new LinkedHashSet<>(selected),new HashSet<>(included),new HashSet<>(excluded));
     }
     void undo(){
         if(undo==null)return;
         selected.clear();selected.addAll(undo.selected);
         included.clear();included.addAll(undo.included);
         excluded.clear();excluded.addAll(undo.excluded);
+        manualRemovals.clear();manualRemovals.addAll(undo.manualRemovals);
+        reselected.clear();reselected.addAll(undo.reselected);
+        manual=undo.manual;
         undo=null;
     }
     void reset(List<MediaItem> items,AssistRank.Row row){
         remember();
-        selected.clear();included.clear();excluded.clear();
-        for(MediaItem image:items)if(row.scores.containsKey(image.id))selected.add(image.id);
+        selected.clear();included.clear();manualRemovals.clear();
+        for(MediaItem image:items)if(row.scores.containsKey(image.id))select(image.id);
+        excluded.clear();
+        reselected.retainAll(selected);
     }
     void all(List<MediaItem> visible,boolean pick){
         remember();
         for(MediaItem image:visible){
-            if(pick)selected.add(image.id);else selected.remove(image.id);
-            included.remove(image.id);excluded.remove(image.id);
+            if(pick)select(image.id);
+            else {selected.remove(image.id);resetExclusion(image.id);}
+            included.remove(image.id);
         }
     }
     void supplement(List<MediaItem> items){
@@ -88,7 +113,8 @@ final class AssistCheckSelection {
             if(included.contains(id)||excluded.contains(id))continue;
             int raw=row.scores.rawScore(id);
             if(raw<0)continue;
-            if(meets(raw,percent))selected.add(id);else selected.remove(id);
+            if(meets(raw,percent))selected.add(id);
+            else {selected.remove(id);reselected.remove(id);}
         }
     }
     boolean matches(MediaItem image,AssistRank.Row row,Set<Long> existing){

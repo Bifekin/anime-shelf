@@ -19,6 +19,7 @@ final class AssistReviewPane {
     final TextView context,empty;
     private final ImageButton menu;
     private final boolean quick;
+    private final SearchWrap navigation;
     private boolean opened,attached;
     boolean loading;
     int version;
@@ -30,6 +31,7 @@ final class AssistReviewPane {
     private TextView filter;
     private boolean rating,unmapped;
     private String stage;
+    private int alreadySelected,retainedOutside;
 
     AssistReviewPane(AssistWorkflow flow,AssistDialogs.Navigator nav,AssistImageSheet preview){
         this.flow=flow;a=flow.a;quick=flow.active();
@@ -58,10 +60,23 @@ final class AssistReviewPane {
         sheet.count.setPadding(0,0,0,dp(6));
         sheet.actions.setPadding(0,dp(6),0,0);
         if(quick){
+            // Keep Previous and Skip anchored even when the primary action changes width.
+            sheet.quickRow.removeView(sheet.more);
+            sheet.more.setIncludeFontPadding(true);
+            navigation=new SearchWrap(a,Gravity.START,8);
+            LinearLayout footer=new LinearLayout(a);
+            footer.setGravity(Gravity.CENTER_VERTICAL);
+            footer.setPadding(0,dp(6),0,0);
+            int slot=sheet.body.indexOfChild(sheet.actions);
+            sheet.body.removeView(sheet.actions);
+            sheet.actions.setPadding(0,0,0,0);
+            footer.addView(navigation,new LinearLayout.LayoutParams(-2,-2));
+            footer.addView(sheet.actions,new LinearLayout.LayoutParams(0,-2,1));
+            sheet.body.addView(footer,slot,new LinearLayout.LayoutParams(-1,-2));
             int columns=Math.min(6,Math.max(3,a.getResources().getConfiguration().screenWidthDp/152));
             ((androidx.recyclerview.widget.GridLayoutManager)sheet.grid.getLayoutManager()).setSpanCount(columns);
             sheet.dialog.setCanceledOnTouchOutside(false);
-        }
+        }else navigation=null;
     }
     private int dp(int v){return Ui.dp(a,v);}
     boolean fullScreen(){return quick;}
@@ -72,12 +87,30 @@ final class AssistReviewPane {
             // The alert's custom panel wraps its content. Attach the single weighted layout
             // directly to the window so filtering never moves the confirmation row.
             if(sheet.body.getParent() instanceof ViewGroup parent)parent.removeView(sheet.body);
-            sheet.body.setBackgroundColor(a.getColor(R.color.surface));
-            sheet.body.setFitsSystemWindows(true);
+            int surface=a.getColor(R.color.surface);
+            w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(surface));
+            sheet.body.setBackgroundColor(surface);
+            // fitsSystemWindows replaces the content padding. Add only unconsumed insets
+            // to fixed gutters instead, including on the second dispatch after rotation.
+            int gutter=dp(12);
+            sheet.body.setPadding(gutter,gutter,gutter,gutter);
+            sheet.body.setOnApplyWindowInsetsListener((v,insets)->{
+                android.graphics.Insets safe;
+                if(android.os.Build.VERSION.SDK_INT>=30){
+                    safe=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()
+                            |WindowInsets.Type.mandatorySystemGestures());
+                }else{
+                    safe=android.graphics.Insets.max(insets.getSystemWindowInsets(),insets.getMandatorySystemGestureInsets());
+                }
+                v.setPadding(gutter+safe.left,gutter+safe.top,gutter+safe.right,gutter+safe.bottom);
+                return insets;
+            });
             w.setContentView(sheet.body,new ViewGroup.LayoutParams(-1,-1));
+            sheet.body.requestApplyInsets();
             attached=true;
         }
-        w.setLayout(Math.min(dp(920),dp(a.getResources().getConfiguration().screenWidthDp)),ViewGroup.LayoutParams.MATCH_PARENT);
+        int width=a.getResources().getConfiguration().screenWidthDp>920?dp(920):ViewGroup.LayoutParams.MATCH_PARENT;
+        w.setLayout(width,ViewGroup.LayoutParams.MATCH_PARENT);
     }
     void startLoading(String group){
         sheet.heading.setText(a.getString(R.string.assist_quick_group,group));
@@ -99,14 +132,37 @@ final class AssistReviewPane {
         sheet.grid.hideProgress();
         sheet.quickRow.setVisibility(View.GONE);
         sheet.actions.removeAllViews();
+        if(quick)navigation.removeAllViews();
+        primary=null;
+        if(quick&&flow.active()){
+            var route=flow.memory.open;
+            context.setVisibility(View.VISIBLE);
+            context.setText(a.getString(R.string.assist_quick_step,route.group,route.at+1,route.keys.size()));
+            String key=route.keys.get(route.at);
+            var item=route.frozen.get(key);
+            if(item==null)item=flow.resolve(key);
+            String label=item==null?"当前候选":item.title;
+            sheet.heading.setText(label);
+            sheet.heading.setContentDescription(label);
+            sheet.copyTitle(label);
+        }
         sheet.count.setText(text);
         empty.setVisibility(View.GONE);
     }
     void failed(String error){
-        sheet.actions.removeAllViews();
-        sheet.count.setText(a.getString(R.string.assist_read_error,error));
+        unavailable(a.getString(R.string.assist_read_error,error));
+    }
+    void unavailable(String message){
+        loading(message);
+        if(quick&&flow.active())navigationButtons();
         action("重试",true,flow::retry);
-        if(quick)action("跳过",false,()->flow.move(1,false));
+    }
+    private void navigationButtons(){
+        navigation.removeAllViews();
+        Button previous=action(navigation,"上一个",false,()->flow.move(-1,false));
+        previous.setEnabled(flow.memory.open.at>0);
+        previous.setAlpha(previous.isEnabled()?1:.45f);
+        action(navigation,"跳过",false,()->flow.move(1,false));
     }
     void bind(Row row,AssistWorkflow.Target target,AssistStore.ReviewImages result,AssistCheckSelection edit){
         version++;loading=false;menu.setEnabled(true);
@@ -117,6 +173,8 @@ final class AssistReviewPane {
         sheet.checked=edit.selected;
         sheet.existing=new HashSet<>(result.tagged());
         sheet.images.clear();sheet.images.addAll(result.eligible());
+        updateRetained();
+        updateExisting();
 
         String label=target.label();
         if(quick){
@@ -154,14 +212,10 @@ final class AssistReviewPane {
             });return true;});
         }
         filter=quickButton("筛选",this::filters);
+        if(quick)sheet.quickActions.addView(sheet.more,new LinearLayout.LayoutParams(-2,-2));
         sheet.actions.removeAllViews();
         primary=null;
-        if(quick){
-            Button previous=action("上一个",false,()->flow.move(-1,false));
-            previous.setEnabled(!flow.memory.open.history.isEmpty());
-            previous.setAlpha(previous.isEnabled()?1:.45f);
-            action("跳过",false,()->flow.move(1,false));
-        }
+        if(quick)navigationButtons();
         if(unmapped){
             action("关联已有",false,this::associate);
             action("新建标签",true,this::create);
@@ -199,19 +253,29 @@ final class AssistReviewPane {
     }
     private TextView quickButton(String text,Runnable fn){
         TextView button=new TextView(a);button.setText(text);button.setFocusable(true);
-        button.setOnClickListener(v->fn.run());ActionStyle.choice(button,false);
+        int bound=version;
+        button.setOnClickListener(v->{if(bound==version&&!loading)fn.run();});ActionStyle.choice(button,false);
+        if(quick)button.setIncludeFontPadding(true);
         sheet.quickActions.addView(button,new LinearLayout.LayoutParams(-2,-2));
         return button;
     }
     private Button action(String text,boolean accent,Runnable fn){
+        return action(sheet.actions,text,accent,fn);
+    }
+    private Button action(LinearLayout container,String text,boolean accent,Runnable fn){
         Button button=AssistDialogs.button(a,text);
         if(accent)ActionStyle.primary(button);
         else ActionStyle.compactSize(button,0,34);
+        if(quick){
+            button.setIncludeFontPadding(true);
+            button.setSingleLine(false);
+            button.setMaxLines(2);
+        }
         int bound=version;
         button.setOnClickListener(v->{
-            if(bound==version&&(!loading||text.equals("重试")||text.equals("跳过")))fn.run();
+            if(bound==version&&sheet.navigation.active()&&v.isEnabled())fn.run();
         });
-        sheet.actions.addView(button,new LinearLayout.LayoutParams(-2,-2));
+        container.addView(button,new LinearLayout.LayoutParams(-2,-2));
         return button;
     }
     private void order(){
@@ -239,9 +303,15 @@ final class AssistReviewPane {
         empty.setOnClickListener(check.hasFilter()?v->clear():null);
         if(opened&&!quick)sheet.sizeGrid();
         ActionStyle.choice(filter,check.hasFilter());
+        if(quick)filter.setIncludeFontPadding(true);
         filter.setText(check.hasFilter()?(check.sample>0?"抽查":check.below>0?"低于 "+check.below+"%":
                 check.filter==UNTAGGED?"仅未标":check.filter==SELECTED?"仅已选":"仅未选"):"筛选");
         filter.setContentDescription("筛选");
+        if(android.os.Build.VERSION.SDK_INT>=30){
+            String state=check.filter==SELECTED?"仅已选":check.filter==UNSELECTED?"仅未选":
+                    check.filter==UNTAGGED?"仅未标":"全部图片";
+            filter.setStateDescription(state+(check.sample>0?"，抽查":check.below>0?"，低于 "+check.below+"%":""));
+        }
         count();
     }
     private void refresh(boolean reorder){
@@ -250,29 +320,51 @@ final class AssistReviewPane {
         render(reorder,check.anchor,check.offset);
     }
     private void refreshChecks(){
+        updateExisting();
         if(check.filter==SELECTED||check.filter==UNSELECTED)refresh(false);
         sheet.thumbnails.checksChanged();
         count();
     }
+    private void updateExisting(){
+        alreadySelected=0;
+        for(Long id:sheet.existing)if(check.selected.contains(id))alreadySelected++;
+    }
+    // Mirror confirm(): merged decisions from another source can have members outside this grid.
+    private void updateRetained(){
+        retainedOutside=0;
+        var prior=flow.state.staged.get(stage);
+        if(prior==null||prior.tag!=target.id())return;
+        Set<Long> shown=new HashSet<>();
+        for(MediaItem image:sheet.images)shown.add(image.id);
+        for(MediaItem image:prior.images)
+            if(!shown.contains(image.id)&&!check.excluded.contains(image.id))retainedOutside++;
+    }
     void count(){
         if(check==null||loading)return;
         int n=check.selected.size(),display=sheet.thumbnails.getItemCount();
+        int pending=n-alreadySelected+retainedOutside;
         String text="已选 "+n+" / "+sheet.images.size()+" 张";
         if(check.hasFilter())text+=" · 当前显示 "+display+" 张";
         else if(!quick)text+=" · 点按勾选，长按看大图";
-        if(!sheet.existing.isEmpty())text+="\n已有标签的图片会保留原有标注";
+        if(!sheet.existing.isEmpty()||retainedOutside!=0){
+            text+="\n本批 "+pending+" 张";
+            if(alreadySelected>0)text+=" · 已标 "+alreadySelected+" 张不重复加入";
+            if(retainedOutside>0)text+=" · 含已暂存的其他 "+retainedOutside+" 张";
+        }
         sheet.count.setText(text);
         if(primary!=null){
-            boolean remove=n==0&&flow.state.staged.containsKey(stage);
+            boolean remove=pending==0&&flow.state.staged.containsKey(stage);
             boolean compact=a.getResources().getConfiguration().screenWidthDp<370
                     ||a.getResources().getConfiguration().fontScale>1.15f;
-            primary.setText(remove?"移出本批":!quick?"加入本批":compact?"确认并继续":"确认 "+n+" 张并继续");
-            primary.setContentDescription(remove?"移出本批":"确认本项已选 "+n+" 张"+(quick?"并继续":""));
+            primary.setEnabled(pending>0||remove);
+            primary.setText(remove?"移出本批":pending==0?"无新增":!quick?"加入本批":compact?"确认并继续":"确认 "+pending+" 张并继续");
+            primary.setContentDescription(remove?"移出本批":pending==0?"无新增":"确认本项 "+pending+" 张"+(quick?"并继续":""));
         }
     }
     void toggle(int position,long id){
         if(loading)return;
         check.toggle(id,!check.selected.contains(id));
+        if(sheet.existing.contains(id))alreadySelected+=check.selected.contains(id)?1:-1;
         if(check.filter==SELECTED||check.filter==UNSELECTED){
             var first=sheet.grid.anchor();
             sheet.thumbnails.hide(position);
@@ -295,6 +387,8 @@ final class AssistReviewPane {
             if(check.matches(m,row,sheet.existing))added.add(m);
         }
         sheet.thumbnails.append(added);
+        updateRetained();
+        updateExisting();
         if(!added.isEmpty()){
             sheet.grid.setVisibility(View.VISIBLE);empty.setVisibility(View.GONE);
         }
@@ -309,27 +403,21 @@ final class AssistReviewPane {
         menu.add(label).setOnMenuItemClickListener(i->{fn.run();return true;});
     }
     private void filters(){
-        PopupMenu popup=new PopupMenu(a,filter);
-        Menu m=popup.getMenu();
-        String[] states={"全部图片","仅已选","仅未选","仅未标"};
-        for(int i=0;i<states.length;i++){
-            int mode=i;
-            m.add(states[i]).setCheckable(true).setChecked(check.filter==mode)
-                    .setOnMenuItemClickListener(item->{check.filter=mode;refresh(false);return true;});
-        }
-        if(!rating&&hasScores()){
-            for(int p:new int[]{0,80,90})link(m,p==0?"全部置信度":"低于 "+p+"%",()->{check.below=p;check.sample=0;refresh(false);});
-            link(m,"自定义低分范围",()->choosePercent("低于此置信度",check.below==0?80:check.below,p->{
-                check.below=p;check.sample=0;refresh(false);
-            }));
-            link(m,check.sample==0?"抽查 · 低分与最多 12 张高分":"抽查 · 换一批",()->{
-                check.below=0;check.sample++;check.sample(sheet.images,row);refresh(false);
-            });
-        }
-        link(m,"清除筛选",this::clear);
-        popup.show();
+        new AssistReviewFilters(this,!rating&&hasScores()).show();
     }
-    private void choosePercent(String title,int percent,IntConsumer action){
+    void applyFilters(int mode,int below,int sample,int order){
+        boolean reordered=order!=check.order;
+        remember();
+        check.filter=mode;check.below=below;check.sample=sample;
+        if(reordered){
+            check.order=order;
+            prefs.edit().putInt(quick?"quickOrder":"detailOrder",order).apply();
+            order();
+        }
+        check.sample(sheet.images,row);
+        render(reordered,check.anchor,check.offset);
+    }
+    void choosePercent(String title,int percent,IntConsumer action){
         EditText input=TagUi.field(a,"1–100");
         input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         input.setText(String.valueOf(percent));
@@ -351,24 +439,10 @@ final class AssistReviewPane {
         if(loading)return;
         PopupMenu popup=new PopupMenu(a,menu);
         Menu m=popup.getMenu();
-        if(!rating&&hasScores()){
-            String[] order={"置信度由低到高","置信度由高到低","图库原顺序"};
-            for(int i=0;i<order.length;i++){
-                int sort=i;
-                m.add(order[i]).setCheckable(true).setChecked(sort==check.order).setOnMenuItemClickListener(item->{
-                    check.order=sort;
-                    prefs.edit().putInt(quick?"quickOrder":"detailOrder",sort).apply();
-                    refresh(true);return true;
-                });
-            }
-            link(m,"高置信阈值 · "+threshold()+"%",()->choosePercent("高置信阈值",threshold(),
-                    p->prefs.edit().putInt("singleConfidence",p).apply()));
-        }
         if(check.canUndo())link(m,"撤销上次选择",()->{check.undo();refreshChecks();});
         link(m,"恢复模型默认",()->{check.reset(sheet.images,row);refreshChecks();});
         if(!rating&&!unmapped)link(m,"同叠补图 · 仅本次选区",this::stacks);
         if(quick||unmapped)link(m,"标记不符合",this::correction);
-        if(!check.excluded.isEmpty())link(m,"把手动排除的图片记为不符合",this::rejectManual);
         if((quick||unmapped)&&row.tag==target.id())link(m,"忽略标签",()->flow.review.ignoreMenu(row,rating,menu,sheet.dialog::dismiss));
         popup.show();
     }
@@ -377,7 +451,7 @@ final class AssistReviewPane {
     }
     private List<MediaItem> manuallyRemoved(){
         List<MediaItem> manual=new ArrayList<>();
-        for(MediaItem m:sheet.images)if(check.excluded.contains(m.id))manual.add(m);
+        for(MediaItem m:sheet.images)if(check.manualRemovals.contains(m.id))manual.add(m);
         return manual;
     }
     private void rejectManual(){
@@ -401,7 +475,8 @@ final class AssistReviewPane {
         var selection=index;
         var original=row;
         var tag=target.id();
-        Set<Long> excluded=Set.copyOf(check.excluded);
+        Set<Long> excluded=new HashSet<>(check.excluded);
+        for(Long id:check.selected)if(!original.scores.containsKey(id))excluded.add(id);
         a.read(()->AssistStackSuggestions.load(store,selection,original,tag,excluded),result->{
             if(!valid(request))return;
             if(result.eligible().isEmpty()){Ui.toast(a,"本次选区内没有可补选的同叠图片");return;}
@@ -423,6 +498,8 @@ final class AssistReviewPane {
         });
     }
     private void supplement(List<MediaItem> added){
+        added=added.stream().filter(m->!check.selected.contains(m.id)&&!check.excluded.contains(m.id))
+                .collect(java.util.stream.Collectors.toList());
         if(added.isEmpty())return;
         append(new AssistStore.ReviewImages(added,Set.of()),sheet.more.getVisibility()==View.VISIBLE,sheet.grid.anchor());
         check.supplement(added);refreshChecks();

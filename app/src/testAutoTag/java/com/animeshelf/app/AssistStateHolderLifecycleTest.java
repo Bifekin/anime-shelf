@@ -55,9 +55,6 @@ public class AssistStateHolderLifecycleTest {
         original.showCharacters = true;
         original.showArtists = true;
         original.showRatings = true;
-        original.showRejected = true;
-        original.showLocalIgnored = true;
-        original.showGlobalIgnored = true;
         original.pendingImport = "model";
         original.sessionTaskToken = "tok-7";
         original.reviewSession = "sess-99";
@@ -76,9 +73,6 @@ public class AssistStateHolderLifecycleTest {
         assertTrue(restored.showCharacters);
         assertTrue(restored.showArtists);
         assertTrue(restored.showRatings);
-        assertTrue(restored.showRejected);
-        assertTrue(restored.showLocalIgnored);
-        assertTrue(restored.showGlobalIgnored);
         assertEquals("model", restored.pendingImport);
         assertEquals("tok-7", restored.sessionTaskToken);
         assertEquals("sess-99", restored.reviewSession);

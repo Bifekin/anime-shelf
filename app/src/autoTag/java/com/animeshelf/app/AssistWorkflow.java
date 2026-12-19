@@ -16,7 +16,6 @@ final class AssistWorkflow {
         final String group;
         final List<String> keys;
         final Map<String,Row> frozen=new HashMap<>();
-        final ArrayDeque<Integer> history=new ArrayDeque<>();
         final Set<String> confirmed=new HashSet<>(),skipped=new HashSet<>();
         int at;
         Route(String name,List<String> keys){this.group=name;this.keys=keys;}
@@ -40,7 +39,7 @@ final class AssistWorkflow {
     private AssistRank.Result indexed;
     private AssistReviewPane pane;
     private volatile int generation;
-    private boolean disposed,paused;
+    private boolean disposed,paused,navigationReady;
     private Prepared prefetched;
     private record Prepared(String key,AssistSelectionIndex index,AssistStore.ReviewImages found,AssistRecommendationCache.ReviewRevision revision){}
 
@@ -53,19 +52,32 @@ final class AssistWorkflow {
     void pending(){pending.show();}
     void retrySave(){state.draftQueue.retry();}
     void batch(String group,List<Row> rows){pending.batch(group,rows,false);}
+    boolean adding(){return pending.adding();}
+    Set<String> unconfirmedKeys(){return pending.unconfirmedKeys();}
     boolean quickAdded(Row row){return memory.shortcuts.contains(row.key())&&state.staged.containsKey(row.key());}
+    void shortcut(Row row,boolean remove){
+        if(remove==quickAdded(row))shortcut(row);
+    }
     void shortcut(Row row){
         if(quickAdded(row)){
+            if(pending.adding()){Ui.toast(a,"正在加入推荐，请稍候");return;}
             state.staged.remove(row.key());
             memory.shortcuts.remove(row.key());
             changed();
         }else if(state.staged.containsKey(row.key()))edit(row.key());
         else pending.batch(row.title,List.of(row),true);
     }
-    void afterApplied(){
+    void afterApplied(Set<String> keys){
         memory.shortcuts.retainAll(state.staged.keySet());
-        memory.edits.clear();
-        memory.resumes.clear();
+        if(keys.isEmpty()||memory.edits.isEmpty()&&memory.resumes.isEmpty())return;
+        // A newly linked feature and its destination can have different candidate keys.
+        Set<String> applied=new HashSet<>(keys);
+        memory.mapped.forEach((key,target)->{
+            Row row=resolve(key);
+            if(row!=null&&keys.contains(AssistRank.rowKey(target.id,row.feature)))applied.add(key);
+        });
+        memory.edits.entrySet().removeIf(e->applied.contains(e.getKey())&&!e.getValue().manual);
+        memory.resumes.values().removeIf(route->!Collections.disjoint(applied,route.keys));
     }
     void resetScope(){
         destroy();
@@ -105,7 +117,7 @@ final class AssistWorkflow {
         review.chooseKnown(row);
     }
     void start(String group,List<Row> rows,boolean recheck){
-        if(!a.requireRecommendations()||active())return;
+        if(!a.requireRecommendations()||reviewing())return;
         ArrayList<String> keys=new ArrayList<>();
         for(Row row:rows)if(recheck==state.staged.containsKey(row.key()))keys.add(row.key());
         if(keys.isEmpty()){Ui.toast(a,"当前分组没有可核对的项目");return;}
@@ -113,8 +125,9 @@ final class AssistWorkflow {
         Route old=memory.resumes.get(group);
         int pos=old==null||old.at>=old.keys.size()?-1:keys.indexOf(old.keys.get(old.at));
         if(pos>=0&&(pos>0||old.at>0)){
+            Row previous=resolve(keys.get(pos));
             new GalleryDialogBuilder(a).setTitle(group+" · "+keys.size()+" 项")
-                    .setMessage("上次停在「"+resolve(keys.get(pos)).title+"」")
+                    .setMessage(previous==null?"上次停在第 "+(pos+1)+" 项":"上次停在「"+previous.title+"」")
                     .setNegativeButton("从头开始",(d,w)->enter(route))
                     .setPositiveButton("继续",(d,w)->{
                         if(keys.equals(old.keys))enter(old);
@@ -123,19 +136,23 @@ final class AssistWorkflow {
         }else enter(route);
     }
     private void enter(Route route){
-        if(active()||!a.requireRecommendations())return;
+        if(reviewing()||!a.requireRecommendations())return;
         for(String key:route.keys){
             Row frozen=resolve(key);
             if(frozen!=null)route.frozen.put(key,frozen);
         }
         memory.open=route;
         memory.resumes.put(route.group,route);
-        pane=new AssistReviewPane(this,new AssistDialogs.Navigator(),null);
-        pane.startLoading(route.group);
         showCurrent();
     }
+    private void ensureQuickPane(){
+        if(active()&&pane==null){
+            pane=new AssistReviewPane(this,new AssistDialogs.Navigator(),null);
+            pane.startLoading(memory.open.group);
+        }
+    }
     boolean active(){return memory.open!=null;}
-    boolean reviewing(){return active()||pane!=null;}
+    boolean reviewing(){return active()||memory.single!=null||pane!=null;}
     private String currentKey(){return active()?memory.open.keys.get(memory.open.at):memory.single;}
     void remember(){if(pane!=null)pane.remember();}
     void pause(){pending.cancel();remember();paused=true;generation++;prefetched=null;}
@@ -169,6 +186,7 @@ final class AssistWorkflow {
     }
     void invalidated(){
         pending.cancel();
+        navigationReady=false;
         generation++;prefetched=null;
         if(pane!=null){pane.remember();pane.loading("正在核对图片范围…");}
     }
@@ -176,12 +194,14 @@ final class AssistWorkflow {
         if(disposed)return;
         remember();generation++;prefetched=null;pane=null;
         boolean refresh=memory.edited,quick=active();
+        var single=memory.edits.get(memory.single);
+        navigationReady=false;
         memory.edited=false;
         if(memory.open!=null)memory.open.frozen.clear();
         memory.single=null;memory.open=null;
         memory.edits.values().removeIf(e->!e.manual);
         if(refresh){a.reportChange();a.refresh();}
-        else if(quick)a.render();
+        else if(quick||single!=null&&single.manual)a.render();
     }
     private void finish(){
         Route route=memory.open;
@@ -193,9 +213,10 @@ final class AssistWorkflow {
         else Ui.toast(a,summary);
     }
     void move(int step,boolean confirmed){
-        if(!active())return;
+        if(!active()||!navigationReady||paused||disposed)return;
         Route route=memory.open;
-        if(step<0&&route.history.isEmpty())return;
+        if(step<0&&route.at==0)return;
+        navigationReady=false;
         remember();
         if(pane!=null&&pane.check!=null&&!pane.check.manual&&memory.edits.size()>8){
             var list=memory.edits.entrySet().iterator();
@@ -204,18 +225,21 @@ final class AssistWorkflow {
                 if(!entry.getValue().manual&&entry.getValue()!=pane.check){list.remove();break;}
             }
         }
-        if(step<0)route.at=route.history.pop();
+        if(step<0)route.at--;
         else{
             String key=currentKey();
             if(confirmed){route.confirmed.add(key);route.skipped.remove(key);}
             else if(!route.confirmed.contains(key))route.skipped.add(key);
-            route.history.push(route.at);
             route.at++;
         }
         if(route.at>=route.keys.size()){finish();return;}
         showCurrent();
     }
     void readFailed(){
+        if(disposed)return;
+        paused=false;
+        ensureQuickPane();
+        navigationReady=active();
         if(pane!=null)pane.failed("请重新读取推荐");
     }
     void retry(){
@@ -223,27 +247,27 @@ final class AssistWorkflow {
         if(!a.recommendationsReady())a.refresh();else showCurrent();
     }
     private void showCurrent(){
-        if(paused||disposed)return;
-        Row row;
-        for(;;){
-            row=resolve(currentKey());
-            if(row!=null&&!state.ignored.containsKey(row.key()))break;
-            if(!active()){if(pane!=null)pane.sheet.navigation.close();else closed();return;}
-            Route route=memory.open;
-            route.skipped.add(currentKey());
-            if(++route.at>=route.keys.size()){finish();return;}
-        }
-        Row item=active()?memory.open.frozen.getOrDefault(currentKey(),row):row;
-        Row live=row;
-        String key=currentKey();
-        Target target=memory.mapped.getOrDefault(key,new Target(item.tag,item.title));
+        if(paused||disposed||!active()&&memory.single==null)return;
+        navigationReady=false;
         int ticket=++generation;
+        Prepared ready=prefetched;prefetched=null;
+        ensureQuickPane();
+        String key=currentKey();
+        Row live=resolve(key);
+        // Only an explicit action may move the cursor, including after a refresh or a back step.
+        if(live==null||state.ignored.containsKey(key)||state.ignored.containsKey(live.key())){
+            if(active())unavailable(live==null?"候选已变化，请重试或跳过":"此候选已忽略");
+            else if(pane!=null)pane.sheet.navigation.close();
+            else closed();
+            return;
+        }
+        Row item=active()?memory.open.frozen.getOrDefault(key,live):live;
+        Target target=memory.mapped.getOrDefault(key,new Target(item.tag,item.title));
         AssistSelectionIndex index=a.index();
         AssistStore store=a.currentStore();
         AssistCheckSelection choice=memory.edits.get(key);
         Confirmation prior=state.staged.get(AssistRank.rowKey(target.id,item.feature));
         Set<Long> retained=extras(choice,prior);
-        Prepared ready=prefetched;prefetched=null;
         if(pane!=null)pane.loading("正在准备「"+target.label+"」…");
 
         TaskUi.interactionWorker.execute(()->{
@@ -261,11 +285,16 @@ final class AssistWorkflow {
             }catch(Exception error){
                 a.runOnUiThread(()->{
                     if(!current(ticket,index))return;
+                    navigationReady=active();
                     if(pane!=null)pane.failed(SidecarManager.message(error));
                     else {closed();Ui.toast(a,SidecarManager.message(error));}
                 });
             }
         });
+    }
+    private void unavailable(String message){
+        navigationReady=true;
+        pane.unavailable(message);
     }
     private boolean current(int ticket,AssistSelectionIndex index){
         return !disposed&&a.alive()&&!paused&&ticket==generation&&index==a.index();
@@ -305,7 +334,7 @@ final class AssistWorkflow {
     }
 
     void fromPreview(Row row,AssistImageSheet sheet){
-        if(!a.requireRecommendations()||pane!=null)return;
+        if(disposed||paused||!a.requireRecommendations()||reviewing())return;
         var anchor=sheet.grid.anchor();
         var edit=memory.edits.computeIfAbsent(row.key(),k->new AssistCheckSelection());
         edit.order=AssistCheckSelection.HIGH_FIRST;
@@ -315,6 +344,8 @@ final class AssistWorkflow {
     }
 
     void detail(Row row,long id,String label,AssistStore.ReviewImages found,AssistDialogs.Navigator nav,Set<Long> restored){
+        // A delayed individual read must not replace the current quick review or a newer sheet.
+        if(disposed||paused||active()||memory.single!=null||pane!=null&&pane.sheet.navigation!=nav)return;
         String key=row.key();
         memory.single=key;
         Target target=new Target(id,label);
@@ -330,10 +361,7 @@ final class AssistWorkflow {
     private void bind(Row row,Target target,AssistStore.ReviewImages found,AssistDialogs.Navigator nav){
         String key=currentKey();
         if(found.eligible().isEmpty()&&active()){
-            Route route=memory.open;
-            route.skipped.add(key);
-            if(++route.at==route.keys.size())finish();
-            else a.runOnUiThread(this::showCurrent);
+            unavailable("当前候选没有可核对的图片，请重试或跳过");
             return;
         }
         var edit=memory.edits.computeIfAbsent(key,k->{
@@ -362,6 +390,7 @@ final class AssistWorkflow {
         }
         if(pane==null)pane=new AssistReviewPane(this,nav,null);
         pane.bind(row,target,found,edit);
+        navigationReady=active();
         if(active())warmNext();
     }
     void linked(Target tag){
@@ -401,7 +430,7 @@ final class AssistWorkflow {
         a.persistReviewDraft();
     }
     void confirm(AssistReviewPane view){
-        if(pane!=view||view.loading||!a.requireRecommendations())return;
+        if(pane!=view||view.loading||paused||disposed||active()&&!navigationReady||!a.requireRecommendations())return;
         Row row=view.row;
         Target target=view.target;
         long tag=target.id();
@@ -436,6 +465,7 @@ final class AssistWorkflow {
         if(keep.isEmpty()){
             if(prev==null)Ui.toast(a,check.selected.isEmpty()?"未选择新图片":"所选图片均已有此标签");
             state.staged.remove(key);
+            if(active())memory.open.confirmed.remove(currentKey());
         }else state.staged.put(key,new Confirmation(tag,kind,target.label,List.copyOf(keep.values()),false,sources));
         memory.shortcuts.remove(key);
         check.manual=false;

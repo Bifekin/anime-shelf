@@ -156,6 +156,11 @@ public final class AssistActivity extends BaseGalleryActivity {
         refreshBar.setVisibility(View.GONE);
         root.addView(refreshBar, new LinearLayout.LayoutParams(-1, -2));
         toolbar.getChildAt(0).setOnClickListener(v -> onBackPressed());
+        ImageButton sort = ToolbarIcons.button(this, "sort", "推荐标签排序方式", () -> {});
+        sort.setId(R.id.btnSort);
+        sort.setImageDrawable(new ToolbarIcons.Icon("sort", android.graphics.Color.WHITE));
+        sort.setOnClickListener(presenter::sortMenu);
+        toolbar.addView(sort);
         ImageButton searchButton = ToolbarIcons.button(this, "search", "搜索推荐标签", () -> {});
         toolbar.addView(searchButton);
         apply = Ui.button(this, "应用标注");
@@ -163,12 +168,13 @@ public final class AssistActivity extends BaseGalleryActivity {
         apply.setOnClickListener(v -> presenter.apply());
         ActionStyle.primary(apply);
         ImageButton menu = ToolbarIcons.button(this, "moreHorizontal", "辅助标注选项", () -> {});
+        menu.setImageDrawable(new ToolbarIcons.Icon("moreHorizontal", android.graphics.Color.WHITE));
         toolbar.addView(menu);
         menu.setOnClickListener(v -> presenter.menu(menu));
 
         LinearLayout statusRow = new LinearLayout(this);
         statusRow.setGravity(Gravity.CENTER_VERTICAL);
-        statusRow.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 16), Ui.dp(this, 8));
+        statusRow.setPadding(Ui.dp(this, 16), Ui.dp(this, 4), Ui.dp(this, 16), Ui.dp(this, 8));
         status = Ui.muted(this, "");
         statusRow.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
         retry = Ui.button(this, "重试");
@@ -228,6 +234,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         confirmed.setGravity(Gravity.CENTER);
         confirmed.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
         LinearLayout footer = new LinearLayout(this);
+        footer.setId(R.id.selectionBar);
         footer.setGravity(Gravity.CENTER_VERTICAL);
         footer.setPadding(Ui.dp(this, 14), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 4));
         confirmed.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -413,7 +420,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         refreshBar.setVisibility(View.VISIBLE);
         presenter.updateBatchActions();
         presenter.updateScanAction(readFailed);
-        int request = ++generation, sorting = state.recommendationSort;
+        int request = ++generation;
         AssistStore currentStore = store;
         var prior = foreground;
         boolean restoreDraft = restoreReviewDraft;
@@ -456,7 +463,8 @@ public final class AssistActivity extends BaseGalleryActivity {
                 AssistRank.Result found = recommendations.result();
                 long ranked = SystemClock.elapsedRealtime();
                 if (request != generation) return;
-                AssistRank.order(found, sorting);
+                // Keep one stable base for default ranking. Manual orders only sort the filtered copies.
+                AssistRank.order(found, AssistRank.SORT_CONFIDENCE);
                 List<AssistStore.Rejection> exclusions = currentStore.rejections(current, currentFeatures);
                 List<AssistStore.Ignore> global = currentStore.ignores();
                 Map<String, AssistStore.Confirmation> draft = restoreDraft ? readReviewDraft(currentStore, current) : Map.of();
@@ -477,7 +485,6 @@ public final class AssistActivity extends BaseGalleryActivity {
                         }
                         readFailed = false;
                         retry.setVisibility(View.GONE);
-                        if (sorting != state.recommendationSort) AssistRank.order(found, state.recommendationSort);
                         selectionIndex = ordered;
                         images = current;
                         recommendationsLoaded = true;
@@ -639,6 +646,10 @@ public final class AssistActivity extends BaseGalleryActivity {
 
     @Override
     public void onBackPressed() {
+        if (workflow != null && workflow.adding()) {
+            Ui.toast(this, "正在加入推荐，请稍候");
+            return;
+        }
         if (workflow != null && workflow.back()) return;
         if (search != null && search.expanded()) {
             search.toggle();

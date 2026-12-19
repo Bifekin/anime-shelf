@@ -92,6 +92,15 @@ public class AssistQuickVisualTest {
         settle();
     }
 
+    static void filterBy(View trigger,String... labels){
+        assertTrue(trigger.performClick());
+        settle();
+        var panel=dialog();
+        for(String label:labels)action(label);
+        assertTrue(panel.getButton(AlertDialog.BUTTON_POSITIVE).performClick());
+        settle();
+    }
+
     private void exercise(String key,String theme,int w,int h)throws Exception{
         prefix=key;width=w;height=h;
         fixture.context.getSharedPreferences("display",0).edit().putString("theme",theme).commit();
@@ -128,7 +137,14 @@ public class AssistQuickVisualTest {
             stack.cancel();
             settle();
 
-            popupAction(ActivitySmokeTest.text(root,"筛选"),"低于 80%");
+            assertTrue(ActivitySmokeTest.text(root,"筛选").performClick());
+            settle();
+            var filters=dialog();
+            action("低于 80%");
+            assertEquals(33,reviewGrid(root).count());
+            capture("filters",filters);
+            filters.getButton(-1).performClick();
+            settle();
             assertEquals(9,reviewGrid(root).count());
             assertTrue(reviewGrid(root).tap(0));
             capture("quick-low",quick);
@@ -155,10 +171,10 @@ public class AssistQuickVisualTest {
             var detail=dialog();
             View detailed=capture("detail",detail);
             assertNotNull(ActivitySmokeTest.text(detailed,"加入本批"));
-            popupAction(description(detailed,"筛选"),"清除筛选");
+            filterBy(description(detailed,"筛选"),"重置");
             assertEquals(33,reviewGrid(detailed).count());
             assertTrue(ActivitySmokeTest.text(detailed,"清空").performClick());
-            popupAction(ActivitySmokeTest.text(detailed,"筛选"),"仅已选");
+            filterBy(ActivitySmokeTest.text(detailed,"筛选"),"仅已选");
             capture("empty",detail);
             assertEquals(0,reviewGrid(detailed).count());
             assertEquals(32,owner.stateHolder().staged.get(sky.key()).images.size());
@@ -186,6 +202,64 @@ public class AssistQuickVisualTest {
     }
 
     @Test public void phone()throws Exception{exercise("phone","light",390,844);}
+    @Test @Config(qualifiers="zh-rCN-w320dp-h640dp-night-mdpi")
+    public void edgeInsetsAndLargeTextKeepEveryQuickActionReadable()throws Exception{
+        prefix="edges";width=320;height=640;
+        org.robolectric.RuntimeEnvironment.setFontScale(1.35f);
+        try(var host=fixture.open()){
+            var owner=host.get();
+            var sky=owner.currentResult().known.stream().filter(row->row.title.equals("蓝天")).findFirst().orElseThrow();
+            owner.workflow().start("推荐标签",List.of(sky),false);settle();
+            var quick=dialog();
+            var root=capture("initial",quick);
+            View body=reviewGrid(root).view.getParent() instanceof View parent?parent:null;
+            assertNotNull(body);
+            var bars=new android.view.WindowInsets.Builder()
+                    .setInsets(android.view.WindowInsets.Type.statusBars(),android.graphics.Insets.of(0,32,0,0))
+                    .setInsets(android.view.WindowInsets.Type.navigationBars(),android.graphics.Insets.of(0,0,0,48)).build();
+            body.dispatchApplyWindowInsets(bars);
+            body.dispatchApplyWindowInsets(bars);
+            assertEquals(44,body.getPaddingTop());
+            assertEquals(60,body.getPaddingBottom());
+            root=capture("quick",quick);
+            for(String name:List.of("全选","清空","高置信","筛选","查看其余图片","上一个","跳过","确认并继续")){
+                var text=(android.widget.TextView)ActivitySmokeTest.text(root,name);
+                assertNotNull(name,text);
+                var bounds=new android.graphics.Rect();
+                assertTrue(name,text.getGlobalVisibleRect(bounds));
+                assertTrue(name+" "+bounds,bounds.top>=32&&bounds.bottom<=height-48);
+                assertEquals(name,text.getHeight(),bounds.height());
+                assertEquals(name,text.getWidth(),bounds.width());
+                var layout=text.getLayout();
+                assertTrue(name,layout!=null&&layout.getHeight()<=text.getHeight()-text.getCompoundPaddingTop()-text.getCompoundPaddingBottom());
+                for(int i=0;i<layout.getLineCount();i++){
+                    assertEquals(name,0,layout.getEllipsisCount(i));
+                    assertTrue(name,layout.getLineWidth(i)<=text.getWidth()-text.getCompoundPaddingLeft()-text.getCompoundPaddingRight()+1);
+                }
+            }
+            body.dispatchApplyWindowInsets(new android.view.WindowInsets.Builder().build());
+            assertEquals(12,body.getPaddingBottom());
+        }finally{org.robolectric.RuntimeEnvironment.setFontScale(1f);}
+    }
+    @Test @Config(qualifiers="zh-rCN-w760dp-h360dp-land-notnight-mdpi")
+    public void shortLandscapeFilter()throws Exception{
+        prefix="land";width=760;height=360;
+        try(var host=fixture.open()){
+            var owner=host.get();
+            var sky=owner.currentResult().known.stream().filter(row->row.title.equals("蓝天")).findFirst().orElseThrow();
+            owner.workflow().start("推荐标签",List.of(sky),false);settle();
+            var pane=dialog();
+            View root=capture("quick",pane);
+            assertTrue(description(root,"筛选").performClick());settle();
+            var filters=dialog();
+            action("抽查");action("换一批");
+            var panel=capture("filters",filters);
+            assertNotNull(containing(panel,"第 2 批"));
+            filters.getButton(-1).performClick();settle();
+            assertEquals(21,reviewGrid(root).count());
+            assertNotNull(containing(root,"已选 33"));
+        }
+    }
     @Test @Config(qualifiers="zh-rCN-w320dp-h640dp-night-mdpi")
     public void compactDark()throws Exception{exercise("compact","dark",320,640);}
 }

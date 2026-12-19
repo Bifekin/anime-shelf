@@ -39,7 +39,6 @@ public class AssistForegroundTest {
         var f=new AssistReviewTest();f.setup();f.image("a","kimono=240");
         try(var host=f.open()){
             var activity=host.get();
-            activity.state.showGlobalIgnored=true;
             f.db.getWritableDatabase().execSQL("WITH RECURSIVE s(i) AS(SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<300)"
                     +" INSERT INTO assist_ignore_features(feature,label) SELECT 'key'||i,'entry'||i FROM s");
             AtomicInteger callbacks=new AtomicInteger();

@@ -114,8 +114,10 @@ public class AssistNavigationTest {
             settle();
             int header=indexOf(rows,"▾ 角色候选");
             assertTrue(rows.textAt(header).contains("1 / 2"));
-            assertNull(rows.adapter.lines().get(header-1).extra());
-            assertEquals("核对新角色",rows.adapter.lines().get(header).extra().text());
+            assertEquals("核对新角色",rows.adapter.lines().get(header-1).extra().text());
+            assertNull(rows.adapter.lines().get(header).extra());
+            assertEquals("未添加 · 1",rows.textAt(header+1));
+            assertTrue(rows.textAt(header+2).contains("remilia scarlet"));
             assertTrue(screen.filteredRows().stream().noneMatch(r->r.tag==role));
             description(root,"辅助标注选项").performClick();
             popup("仅显示已有标签");
@@ -172,7 +174,7 @@ public class AssistNavigationTest {
             GalleryInteractionTest.layout(root,393,335);
             Rows rows=recommendationRows(root);
             assertTrue(ActivitySmokeTest.text(root,"待核对").isSelected());
-            assertNotNull(containing(rows.view.getChildAt(0),"本批"));
+            assertNotNull(containing(rows.view.getChildAt(0),"已读取本地识别缓存 1 张"));
             int group=indexOf(rows,"▾ 推荐标签"),candidate=indexOf(rows,"蓝天 · ");
             assertTrue(candidate>group);
             assertTrue(indexOf(rows,"▸ 角色候选")>candidate);
@@ -365,9 +367,10 @@ public class AssistNavigationTest {
             popup("显示置信度");
             assertTrue(dataLine(rows,"蓝天")<0);
             for(int sort:new int[]{AssistRank.SORT_COUNT,AssistRank.SORT_NAME,AssistRank.SORT_COUNT}){
-                description(root,"辅助标注选项").performClick();
-                SubMenu sorting=item(ShadowPopupMenu.getLatestPopupMenu().getMenu(),"推荐标签排序方式").getSubMenu();
-                assertTrue(sorting.performIdentifierAction(300+sort,0));
+                PopupWindow sorting=sortMenu(root);
+                String name=sort==AssistRank.SORT_NAME?"名称":"推荐张数";
+                assertTrue(ActivitySmokeTest.text(sorting.getContentView(),name).performClick());
+                sorting.dismiss();
                 settle();
                 if(sort==AssistRank.SORT_NAME)assertTrue(dataLine(rows,"蓝天")<0);
                 else assertEquals(2f/3,dataLine(rows,"蓝天"),.0001f);
@@ -493,13 +496,13 @@ public class AssistNavigationTest {
             assertEquals(1,reviewGrid(root).count());action("加入本批");assertNotNull(containing(host.get().findViewById(android.R.id.content),"待应用 1 项"));
         }
     }
-    @Test public void localAndGlobalFoldsKeepSeparateRulesAndRestoreTheirOwnScope()throws Exception{
+    @Test public void localAndGlobalRecordsKeepSeparateRulesAndRestoreTheirOwnScope()throws Exception{
         Models.MediaItem image=f.image("a","kimono=240","blue_sky=240");
         try(var host=f.open()){
             Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));ignoreLocal(rows);
             f.store.ignore(new AssistStore.Ignore(0,"blue_sky","blue sky"),true);call(host.get(),"refresh");
-            row(rows,"本次忽略标签 (1)");row(rows,"kimono · 本次忽略");assertEquals(1,reviewGrid(dialog().getWindow().getDecorView()).count());action("重新加入候选");
-            assertEquals(1,f.store.ignores().size());row(rows,"全局忽略标签 (1)");row(rows,"blue sky · 全局忽略");settle();assertEquals(1,reviewGrid(dialog().getWindow().getDecorView()).count());action("取消全局忽略");settle();
+            row(list(records(host.get(),"本次忽略",1)),"kimono");assertEquals(1,reviewGrid(dialog().getWindow().getDecorView()).count());action("重新加入候选");
+            assertEquals(1,f.store.ignores().size());row(list(records(host.get(),"全局忽略",1)),"blue sky");settle();assertEquals(1,reviewGrid(dialog().getWindow().getDecorView()).count());action("取消全局忽略");settle();
             assertTrue(f.store.ignores().isEmpty());assertTrue(f.store.tagsFor(image.id,false).isEmpty());row(rows,"blue sky · ");
         }
     }
@@ -508,24 +511,64 @@ public class AssistNavigationTest {
         try(var host=f.open()){
             Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));ignoreLocal(rows);
             f.store.ignore(new AssistStore.Ignore(0,"kimono","kimono"),true);f.store.ignore(new AssistStore.Ignore(0,"night","night"),true);call(host.get(),"refresh");
-            row(rows,"本次忽略标签 (0)");row(rows,"全局忽略标签 (2)");row(rows,"night · 全局忽略");settle();assertEquals(0,reviewGrid(dialog().getWindow().getDecorView()).count());action("取消全局忽略");
+            AlertDialog root=records(host.get(),"本次忽略",0);
+            action("全局忽略");assertEquals(2,list(root).getCount());
+            row(list(root),"night");settle();assertEquals(0,reviewGrid(dialog().getWindow().getDecorView()).count());action("取消全局忽略");
             assertEquals(List.of(new AssistStore.Ignore(0,"kimono","kimono")),f.store.ignores());
+        }
+    }
+    @Test public void recordSearchIgnoresHomeSearchAndCanAddAnotherGlobalRule()throws Exception{
+        f.image("a","kimono=240");
+        f.store.ignore(new AssistStore.Ignore(0,"blue_sky","蓝天"),true);
+        f.store.ignore(new AssistStore.Ignore(0,"night","夜晚"),true);
+        long tag=f.db.createTag("和服");
+        try(var host=f.open()){
+            AssistActivity screen=host.get();
+            View root=screen.findViewById(android.R.id.content);
+            description(root,"搜索推荐标签").performClick();
+            EditText query=child(root,EditText.class);
+            query.setText("不存在");
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100));
+            settle();
+            AlertDialog saved=records(screen,"全局忽略",2);
+            EditText recordQuery=child(saved.getWindow().getDecorView(),EditText.class);
+            recordQuery.setText("blue_sky");settle();
+            assertEquals(1,list(saved).getCount());
+            assertTrue(list(saved).getAdapter().getItem(0).toString().contains("蓝天"));
+            recordQuery.setText("夜晚");settle();
+            assertEquals(1,list(saved).getCount());
+            assertTrue(list(saved).getAdapter().getItem(0).toString().contains("夜晚"));
+            action("添加图库标签");
+            row(list(dialog()),"和服");
+            dialog().getButton(-1).performClick();
+            settle();
+            assertEquals("不存在",query.getText().toString());
+            assertTrue(f.store.ignores().stream().anyMatch(it->it.tag()==tag));
+            // Writing the new rule completes before the refreshed, filtered rows are published.
+            for(int attempt=0;attempt<5&&!screen.recommendationsReady();attempt++){
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100));
+                settle();
+            }
+            assertTrue(screen.recommendationsReady());
+            records(screen,"全局忽略",3).dismiss();
         }
     }
     @Test public void localIgnoresSurviveRotationAndStartFreshOnTheNextVisit()throws Exception{
         f.image("a","kimono=240");
         try(var host=f.open()){
-            ignoreLocal(recommendationRows(host.get().findViewById(android.R.id.content)));host.recreate();settle();row(recommendationRows(host.get().findViewById(android.R.id.content)),"本次忽略标签 (1)");
+            ignoreLocal(recommendationRows(host.get().findViewById(android.R.id.content)));host.recreate();settle();
+            records(host.get(),"本次忽略",1).dismiss();
         }
-        try(var host=f.open()){row(recommendationRows(host.get().findViewById(android.R.id.content)),"本次忽略标签 (0)");}
+        try(var host=f.open()){records(host.get(),"本次忽略",0).dismiss();}
     }
     @Test public void localIgnoreFollowsANewMappingAndDoesNotDuplicateItsGlobalLibraryRule()throws Exception{
         f.image("a","kimono=240");try(var host=f.open()){
             Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));ignoreLocal(rows);
             long tag=f.db.createTag("和装");f.store.link("kimono",tag);call(host.get(),"refresh");
             for(int n=0;n<rows.count();n++)assertFalse(rows.textAt(n).toString().contains("和装 · "));
-            row(rows,"本次忽略标签 (1)");f.store.ignore(new AssistStore.Ignore(tag,null,"和装"),true);call(host.get(),"refresh");
-            row(rows,"本次忽略标签 (0)");row(rows,"全局忽略标签 (1)");assertTrue(f.store.tagsFor(f.images.get(0).id,false).isEmpty());
+            records(host.get(),"本次忽略",1).dismiss();f.store.ignore(new AssistStore.Ignore(tag,null,"和装"),true);call(host.get(),"refresh");
+            AlertDialog root=records(host.get(),"本次忽略",0);action("全局忽略");
+            assertEquals(1,list(root).getCount());root.dismiss();assertTrue(f.store.tagsFor(f.images.get(0).id,false).isEmpty());
         }
     }
     @Test public void mappingCancelReturnsOneLevelAndKeepsTheCheckedModels()throws Exception{
@@ -790,8 +833,8 @@ public class AssistNavigationTest {
     @Test public void ignoreManagerCancelReturnsThroughChooserAndConfirmationWithoutSaving()throws Exception{
         f.db.createTag("天空");f.image("a");f.store.ignore(new AssistStore.Ignore(0,"kimono","和服"),true);
         try(var host=f.open()){
-            AssistIgnoreManager.open(host.get(),f.store,()->{});settle();AlertDialog root=dialog();row(list(root),"已忽略");AlertDialog saved=dialog();saved.cancel();settle();visible(root);
-            row(list(root),"添加图库标签");settle();AlertDialog chooser=dialog();EditText search=child(chooser.getWindow().getDecorView(),EditText.class);search.setText("天空");row(list(chooser),"天空");AlertDialog confirmation=dialog();confirmation.getButton(-2).performClick();settle();visible(chooser);assertEquals("天空",search.getText().toString());chooser.cancel();settle();visible(root);
+            AlertDialog root=records(host.get(),"全局忽略",1);
+            action("添加图库标签");settle();AlertDialog chooser=dialog();EditText search=child(chooser.getWindow().getDecorView(),EditText.class);search.setText("天空");row(list(chooser),"天空");AlertDialog confirmation=dialog();confirmation.getButton(-2).performClick();settle();visible(chooser);assertEquals("天空",search.getText().toString());chooser.cancel();settle();visible(root);
             assertEquals(1,f.store.ignores().size());root.cancel();settle();assertFalse(root.isShowing());
         }
     }
@@ -801,9 +844,9 @@ public class AssistNavigationTest {
             List<String> actual=new ArrayList<>();for(int n=0;n<menu.size();n++)actual.add(menu.getItem(n).getTitle().toString());
             List<String> expected=new ArrayList<>(List.of("模型与任务","模型任务管理"));
             expected.add("模型加速配置");
-            expected.addAll(List.of("标签映射与记录","标签映射","全局忽略标签管理","忽略与不符合记录",
+            expected.addAll(List.of("标签映射与记录","标签映射","忽略与不符合",
                     "显示设置","翻译模型标签","显示置信度","显示标签数据线","仅显示已有标签","显示快捷加入",
-                    "最低推荐张数","推荐标签排序方式","本批操作","批量加入高置信推荐","撤销上一批标签标注"));
+                    "最低推荐张数","本批操作","批量加入高置信推荐","撤销上一批标签标注"));
             assertEquals(expected,actual);
             for(String heading:List.of("模型与任务","标签映射与记录","显示设置","本批操作"))assertFalse(item(menu,heading).isEnabled());
         }
@@ -816,6 +859,19 @@ public class AssistNavigationTest {
             assertEquals(1,reviewGrid(preview.getWindow().getDecorView()).count());assertTrue(f.store.mappings().isEmpty());
         }
     }
+    static AlertDialog records(AssistActivity screen,String group,int count){
+        description(screen.findViewById(android.R.id.content),"辅助标注选项").performClick();
+        popup("忽略与不符合");
+        AlertDialog root=dialog();
+        action(group);
+        assertEquals(count,list(root).getCount());
+        return root;
+    }
+
+    private static PopupWindow sortMenu(View root){
+        assertTrue(root.findViewById(R.id.btnSort).performClick());
+        return Shadows.shadowOf(RuntimeEnvironment.getApplication()).getLatestPopupWindow();
+    }
     static int indexOf(Rows rows,String prefix){
         for(int n=1;n<rows.count();n++)if(rows.textAt(n).startsWith(prefix))return n;
         throw new AssertionError("Missing "+prefix);
@@ -826,10 +882,23 @@ public class AssistNavigationTest {
         f.image("a","blue_sky=160","sky=250");f.image("b","blue_sky=160","sky=80");
         try(var host=f.open()){
             Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));assertTrue(indexOf(rows,"乙 · ")<indexOf(rows,"甲 · "));
-            description(host.get().findViewById(android.R.id.content),"辅助标注选项").performClick();SubMenu sorting=item(ShadowPopupMenu.getLatestPopupMenu().getMenu(),"推荐标签排序方式").getSubMenu();
-            assertTrue(sorting.findItem(300).isChecked());assertTrue(sorting.performIdentifierAction(301,0));settle();assertTrue(indexOf(rows,"甲 · ")<indexOf(rows,"乙 · "));
+            PopupWindow sorting=sortMenu(host.get().findViewById(android.R.id.content));
+            assertTrue(ActivitySmokeTest.text(sorting.getContentView(),"默认").isSelected());
+            assertTrue(ActivitySmokeTest.text(sorting.getContentView(),"名称").performClick());
+            assertTrue(ActivitySmokeTest.text(sorting.getContentView(),"升序").isSelected());
+            sorting.dismiss();settle();assertTrue(indexOf(rows,"甲 · ")<indexOf(rows,"乙 · "));
         }
-        try(var host=f.open()){Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));assertTrue(indexOf(rows,"甲 · ")<indexOf(rows,"乙 · "));assertFalse(AssistScanService.running);}
+        try(var host=f.open()){
+            View root=host.get().findViewById(android.R.id.content);
+            Rows rows=recommendationRows(root);
+            assertTrue(indexOf(rows,"甲 · ")<indexOf(rows,"乙 · "));assertFalse(AssistScanService.running);
+            PopupWindow sorting=sortMenu(root);
+            assertTrue(ActivitySmokeTest.text(sorting.getContentView(),"名称").isSelected());
+            assertTrue(ActivitySmokeTest.text(sorting.getContentView(),"默认").performClick());
+            sorting.dismiss();settle();
+            assertTrue(indexOf(rows,"乙 · ")<indexOf(rows,"甲 · "));
+            assertFalse(host.get().getSharedPreferences("assist",0).contains("recommendationSort"));
+        }
     }
     @Test public void recommendationCountSortIsRememberedWithoutRescanning()throws Exception{
         long a=f.db.createTag("甲"),b=f.db.createTag("乙");f.store.link("blue_sky",a);f.store.link("sky",b);
@@ -837,10 +906,10 @@ public class AssistNavigationTest {
         try(var host=f.open()){
             Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));
             assertTrue(indexOf(rows,"乙 · ")<indexOf(rows,"甲 · "));
-            description(host.get().findViewById(android.R.id.content),"辅助标注选项").performClick();
-            SubMenu sorting=item(ShadowPopupMenu.getLatestPopupMenu().getMenu(),"推荐标签排序方式").getSubMenu();
-            assertEquals("推荐图片数量（降序）",sorting.findItem(302).getTitle().toString());
-            assertTrue(sorting.performIdentifierAction(302,0));settle();
+            PopupWindow sorting=sortMenu(host.get().findViewById(android.R.id.content));
+            assertTrue(ActivitySmokeTest.text(sorting.getContentView(),"推荐张数").performClick());
+            assertTrue(ActivitySmokeTest.text(sorting.getContentView(),"降序").isSelected());
+            assertTrue(ActivitySmokeTest.text(sorting.getContentView(),"降序").performClick());settle();
             assertTrue(indexOf(rows,"甲 · ")<indexOf(rows,"乙 · "));
         }
         try(var host=f.open()){
@@ -862,6 +931,31 @@ public class AssistNavigationTest {
         for(var group:groups)assertEquals(List.of(few,many,higher),group);
         AssistRank.order(result,AssistRank.SORT_COUNT);
         for(var group:groups)assertEquals(List.of(higher,many,few),group);
+    }
+    @Test public void manualConfidenceOrderFollowsVisiblePercentageAndKeepsMissingScoresLast()throws Exception{
+        f.image("a");
+        try(var host=f.open()){
+            AssistActivity screen=host.get();
+            View root=screen.findViewById(android.R.id.content);
+            var blue=new AssistRank.Feature(0,"blue_sky",0);
+            var personal=new AssistRank.Row(1,blue,"蓝天");
+            var raw=new AssistRank.Row(2,blue,"晴天");
+            var unknown=new AssistRank.Row(3,blue,"无分");
+            personal.scores.add(1,250,200,blue);
+            raw.scores.add(1,220,220,blue);
+            unknown.scores.add(1,170,-1,blue);
+            screen.currentResult().known.addAll(List.of(personal,raw,unknown));
+            screen.render();settle();
+            Rows rows=recommendationRows(root);
+            assertTrue(indexOf(rows,"蓝天 · ")<indexOf(rows,"晴天 · "));
+            PopupWindow sorting=sortMenu(root);
+            assertTrue(ActivitySmokeTest.text(sorting.getContentView(),"置信度").performClick());settle();
+            assertTrue(indexOf(rows,"晴天 · ")<indexOf(rows,"蓝天 · "));
+            assertTrue(indexOf(rows,"蓝天 · ")<indexOf(rows,"无分 · "));
+            assertTrue(ActivitySmokeTest.text(sorting.getContentView(),"升序").performClick());settle();
+            assertTrue(indexOf(rows,"蓝天 · ")<indexOf(rows,"晴天 · "));
+            assertTrue(indexOf(rows,"晴天 · ")<indexOf(rows,"无分 · "));
+        }
     }
     @Test public void existingNamesUseTheThemeAccentInGeneralCharacterAndArtistRows()throws Exception{
         long general=f.db.createTag("蓝天"),role=f.db.createTag("初音未来");f.store.link("blue_sky",general);f.store.link("character:hatsune_miku",role);f.store.createLinkedTag("artist:kantoku","kantoku");

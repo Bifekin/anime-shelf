@@ -62,9 +62,12 @@ public class AssistSessionTest {
             assertEquals(Long.valueOf(tag),f.store.mappings().get("cloud"));
             assertNotNull(containing(root,"1 项关联待核对"));
             assertTrue(ActivitySmokeTest.text(root,"核对关联").performClick());
-            assertEquals(2,grid().count());assertNotNull(containing(dialog().getWindow().getDecorView(),"已有标签"));
+            assertEquals(2,grid().count());assertNotNull(containing(dialog().getWindow().getDecorView(),"已标 2 张不重复加入"));
             Grid grid=grid();View tile=grid.bind(0);assertTrue(tile.getContentDescription().toString().contains("已有此标签"));
-            action("加入本批");assertNotNull(containing(activity.findViewById(android.R.id.content),"待应用 0 项"));
+            assertFalse(ActivitySmokeTest.text(dialog().getWindow().getDecorView(),"无新增").isEnabled());
+            assertTrue(description(dialog().getWindow().getDecorView(),"关闭核对窗口").performClick());
+            settle();
+            assertNotNull(containing(activity.findViewById(android.R.id.content),"待应用 0 项"));
             assertEquals(Set.of(tag),f.store.tagsFor(a.id,false));assertEquals(Set.of(tag),f.store.tagsFor(b.id,false));
             List<AssistMappingManager.Group> groups=AssistMappingManager.groups(f.store);assertEquals(1,groups.size());assertEquals(List.of("blue_sky","cloud"),groups.get(0).features());
         }
@@ -99,14 +102,15 @@ public class AssistSessionTest {
             action("撤销本批标注");assertFalse(f.store.tagsFor(image.id,false).contains(tag));
         }
     }
-    @Test public void rejectionFoldShowsMatchedPhotosAndRestoresOnlyCheckedPhotos()throws Exception{
+    @Test public void rejectionRecordsShowMatchedPhotosAndRestoreOnlyCheckedPhotos()throws Exception{
         Models.MediaItem a=f.image("a","kimono=240"),b=f.image("b","kimono=240");
         try(var host=f.open()){
             Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));row(rows,"发现新特征");row(rows,"kimono · ");action("不符合");
             assertEquals(a.id,grid().idAt(0));grid().tap(0);action("记为不符合");dialog().getButton(-1).performClick();settle();
             assertTrue(f.store.rejected("kimono",a.id));assertFalse(f.store.rejected("kimono",b.id));
-            awaitRow(rows,"不符合标签 (1)");
-            row(rows,"不符合标签 (1)");row(rows,"kimono · 不符合 1 张");assertEquals(1,grid().count());assertEquals(a.id,grid().idAt(0));
+            awaitRow(rows,"kimono · 1/2");
+            AlertDialog records=AssistNavigationTest.records(host.get(),"不符合",1);
+            row(AssistNavigationTest.list(records),"kimono · 不符合 1 张");assertEquals(1,grid().count());assertEquals(a.id,grid().idAt(0));
             action("重新加入候选");assertFalse(f.store.rejected("kimono",a.id));assertTrue(f.store.tagsFor(a.id,false).isEmpty());
             boolean found=false;for(int i=0;i<rows.count();i++)if(rows.textAt(i).toString().contains("kimono · 2/2"))found=true;assertTrue(found);
         }

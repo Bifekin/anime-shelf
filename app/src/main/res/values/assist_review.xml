@@ -9,5 +9,6 @@
     <string name="assist_quick_group">%1$s · 快速核对</string>
     <string name="assist_quick_step">%1$s · 快速核对\u2003%2$d / %3$d</string>
     <string name="assist_read_error">读取失败 · %1$s</string>
+    <string name="assist_review_sample">低于 80%% 的图片及最多 12 张高分图 · 第 %1$d 批</string>
     <string name="assist_selected_group">标签组 · %1$s</string>
 </resources>

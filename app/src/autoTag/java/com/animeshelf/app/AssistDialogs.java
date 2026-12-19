@@ -92,6 +92,13 @@ final class AssistDialogs {
     }
 
     static <T> AlertDialog search(Activity activity,Navigator nav,String title,String hint,List<T> values,Function<T,String> name,Consumer<T> picked){
+        return search(activity,nav,title,hint,()->values,name,picked,null,null);
+    }
+
+    /** The optional header can switch scopes. Each search reads a single stable list snapshot. */
+    static <T> AlertDialog search(Activity activity,Navigator nav,String title,String hint,Supplier<List<T>> scope,
+                                  Function<T,String> name,Consumer<T> picked,Function<Runnable,View> header,
+                                  BiPredicate<T,String> matchesAlias){
         if(!nav.active())return null;
         LinearLayout body=TagUi.column(activity);body.setPadding(Ui.dp(activity,16),0,Ui.dp(activity,16),Ui.dp(activity,4));
         if(hint!=null&&!hint.isEmpty()){TextView note=Ui.muted(activity,hint);note.setPadding(0,0,0,Ui.dp(activity,8));body.addView(note);}
@@ -104,9 +111,10 @@ final class AssistDialogs {
         SearchListAdapter adapter=new SearchListAdapter(activity);
         list.setAdapter(adapter);
         body.addView(list,new LinearLayout.LayoutParams(-1,0,1));
-        AlertDialog dialog=new GalleryDialogBuilder(activity).setTitle(title).setView(body).setNegativeButton("取消",null).create();
+        AlertDialog dialog=new GalleryDialogBuilder(activity).setTitle(title).setView(body).setNegativeButton(header==null?"取消":"关闭",null).create();
         List<T> visible=new ArrayList<>();java.util.concurrent.atomic.AtomicInteger generation=new java.util.concurrent.atomic.AtomicInteger();
         Runnable filter=()->{
+            List<T> values=scope.get();
             String text=query.getText().toString().trim().toLowerCase(Locale.ROOT);int request=generation.incrementAndGet();
             Runnable collect=()->{
                 List<T> exact=new ArrayList<>(),prefix=new ArrayList<>(),partial=new ArrayList<>();
@@ -121,7 +129,7 @@ final class AssistDialogs {
                         exact.add(value);exactLbl.add(label);
                     }else if(lower.startsWith(text)){
                         prefix.add(value);prefixLbl.add(label);
-                    }else if(lower.contains(text)){
+                    }else if(lower.contains(text)||matchesAlias!=null&&matchesAlias.test(value,text)){
                         partial.add(value);partialLbl.add(label);
                     }
                 }
@@ -134,16 +142,20 @@ final class AssistDialogs {
                     if(dialog.isShowing()&&request==generation.get()){
                         visible.clear();visible.addAll(found);
                         adapter.submit(labels);
-                        countLabel.setText(text.isEmpty()?"共 "+found.size()+" 项（可滑动或搜索）":"匹配 "+found.size()+" / "+values.size()+" 项");
+                        countLabel.setText(text.isEmpty()?(header==null?"共 "+found.size()+" 项（可滑动或搜索）":
+                                found.isEmpty()?"暂无记录":"共 "+found.size()+" 项 · 点按查看图片"):"匹配 "+found.size()+" / "+values.size()+" 项");
                         fitList(activity,dialog,list,.78f);
                     }
                 });
             };
-            if(values.size()>300){
+            if(values.size()>300||matchesAlias!=null&&!text.isEmpty()){
+                visible.clear();
+                adapter.submit(Collections.emptyList());
                 countLabel.setText("正在筛选…");
                 TaskUi.worker.execute(collect);
             }else collect.run();
         };
+        if(header!=null)body.addView(header.apply(()->{list.setSelection(0);filter.run();}),0);
         query.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int b,int c){filter.run();}public void afterTextChanged(android.text.Editable e){}});
         list.setOnItemClickListener((p,v,pos,id)->{if(pos>=0&&pos<visible.size())picked.accept(visible.get(pos));});
         nav.push(dialog);filter.run();return dialog;

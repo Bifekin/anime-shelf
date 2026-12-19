@@ -66,6 +66,7 @@ public class AssistReviewRulesTest {
         var previous=new AssistStore.Confirmation(10,null,row.title,selected,false);
         var choice=new AssistCheckSelection();
         choice.seed(items,row,previous,null);
+        assertTrue(choice.manualRemovals.isEmpty());
         choice.high(items,row,80);
         assertEquals(Set.of(extra.id,items.get(62).id),choice.selected);
         choice.reset(items,row);
@@ -73,5 +74,49 @@ public class AssistReviewRulesTest {
         assertFalse(choice.selected.contains(extra.id));
         choice.undo();
         assertEquals(Set.of(extra.id,items.get(62).id),choice.selected);
+    }
+
+    @Test public void onlyExplicitRemovalsMayBeOfferedAsNegativeExamples(){
+        var items=images(100);
+        var choice=new AssistCheckSelection();
+        var draft=new AssistStore.Confirmation(10,null,row.title,items.subList(60,100),false);
+        choice.seed(items,row,draft,null);
+        assertEquals(60,choice.excluded.size());
+        assertTrue(choice.manualRemovals.isEmpty());
+        choice.high(items,row,95);
+        choice.undo();
+        assertFalse(choice.manual);
+        long id=items.get(70).id;
+        choice.toggle(id,false);
+        assertEquals(Set.of(id),choice.manualRemovals);
+        choice.all(items,false);
+        assertTrue(choice.manualRemovals.isEmpty());
+        choice.undo();
+        assertEquals(Set.of(id),choice.manualRemovals);
+        choice.toggle(id,true);
+        assertTrue(choice.manualRemovals.isEmpty());
+        choice.seed(items,row,draft,Set.of(items.get(82).id));
+        assertTrue(choice.manualRemovals.isEmpty());
+        assertFalse(choice.selected.contains(items.get(82).id));
+    }
+
+    @Test public void reselectOverridesOnlyThePriorExclusionThatWasReconsidered(){
+        var items=images(3);
+        var choice=new AssistCheckSelection();
+        long edited=items.get(0).id,later=items.get(1).id;
+        choice.seed(items,row,null,Set.of(edited));
+        assertFalse(choice.selected.contains(edited));
+        choice.toggle(edited,true);
+        choice.all(items,false);
+        choice.undo();
+        choice.seed(items,row,null,Set.of(edited,later));
+        assertEquals(Set.of(edited,items.get(2).id),choice.selected);
+        assertEquals(Set.of(later),choice.excluded);
+        choice.all(items,false);
+        choice.toggle(edited,true);
+        choice.seed(items,row,null,Set.of(edited,later));
+        assertEquals(Set.of(edited),choice.selected);
+        choice.seed(items.subList(1,3),row,null,Set.of(edited,later));
+        assertTrue(choice.selected.isEmpty());
     }
 }

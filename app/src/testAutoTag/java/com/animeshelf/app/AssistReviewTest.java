@@ -523,6 +523,88 @@ public class AssistReviewTest {
         }
     }
 
+    @Test public void filteredViewerPreservesHiddenChecksAndUsesExactDisplayOrder()throws Exception{
+        long tag=db.createTag("蓝天");store.link("blue_sky",tag);
+        var first=image("high","blue_sky=252");
+        var low=image("low","blue_sky=190");
+        var middle=image("middle","blue_sky=203");
+        try(var host=open()){
+            var owner=host.get();
+            var candidate=owner.currentResult().known.stream().filter(r->r.tag==tag).findFirst().orElseThrow();
+            owner.workflow().start("推荐标签",List.of(candidate),false);
+            settle();
+            var panel=dialog().getWindow().getDecorView();
+            Grid grid=reviewGrid(panel);
+            assertEquals(3,grid.count());
+            assertTrue(description(panel,"筛选").performClick());
+            settle();action("仅未选");action("取消");
+            assertEquals(3,grid.count());
+            AssistQuickVisualTest.filterBy(description(panel,"筛选"),"低于 80%","高分优先");
+            assertEquals(2,grid.count());
+            assertEquals(middle.id,grid.idAt(0));
+            assertTrue(grid.hold(0));
+            var started=Shadows.shadowOf(owner).getNextStartedActivityForResult();
+            assertNotNull(started);
+            assertEquals(List.of(middle.id,low.id),SelectionStore.read(owner,started.intent.getStringExtra("selection")));
+            var all=SelectionStore.read(owner,started.intent.getStringExtra(ViewerActivity.REVIEW_SELECTION));
+            assertEquals(Set.of(first.id,middle.id,low.id),Set.copyOf(all));
+            owner.onActivityResult(AssistActivity.REVIEW_VIEWER,Activity.RESULT_OK,
+                    new Intent().putExtra(ViewerActivity.REVIEW_SELECTION,SelectionStore.save(owner,List.of(low.id,first.id))));
+            settle();
+            assertNotNull(containing(panel,"已选 2 / 3"));
+            assertTrue(containing(panel,"并继续").performClick());settle();
+            var kept=owner.stateHolder().staged.get(candidate.key()).images;
+            assertEquals(Set.of(low.id,first.id),Set.copyOf(kept.stream().map(m->m.id).toList()));
+        }
+    }
+
+    @Test public void manualSupplementSurvivesSkipAndOrdinaryReview()throws Exception{
+        long tag=db.createTag("蓝天");store.link("blue_sky",tag);
+        image("hit","blue_sky=251");
+        var other=image("miss","kimono=248");
+        try(var host=open()){
+            var owner=host.get();
+            var candidate=owner.currentResult().known.stream().filter(r->r.tag==tag).findFirst().orElseThrow();
+            owner.workflow().start("推荐标签",List.of(candidate),false);
+            settle();
+            var grid=reviewGrid(dialog().getWindow().getDecorView());
+            action("查看其余图片");
+            assertEquals(2,grid.count());
+            assertTrue(grid.tap(1));
+            action("跳过");
+            assertTrue(owner.stateHolder().staged.isEmpty());
+            row(recommendationRows(owner.findViewById(android.R.id.content)),"蓝天 · ");settle();
+            var reopened=reviewGrid(dialog().getWindow().getDecorView());
+            assertEquals(2,reopened.count());
+            assertEquals(other.id,reopened.idAt(1));
+            assertTrue(reopened.bind(1).getContentDescription().toString().contains("已选"));
+            action("加入本批");
+            assertEquals(2,owner.stateHolder().staged.get(candidate.key()).images.size());
+        }
+    }
+
+    @Test public void existingTagAloneCannotMasqueradeAsANewConfirmation()throws Exception{
+        long tag=db.createTag("蓝天");store.link("blue_sky",tag);
+        var first=image("hit","blue_sky=252");
+        var existing=image("old","kimono=251");
+        db.addTagToMedia(existing.id,tag,"MANUAL",1);
+        try(var host=open()){
+            var owner=host.get();
+            var candidate=owner.currentResult().known.stream().filter(r->r.tag==tag).findFirst().orElseThrow();
+            owner.workflow().shortcut(candidate);settle();
+            assertEquals(first.id,owner.stateHolder().staged.get(candidate.key()).images.get(0).id);
+            owner.workflow().edit(candidate.key());settle();
+            var grid=reviewGrid(dialog().getWindow().getDecorView());
+            action("查看其余图片");
+            assertEquals(2,grid.count());
+            grid.tap(1);grid.tap(0);
+            assertNotNull(containing(dialog().getWindow().getDecorView(),"本批 0 张"));
+            action("移出本批");
+            assertTrue(owner.stateHolder().staged.isEmpty());
+            assertFalse(store.tagsFor(existing.id,false).isEmpty());
+        }
+    }
+
     @Test public void reviewLoadsUnmatchedImagesOnlyOnDemandAndRetainsThemWhenReopened()throws Exception{
         long sky=db.createTag("蓝天");
         store.link("blue_sky",sky);
@@ -539,13 +621,13 @@ public class AssistReviewTest {
             assertNotNull(more);
             action("查看其余图片");
             assertEquals(2,grid.count());
-            AssistQuickVisualTest.popupAction(ActivitySmokeTest.text(panel,"筛选"),"仅已选");
+            AssistQuickVisualTest.filterBy(ActivitySmokeTest.text(panel,"筛选"),"仅已选");
             assertEquals(1,grid.count());
             assertNotNull(containing(panel,"当前显示 1 张"));
             assertTrue(grid.tap(0));
             assertEquals(0,grid.count());
             assertNotNull(containing(panel,"当前显示 0 张"));
-            AssistQuickVisualTest.popupAction(description(panel,"筛选"),"清除筛选");
+            AssistQuickVisualTest.filterBy(description(panel,"筛选"),"重置");
             action("全选");
             action("加入本批");
             assertNotNull(host.get().state.staged.values().stream().filter(c->c.images.size()==2).findFirst().orElse(null));

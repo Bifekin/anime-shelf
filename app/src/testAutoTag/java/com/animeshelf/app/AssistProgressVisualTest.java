@@ -95,7 +95,9 @@ public class AssistProgressVisualTest {
         f.context.getSharedPreferences("display",0).edit().putString("theme",theme).commit();
         f.context.getSharedPreferences("assist",0).edit().putBoolean("translateModelTags",true)
                 .putInt("recommendationSort",sort).putBoolean("showConfidence",confidence)
-                .putBoolean("showDataLine",data).commit();
+                .putBoolean("showDataLine",data).putBoolean("recommendationShortcuts",true).commit();
+        f.store.ignore(new AssistStore.Ignore(0,"night","夜晚"),true);
+        f.store.ignore(new AssistStore.Ignore(0,"city","城市"),true);
         try(var host=f.open()){
             var owner=host.get();
             View root=owner.findViewById(android.R.id.content);
@@ -105,6 +107,18 @@ public class AssistProgressVisualTest {
             rows.jump(0,0);
             draw(key+"-start",root,w,h,false);
             assertTrue(rows.count()>35);
+            TextView join=(TextView)description(root,"加入本批，蓝天");
+            assertNotNull(join);
+            assertEquals("＋",join.getText().toString());
+            assertEquals(((View)join.getParent()).getHeight(),join.getHeight());
+            root.findViewById(R.id.btnSort).performClick();
+            var sortWindow=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getLatestPopupWindow();
+            draw(key+"-sort",sortWindow.getContentView().getRootView(),sortWindow.getWidth(),h,true);
+            sortWindow.dismiss();
+            var records=AssistNavigationTest.records(owner,"全局忽略",2);
+            draw(key+"-records",records.getWindow().getDecorView(),Math.min(w,640),h,true);
+            records.dismiss();
+            settle();
             rows.jump(16,-8);
             draw(key+"-pinned",root,w,h,false);
             TextView pinned=(TextView)((android.view.ViewGroup)rows.view.getParent()).getChildAt(1);

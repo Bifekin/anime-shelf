@@ -186,7 +186,7 @@ final class AssistReviewController {
     }
 
     void manageIgnores() {
-        if (activity.requireRecommendations()) AssistIgnoreManager.open(activity, activity.currentStore(), activity::refresh);
+        if (activity.requireRecommendations()) AssistIgnoreManager.open(activity, state, this);
     }
 
     private List<Models.MediaItem> matches(AssistRank.Row row) {
@@ -286,7 +286,7 @@ final class AssistReviewController {
         String feature = row.feature == null ? null : row.feature.key();
         AssistStore currentStore = activity.currentStore();
         AlertDialog confirm = new GalleryDialogBuilder(activity).setTitle("记为不符合？")
-                .setMessage("这 " + rejected.size() + " 张不会再推荐此标签，可在“忽略与不符合记录”中恢复。")
+                .setMessage("这 " + rejected.size() + " 张不会再推荐此标签，可在“忽略与不符合”中恢复。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("确定", (d, w) -> activity.work(() -> currentStore.reject(feature, tag, rejected, false), done -> {
                     if(done.isEmpty()){Ui.toast(activity,"图片已变化，未新增不符合记录");return;}
@@ -389,7 +389,7 @@ final class AssistReviewController {
         AssistStore current = activity.currentStore();
         String stageKey = AssistRank.rowKey(tag, row.feature);
         AssistStore.Confirmation prior = state.staged.get(stageKey);
-        Set<Long> retained = prior == null ? Set.of() : new HashSet<>(mediaIds(prior.images));
+        Set<Long> retained = AssistWorkflow.extras(activity.workflow().memory.edits.get(row.key()), prior);
         String draft = state.reviewDrafts.getString(reviewKey(stageKey, name));
         AssistSelectionIndex index=activity.index();
         activity.read(() -> {
@@ -445,6 +445,7 @@ final class AssistReviewController {
 
     private void showReview(AssistRank.Row row, long tag, String feature, String name,
                             AssistStore.ReviewImages found, AssistDialogs.Navigator navigation) {
+        if (activity.workflow().reviewing()) return;
         boolean artist = row.feature != null && AssistRank.artist(row.feature);
         boolean rating = AssistRank.ratingCandidate(row.feature);
         if ((!rating && AssistRank.reservedRating(name)) || (!artist && AssistRank.artistPrefix(name))) {
@@ -544,7 +545,8 @@ final class AssistReviewController {
 
     void openReviewViewer(AssistImageSheet sheet, String key, String label, long id) {
         try {
-            String selectionToken = SelectionStore.save(activity, mediaIds(sheet.images));
+            // Keep the whole decision, but only page through the images actually on screen.
+            String selectionToken = SelectionStore.save(activity, mediaIds(sheet.thumbnails.items()));
             String picks = SelectionStore.save(activity, new ArrayList<>(sheet.checked));
             reviewingSheet = sheet;
             state.reviewingKey = key;

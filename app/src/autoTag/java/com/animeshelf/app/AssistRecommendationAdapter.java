@@ -41,8 +41,7 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
         }
 
         boolean browsable(){
-            return key.startsWith("r:") || key.startsWith("p:rejected:")
-                    || key.startsWith("p:localIgnored:") || key.startsWith("p:globalIgnored:");
+            return key.startsWith("r:");
         }
 
         int type() {
@@ -294,7 +293,10 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
                 ActionStyle.secondary(shortcut);
                 ActionStyle.compactSize(shortcut,36,36);
                 shortcut.setTextSize(19);
-                addView(shortcut,new LayoutParams(-2,-2));
+                shortcut.setPaddingRelative(gap,0,inset,0);
+                shortcut.setSingleLine(true);
+                // Reserve the entire trailing column for this action, including the top and bottom edges.
+                addView(shortcut,new LayoutParams(-2,-1));
             }
         }
 

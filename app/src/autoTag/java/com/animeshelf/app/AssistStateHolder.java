@@ -40,9 +40,6 @@ final class AssistStateHolder {
     boolean showCharacters;
     boolean showArtists;
     boolean showRatings;
-    boolean showRejected;
-    boolean showLocalIgnored;
-    boolean showGlobalIgnored;
 
     int recommendationSort = AssistRank.SORT_CONFIDENCE;
     boolean translateModelTags;
@@ -55,6 +52,10 @@ final class AssistStateHolder {
         home.load(context);
         SharedPreferences prefs = context.getSharedPreferences("assist", 0);
         recommendationSort = prefs.getInt("recommendationSort", AssistRank.SORT_CONFIDENCE);
+        if(recommendationSort<AssistRank.SORT_CONFIDENCE||recommendationSort>AssistRank.SORT_COUNT){
+            recommendationSort=AssistRank.SORT_CONFIDENCE;
+            home.sortChosen=false;
+        }
         translateModelTags = prefs.getBoolean("translateModelTags", false);
         showConfidence = prefs.getBoolean("showConfidence", true);
         showDataLine = prefs.getBoolean("showDataLine", true);
@@ -78,9 +79,6 @@ final class AssistStateHolder {
             reviewDrafts.putAll(drafts);
         }
         reviewSession = state.getString("reviewSession", reviewSession);
-        showRejected = state.getBoolean("rejected");
-        showLocalIgnored = state.getBoolean("localIgnored");
-        showGlobalIgnored = state.getBoolean("globalIgnored");
         long[] created = state.getLongArray("createdTags");
         createdTags.clear();
         if (created != null) {
@@ -103,9 +101,6 @@ final class AssistStateHolder {
         out.putString("reviewSession", reviewSession);
         out.putString("reviewingKey", reviewingKey);
         out.putBundle("reviewDrafts", new Bundle(reviewDrafts));
-        out.putBoolean("rejected", showRejected);
-        out.putBoolean("localIgnored", showLocalIgnored);
-        out.putBoolean("globalIgnored", showGlobalIgnored);
         out.putLongArray("createdTags", createdTags.stream().mapToLong(Long::longValue).toArray());
     }
 }

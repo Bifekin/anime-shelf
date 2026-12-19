@@ -19,6 +19,11 @@ final class AssistPending {
     private final AssistStateHolder state;
     private volatile int generation;
     private AlertDialog dialog;
+    // The first entry is in flight. Repeated taps on that row must not enqueue a second action.
+    private final Map<String,Row> additions=new LinkedHashMap<>();
+    private boolean openAfterAdding;
+    private Receipt latest;
+    private record Receipt(String key,Confirmation item){}
 
     AssistPending(AssistWorkflow flow){
         this.flow=flow;
@@ -26,8 +31,20 @@ final class AssistPending {
         state=flow.state;
     }
 
+    boolean adding(){return !additions.isEmpty();}
+
     void cancel(){
         generation++;
+        if(adding()){
+            int remaining=additions.size();
+            additions.clear();
+            openAfterAdding=false;
+            latest=null;
+            if(a.alive()){
+                a.updatePending();
+                Ui.toast(a,"已停止快捷加入，剩余 "+remaining+" 项未加入");
+            }
+        }
         AlertDialog old=dialog;
         dialog=null;
         if(old!=null)old.dismiss();
@@ -67,22 +84,29 @@ final class AssistPending {
 
     void show(){
         if(!a.requireRecommendations())return;
+        if(adding()){
+            openAfterAdding=true;
+            Ui.toast(a,"正在加入推荐，完成后打开待应用清单");
+            return;
+        }
         cancel();
         new PendingList().show();
     }
 
-    private record Target(String name,List<String> keys,int count){}
-    private record Summary(List<Target> rows,int tags,int images,int links,int skipped){}
+    private record Target(String name,List<String> keys,int count,boolean adjusted){}
+    private record Summary(List<Target> rows,int tags,int images,int links,int skipped,int adjusted){}
 
     private static String targetKey(Confirmation item){
         return item.tag>0?"t"+item.tag:"n"+item.name;
     }
 
-    private static Summary summarize(AssistStore store,Map<String,Confirmation> snapshot){
-        return summarize(snapshot,store.preview(new ArrayList<>(snapshot.values()),Set.of()));
+    private static Summary summarize(AssistStore store,Map<String,Confirmation> snapshot,Set<String> unconfirmed){
+        List<Confirmation> ready=new ArrayList<>();
+        snapshot.forEach((key,item)->{if(!unconfirmed.contains(key))ready.add(item);});
+        return summarize(snapshot,ready.isEmpty()?null:store.preview(ready,Set.of()),unconfirmed);
     }
 
-    private static Summary summarize(Map<String,Confirmation> snapshot,AssistStore.Preview preview){
+    private static Summary summarize(Map<String,Confirmation> snapshot,AssistStore.Preview preview,Set<String> unconfirmed){
         Map<String,List<String>> keys=new LinkedHashMap<>();
         snapshot.forEach((key,item)->keys.computeIfAbsent(targetKey(item),k->new ArrayList<>()).add(key));
         Set<Long> images=new HashSet<>();
@@ -93,9 +117,11 @@ final class AssistPending {
         }
         var targets=new ArrayList<Target>();
         keys.forEach((key,entries)->targets.add(new Target(snapshot.get(entries.get(0)).name,
-                entries,counts.getOrDefault(key,preview==null?-1:0))));
-        if(preview==null)return new Summary(targets,0,0,0,0);
-        return new Summary(targets,preview.tags().size(),images.size(),preview.total(),preview.skipped());
+                entries,counts.getOrDefault(key,preview==null?-1:0),!Collections.disjoint(entries,unconfirmed))));
+        int adjusted=0;
+        for(Target item:targets)if(item.adjusted())adjusted++;
+        if(preview==null)return new Summary(targets,0,0,0,0,adjusted);
+        return new Summary(targets,preview.tags().size(),images.size(),preview.total(),preview.skipped(),adjusted);
     }
 
     private final class PendingList extends BaseAdapter {
@@ -106,7 +132,8 @@ final class AssistPending {
         final AlertDialog window=new GalleryDialogBuilder(a).setTitle("待应用标注").setView(body).create();
         List<Target> items=List.of();
         Map<String,Confirmation> snapshot=Map.of(),undo=Map.of();
-        Set<String> shortcuts=Set.of();
+        Set<String> shortcuts=Set.of(),unconfirmed=Set.of();
+        Map<String,AssistCheckSelection> removedEdits=Map.of();
         boolean previewFailed;
 
         void show(){
@@ -136,9 +163,11 @@ final class AssistPending {
         }
 
         boolean current(){
-            if(state.staged.equals(snapshot))return true;
+            if(state.staged.equals(snapshot)&&unconfirmed.equals(flow.unconfirmedKeys()))return true;
             Ui.toast(a,"待应用内容已变化，已刷新清单");
             undo=Map.of();
+            removedEdits=Map.of();
+            shortcuts=Set.of();
             load();
             return false;
         }
@@ -148,6 +177,7 @@ final class AssistPending {
             final int first=Math.max(0,list.getFirstVisiblePosition());
             final int offset=list.getChildCount()>0?list.getChildAt(0).getTop():0;
             snapshot=new LinkedHashMap<>(state.staged);
+            unconfirmed=Set.copyOf(flow.unconfirmedKeys());
             previewFailed=false;
             retry.setText("重试保存");
             retry.setVisibility(state.draftQueue.failed()?View.VISIBLE:View.GONE);
@@ -166,20 +196,22 @@ final class AssistPending {
             notifyDataSetChanged();
             AssistDialogs.fit(a,window,list,dp(48)*Math.min(8,snapshot.size()),.86f);
             var selected=snapshot;
+            var held=unconfirmed;
             var store=a.currentStore();
             var index=a.index();
             TaskUi.interactionWorker.execute(()->{
                 if(generation!=ticket)return;
                 try{
-                    var result=summarize(store,selected);
+                    var result=summarize(store,selected,held);
                     a.runOnUiThread(()->{
                         if(!valid(ticket)||!current())return;
                         if(index!=a.index()||store!=a.currentStore()){
                             failed(ticket,"图片范围已变化，请重新打开待应用清单");
                             return;
                         }
-                        summary.setText(a.getString(R.string.assist_pending_summary,result.tags(),result.images(),result.links(),
-                                result.skipped()==0?"":a.getString(R.string.assist_pending_skipped,result.skipped())));
+                        String skipped=result.skipped()==0?"":a.getString(R.string.assist_pending_skipped,result.skipped());
+                        if(result.adjusted()>0)skipped+="\n"+result.adjusted()+" 项调整未确认，暂不应用";
+                        summary.setText(a.getString(R.string.assist_pending_summary,result.tags(),result.images(),result.links(),skipped));
                         items=result.rows();
                         apply.setEnabled(result.links()>0);
                         retry.setVisibility(state.draftQueue.failed()?View.VISIBLE:View.GONE);
@@ -190,7 +222,7 @@ final class AssistPending {
                 }catch(Exception e){
                     // A deleted target or a database read failure must not lock the user
                     // out of inspecting/removing drafts. Do not invent a writable count.
-                    var fallback=summarize(selected,null);
+                    var fallback=summarize(selected,null,held);
                     a.runOnUiThread(()->{
                         if(!valid(ticket)||!current())return;
                         summary.setText(a.getString(R.string.assist_pending_unavailable,SidecarManager.message(e)));
@@ -210,12 +242,14 @@ final class AssistPending {
             if(!undo.isEmpty()){
                 state.staged.putAll(undo);
                 flow.memory.shortcuts.addAll(shortcuts);
+                removedEdits.forEach(flow.memory.edits::putIfAbsent);
+                removedEdits=Map.of();
                 undo=Map.of();
                 shortcuts=Set.of();
             }else{
                 undo=snapshot;
                 shortcuts=new HashSet<>(flow.memory.shortcuts);
-                clearKeys(undo.keySet());
+                removedEdits=clearKeys(undo.keySet());
             }
             flow.changed();
             load();
@@ -259,7 +293,7 @@ final class AssistPending {
             Target item=items.get(i);
             TextView name=(TextView)row.getChildAt(0);
             name.setText(a.getString(R.string.assist_pending_target,item.name(),
-                    item.count()>0?item.count()+" 张":item.count()==0?"暂无新增":"待复核"));
+                    item.adjusted()?"调整未确认":item.count()>0?item.count()+" 张":item.count()==0?"暂无新增":"待复核"));
             name.setContentDescription("重新核对 "+name.getText());
             name.setOnClickListener(v->edit(item));
             View remove=row.getChildAt(1);
@@ -274,17 +308,24 @@ final class AssistPending {
         }
     }
 
-    private void clearKeys(Collection<String> keys){
+    private Map<String,AssistCheckSelection> clearKeys(Collection<String> keys){
         Set<Long> targets=new HashSet<>();
+        Set<String> removed=new HashSet<>(keys);
         for(String key:keys){
             var item=state.staged.remove(key);
             if(item!=null&&item.tag>0)targets.add(item.tag);
             flow.memory.shortcuts.remove(key);
-            flow.memory.edits.remove(key);
         }
         flow.memory.mapped.forEach((key,target)->{
-            if(targets.contains(target.id()))flow.memory.edits.remove(key);
+            if(targets.contains(target.id()))removed.add(key);
         });
+        // Keep only references removed by this operation. Closing the list releases its undo.
+        Map<String,AssistCheckSelection> edits=new LinkedHashMap<>();
+        for(String key:removed){
+            var edit=flow.memory.edits.remove(key);
+            if(edit!=null)edits.put(key,edit);
+        }
+        return edits;
     }
 
     private static final String FILTER="当前筛选结果";
@@ -311,17 +352,24 @@ final class AssistPending {
     void batch(String group,List<Row> rows,boolean shortcut){
         if(!a.requireRecommendations())return;
         if(rows.isEmpty()){Ui.toast(a,"当前范围没有可加入的推荐");return;}
-        cancel();
         if(shortcut){
             Row row=rows.get(0);
+            if(flow.reviewing()||dialog!=null||flow.resolve(row.key())!=row){
+                Ui.toast(a,"推荐已变化，请重新选择");return;
+            }
             var edit=flow.memory.edits.get(row.key());
             if(edit!=null&&edit.manual){
                 flow.review.chooseKnown(row);
                 return;
             }
-            prepare(group,List.of(row),0,true);
+            if(additions.putIfAbsent(row.key(),row)==null&&additions.size()==1){
+                a.updatePending();
+                prepare(group,List.of(row),0,true);
+            }
             return;
         }
+        if(adding()){Ui.toast(a,"正在加入推荐，请稍候");return;}
+        cancel();
         var source=a.currentResult();
         var index=a.index();
         LinearLayout column=body();
@@ -382,6 +430,17 @@ final class AssistPending {
         return keys;
     }
 
+    Set<String> unconfirmedKeys(){
+        var edits=manualEdits();
+        if(edits.isEmpty())return Set.of();
+        var targets=editedTargets(edits);
+        Set<String> held=new HashSet<>();
+        state.staged.forEach((key,c)->{
+            if(edits.contains(key)||c.tag>0&&targets.contains(c.tag))held.add(key);
+        });
+        return held;
+    }
+
     private Scope capture(){
         Map<String,Set<Long>> excluded=new HashMap<>();
         flow.memory.excluded.forEach((k,v)->excluded.put(k,Set.copyOf(v)));
@@ -407,12 +466,9 @@ final class AssistPending {
         return label;
     }
 
-    private void prepare(String group,List<Row> rows,int percent,boolean shortcut){
-        Scope scope=capture();
-        int ticket=++generation;
-        TextView status=shortcut?null:loading(group+" · "+rows.size()+" 项");
+    private Set<Long> editedTargets(Set<String> edits){
         Set<Long> editedTargets=new HashSet<>();
-        for(String key:scope.edits()){
+        for(String key:edits){
             var mapped=flow.memory.mapped.get(key);
             if(mapped!=null)editedTargets.add(mapped.id());
             else {
@@ -420,6 +476,14 @@ final class AssistPending {
                 if(edited!=null&&edited.tag>0)editedTargets.add(edited.tag);
             }
         }
+        return editedTargets;
+    }
+
+    private void prepare(String group,List<Row> rows,int percent,boolean shortcut){
+        Scope scope=capture();
+        int ticket=++generation;
+        TextView status=shortcut?null:loading(group+" · "+rows.size()+" 项");
+        Set<Long> editedTargets=editedTargets(scope.edits());
         List<Row> eligible=new ArrayList<>();
         int protectedCount=0;
         for(Row row:rows){
@@ -442,13 +506,12 @@ final class AssistPending {
                             });
                         });
                 a.runOnUiThread(()->{
-                    if(!alive(ticket,shortcut))return;
-                    if(!current(scope)){stale();return;}
                     if(shortcut){
-                        if(proposal.links()==0){cancel();Ui.toast(a,"没有可直接加入的推荐，请打开标签核对");return;}
-                        merge(scope,proposal,true);
+                        finishShortcut(ticket,scope,rows.get(0),proposal,null);
                         return;
                     }
+                    if(!valid(ticket))return;
+                    if(!current(scope)){stale();return;}
                     String summary=group+"\n"+proposal.summary()+
                             (held==0?"":"\n另有临时选择或忽略 · "+held+" 条已保留")+
                             "\n\n加入后可在待应用清单中编辑，暂不写入图库。";
@@ -459,16 +522,66 @@ final class AssistPending {
                 });
             }catch(CancellationException ignored){
                 // Cancellation never publishes a partial proposal.
+                if(shortcut)a.runOnUiThread(()->{if(ticket==generation)cancel();});
             }catch(Exception error){
                 a.runOnUiThread(()->{
-                    if(alive(ticket,shortcut)){cancel();Ui.toast(a,SidecarManager.message(error));}
+                    if(shortcut)finishShortcut(ticket,scope,rows.get(0),null,SidecarManager.message(error));
+                    else failed(ticket,SidecarManager.message(error));
                 });
             }
         });
     }
 
-    private boolean alive(int ticket,boolean shortcut){
-        return shortcut?ticket==generation&&a.alive()&&!flow.active()&&flow.memory.single==null:valid(ticket);
+    /** Serialize drafts, not just reads. Each following job must see every earlier artist/tag decision. */
+    private void finishShortcut(int ticket,Scope scope,Row row,AssistAcceptance.Result proposal,String error){
+        if(ticket!=generation||additions.get(row.key())!=row)return;
+        if(!current(scope)||flow.reviewing()||proposal!=null&&!proposal.revision().sameVisibility(scope.store())){
+            boolean changed=latest!=null;
+            cancel();
+            if(changed&&a.alive()&&!a.isBusy())a.render();
+            return;
+        }
+        additions.remove(row.key());
+        Confirmation item=proposal==null?null:proposal.choices().get(row.key());
+        if(item==null||item.tag!=row.tag||state.staged.containsKey(row.key())||state.ignored.containsKey(row.key())){
+            Ui.toast(a,"「"+row.title+"」"+(error==null?"没有可直接加入的推荐，请打开标签核对":error));
+        }else{
+            state.staged.put(row.key(),item);
+            flow.memory.edits.remove(row.key());
+            flow.memory.shortcuts.add(row.key());
+            latest=new Receipt(row.key(),item);
+            a.persistReviewDraft();
+        }
+        if(adding()){
+            Row next=additions.values().iterator().next();
+            prepare(next.title,List.of(next),0,true);
+            return;
+        }
+        Receipt receipt=latest;
+        latest=null;
+        a.render();
+        if(openAfterAdding){
+            openAfterAdding=false;
+            new PendingList().show();
+        }else if(receipt!=null){
+            var added=receipt.item();
+            ActionSnackbar.show(a,"已加入待应用 · "+added.images.size()+" 张\n"+added.name,
+                    "撤回",ActionSnackbar.DEFAULT_DURATION_MS,()->undoShortcut(receipt));
+        }
+    }
+
+    private void undoShortcut(Receipt receipt){
+        if(!a.alive()||!a.requireRecommendations())return;
+        var manual=manualEdits();
+        if(adding()||flow.reviewing()||dialog!=null||manual.contains(receipt.key())
+                ||editedTargets(manual).contains(receipt.item().tag)
+                ||state.staged.get(receipt.key())!=receipt.item()||!flow.memory.shortcuts.contains(receipt.key())){
+            Ui.toast(a,"待应用内容已变化，请打开清单核对");
+            return;
+        }
+        state.staged.remove(receipt.key());
+        flow.memory.shortcuts.remove(receipt.key());
+        flow.changed();
     }
 
     private void stale(){
@@ -490,7 +603,7 @@ final class AssistPending {
                 a.runOnUiThread(()->{
                     if(!valid(ticket))return;
                     if(!verified||!current(scope)){stale();return;}
-                    merge(scope,proposal,false);
+                    merge(scope,proposal);
                 });
             }catch(CancellationException ignored){
                 // Nothing was staged.
@@ -500,7 +613,7 @@ final class AssistPending {
         });
     }
 
-    private void merge(Scope scope,AssistAcceptance.Result proposal,boolean shortcut){
+    private void merge(Scope scope,AssistAcceptance.Result proposal){
         if(!current(scope)||!Collections.disjoint(proposal.choices().keySet(),state.staged.keySet())){
             stale();return;
         }
@@ -508,10 +621,9 @@ final class AssistPending {
         state.staged.putAll(proposal.choices());
         for(String key:proposal.choices().keySet()){
             flow.memory.edits.remove(key);
-            if(shortcut)flow.memory.shortcuts.add(key);
-            else flow.memory.shortcuts.remove(key);
+            flow.memory.shortcuts.remove(key);
         }
         flow.changed();
-        if(!shortcut)Ui.toast(a,"已加入待应用 · "+proposal.tags()+" 个标签，"+proposal.links()+" 条关联");
+        Ui.toast(a,"已加入待应用 · "+proposal.tags()+" 个标签，"+proposal.links()+" 条关联");
     }
 }
