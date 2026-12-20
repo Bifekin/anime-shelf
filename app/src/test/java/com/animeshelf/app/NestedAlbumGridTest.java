@@ -9,12 +9,49 @@ import org.junit.runner.RunWith;
 import org.robolectric.*;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.*;
+import org.robolectric.shadows.ShadowToast;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class) @Config(sdk=34,qualifiers="w360dp-h800dp-mdpi") @GraphicsMode(GraphicsMode.Mode.LEGACY)
 public class NestedAlbumGridTest {
     MediaBrowseTest f;
     @Before public void setup()throws Exception{f=new MediaBrowseTest();f.setup();}
+    @Test public void smartAlbumZeroMatchesStayReadyAndSilentAcrossRefreshes()throws Exception{
+        SmartRule r=new SmartRule();
+        r.conditions.add(new SmartRule.Condition("rating","gte","5"));
+        long id=f.db.createAlbum("五星",null,true,r.toJson());
+        Intent intent=new Intent(f.c,GalleryActivity.class).putExtra("mode","smart")
+                .putExtra("id",id).putExtra("title","五星").putExtra("rule",r.toJson());
+        try(var host=Robolectric.buildActivity(GalleryActivity.class,intent).setup()){
+            GalleryActivity a=host.get();
+            PagedGrid pager=(PagedGrid)f.field(a,"pager");
+            assertSmartCount(a,pager,0);
+            f.db.setRating(f.first,5);
+            a.onFilesChanged();
+            assertSmartCount(a,pager,1);
+            f.db.setRating(f.first,4);
+            a.onFilesChanged();
+            assertSmartCount(a,pager,0);
+        }
+    }
+    private void assertSmartCount(GalleryActivity a,PagedGrid pager,int count)throws Exception{
+        ActivitySmokeTest.drain();
+        f.drain(pager);
+        assertNull(ShadowToast.getTextOfLatestToast());
+        assertTrue(pager.ready());
+        assertEquals(count,pager.total);
+        assertEquals(count,pager.adapter.getCount());
+        assertEquals(BrowseIndexCache.revision(f.db),pager.searchRevision());
+        assertEquals(new SearchStyle(a).count(count,count),((TextView)a.findViewById(R.id.subtitle)).getText().toString());
+    }
+    @Test public void missingSmartAlbumStillReportsAnError()throws Exception{
+        Intent intent=new Intent(f.c,GalleryActivity.class).putExtra("mode","smart").putExtra("id",Long.MAX_VALUE);
+        try(var host=Robolectric.buildActivity(GalleryActivity.class,intent).setup()){
+            ActivitySmokeTest.drain();
+            f.drain((PagedGrid)f.field(host.get(),"pager"));
+            assertTrue(String.valueOf(ShadowToast.getTextOfLatestToast()).contains("相册已失效"));
+        }
+    }
     @Test public void smartAlbumsShowScrollingChildrenEvenWithNoMatchingPhotos()throws Exception{
         SmartRule r=new SmartRule();r.conditions.add(new SmartRule.Condition("name","eq","never"));long parent=f.db.createAlbum("父智能",null,true,r.toJson());for(int i=0;i<30;i++)f.db.createAlbum("子"+i,parent,i%2==0,i%2==0?r.toJson():null);
         try(ActivityController<GalleryActivity> h=Robolectric.buildActivity(GalleryActivity.class,new Intent(f.c,GalleryActivity.class).putExtra("mode","smart").putExtra("id",parent).putExtra("title","父智能").putExtra("rule",r.toJson())).setup()){

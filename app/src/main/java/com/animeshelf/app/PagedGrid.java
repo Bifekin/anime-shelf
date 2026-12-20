@@ -1312,7 +1312,8 @@ public final class PagedGrid implements AutoCloseable {
                     +" planUs="+(beforeRead-begin)/1000+" sqlUs="+(afterRead-beforeRead)/1000
                     +" parseUs="+(android.os.SystemClock.elapsedRealtimeNanos()-afterRead)/1000);
         }
-        if(n==0&&!"globalSearch".equals(spec.mode))return ScrollIndex.EMPTY;
+        // A zero-match smart album still needs its own revision for the post-read check.
+        if(n==0&&revision==null)return ScrollIndex.EMPTY;
         if(anchorIds.length!=anchorCount)anchorIds=Arrays.copyOf(anchorIds,anchorCount);
         if(anchorNumeric!=null&&anchorNumeric.length!=anchorCount)anchorNumeric=Arrays.copyOf(anchorNumeric,anchorCount);
         if(anchorSortText!=null&&anchorSortText.length!=anchorCount)anchorSortText=Arrays.copyOf(anchorSortText,anchorCount);
