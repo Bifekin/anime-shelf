@@ -528,6 +528,38 @@ final class AssistRank {
     }
 
     record Prediction(Feature feature,int score) {}
+    private static final Comparator<Prediction> PREDICTION_ORDER=Comparator.comparingInt(Prediction::score).reversed()
+            .thenComparingInt(prediction->prediction.feature().id);
+    private static final int ROLE_LIMIT=3;
+    static final int LINKABLE_LIMIT=LIMIT_PER_IMAGE+ROLE_LIMIT+1;
+
+    private static List<Prediction> ranked(List<Prediction> general,List<Prediction> roles){
+        general.sort(PREDICTION_ORDER);roles.sort(PREDICTION_ORDER);
+        List<Prediction> result=new ArrayList<>(LINKABLE_LIMIT);
+        result.addAll(general.subList(0,Math.min(LIMIT_PER_IMAGE,general.size())));
+        result.addAll(roles.subList(0,Math.min(ROLE_LIMIT,roles.size())));
+        return result;
+    }
+
+    /** Apply the same cutoffs and tie order to the pre-limit cache, before any library decisions. */
+    static int[] mappingCandidates(AssistEngine engine,Feature[] vocabulary,byte[] encoded){
+        ScoreRow row=ScoreRow.decode(encoded,vocabulary,engine);
+        if(row==null||row.artist!=-1&&packedScore(row.artist)<ARTIST_MIN)return null;
+        List<Prediction> general=new ArrayList<>(),roles=new ArrayList<>();
+        for(int value:row.general.top)if(packedScore(value)>=engine.general)
+            general.add(new Prediction(vocabulary[featureId(value)],packedScore(value)));
+        for(int value:row.characters)
+            roles.add(new Prediction(vocabulary[featureId(value)],packedScore(value)));
+        var selected=ranked(general,roles);
+        boolean artist=engine.supportsArtists()&&row.artist!=-1;
+        int[] result=new int[selected.size()+(artist?1:0)];
+        for(int i=0;i<selected.size();i++){
+            Prediction p=selected.get(i);
+            result[i]=pack(p.feature.id,p.score);
+        }
+        if(artist)result[selected.size()]=row.artist;
+        return result;
+    }
 
     /** The cached model's candidates, independent of edits to the library's formal tags. */
     static List<Prediction> predictions(AssistEngine engine,List<Feature> vocabulary,byte[] raw){
@@ -539,11 +571,7 @@ final class AssistRank {
             else if(role(feature)&&score>=engine.role)roles.add(new Prediction(feature,score));
             else if(engine.supportsArtists()&&artist(feature))artists.add(feature);
         }
-        Comparator<Prediction> order=Comparator.comparingInt(Prediction::score).reversed()
-                .thenComparingInt(prediction->prediction.feature().id);
-        general.sort(order);roles.sort(order);
-        List<Prediction> result=new ArrayList<>(general.subList(0,Math.min(LIMIT_PER_IMAGE,general.size())));
-        result.addAll(roles.subList(0,Math.min(3,roles.size())));
+        List<Prediction> result=ranked(general,roles);
         Feature author=topArtist(engine,raw,artists);
         if(author!=null)result.add(new Prediction(author,value(raw,author.id)));
         result.addAll(ratings(raw,vocabulary));

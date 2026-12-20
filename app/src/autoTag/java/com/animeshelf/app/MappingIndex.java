@@ -74,6 +74,8 @@ final class MappingIndex {
 
     private final Dictionary dictionary;
     private final Snapshot snapshot;
+    private final Map<String,Integer> changed;
+    private final List<Long> recent;
     private final Map<Long,String> targetSearch;
     private final List<Target> editable;
     private final Map<String,Word> explicitWords=new HashMap<>();
@@ -87,16 +89,39 @@ final class MappingIndex {
     private volatile List<Word> byFeature,byTag,byCount;
 
     MappingIndex(Context context,AssistStore store,Snapshot snapshot){
-        this(new Dictionary(context,store.engine),null,snapshot);
+        this(new Dictionary(context,store.engine),null,snapshot,List.of());
     }
 
     MappingIndex(MappingIndex prior,Snapshot snapshot){
-        this(prior.dictionary,prior,snapshot);
+        this(prior,snapshot,List.of());
     }
 
-    private MappingIndex(Dictionary dictionary,MappingIndex prior,Snapshot snapshot){
+    MappingIndex(MappingIndex prior,Snapshot snapshot,List<MappingStore.Change> undo){
+        this(prior.dictionary,prior,snapshot,undo);
+    }
+
+    private MappingIndex(Dictionary dictionary,MappingIndex prior,Snapshot snapshot,List<MappingStore.Change> undo){
         this.dictionary=dictionary;
         this.snapshot=snapshot;
+        // Only successful edits count. An undo is also an edit during this visit.
+        if(undo.isEmpty()){
+            changed=prior==null?Map.of():prior.changed;
+            recent=prior==null?List.of():prior.recent;
+        }else{
+            changed=new HashMap<>(prior.changed);
+            int sequence=prior.changed.isEmpty()?1:Collections.max(prior.changed.values())+1;
+            var targets=new LinkedHashSet<Long>();
+            for(var delta:undo){
+                changed.put(delta.key(),sequence);
+                Target now=delta.before().explicit();
+                if(now!=null&&targets.size()<20)targets.add(now.id());
+            }
+            for(long id:prior.recent){
+                if(targets.size()>=20)break;
+                targets.add(id);
+            }
+            recent=List.copyOf(targets);
+        }
         if(prior!=null&&snapshot.tags.equals(prior.snapshot.tags)&&snapshot.search.equals(prior.snapshot.search)){
             targetSearch=prior.targetSearch;
             editable=prior.editable;
@@ -145,6 +170,8 @@ final class MappingIndex {
     }
 
     boolean available(){return !dictionary.vocabulary.isEmpty();}
+    boolean hasChanges(){return !changed.isEmpty();}
+    boolean recent(Target tag){return recent.contains(tag.id());}
     Word word(String key){
         Word word=explicitWords.get(key);
         return word!=null||dictionary.lookup==null?word:dictionary.lookup.get(key);
@@ -314,6 +341,31 @@ final class MappingIndex {
         return found;
     }
 
+    /** Only visit keys actually seen in this selection. Never expand an empty batch into the dictionary. */
+    List<Word> sessionWords(Query q,MappingHits hits,boolean changesOnly,BooleanSupplier stopped){
+        Set<String> keys=hits==null?changed.keySet():hits.keys();
+        if(keys.isEmpty()||!dictionary.prepare(stopped))return List.of();
+        String term=fold(q.text()),raw=term.replace(' ','_');
+        List<Word> result=new ArrayList<>();
+        for(String key:keys){
+            if(stopped.getAsBoolean())return List.of();
+            if(changesOnly&&!changed.containsKey(key))continue;
+            Word word=word(key);
+            if(word==null)continue;
+            Target target=snapshot.link(key).effective();
+            if(accepts(q,word,target)&&(matches(word,term,raw)||target!=null&&matches(target,term)))
+                result.add(word);
+        }
+        Comparator<Word> order=switch(q.sort()){
+            case "tag" -> Comparator.comparing(w->snapshot.link(w.key()).effective(),Comparator.nullsLast(BY_TAG));
+            case "feature" -> BY_WORD;
+            case "changed" -> Comparator.comparingInt(w->changed.get(w.key()));
+            default -> Comparator.comparingInt(w->hits.count(w.key()));
+        };
+        result.sort((q.asc()?order:order.reversed()).thenComparing(BY_WORD));
+        return result;
+    }
+
     /** Suggestions affect display order only, never the actual mapping. */
     List<Target> targets(String query,List<Word> selected,BooleanSupplier stopped){
         String term=fold(query);
@@ -328,6 +380,7 @@ final class MappingIndex {
         }
         List<List<Target>> buckets=List.of(new ArrayList<>(),new ArrayList<>(),new ArrayList<>(),
                 new ArrayList<>(),new ArrayList<>());
+        var promoted=new HashMap<Long,Target>();
         for(Target tag:editable){
             if(stopped.getAsBoolean())return List.of();
             String search=targetSearch.get(tag.id());
@@ -344,10 +397,13 @@ final class MappingIndex {
                         if(names.contains(alias)||translations.contains(alias)){rank=3;break;}
                 }
             }
-            buckets.get(rank).add(tag);
+            if(rank==4&&term.isEmpty()&&recent(tag))promoted.put(tag.id(),tag);
+            else buckets.get(rank).add(tag);
         }
         List<Target> result=new ArrayList<>();
-        for(var bucket:buckets)result.addAll(bucket);
+        for(int i=0;i<4;i++)result.addAll(buckets.get(i));
+        for(long id:recent)if(promoted.containsKey(id))result.add(promoted.get(id));
+        result.addAll(buckets.get(4));
         return result;
     }
 }

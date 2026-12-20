@@ -15,14 +15,21 @@ final class AssistMappingManager {
 
     static void open(Activity activity,AssistStore store,Runnable ignored){
         Intent intent=AssistMappingActivity.intent(activity,store==null?AssistEngine.selected(activity):store.engine);
-        if(activity instanceof AssistActivity) activity.startActivityForResult(intent,AssistActivity.MAPPING);
-        else activity.startActivity(intent);
+        if(activity instanceof AssistActivity origin){
+            if(store!=null&&store==origin.currentStore()){
+                intent.putExtra("selection",origin.getIntent().getStringExtra("selection"));
+                intent.putExtra("libraryEpoch",store.library.fileEpoch());
+            }
+            activity.startActivityForResult(intent,AssistActivity.MAPPING);
+        }else activity.startActivity(intent);
     }
 
     static final class Page {
         final boolean groups;
         int type,source,offset,position;
-        boolean multi,ignored,selecting,ascending=true;
+        boolean multi,ignored,selecting,ascending=true,batch,batchAscending;
+        boolean changedOnly,changedAscending;
+        String batchSort="hits",changedSort="changed";
         String text="",sort,anchor;
         final Set<Long> folded=new HashSet<>();
         final LinkedHashSet<String> selected=new LinkedHashSet<>();
@@ -33,7 +40,8 @@ final class AssistMappingManager {
             source=groups?1:0;
         }
         MappingIndex.Query query(){
-            return new MappingIndex.Query(text,type,source,multi,ignored,sort,ascending);
+            return new MappingIndex.Query(text,type,source,multi,ignored,
+                    batch?batchSort:changedOnly?changedSort:sort,batch?batchAscending:changedOnly?changedAscending:ascending);
         }
         void clear(){selected.clear();selecting=false;}
     }
@@ -46,7 +54,7 @@ final class AssistMappingManager {
     Page page=library;
     MappingIndex index;
     Snapshot snapshot;
-    boolean busy,changed,created;
+    boolean busy,reading,changed,created;
     String error,notice;
     List<Change> undo=List.of();
     boolean undoKeepsTag;
@@ -61,6 +69,7 @@ final class AssistMappingManager {
 
     void load(){
         if(busy)return;
+        reading=true;
         busy=true;
         error=null;
         MappingIndex prior=index;
@@ -110,7 +119,7 @@ final class AssistMappingManager {
                 if(screen!=null)screen.reportChanges();
                 TaskUi.presentationWorker.execute(()->{
                     try{
-                        var next=new MappingIndex(previous,result.snapshot());
+                        var next=new MappingIndex(previous,result.snapshot(),result.undo());
                         main.post(()->publish(result.snapshot(),next));
                     }catch(Exception error){
                         main.post(()->{index=null;failure(error);});
@@ -121,13 +130,13 @@ final class AssistMappingManager {
     }
 
     private void publish(Snapshot data,MappingIndex next){
-        snapshot=data;index=next;busy=false;error=null;
+        snapshot=data;index=next;busy=reading=false;error=null;
         if(screen!=null)screen.updated();
     }
 
     private void failure(Exception e){
         error=SidecarManager.message(e);
-        busy=false;
+        busy=reading=false;
         if(screen!=null)screen.updated();
     }
 }

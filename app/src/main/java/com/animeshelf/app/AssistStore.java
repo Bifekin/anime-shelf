@@ -342,7 +342,7 @@ public final class AssistStore {
         }
     }
 
-    private <T> Map<Long,Set<T>> relations(String table,String column,String where,String[] args,
+    <T> Map<Long,Set<T>> relations(String table,String column,String where,String[] args,
                                          java.util.function.Function<Cursor,T> read){
         Map<Long,Set<T>> result=new HashMap<>();
         try(Cursor rows=db().rawQuery("SELECT media_id,"+column+" FROM "+table+where,args)){

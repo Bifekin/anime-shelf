@@ -19,6 +19,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
     static final String[] TYPES={"全部","普通标签","角色","画师","旧特征"};
     static final String[] SOURCES={"全部关系","手动关联","同名匹配","未关联","未手动关联"};
     AssistMappingManager session;
+    MappingBatch batch;
     SearchStyle ui;
     MappingDialogs dialogs;
     MappingRows rows;
@@ -27,7 +28,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
     AbsListViewSelectionDrag<Long> drag;
     final Set<Long> selectedGroups=new HashSet<>();
     private int outside,linkedCount,legacyCount;
-    private TextView title,summary,empty,target,filter,subtitle;
+    private TextView title,summary,empty,target,filter,subtitle,scope;
     private ImageButton add,sort,more,clear;
     private LinearLayout toolbar,tabs,foot,searchBox;
     private SearchWrap categories,buttons;
@@ -60,6 +61,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         showTranslations=AssistStateHolder.translationEnabled(this);
         ui=new SearchStyle(this);
         dialogs=new MappingDialogs(this);
+        batch=new MappingBatch(this);
         build();
         reportChanges();
         if(session.index==null&&!session.busy)session.load();
@@ -69,6 +71,18 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
     @Override protected void onResume(){
         super.onResume();
         syncTranslationDisplay();
+        batch.resume();
+    }
+
+    @Override protected void onPause(){
+        batch.pause();
+        super.onPause();
+    }
+    @Override protected void onFilesChanged(){batch.invalidate();}
+    @Override protected void onModelStateChanged(){batch.checkRevision();}
+    @Override public void onTrimMemory(int level){
+        super.onTrimMemory(level);
+        if(batch!=null&&level>=TRIM_MEMORY_RUNNING_LOW)batch.trim();
     }
 
     private void syncTranslationDisplay(){
@@ -122,6 +136,14 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
             tab.setTextSize(15);
             tabs.addView(tab);
         }
+        tabs.addView(new View(this),new LinearLayout.LayoutParams(0,0,1));
+        scope=textButton("本批出现",()->{
+            if(session.busy)return;
+            setBatch(!page().batch);
+            styleFilters();
+            query(false);
+        });
+        tabs.addView(scope);
         root.addView(tabs);
         target=textButton("",()->{
             if(ready()&&page().adding!=null)
@@ -218,6 +240,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
     @Override public Object onRetainNonConfigurationInstance(){remember();return session;}
     @Override protected void onDestroy(){
         generation++;
+        batch.cancel();
         if(session.screen==this)session.screen=null;
         dialogs.close();
         super.onDestroy();
@@ -242,7 +265,8 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
     }
     void showBusy(){
         generation++;
-        summary.setText(session.index==null?"正在读取标签映射…":"正在保存关联…");
+        batch.cancel();
+        summary.setText(session.index==null||session.reading?"正在读取标签映射…":"正在保存关联…");
         list.setEnabled(false);
         search.setEnabled(false);
         for(int i=0;i<buttons.getChildCount();i++)buttons.getChildAt(i).setEnabled(false);
@@ -279,6 +303,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
     private boolean panelMode(){return page().adding!=null||page().detail!=null;}
     private void bindPage(){
         Page p=page();
+        if(!p.batch)batch.cancel();
         switching=true;
         if(!p.text.contentEquals(search.getText())){
             search.setText(p.text);search.setSelection(p.text.length());
@@ -294,7 +319,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
             target.setTextColor(p.adding!=null?ui.accent:ui.ink);
         }
         add.setVisibility(panelMode()?View.GONE:View.VISIBLE);
-        for(int i=0;i<tabs.getChildCount();i++){
+        for(int i=0;i<2;i++){
             var t=(TextView)tabs.getChildAt(i);
             ActionStyle.sortChoice(t,(i==0)==p.groups);t.setTextSize(15);
         }
@@ -305,6 +330,10 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
 
     private void styleFilters(){
         Page p=page();
+        scope.setVisibility(p.groups?View.GONE:View.VISIBLE);
+        scope.setEnabled(p.batch||batch.available());
+        scope.setTooltipText(scope.isEnabled()?"仅看本次推荐选区的模型特征":"请从有效的推荐选区进入");
+        ActionStyle.similarFilter(scope,p.batch);
         for(int i=0;i<4;i++){
             TextView t=(TextView)categories.getChildAt(i);
             if(i==p.type){ActionStyle.primary(t);t.setTextSize(13);ActionStyle.compactSize(t,0,30);}
@@ -314,6 +343,8 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         String label=p.source==(p.groups?1:0)?"筛选":SOURCES[p.source];
         if(p.multi)label+=" · 多特征";
         if(p.ignored)label+=" · 已忽略";
+        if(p.changedOnly)label+=" · 本次改动";
+        if(p.batch&&panelMode())label+=" · 本批出现";
         filter.setText(label);
         ActionStyle.choice(filter,!label.equals("筛选"));
     }
@@ -331,10 +362,11 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
     }
 
     private record Results(List<Group> groups,List<Word> words,int outside,int size,int first,Target match){}
-    private Results collect(MappingIndex index,Query q,boolean grouped,Target detail,
+    private Results collect(MappingIndex index,Query q,MappingHits hits,boolean changed,boolean grouped,Target detail,
                             String anchor,int position,Set<String> outside,BooleanSupplier stop){
         List<Group> groups=grouped||detail!=null?index.groups(q,stop):List.of();
-        List<Word> words=grouped||detail!=null?List.of():index.words(q,stop);
+        List<Word> words=grouped||detail!=null?List.of():hits==null&&!changed?
+                index.words(q,stop):index.sessionWords(q,hits,changed,stop);
         if(stop.getAsBoolean())return null;
         if(detail!=null){
             Group match=null;
@@ -376,9 +408,16 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         list.setEnabled(false);
         Page p=page();
         if(!restore){p.anchor=null;p.position=p.offset=0;}
+        MappingHits hits=p.batch?batch.cached():null;
+        if(p.batch&&hits==null){
+            batchMessage("正在统计本批特征…",false);
+            batch.load(null);
+            return;
+        }
         var index=session.index;
         var data=session.snapshot;
         var q=p.query();
+        boolean changed=p.changedOnly;
         String[] selected=p.selected.toArray(new String[0]);
         var anchor=p.anchor;
         int position=p.position;
@@ -388,6 +427,10 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         if(displayed!=p)list.setVisibility(View.INVISIBLE);
         TaskUi.presentationWorker.execute(()->{
             if(ticket!=generation)return;
+            if(hits!=null&&!hits.current()){
+                runOnUiThread(()->{if(ticket==generation)batch.invalidate();});
+                return;
+            }
             int linked=0,legacy=0;
             var hidden=new HashSet<String>();
             for(String key:selected){
@@ -397,17 +440,18 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
                 Word word=index.word(key);
                 if(word==null||word.type()==4)legacy++;
             }
-            Results result=collect(index,q,p.groups,p.detail,anchor,position,hidden,()->ticket!=generation);
+            Results result=collect(index,q,hits,changed,p.groups,p.detail,anchor,position,hidden,()->ticket!=generation);
             int manual=linked,unknown=legacy;
             if(ticket==generation&&result!=null)runOnUiThread(()->{
                 if(ticket!=generation||isFinishing()||isDestroyed())return;
+                if(hits!=null&&(batch.cached()!=hits||!hits.sameVisibility())){batch.invalidate();return;}
                 querying=false;
                 displayed=p;
                 outside=result.outside();
                 linkedCount=manual;
                 legacyCount=unknown;
                 total=result.size();
-                rows.replace(result.groups(),result.words());
+                rows.replace(result.groups(),result.words(),hits);
                 list.setVisibility(View.VISIBLE);
                 list.setEnabled(true);
                 drag.resetAnchor();
@@ -415,6 +459,8 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
                 empty.setVisibility(total==0?View.VISIBLE:View.GONE);
                 String message=!index.available()?"词表不可用，仍可检查已有映射":
                         p.groups&&data.explicit.isEmpty()&&p.text.isEmpty()?"还没有手动关联，点右上角加号开始":"没有符合条件的关联";
+                if(hits!=null)message=hits.total==0?"本批没有可访问的图片":hits.recognized==0?
+                        "本批暂无有效识别结果，可切回全部词典":"本批没有符合条件的模型特征";
                 if(result.match()!=null)message="为「"+result.match().name()+"」添加关联";
                 empty.setText(message);
                 empty.setTextColor(result.match()==null?ui.muted:ui.accent);
@@ -424,6 +470,32 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
                 selectionChanged();
             });
         });
+    }
+    void clearBatchRows(){
+        if(page().batch&&session.index!=null&&!session.busy){
+            remember();
+            query(true);
+        }else if(rows.hits!=null){
+            rows.replace(List.of(),List.of(),null);
+            list.setVisibility(View.INVISIBLE);
+        }
+    }
+    void batchMessage(String text,boolean retry){
+        querying=true;
+        summary.setText(retry?"本批出现":text);
+        if(rows.getCount()>0||rows.hits!=null)rows.replace(List.of(),List.of(),null);
+        list.setVisibility(View.INVISIBLE);
+        foot.setVisibility(View.GONE);
+        empty.setText(retry?text+" · 点按重试":"");
+        empty.setTextColor(ui.muted);
+        empty.setOnClickListener(retry?v->{session.load();showBusy();}:null);
+        empty.setVisibility(retry?View.VISIBLE:View.GONE);
+    }
+    void setBatch(boolean enabled){
+        Page p=page();
+        p.batch=enabled&&!p.groups&&p.detail==null;
+        if(p.batch)p.ignored=false;
+        else batch.cancel();
     }
     void applyFilters(int type,int source,boolean multi,boolean ignored){
         Page p=page();
@@ -533,6 +605,9 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         lastGroups.clear();lastGroups.addAll(selectedGroups);
         rows.selectionChanged(list);
         String count=p.groups?rows.getCount()+" 个图库标签 · "+total+" 个特征":total+" 个模型特征";
+        MappingHits hits=p.batch?rows.hits:null;
+        if(hits!=null)count="已识别 "+hits.recognized+" / "+hits.total+" 张 · "+total+" 个特征"
+                +(hits.damaged>0?" · "+hits.damaged+" 项异常":"");
         summary.setText(count+(!session.index.available()?" · 词表不可用":""));
         foot.setVisibility(selectionMode()?View.VISIBLE:View.GONE);
         if(!selectionMode())return;
@@ -541,6 +616,10 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         String state="已选 "+n+" 项"+(outside==0?"":" · 筛选外 "+outside+" 项");
         if(p.adding==null&&linked>0&&linked<n)state+=" · 可解除 "+linked+" 项";
         subtitle.setText(state);
+        if(n==1){
+            Word word=session.index.word(p.selected.iterator().next());
+            if(word!=null&&batch.allowed(word))command("样图",()->batch.show(word),false);
+        }
         if(p.adding!=null){
             command("完成",this::back,false);
             if(n>0)command("查看已选",dialogs::picked,false);
@@ -567,6 +646,22 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
     PopupWindow openSort(){
         if(!ready())return null;
         Page p=page();
+        if(p.batch||p.changedOnly){
+            SortPanel[] panel=new SortPanel[1];
+            String first=p.batch?"hits":"changed";
+            panel[0]=new SortPanel(this,sort,"排序方式",
+                    new String[]{first,"feature","tag"},new String[]{p.batch?"命中张数":"本次改动顺序","模型特征名称","图库标签名称"},
+                    field->{
+                        if(p.batch)p.batchSort=field;else p.changedSort=field;
+                        panel[0].render(field,p.query().asc(),false);
+                        query(false);
+                    },ascending->{
+                        if(p.batch)p.batchAscending=ascending;else p.changedAscending=ascending;
+                        query(false);
+                    });
+            panel[0].render(p.query().sort(),p.query().asc(),false);
+            return panel[0].show(sort);
+        }
         String key=sortKey(p);
         return ToolbarChoices.sort(this,sort,key,SORT_KEYS,SORT_LABELS,true,()->{
             var prefs=getSharedPreferences("display",0);
@@ -586,8 +681,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
                     item.setChecked(showTranslations);
                     return true;
                 });
-        if(!selectionMode())option(m,"多选",this::enterSelection);
-        else{
+        if(selectionMode()){
             option(m,"全选当前结果",()->selectVisible(true));
             option(m,"取消当前结果选择",()->selectVisible(false));
             option(m,"清空全部选择",this::exitSelection);

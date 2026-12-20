@@ -17,6 +17,7 @@ final class MappingDialogs {
     private final AssistMappingManager state;
     private final SearchStyle ui;
     private AlertDialog current;
+    private AlertDialog wordPanel;
     private volatile int generation;
 
     MappingDialogs(AssistMappingActivity activity){
@@ -25,12 +26,14 @@ final class MappingDialogs {
     private int dp(int n){return ui.dp(n);}
     void close(){
         generation++;
+        wordPanel=null;
         if(current!=null){current.dismiss();current=null;}
     }
+    void closeWord(){if(wordPanel!=null)close();}
     private AlertDialog show(AlertDialog.Builder builder){
         close();
         current=builder.show();
-        current.setOnDismissListener(d->{if(current==d){generation++;current=null;}});
+        current.setOnDismissListener(d->{if(current==d){generation++;current=null;wordPanel=null;}});
         return current;
     }
     private LinearLayout body(){
@@ -59,27 +62,56 @@ final class MappingDialogs {
         var p=a.page();
         var col=body();
         int[] choices={p.type,p.source};
+        boolean canScope=!p.groups&&p.detail==null;
+        boolean[] flags={p.multi,p.ignored,p.batch,p.changedOnly};
+        TextView dictionary=a.textButton("全部词典",()->{});
+        TextView batch=a.textButton("本批出现",()->{});
+        TextView ignored=a.textButton("已全局忽略",()->{});
+        Runnable render=()->{
+            ActionStyle.similarFilter(batch,flags[2]);
+            ActionStyle.similarFilter(dictionary,!flags[2]);
+            ActionStyle.similarFilter(ignored,flags[1]);
+        };
+        if(canScope){
+            note(col,"数据范围");
+            var range=new SearchWrap(a);
+            range.addView(dictionary);range.addView(batch);col.addView(range);
+            dictionary.setOnClickListener(v->{flags[2]=false;render.run();});
+            batch.setOnClickListener(v->{flags[2]=true;flags[1]=false;render.run();});
+            batch.setEnabled(a.batch.available());
+            if(!batch.isEnabled())note(col,"请从推荐选区进入，查看本批命中与样图");
+        }
         note(col,"特征类别");
         choices(col,AssistMappingActivity.TYPES,choices,0,5);
         note(col,"关联来源");
         choices(col,AssistMappingActivity.SOURCES,choices,1,p.groups?3:5);
         note(col,"附加条件");
         SearchWrap wrap=new SearchWrap(a);
-        boolean[] flags={p.multi,p.ignored};
-        String[] labels={"多特征关联","已全局忽略"};
-        for(int i=0;i<labels.length;i++){
-            int j=i;
-            TextView t=a.textButton(labels[i],()->{});
-            ActionStyle.similarFilter(t,flags[i]);
-            t.setOnClickListener(v->ActionStyle.similarFilter(t,flags[j]=!flags[j]));
-            wrap.addView(t);
+        var multi=a.textButton("多特征关联",()->{});
+        ActionStyle.similarFilter(multi,flags[0]);
+        multi.setOnClickListener(v->ActionStyle.similarFilter(multi,flags[0]=!flags[0]));
+        ignored.setOnClickListener(v->{
+            flags[1]=!flags[1];
+            if(flags[1])flags[2]=false;
+            render.run();
+        });
+        render.run();
+        wrap.addView(multi);wrap.addView(ignored);
+        if(canScope&&state.index!=null&&state.index.hasChanges()){
+            var changed=a.textButton("本次改动",()->{});
+            ActionStyle.similarFilter(changed,flags[3]);
+            changed.setOnClickListener(v->ActionStyle.similarFilter(changed,flags[3]=!flags[3]));
+            wrap.addView(changed);
         }
         col.addView(wrap);
         ScrollView scroll=new ScrollView(a);scroll.addView(col);
         show(new GalleryDialogBuilder(a).setTitle("筛选标签映射").setView(scroll)
-                .setNeutralButton("重置",(d,w)->a.applyFilters(0,p.groups?1:0,false,false))
+                .setNeutralButton("重置",(d,w)->{p.changedOnly=false;a.setBatch(false);a.applyFilters(0,p.groups?1:0,false,false);})
                 .setNegativeButton("取消",null)
-                .setPositiveButton("应用",(d,w)->a.applyFilters(choices[0],choices[1],flags[0],flags[1])));
+                .setPositiveButton("应用",(d,w)->{
+                    p.changedOnly=flags[3];a.setBatch(flags[2]);
+                    a.applyFilters(choices[0],choices[1],flags[0],flags[1]);
+                }));
     }
     void leave(){
         show(new GalleryDialogBuilder(a).setTitle("还有 "+a.page().selected.size()+" 项未提交")
@@ -122,7 +154,14 @@ final class MappingDialogs {
             if(!removed.add(key))removed.remove(key);
             if(v instanceof CheckedTextView box)box.setChecked(!removed.contains(key));
         });
-        show(new GalleryDialogBuilder(a).setTitle("已选 "+selected.size()+" 个特征").setView(list)
+        boolean samples=a.batch.available()&&selected.size()>1;
+        if(samples)list.setOnItemLongClickListener((parent,v,i,id)->{
+            Word word=selected.get(i);
+            if(a.batch.allowed(word))a.batch.show(word);
+            else Ui.toast(a,"该特征不提供本批样图");
+            return true;
+        });
+        show(new GalleryDialogBuilder(a).setTitle("已选 "+selected.size()+" 个特征"+(samples?" · 长按看样图":"")).setView(list)
                 .setNegativeButton("取消",null).setNeutralButton("清空选择",(d,w)->a.exitSelection())
                 .setPositiveButton("完成",(d,w)->{
                     if(removed.isEmpty())return;
@@ -168,8 +207,11 @@ final class MappingDialogs {
         dismiss.setPadding(dp(10),dp(10),dp(10),dp(10));
         header.addView(dismiss,new LinearLayout.LayoutParams(dp(40),dp(40)));
         col.addView(header);
-        String status=tag==null?"未关联":(link.explicit()==null?"同名匹配":"已关联")+"「"+tag.name()+"」";
+        String status=tag==null?"未关联":(link.explicit()==null?"自动匹配":"手动关联")+"「"+tag.name()+"」";
         col.addView(ui.text(AssistMappingActivity.TYPES[w.type()]+" · "+status,13,ui.muted,false));
+        boolean canView=a.batch.allowed(w);
+        var hits=canView?a.batch.result():null;
+        if(hits!=null)note(col,"本批命中 "+hits.count(w.key())+" 张");
         if(state.snapshot.ignoredFeatures.contains(w.key()))note(col,"该模型特征已全局忽略");
         if(tag!=null&&state.snapshot.ignoredTags.contains(tag.id()))note(col,"目标图库标签已全局忽略");
         if(w.type()==4)note(col,"当前词表中找不到此键，可保留或解除。");
@@ -177,11 +219,12 @@ final class MappingDialogs {
         bar.setPadding(0,dp(14),0,0);col.addView(bar);
         if(w.type()!=4){
             option(bar,tag==null?"关联到":"更改关联",true,()->chooseFor(List.of(w)));
+            if(canView&&(hits==null||hits.count(w.key())>0))option(bar,"查看样图",false,()->a.batch.show(w));
             if(tag!=null&&link.explicit()==null)option(bar,"固定关联",false,()->prepare(List.of(w),tag));
         }
         if(link.explicit()!=null)option(bar,"解除关联",false,()->prepare(List.of(w),null));
         ScrollView scroll=new ScrollView(a);scroll.addView(col);
-        show(new GalleryDialogBuilder(a).setView(scroll));
+        wordPanel=show(new GalleryDialogBuilder(a).setView(scroll));
     }
     void chooseFor(List<Word> selection){
         pick(selection,tag->prepare(selection,tag));
@@ -230,15 +273,16 @@ final class MappingDialogs {
                             var t=(TextView)super.getView(i,v,parent);
                             Target tag=getItem(i);
                             CharSequence label=tag.name();
+                            String reason=term.isEmpty()&&index.recent(tag)?"最近使用":"";
                             if(selection.size()==1){
                                 Word w=selection.get(0);
-                                String reason=a.showTranslations&&tag.name().equalsIgnoreCase(w.translation())?"译名相同":
+                                reason=a.showTranslations&&tag.name().equalsIgnoreCase(w.translation())?"译名相同":
                                         tag.name().equalsIgnoreCase(w.label())?"原名相同":
-                                        tag.equals(state.snapshot.link(w.key()).inferred())?"同名或别名匹配":"";
-                                if(!reason.isEmpty()){
-                                    label=new SpannableStringBuilder(tag.name()).append("   ")
-                                            .append(reason,new android.text.style.ForegroundColorSpan(ui.muted),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                                }
+                                        tag.equals(state.snapshot.link(w.key()).inferred())?"同名或别名匹配":reason;
+                            }
+                            if(!reason.isEmpty()){
+                                label=new SpannableStringBuilder(tag.name()).append("   ")
+                                        .append(reason,new android.text.style.ForegroundColorSpan(ui.muted),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                             }
                             t.setText(label);t.setTextColor(ui.ink);t.setTextSize(15);
                             t.setMinHeight(dp(42));

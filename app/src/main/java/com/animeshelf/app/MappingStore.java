@@ -49,8 +49,10 @@ final class MappingStore {
         final Set<Long> ignoredTags;
         private final Map<String, Long> normalized;
         private final Map<Long, Integer> types;
+        private final String revision;
 
-        private Snapshot(Catalog catalog, Map<Long, Integer> types) {
+        private Snapshot(Catalog catalog, Map<Long, Integer> types, String revision) {
+            this.revision = revision;
             tags = Collections.unmodifiableMap(catalog.tags);
             explicit = Collections.unmodifiableMap(catalog.links);
             search = Collections.unmodifiableMap(catalog.search);
@@ -62,6 +64,15 @@ final class MappingStore {
 
         Link link(String key) {
             return new Link(explicit.get(key), tags.get(AssistRank.inferredTag(normalized, key)));
+        }
+
+        // Per-image decisions also change the ranking stamp, without changing the mapping view.
+        boolean currentDefinitions(AssistStore store) {
+            if (revision.equals(AssistRecommendationCache.revision(store.db()))) return true;
+            Catalog now = new Catalog(store);
+            return explicit.equals(now.links) && ignoredTags.equals(now.ignoredTags)
+                    && ignoredFeatures.equals(now.ignoredFeatures) && tags.equals(now.tags)
+                    && normalized.equals(now.normalized) && search.equals(now.search);
         }
 
         private int with(String key, Target target) {
@@ -144,8 +155,9 @@ final class MappingStore {
     MappingStore(AssistStore store) { this.store = store; }
 
     Snapshot snapshot() {
+        String revision = AssistRecommendationCache.revision(store.db());
         Catalog catalog = new Catalog(store);
-        return new Snapshot(catalog, catalog.types());
+        return new Snapshot(catalog, catalog.types(), revision);
     }
 
     Result save(List<Change> changes, String newName) {
@@ -194,7 +206,8 @@ final class MappingStore {
                 undo.add(new Change(change.key(), now, change.before().explicit()));
             }
             if (!writes.isEmpty()) apply(db, writes, created);
-            Result result = new Result(List.copyOf(undo), created, new Snapshot(catalog, types));
+            Result result = new Result(List.copyOf(undo), created,
+                    new Snapshot(catalog, types, AssistRecommendationCache.revision(db)));
             db.setTransactionSuccessful();
             return result;
         } finally {

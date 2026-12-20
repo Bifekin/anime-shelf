@@ -19,6 +19,7 @@ final class MappingRows extends BaseAdapter {
     private final int selectedBackground;
     private List<Group> groups=List.of();
     private List<Word> words=List.of();
+    MappingHits hits;
     private boolean grouped;
     private String term="";
 
@@ -28,7 +29,8 @@ final class MappingRows extends BaseAdapter {
         selectedBackground=palette.classic&&palette.tone.original?a.getColor(R.color.nav_pill_active):ui.tint;
     }
 
-    void replace(List<Group> next,List<Word> flat){
+    void replace(List<Group> next,List<Word> flat,MappingHits evidence){
+        hits=evidence;
         groups=next;
         words=flat;
         grouped=a.page().groups;
@@ -174,6 +176,7 @@ final class MappingRows extends BaseAdapter {
 
     final class Entry extends LinearLayout {
         final TextView label=ui.text("",14,ui.ink,true),sub=secondary(""),target=ui.text("",13,ui.accent,false);
+        final TextView count=ui.text("",13,ui.accent,true);
         Word word;
         Target linked;
         Entry(){
@@ -184,6 +187,13 @@ final class MappingRows extends BaseAdapter {
             left.addView(label);left.addView(sub);
             sub.setPadding(0,dp(3),0,0);
             addView(left,new LayoutParams(0,WRAP_CONTENT,1.65f));
+            ActionStyle.icon(count);
+            count.setMinimumHeight(dp(36));
+            count.setMinimumWidth(dp(56));
+            count.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+            count.setPadding(dp(6),0,dp(6),0);
+            count.setOnClickListener(v->{if(a.ready())a.batch.show(word);});
+            addView(count);
             target.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
             target.setPadding(dp(6),0,0,0);target.setMinimumHeight(dp(36));
             addView(target,weight());
@@ -199,6 +209,15 @@ final class MappingRows extends BaseAdapter {
         }
         void bind(Word w){
             word=w;
+            count.setVisibility(hits==null?View.GONE:View.VISIBLE);
+            if(hits!=null){
+                String amount=hits.count(w.key())+" 张";
+                count.setText(amount);
+                count.setContentDescription("查看"+w.label()+"的本批样图，命中"+amount);
+            }else{
+                count.setText("");
+                count.setContentDescription(null);
+            }
             var snap=a.session.snapshot;
             var link=snap.link(w.key());linked=link.effective();
             label.setText(highlight(w.label()));

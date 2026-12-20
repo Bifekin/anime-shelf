@@ -112,7 +112,7 @@ public class MappingVisualTest {
             var roleRoot=dialog().getWindow().getDecorView();
             capture(key+"-role-term",roleRoot,width,Math.min(h,372));
             assertEquals("hatsune miku",containing(roleRoot,"hatsune miku").getText().toString());
-            assertNotNull(containing(roleRoot,"已关联「初音未来」"));
+            assertNotNull(containing(roleRoot,"手动关联「初音未来」"));
             dialog().cancel();settle();
             var target=a.session.snapshot.tags.values().stream().filter(t->t.name().equals("风景")).findFirst().orElseThrow();
             a.dialogs.prepare(List.of(a.session.index.word("grey_hair"),a.session.index.word("white_hair")),target);
@@ -245,6 +245,7 @@ public class MappingVisualTest {
     }
     private void translationMenu(AssistMappingActivity a,boolean wasEnabled){
         PopupMenu menu=a.openMoreMenu();
+        for(int i=0;i<menu.getMenu().size();i++)assertNotEquals("多选",menu.getMenu().getItem(i).getTitle());
         MenuItem toggle=AssistNavigationTest.item(menu.getMenu(),"翻译模型标签");
         assertTrue(toggle.isCheckable());
         assertEquals(wasEnabled,toggle.isChecked());
@@ -286,7 +287,7 @@ public class MappingVisualTest {
             assertNull(ActivitySmokeTest.text(panel,"多选"));
             assertNull(ActivitySmokeTest.text(panel,"复制原文"));
             assertNull(containing(panel,"普通标签  ·  cake"));
-            assertNotNull(containing(panel,"已关联「blue hair」"));
+            assertNotNull(containing(panel,"手动关联「blue hair」"));
             assertTrue(containing(panel,"cake").performLongClick());
             assertTrue(dialog().isShowing());
             assertEquals("已复制 cake",org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
