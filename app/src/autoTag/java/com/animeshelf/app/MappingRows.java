@@ -21,6 +21,7 @@ final class MappingRows extends BaseAdapter {
     private List<Word> words=List.of();
     MappingHits hits;
     private boolean grouped;
+    private int foldedCount;
     private String term="";
 
     MappingRows(AssistMappingActivity activity){
@@ -34,7 +35,22 @@ final class MappingRows extends BaseAdapter {
         groups=next;
         words=flat;
         grouped=a.page().groups;
+        foldedCount=0;
+        var folded=a.page().folded;
+        if(!folded.isEmpty())for(Group g:groups)if(folded.contains(g.tag().id()))foldedCount++;
         term=a.page().text.trim().toLowerCase(Locale.ROOT).replace('_',' ');
+        notifyDataSetChanged();
+    }
+
+    boolean allFolded(){return !groups.isEmpty()&&foldedCount==groups.size();}
+
+    void setAllFolded(boolean collapse){
+        var folded=a.page().folded;
+        for(Group group:groups){
+            if(collapse)folded.add(group.tag().id());
+            else folded.remove(group.tag().id());
+        }
+        foldedCount=collapse?groups.size():0;
         notifyDataSetChanged();
     }
 
@@ -120,7 +136,6 @@ final class MappingRows extends BaseAdapter {
         int position;
         Section(){
             super(a);setOrientation(VERTICAL);
-            setPadding(ui.side,dp(3),ui.side,dp(9));
             caret.setImageDrawable(new ToolbarIcons.Icon("down",ui.muted));
             header.addView(caret,new LayoutParams(dp(16),dp(16)));
             truncate(title);title.setPadding(dp(6),0,dp(6),0);title.setAccessibilityHeading(true);
@@ -137,8 +152,10 @@ final class MappingRows extends BaseAdapter {
                 if(!a.ready())return;
                 if(a.selectionMode()){a.selectGroup(group);return;}
                 var folded=a.page().folded;
-                if(!folded.remove(group.tag().id()))folded.add(group.tag().id());
+                if(folded.remove(group.tag().id()))foldedCount--;
+                else{folded.add(group.tag().id());foldedCount++;}
                 bind(group,position);
+                a.updateFoldAction();
             });
             header.setOnLongClickListener(v->{if(a.ready())a.drag.begin(position);return true;});
             header.setFocusable(true);
@@ -147,6 +164,7 @@ final class MappingRows extends BaseAdapter {
         void bind(Group g,int index){
             group=g;position=index;
             boolean folded=a.page().folded.contains(g.tag().id());
+            setPadding(ui.side,dp(3),ui.side,dp(folded?3:9));
             title.setText(highlight(g.tag().name()));
             int n=g.words().size();
             amount.setText(n==g.total()?n+" 项":"匹配 "+n+" / "+g.total());

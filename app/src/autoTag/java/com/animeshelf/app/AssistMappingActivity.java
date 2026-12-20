@@ -28,7 +28,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
     AbsListViewSelectionDrag<Long> drag;
     final Set<Long> selectedGroups=new HashSet<>();
     private int outside,linkedCount,legacyCount;
-    private TextView title,summary,empty,target,filter,subtitle,scope;
+    private TextView title,summary,empty,target,filter,subtitle,scope,foldAll;
     private ImageButton add,sort,more,clear;
     private LinearLayout toolbar,tabs,foot,searchBox;
     private SearchWrap categories,buttons;
@@ -137,12 +137,18 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
             tabs.addView(tab);
         }
         tabs.addView(new View(this),new LinearLayout.LayoutParams(0,0,1));
+        foldAll=textButton("全部折叠",this::toggleAllGroups);
+        ActionStyle.similarFilter(foldAll,false);
+        foldAll.setEnabled(false);
+        foldAll.setVisibility(page()==session.library?View.VISIBLE:View.GONE);
+        tabs.addView(foldAll);
         scope=textButton("本批出现",()->{
             if(session.busy)return;
             setBatch(!page().batch);
             styleFilters();
             query(false);
         });
+        scope.setVisibility(page().groups?View.GONE:View.VISIBLE);
         tabs.addView(scope);
         root.addView(tabs);
         target=textButton("",()->{
@@ -265,6 +271,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
     }
     void showBusy(){
         generation++;
+        foldAll.setEnabled(false);
         batch.cancel();
         summary.setText(session.index==null||session.reading?"正在读取标签映射…":"正在保存关联…");
         list.setEnabled(false);
@@ -330,6 +337,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
 
     private void styleFilters(){
         Page p=page();
+        foldAll.setVisibility(p==session.library?View.VISIBLE:View.GONE);
         scope.setVisibility(p.groups?View.GONE:View.VISIBLE);
         scope.setEnabled(p.batch||batch.available());
         scope.setTooltipText(scope.isEnabled()?"仅看本次推荐选区的模型特征":"请从有效的推荐选区进入");
@@ -347,6 +355,21 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         if(p.batch&&panelMode())label+=" · 本批出现";
         filter.setText(label);
         ActionStyle.choice(filter,!label.equals("筛选"));
+    }
+
+    private void toggleAllGroups(){
+        if(!ready()||page()!=session.library||rows.getCount()==0)return;
+        remember();
+        boolean collapse=!rows.allFolded();
+        rows.setAllFolded(collapse);
+        // A tag's chips may be scrolled past the top. Keep its header in view after folding.
+        list.setSelectionFromTop(page().position,collapse?0:page().offset);
+        updateFoldAction();
+    }
+    void updateFoldAction(){
+        if(page()!=session.library)return;
+        foldAll.setText(rows.allFolded()?"全部展开":"全部折叠");
+        foldAll.setEnabled(ready()&&rows.getCount()>0);
     }
 
     void remember(){
@@ -403,6 +426,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
     }
     void query(boolean restore){
         int ticket=++generation;
+        foldAll.setEnabled(false);
         if(session.index==null||session.busy)return;
         querying=true;
         list.setEnabled(false);
@@ -452,6 +476,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
                 legacyCount=unknown;
                 total=result.size();
                 rows.replace(result.groups(),result.words(),hits);
+                updateFoldAction();
                 list.setVisibility(View.VISIBLE);
                 list.setEnabled(true);
                 drag.resetAnchor();

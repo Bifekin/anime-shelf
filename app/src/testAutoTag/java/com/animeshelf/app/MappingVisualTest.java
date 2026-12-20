@@ -66,6 +66,19 @@ public class MappingVisualTest {
             assertTrue(a.ready());
             assertTrue(a.rows.getCount()>=7);
             assertNotNull(containing(root,"初音未来"));
+            var toggle=ActivitySmokeTest.text(root,"全部折叠");
+            assertTrue(toggle.isShown());
+            assertTrue(toggle.performClick());
+            capture(key+"-folded",root,w,h);
+            assertTrue(a.rows.allFolded());
+            assertEquals("全部展开",((TextView)toggle).getText().toString());
+            assertTrue(toggle.getWidth()>0&&toggle.getRight()<=w);
+            for(int i=0;i<a.list.getChildCount();i++)
+                assertEquals(View.GONE,((MappingRows.Section)a.list.getChildAt(i)).chips.getVisibility());
+            assertTrue(toggle.performClick());
+            capture(key+"-restored",root,w,h);
+            assertFalse(a.rows.allFolded());
+            assertEquals(View.VISIBLE,((MappingRows.Section)a.list.getChildAt(0)).chips.getVisibility());
             MappingIndex.Group first=null;
             for(int i=0;i<a.rows.getCount();i++){
                 var g=(MappingIndex.Group)a.rows.getItem(i);
@@ -91,6 +104,7 @@ public class MappingVisualTest {
             assertEquals("wide_ponytail",field.getText().toString());
             a.onBackPressed();settle();
             assertTrue(ActivitySmokeTest.text(root,"模型特征").performClick());settle();
+            assertFalse(toggle.isShown());
             assertEquals(91664,a.list.getCount());
             field.setText("hair");settle();
             capture(key+"-reverse",root,w,h);
@@ -156,6 +170,65 @@ public class MappingVisualTest {
             dialog().cancel();settle();
             assertEquals("天空",a.session.snapshot.link(key).explicit().name());
             assertEquals(Set.of(key),a.page().selected);
+        }
+    }
+
+    @Test public void foldAllKeepsAnchorSelectionAndOffscreenGroupsWithinThisVisit()throws Exception{
+        var initial=f.store.mappings();
+        var words=AssistRank.load(f.context).stream().filter(AssistRank::selectable)
+                .map(AssistRank.Feature::key).filter(k->!initial.containsKey(k)).limit(40).toList();
+        for(int i=0;i<words.size();i++)map("Test "+i,words.get(i));
+        var before=f.store.mappings();
+        var intent=AssistMappingActivity.intent(f.context,f.store.engine);
+        try(var host=Robolectric.buildActivity(AssistMappingActivity.class,intent).setup()){
+            var a=host.get();
+            AssistNavigationTest.readyMapping(a);
+            View root=a.findViewById(android.R.id.content);
+            a.list.scrollListBy(500);
+            capture("fold-position",root,390,760);
+            int start=a.list.getFirstVisiblePosition(),count=a.rows.getCount();
+            assertTrue(start>0&&count>a.list.getChildCount());
+            var index=a.session.index;
+            var toggle=ActivitySmokeTest.text(root,"全部折叠");
+            assertTrue(toggle.performClick());
+            capture("fold-all",root,390,760);
+            assertEquals(start,a.list.getFirstVisiblePosition());
+            assertEquals(count,a.page().folded.size());
+            assertSame(index,a.session.index);
+            var section=(MappingRows.Section)a.list.getChildAt(0);
+            section.header.performClick();
+            assertEquals("全部折叠",((TextView)toggle).getText().toString());
+            assertEquals(count-1,a.page().folded.size());
+            section.header.performClick();
+            assertEquals("全部展开",((TextView)toggle).getText().toString());
+            var field=child(root,EditText.class);
+            field.setText("blue_sky");AssistNavigationTest.readyMapping(a);
+            assertEquals(1,a.rows.getCount());
+            assertTrue(((MappingRows.Section)a.list.getChildAt(0)).header.performLongClick());
+            assertTrue(toggle.performClick());
+            assertEquals(Set.of("blue_sky"),a.page().selected);
+            assertEquals(count-1,a.page().folded.size());
+            assertEquals("blue_sky",a.page().text);
+            a.exitSelection();
+            field.setText("no_such_mapping_678904");AssistNavigationTest.readyMapping(a);
+            assertFalse(toggle.isEnabled());
+            field.setText("");AssistNavigationTest.readyMapping(a);
+            assertTrue(toggle.isEnabled());
+            assertTrue(toggle.performClick());
+            assertTrue(ActivitySmokeTest.text(root,"模型特征").performClick());
+            AssistNavigationTest.readyMapping(a);
+            assertTrue(ActivitySmokeTest.text(root,"图库标签").performClick());
+            AssistNavigationTest.readyMapping(a);
+            assertTrue(a.rows.allFolded());
+            host.recreate();AssistNavigationTest.readyMapping(host.get());
+            assertTrue(host.get().rows.allFolded());
+        }
+        try(var host=Robolectric.buildActivity(AssistMappingActivity.class,intent).setup()){
+            var a=host.get();
+            AssistNavigationTest.readyMapping(a);
+            assertTrue(a.page().folded.isEmpty());
+            assertFalse(a.rows.allFolded());
+            assertEquals(before,f.store.mappings());
         }
     }
 
