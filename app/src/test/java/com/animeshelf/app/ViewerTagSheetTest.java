@@ -93,6 +93,48 @@ public class ViewerTagSheetTest {
         return sheet;
     }
 
+    @Test @Config(sdk = {34, 35})
+    public void fastSwipeWithRestoredIntegerKeepsSelectedGroupForColdAndWarmCatalogs() {
+        TagGroups groups = new TagGroups(db);
+        long first = groups.create("A"), second = groups.create("B");
+        long tagA = db.createTag("first"), tagB = db.createTag("second");
+        groups.add(first, tagA);
+        groups.add(second, tagB);
+        var prefs = context.getSharedPreferences("display", 0);
+        String key = ViewerTagSheet.PREF_SELECTED_GROUP;
+        try (var host = openViewer()) {
+            ViewerActivity viewer = host.get();
+            ZoomImageView image = viewer.findViewById(R.id.image);
+            layoutTree(viewer.findViewById(android.R.id.content), 400, 850);
+            image.setImageBitmap(android.graphics.Bitmap.createBitmap(200, 425, android.graphics.Bitmap.Config.ARGB_8888));
+            assertTrue(image.canPage());
+            TagCatalogCache.invalidate();
+            prefs.edit().putInt(key, Math.toIntExact(second)).putBoolean(ViewerTagSheet.PREF_AUTO_ADVANCE, true).apply();
+            dispatchSwipe(image, 200, 680, 200, 210, 90);
+            settle();
+            ViewerTagSheet sheet = viewer.tagSheetForTest();
+            assertTrue(sheet.isShowing());
+            assertNotNull(chip(sheet, tagB));
+            assertEquals(second, prefs.getLong(key, 0));
+            assertTrue(prefs.getBoolean(ViewerTagSheet.PREF_AUTO_ADVANCE, false));
+            sheet.dismiss(false);
+            assertNotNull(TagCatalogCache.peekIfValid(db));
+            prefs.edit().putInt(key, (int) TagGroups.ALL).apply();
+            viewer.openQuickTagSheet();
+            settle();
+            assertNotNull(chip(sheet, tagA));
+            assertNotNull(chip(sheet, tagB));
+            assertEquals(TagGroups.ALL, prefs.getLong(key, 0));
+            prefs.edit().putString(key, "invalid").apply();
+            sheet.reloadCatalog();
+            settle();
+            assertNotNull(chip(sheet, tagA));
+            assertFalse(prefs.contains(key));
+            assertEquals(1, visibleChips(sheet.chipRecyclerViewForTest()).size());
+            assertTrue(db.getTagIdsForMedia(media1).isEmpty());
+        }
+    }
+
     @Test public void coldCatalogAfterSwipePreservesSecondImageAndTapDirection() throws Exception {
         long a = db.createTag("A"), b = db.createTag("B");
         db.addTagToMedia(media1, a, "MANUAL", 1);

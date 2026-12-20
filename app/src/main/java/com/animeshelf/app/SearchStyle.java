@@ -58,6 +58,13 @@ final class SearchStyle {
     void dialog(android.app.AlertDialog dialog){
         dialog.getWindow().setBackgroundDrawable(new InsetDrawable(shape(bg,12,0),dp(16)));
     }
+    void centeredPanel(android.app.AlertDialog panel){
+        dialog(panel);
+        Window window=panel.getWindow();
+        window.setGravity(Gravity.CENTER);
+        window.setLayout(Math.min(dp(560),a.getResources().getDisplayMetrics().widthPixels),
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+    }
     LinearLayout row(){
         LinearLayout row=new LinearLayout(a);row.setGravity(Gravity.CENTER_VERTICAL);
         return row;

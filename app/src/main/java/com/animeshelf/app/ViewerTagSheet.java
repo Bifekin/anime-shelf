@@ -244,12 +244,11 @@ final class ViewerTagSheet {
         final int boldSlop = chipStyle.boldSlopPx;
         final int minChipW = chipStyle.minChipWidthPx;
         final int hGap = chipStyle.hGap;
-        final boolean hasPref = prefs.contains(PREF_SELECTED_GROUP);
-        final long savedPref = hasPref ? prefs.getLong(PREF_SELECTED_GROUP, TagGroups.ALL) : TagGroups.ALL;
+        final long savedPref = savedGroupId();
 
         TaskUi.interactionWorker.execute(() -> {
             TagCatalogCache.Snapshot snap = TagCatalogCache.snapshot(db);
-            long groupId = resolveSelectedGroup(snap.groups, hasPref, savedPref);
+            long groupId = resolveSelectedGroup(snap.groups, savedPref);
             List<Models.Tag> tags = TagCatalogCache.tagsForGroup(db, snap, groupId);
             Set<Long> applied = readAppliedTagIds(mediaId);
             PackedRows packed = packRows(tags, targetWidth, bgPaint, padH, boldSlop, minChipW, hGap);
@@ -987,18 +986,29 @@ final class ViewerTagSheet {
                 .start();
     }
 
-    private long resolveSelectedGroup(List<TagGroups.Group> groups) {
-        boolean hasPref = prefs.contains(PREF_SELECTED_GROUP);
-        long saved = hasPref ? prefs.getLong(PREF_SELECTED_GROUP, TagGroups.ALL) : TagGroups.ALL;
-        return resolveSelectedGroup(groups, hasPref, saved);
+    private long savedGroupId() {
+        try {
+            // A missing preference selects the first group, unlike an explicit "all tags".
+            return prefs.getLong(PREF_SELECTED_GROUP, Long.MIN_VALUE);
+        } catch (ClassCastException wrongType) {
+            // A restored display setting may contain an Integer. Repair only this key.
+            Object value = prefs.getAll().get(PREF_SELECTED_GROUP);
+            if (value instanceof Long id) return id;
+            if (value instanceof Integer id) {
+                prefs.edit().putLong(PREF_SELECTED_GROUP, id.longValue()).apply();
+                return id.longValue();
+            }
+            prefs.edit().remove(PREF_SELECTED_GROUP).apply();
+            return Long.MIN_VALUE;
+        }
     }
 
-    private static long resolveSelectedGroup(List<TagGroups.Group> groups, boolean hasPref, long saved) {
-        if (hasPref) {
-            if (saved == TagGroups.ALL || findGroup(groups, saved) != null) {
-                return saved;
-            }
-        }
+    private long resolveSelectedGroup(List<TagGroups.Group> groups) {
+        return resolveSelectedGroup(groups, savedGroupId());
+    }
+
+    private static long resolveSelectedGroup(List<TagGroups.Group> groups, long saved) {
+        if (saved == TagGroups.ALL || (saved != Long.MIN_VALUE && findGroup(groups, saved) != null)) return saved;
         return groups.isEmpty() ? TagGroups.ALL : groups.get(0).id;
     }
 

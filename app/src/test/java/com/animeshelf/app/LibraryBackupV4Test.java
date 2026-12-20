@@ -290,6 +290,24 @@ public class LibraryBackupV4Test {
         assertNotNull(new AssistStore(f.db).cachedScore(fixture.item.id));
     }
 
+    @Test public void displayPreferencesRestoreBothTagGroupIdsAsLongs() throws Exception {
+        var display=f.c.getSharedPreferences("display",0);
+        String quick=ViewerTagSheet.PREF_SELECTED_GROUP;
+        long wide=(long)Integer.MAX_VALUE+17;
+        display.edit().putLong(quick,7L).putLong("tagEditorGroup",wide).putInt("ratingView",2).apply();
+        Uri archive=Uri.fromFile(new File(f.dir,"tag-groups.zip"));
+        LibraryBackup.export(f.c,archive);
+        JSONObject stage=LibraryBackup.inspect(f.c,archive);
+        try{
+            display.edit().clear().apply();
+            BackupMedia.resolve(f.c,stage,null);
+            LibraryBackup.restore(f.c,stage);
+            assertEquals(7L,display.getLong(quick,0));
+            assertEquals(wide,display.getLong("tagEditorGroup",0));
+            assertEquals(2,display.getInt("ratingView",0));
+        }finally{LibraryBackup.discardStage(f.c,stage);}
+    }
+
     @Test public void displayPreferencesIgnoreRetiredLanguageOnExportAndRestore() throws Exception {
         var display=f.c.getSharedPreferences("display",0);
         display.edit().putString("language","en").putString("theme","light").apply();

@@ -5,7 +5,6 @@ import android.app.AlertDialog;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
@@ -154,10 +153,7 @@ public final class StackScopePanel {
                 .setNeutralButton("重置",null).setNegativeButton("取消",null)
                 .setPositiveButton("应用",null).show();
         dialog=panel;
-        ui.dialog(panel);
-        var window=panel.getWindow();
-        window.setGravity(Gravity.BOTTOM);
-        window.setLayout(Math.min(ui.dp(560),owner.getResources().getDisplayMetrics().widthPixels),-2);
+        ui.centeredPanel(panel);
         panel.setOnDismissListener(d->{if(dialog==panel)close();});
         panel.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
             mode=ALL;

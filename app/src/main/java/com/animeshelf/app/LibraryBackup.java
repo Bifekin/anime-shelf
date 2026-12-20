@@ -1361,12 +1361,13 @@ public final class LibraryBackup {
             String key=names.next();
             if(!includePreference(group,key)||key.length()>100)continue;
             Object value=values.get(key);
-            if(value instanceof Boolean flag)editor.putBoolean(key,flag);
+            // JSON loses the distinction between a small long ID and an int display option.
+            if("display".equals(group)&&("tagEditorGroup".equals(key)||ViewerTagSheet.PREF_SELECTED_GROUP.equals(key))){
+                if(value instanceof Integer||value instanceof Long)editor.putLong(key,((Number)value).longValue());
+            }else if(value instanceof Boolean flag)editor.putBoolean(key,flag);
             else if(value instanceof Double fraction)editor.putFloat(key,fraction.floatValue());
-            else if(value instanceof Number number){
-                if("tagEditorGroup".equals(key))editor.putLong(key,number.longValue());
-                else editor.putInt(key,number.intValue());
-            }else if(value instanceof String text)editor.putString(key,text);
+            else if(value instanceof Number number)editor.putInt(key,number.intValue());
+            else if(value instanceof String text)editor.putString(key,text);
         }
         editor.apply();
     }

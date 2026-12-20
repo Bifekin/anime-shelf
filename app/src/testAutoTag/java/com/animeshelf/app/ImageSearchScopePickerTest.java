@@ -324,6 +324,7 @@ public class ImageSearchScopePickerTest {
             panel.restore(saved);
             settlePanel();
             sheet = ReflectionHelpers.getField(panel, "dialog");
+            assertEquals(android.view.Gravity.CENTER, sheet.getWindow().getAttributes().gravity);
             childDialog = ReflectionHelpers.getField(panel, "child");
             childDialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
             Shadows.shadowOf(Looper.getMainLooper()).idle();

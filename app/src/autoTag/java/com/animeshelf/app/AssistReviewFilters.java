@@ -109,7 +109,7 @@ final class AssistReviewFilters {
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
             filter=ALL;sample=below=0;order=pane.check.order;update();
         });
-        ui.dialog(dialog);
+        ui.centeredPanel(dialog);
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(ui.accent);
         Button apply=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         apply.setOnClickListener(v->{
@@ -127,8 +127,5 @@ final class AssistReviewFilters {
         ui.surface(apply,ui.fill,4,0);
         apply.setTextColor(ui.onFill);
         apply.setMinimumWidth(ui.dp(56));
-        var window=dialog.getWindow();
-        window.setGravity(Gravity.BOTTOM);
-        window.setLayout(Math.min(ui.dp(560),pane.a.getResources().getDisplayMetrics().widthPixels),-2);
     }
 }

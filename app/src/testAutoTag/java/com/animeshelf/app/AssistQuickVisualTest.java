@@ -52,6 +52,11 @@ public class AssistQuickVisualTest {
         View root=dialog.getWindow().getDecorView();
         int requestedWidth=dialog.getWindow().getAttributes().width;
         int requestedHeight=dialog.getWindow().getAttributes().height;
+        if("filters".equals(name)){
+            assertEquals(android.view.Gravity.CENTER,dialog.getWindow().getAttributes().gravity);
+            assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT,requestedHeight);
+            assertTrue(requestedWidth<=Ui.dp(dialog.getContext(),560));
+        }
         int w=requestedWidth>0?Math.min(width,requestedWidth):width;
         int h=requestedHeight>0?Math.min(height,requestedHeight):height;
         int mode=requestedHeight==ViewGroup.LayoutParams.WRAP_CONTENT?View.MeasureSpec.AT_MOST:View.MeasureSpec.EXACTLY;
@@ -96,6 +101,7 @@ public class AssistQuickVisualTest {
         assertTrue(trigger.performClick());
         settle();
         var panel=dialog();
+        assertEquals(android.view.Gravity.CENTER,panel.getWindow().getAttributes().gravity);
         for(String label:labels)action(label);
         assertTrue(panel.getButton(AlertDialog.BUTTON_POSITIVE).performClick());
         settle();

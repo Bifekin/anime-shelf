@@ -106,15 +106,12 @@ public final class SimilarFilterSheet {
                         |(panel.named.isChecked()?LibraryQuery.NAMED:0)
                         |(panel.exact.isChecked()?LibraryQuery.EXACT:0),checked(panel.states))).show();
         dialog.getButton(-3).setOnClickListener(v->panel.set(0,0));
-        panel.ui.dialog(dialog);
+        panel.ui.centeredPanel(dialog);
         dialog.getButton(-3).setTextColor(panel.ui.accent);
         Button confirm=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         panel.ui.surface(confirm,panel.ui.fill,4,0);
         confirm.setTextColor(panel.ui.onFill);
         confirm.setMinimumWidth(panel.ui.dp(56));
-        var window=dialog.getWindow();
-        window.setGravity(Gravity.BOTTOM);
-        window.setLayout(Math.min(panel.ui.dp(560),a.getResources().getDisplayMetrics().widthPixels),-2);
         return dialog;
     }
 }

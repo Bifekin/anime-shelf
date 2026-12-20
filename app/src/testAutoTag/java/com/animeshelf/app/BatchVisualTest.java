@@ -255,9 +255,23 @@ public class BatchVisualTest {
 
     private void preview(int w,int h,String key)throws Exception{
         try(var host=Robolectric.buildActivity(ToolsActivity.class).setup()){
+            var scope=new StackScopePanel(host.get(),new ImageSearchIndex(AppDatabase.get(host.get())),q->fail("Unexpected apply"));
+            scope.show(new LibraryQuery());
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(180));
+            ActivitySmokeTest.drain();
+            android.app.AlertDialog range=ReflectionHelpers.getField(scope,"dialog");
+            var attrs=range.getWindow().getAttributes();
+            assertEquals(Gravity.CENTER,attrs.gravity);
+            assertEquals(Math.min(w,560),attrs.width);
+            assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT,attrs.height);
+            draw(key+"-range",range.getWindow().getDecorView(),attrs.width,h);
+            checkDialogAction(range.getButton(-1));
+            scope.close();
             var filter=SimilarFilterSheet.show(host.get(),new ScrollView(host.get()),2,LibraryQuery.CROSS|LibraryQuery.NAMED,(mask,state)->{});
+            assertEquals(Gravity.CENTER,filter.getWindow().getAttributes().gravity);
+            assertEquals(attrs.width,filter.getWindow().getAttributes().width);
             var panel=filter.getWindow().getDecorView();
-            draw(key+"-filters",panel,w,h);
+            draw(key+"-filters",panel,attrs.width,h);
             for(String name:new String[]{"全部","待处理","已堆叠","已忽略","新建堆叠","补充已有堆叠","仅跨目录","仅同目录","同名","完全同图"})
                 checkFilterLabel((TextView)ActivitySmokeTest.text(panel,name));
             View named=ActivitySmokeTest.text(panel,"同名");
@@ -270,7 +284,7 @@ public class BatchVisualTest {
             assertTrue(((CheckBox)named).isChecked());
             int before=named.getWidth();
             assertTrue(exact.performClick());
-            draw(key+"-both",panel,w,h);
+            draw(key+"-both",panel,attrs.width,h);
             assertTrue(((CheckBox)named).isChecked());
             assertTrue(((CheckBox)exact).isChecked());
             checkFilterLabel((TextView)exact);
