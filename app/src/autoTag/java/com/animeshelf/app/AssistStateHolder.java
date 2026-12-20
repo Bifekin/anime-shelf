@@ -48,6 +48,14 @@ final class AssistStateHolder {
     final AssistBrowseMemory browsing = new AssistBrowseMemory();
     String[] translations;
 
+    static boolean translationEnabled(Context context) {
+        return context.getSharedPreferences("assist", 0).getBoolean("translateModelTags", false);
+    }
+
+    static void setTranslationEnabled(Context context, boolean enabled) {
+        context.getSharedPreferences("assist", 0).edit().putBoolean("translateModelTags", enabled).apply();
+    }
+
     void loadPreferences(Context context) {
         home.load(context);
         SharedPreferences prefs = context.getSharedPreferences("assist", 0);
@@ -56,7 +64,7 @@ final class AssistStateHolder {
             recommendationSort=AssistRank.SORT_CONFIDENCE;
             home.sortChosen=false;
         }
-        translateModelTags = prefs.getBoolean("translateModelTags", false);
+        translateModelTags = translationEnabled(context);
         showConfidence = prefs.getBoolean("showConfidence", true);
         showDataLine = prefs.getBoolean("showDataLine", true);
     }

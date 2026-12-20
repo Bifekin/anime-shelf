@@ -312,6 +312,8 @@ public final class AssistActivity extends BaseGalleryActivity {
         registered = true;
         foreground = null;
         startRefresh = true;
+        // A mapping visit can change display preferences without writing any links.
+        state.translateModelTags = AssistStateHolder.translationEnabled(this);
         scheduleProgress();
         refresh();
         presenter.loadTranslations();
@@ -327,6 +329,8 @@ public final class AssistActivity extends BaseGalleryActivity {
     protected void onResume() {
         super.onResume();
         startRefresh = false;
+        // In multi-window, the visit may only have paused this activity.
+        if (presenter != null) presenter.syncTranslationPreference();
         if (workflow != null) workflow.resumeInput();
     }
 

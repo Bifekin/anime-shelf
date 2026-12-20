@@ -112,8 +112,7 @@ final class MappingDialogs {
             @Override public View getView(int i,View view,ViewGroup parent){
                 CheckedTextView text=(CheckedTextView)super.getView(i,view,parent);
                 Word item=getItem(i);
-                String caption=item.translation().isEmpty()?item.label():item.label()+" · "+item.translation();
-                text.setText(caption);
+                text.setText(a.rows.caption(item,"",null,false));
                 text.setChecked(!removed.contains(item.key()));
                 return text;
             }
@@ -133,8 +132,9 @@ final class MappingDialogs {
     }
     private void copy(String text){
         var cb=a.getSystemService(ClipboardManager.class);
-        if(cb!=null)cb.setPrimaryClip(ClipData.newPlainText("模型特征",text));
-        if(android.os.Build.VERSION.SDK_INT<33)Ui.toast(a,"已复制");
+        if(cb==null){Ui.toast(a,"无法访问剪贴板");return;}
+        cb.setPrimaryClip(ClipData.newPlainText("模型特征",text));
+        Ui.toast(a,"已复制 "+text);
     }
     private void option(SearchWrap bar,String title,boolean primary,Runnable fn){
         var view=a.textButton(title,()->{close();fn.run();});
@@ -144,12 +144,32 @@ final class MappingDialogs {
     }
     void word(Word w){
         var col=body();
+        col.setPadding(dp(18),dp(12),dp(14),dp(16));
         var link=state.snapshot.link(w.key());
         Target tag=link.effective();
-        if(!w.translation().isEmpty())note(col,w.translation());
-        note(col,AssistMappingActivity.TYPES[w.type()]+"  ·  "+w.key());
-        String status=tag==null?"未关联":(link.explicit()==null?"同名匹配到":"手动关联到")+"「"+tag.name()+"」";
-        col.addView(ui.text(status,15,ui.ink,true));
+        String raw=w.key().replaceFirst("^(character|artist):","");
+        var header=ui.row();
+        var title=ui.text("",18,ui.ink,false);
+        title.setText(a.rows.caption(w,"",tag==null?null:tag.name(),false));
+        title.setAccessibilityHeading(true);
+        title.setFocusable(true);
+        title.setOnLongClickListener(v->{copy(raw);return true;});
+        title.setPadding(0,dp(6),dp(6),dp(6));
+        title.setMinHeight(dp(40));
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(title,AssistMappingActivity.weight());
+        if(!raw.equals(w.key())){
+            var key=ToolbarIcons.button(a,"copy","复制完整键",()->copy(w.key()));
+            key.setTooltipText(w.key());
+            key.setPadding(dp(10),dp(10),dp(10),dp(10));
+            header.addView(key,new LinearLayout.LayoutParams(dp(40),dp(40)));
+        }
+        var dismiss=ToolbarIcons.button(a,"close","关闭",this::close);
+        dismiss.setPadding(dp(10),dp(10),dp(10),dp(10));
+        header.addView(dismiss,new LinearLayout.LayoutParams(dp(40),dp(40)));
+        col.addView(header);
+        String status=tag==null?"未关联":(link.explicit()==null?"同名匹配":"已关联")+"「"+tag.name()+"」";
+        col.addView(ui.text(AssistMappingActivity.TYPES[w.type()]+" · "+status,13,ui.muted,false));
         if(state.snapshot.ignoredFeatures.contains(w.key()))note(col,"该模型特征已全局忽略");
         if(tag!=null&&state.snapshot.ignoredTags.contains(tag.id()))note(col,"目标图库标签已全局忽略");
         if(w.type()==4)note(col,"当前词表中找不到此键，可保留或解除。");
@@ -160,12 +180,8 @@ final class MappingDialogs {
             if(tag!=null&&link.explicit()==null)option(bar,"固定关联",false,()->prepare(List.of(w),tag));
         }
         if(link.explicit()!=null)option(bar,"解除关联",false,()->prepare(List.of(w),null));
-        String raw=w.key().replaceFirst("^(character|artist):","");
-        option(bar,"复制原文",false,()->copy(raw));
-        if(!raw.equals(w.key()))option(bar,"复制完整键",false,()->copy(w.key()));
-        option(bar,"多选",false,()->a.toggle(w));
         ScrollView scroll=new ScrollView(a);scroll.addView(col);
-        show(new GalleryDialogBuilder(a).setTitle(w.label()).setView(scroll).setNegativeButton("关闭",null));
+        show(new GalleryDialogBuilder(a).setView(scroll));
     }
     void chooseFor(List<Word> selection){
         pick(selection,tag->prepare(selection,tag));
@@ -216,7 +232,7 @@ final class MappingDialogs {
                             CharSequence label=tag.name();
                             if(selection.size()==1){
                                 Word w=selection.get(0);
-                                String reason=tag.name().equalsIgnoreCase(w.translation())?"译名相同":
+                                String reason=a.showTranslations&&tag.name().equalsIgnoreCase(w.translation())?"译名相同":
                                         tag.name().equalsIgnoreCase(w.label())?"原名相同":
                                         tag.equals(state.snapshot.link(w.key()).inferred())?"同名或别名匹配":"";
                                 if(!reason.isEmpty()){

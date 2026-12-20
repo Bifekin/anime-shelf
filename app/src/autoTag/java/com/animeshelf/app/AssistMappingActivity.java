@@ -22,6 +22,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
     SearchStyle ui;
     MappingDialogs dialogs;
     MappingRows rows;
+    boolean showTranslations;
     SafeFastScrollListView list;
     AbsListViewSelectionDrag<Long> drag;
     final Set<Long> selectedGroups=new HashSet<>();
@@ -56,12 +57,26 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
             }
         }
         session.screen=this;
+        showTranslations=AssistStateHolder.translationEnabled(this);
         ui=new SearchStyle(this);
         dialogs=new MappingDialogs(this);
         build();
         reportChanges();
         if(session.index==null&&!session.busy)session.load();
         updated();
+    }
+
+    @Override protected void onResume(){
+        super.onResume();
+        syncTranslationDisplay();
+    }
+
+    private void syncTranslationDisplay(){
+        boolean enabled=AssistStateHolder.translationEnabled(this);
+        if(showTranslations==enabled)return;
+        showTranslations=enabled;
+        // Translations are presentation only. Keep the matching keys, selection and scroll anchor.
+        rows.translationsChanged(list);
     }
 
     private String sortKey(Page p){return p.groups?SORT_CATEGORY:"assistFeatures";}
@@ -564,6 +579,13 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         if(!ready())return null;
         PopupMenu popup=new PopupMenu(this,more);
         Menu m=popup.getMenu();
+        m.add(Menu.NONE,1,Menu.NONE,"翻译模型标签").setCheckable(true).setChecked(showTranslations)
+                .setOnMenuItemClickListener(item->{
+                    AssistStateHolder.setTranslationEnabled(this,!item.isChecked());
+                    syncTranslationDisplay();
+                    item.setChecked(showTranslations);
+                    return true;
+                });
         if(!selectionMode())option(m,"多选",this::enterSelection);
         else{
             option(m,"全选当前结果",()->selectVisible(true));

@@ -58,6 +58,7 @@ public class MappingVisualTest {
     }
     void exercise(String key,String theme,int w,int h)throws Exception{
         f.context.getSharedPreferences("display",0).edit().putString("theme",theme).commit();
+        AssistStateHolder.setTranslationEnabled(f.context,true);
         try(var host=Robolectric.buildActivity(AssistMappingActivity.class,AssistMappingActivity.intent(f.context,f.store.engine)).setup()){
             var a=host.get();
             View root=a.findViewById(android.R.id.content);
@@ -106,6 +107,12 @@ public class MappingVisualTest {
             assertEquals("hair",field.getText().toString());
             a.dialogs.word(a.session.index.word("grey_hair"));
             capture(key+"-term",dialog().getWindow().getDecorView(),width,Math.min(h,372));
+            dialog().cancel();settle();
+            a.dialogs.word(a.session.index.word("character:hatsune_miku"));
+            var roleRoot=dialog().getWindow().getDecorView();
+            capture(key+"-role-term",roleRoot,width,Math.min(h,372));
+            assertEquals("hatsune miku",containing(roleRoot,"hatsune miku").getText().toString());
+            assertNotNull(containing(roleRoot,"已关联「初音未来」"));
             dialog().cancel();settle();
             var target=a.session.snapshot.tags.values().stream().filter(t->t.name().equals("风景")).findFirst().orElseThrow();
             a.dialogs.prepare(List.of(a.session.index.word("grey_hair"),a.session.index.word("white_hair")),target);
@@ -236,6 +243,75 @@ public class MappingVisualTest {
             for(String k:keys)assertEquals(Long.valueOf(tag.id()),links.get(k));
         }
     }
+    private void translationMenu(AssistMappingActivity a,boolean wasEnabled){
+        PopupMenu menu=a.openMoreMenu();
+        MenuItem toggle=AssistNavigationTest.item(menu.getMenu(),"翻译模型标签");
+        assertTrue(toggle.isCheckable());
+        assertEquals(wasEnabled,toggle.isChecked());
+        assertTrue(menu.getMenu().performIdentifierAction(toggle.getItemId(),0));
+        menu.dismiss();settle();
+        assertEquals(!wasEnabled,AssistStateHolder.translationEnabled(f.context));
+    }
+
+    @Test public void sharedMenuKeepsSelectionAndOnlyChangesTheVisibleTranslation()throws Exception{
+        map("blue hair","2004","cake");
+        var before=f.store.mappings();
+        AssistStateHolder.setTranslationEnabled(f.context,false);
+        try(var host=Robolectric.buildActivity(AssistMappingActivity.class,AssistMappingActivity.intent(f.context,f.store.engine)).setup()){
+            var a=host.get();
+            View root=a.findViewById(android.R.id.content);
+            capture("translation-off-home",root,390,844);
+            var index=a.session.index;
+            TextView cake=containing(root,"cake");
+            assertNotNull(cake);
+            assertEquals("cake",cake.getText().toString());
+            assertFalse(cake.getContentDescription().toString().contains("蛋糕"));
+            assertTrue(cake.performLongClick());
+            assertEquals(Set.of("cake"),a.page().selected);
+            translationMenu(a,false);
+            capture("translation-selected-home",root,390,844);
+            assertSame(index,a.session.index);
+            assertEquals(Set.of("cake"),a.page().selected);
+            a.exitSelection();
+            capture("translation-on-home",root,390,844);
+            cake=containing(root,"cake");
+            assertEquals("cake  蛋糕",cake.getText().toString());
+            assertEquals("2004  2004年",containing(root,"2004").getText().toString());
+            android.text.Spanned label=(android.text.Spanned)cake.getText();
+            assertTrue(label.getSpans(6,8,android.text.style.RelativeSizeSpan.class)[0].getSizeChange()<1f);
+            assertEquals(a.ui.muted,label.getSpans(6,8,android.text.style.ForegroundColorSpan.class)[0].getForegroundColor());
+            assertTrue(cake.performClick());
+            var panel=dialog().getWindow().getDecorView();
+            capture("cake-term",panel,390,380);
+            assertNull(ActivitySmokeTest.text(panel,"多选"));
+            assertNull(ActivitySmokeTest.text(panel,"复制原文"));
+            assertNull(containing(panel,"普通标签  ·  cake"));
+            assertNotNull(containing(panel,"已关联「blue hair」"));
+            assertTrue(containing(panel,"cake").performLongClick());
+            assertTrue(dialog().isShowing());
+            assertEquals("已复制 cake",org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+            dialog().dismiss();settle();
+            translationMenu(a,true);
+            capture("translation-hidden-home",root,390,844);
+            assertEquals("cake",containing(root,"cake").getText().toString());
+            assertNull(containing(root,"蛋糕"));
+            assertNull(containing(root,"2004年"));
+            a.dialogs.word(index.word("character:hatsune_miku"));
+            panel=dialog().getWindow().getDecorView();
+            capture("translation-hidden-term",panel,390,380);
+            TextView heading=containing(panel,"hatsune miku");
+            assertEquals("hatsune miku",heading.getText().toString());
+            assertTrue(heading.performLongClick());
+            var cb=a.getSystemService(android.content.ClipboardManager.class);
+            assertEquals("hatsune_miku",cb.getPrimaryClip().getItemAt(0).getText().toString());
+            assertEquals("已复制 hatsune_miku",org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+            assertTrue(description(panel,"复制完整键").performClick());
+            assertEquals("character:hatsune_miku",cb.getPrimaryClip().getItemAt(0).getText().toString());
+            dialog().cancel();settle();
+            assertEquals(before,f.store.mappings());
+        }
+    }
+
     @Test public void phone()throws Exception{exercise("phone","light",390,844);}
     @Test @Config(qualifiers="zh-rCN-w320dp-h640dp-night-mdpi")
     public void compact()throws Exception{exercise("compact","dark",320,640);}

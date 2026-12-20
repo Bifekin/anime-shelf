@@ -275,6 +275,57 @@ public class AssistReviewTest {
             assertFalse(context.getSharedPreferences("assist",0).getBoolean("showConfidence",true));
         }
     }
+    @Test public void mappingDisplayChangeRebindsTheActiveTranslationSearchWithoutReloading()throws Exception{
+        image("translation","kimono=245");
+        try(var host=open()){
+            var owner=host.get();
+            var original=owner.currentResult();
+            View root=owner.findViewById(android.R.id.content);
+            assertTrue(description(root,"搜索推荐标签").performClick());
+            EditText query=child(root,EditText.class);
+            query.setText("和服");
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(90));
+            settle();
+            assertTrue(owner.filteredRows().isEmpty());
+            for(boolean enabled:new boolean[]{true,false,true}){
+                host.pause();
+                AssistStateHolder.setTranslationEnabled(context,enabled);
+                // A display-only mapping visit does not return a mapping change.
+                owner.onActivityResult(AssistActivity.MAPPING,Activity.RESULT_CANCELED,null);
+                host.resume();settle();
+                assertSame(original,owner.currentResult());
+                assertEquals("和服",query.getText().toString());
+                assertEquals(enabled,owner.stateHolder().translateModelTags);
+                assertEquals(enabled?1:0,owner.filteredRows().size());
+                if(enabled){
+                    var cell=recommendationCell(recommendationRows(root),"kimono · ");
+                    assertNotNull(ActivitySmokeTest.text(cell,"和服"));
+                }
+            }
+        }
+    }
+
+    @Test @Config(sdk=34) public void restartedRecommendationsReadSharedDisplaySettingEvenAfterSavingMappings()throws Exception{
+        image("translation","kimono=245");
+        try(var host=open()){
+            var owner=host.get();
+            View root=owner.findViewById(android.R.id.content);
+            toggleSetting(settingMenuItem(root,"翻译模型标签"));
+            assertTrue(AssistStateHolder.translationEnabled(context));
+            row(recommendationRows(root),"发现新特征");
+            host.pause().stop();
+            AssistStateHolder.setTranslationEnabled(context,false);
+            host.restart();
+            owner.onActivityResult(AssistActivity.MAPPING,Activity.RESULT_OK,null);
+            host.resume().visible();settle();
+            assertFalse(owner.stateHolder().translateModelTags);
+            assertNotNull(owner.stateHolder().translations);
+            var cell=recommendationCell(recommendationRows(root),"kimono · ");
+            assertNull(ActivitySmokeTest.text(cell,"和服"));
+            assertFalse(settingMenuItem(root,"翻译模型标签").isChecked());
+        }
+    }
+
     @Test public void quickTitleAndLongPressFollowTheSwitchEvenWithAWarmDictionary()throws Exception{
         image("translation","remilia_scarlet=254");
         try(var host=open()){

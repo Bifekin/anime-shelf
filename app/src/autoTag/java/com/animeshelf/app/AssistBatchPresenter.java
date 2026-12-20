@@ -569,6 +569,15 @@ final class AssistBatchPresenter {
         apply.setAlpha(apply.isEnabled()?1f:.8f);
     }
 
+    void syncTranslationPreference() {
+        boolean enabled = AssistStateHolder.translationEnabled(activity);
+        if (enabled == state.translateModelTags) return;
+        state.translateModelTags = enabled;
+        // The loader publishes once on completion. A warm dictionary only needs a rebind.
+        if (enabled && state.translations == null) loadTranslations();
+        else render();
+    }
+
     void loadTranslations() {
         if (!state.translateModelTags || activity.currentEngine() != AssistEngine.HARUKA
                 || state.translations != null || loadingTranslations) return;
@@ -617,10 +626,8 @@ final class AssistBatchPresenter {
         if (activity.currentEngine() == AssistEngine.HARUKA) {
             m.getMenu().add(3, m.getMenu().size() + 1, 0, "翻译模型标签")
                     .setCheckable(true).setChecked(state.translateModelTags).setOnMenuItemClickListener(item -> {
-                        state.translateModelTags = !state.translateModelTags;
-                        activity.getSharedPreferences("assist", 0).edit().putBoolean("translateModelTags", state.translateModelTags).apply();
-                        render();
-                        loadTranslations();
+                        AssistStateHolder.setTranslationEnabled(activity, !state.translateModelTags);
+                        syncTranslationPreference();
                         return true;
                     });
         }

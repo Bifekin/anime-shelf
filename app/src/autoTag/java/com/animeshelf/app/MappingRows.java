@@ -3,6 +3,8 @@ package com.animeshelf.app;
 import android.graphics.Typeface;
 import android.text.*;
 import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
@@ -57,6 +59,34 @@ final class MappingRows extends BaseAdapter {
             if(child instanceof Section s)s.mark();
             else if(child instanceof Entry e)e.mark();
         }
+    }
+
+    void translationsChanged(ListView list){
+        for(int i=0;i<list.getChildCount();i++){
+            View child=list.getChildAt(i);
+            if(child instanceof Section s)s.chips.set(s.group);
+            else if(child instanceof Entry e)e.bind(e.word);
+        }
+    }
+
+    private String translation(Word w){
+        return a.showTranslations&&!w.translation().equals(w.label())?w.translation():"";
+    }
+
+    CharSequence caption(Word word,String prefix,String groupName,boolean highlightMatch){
+        String translated=translation(word);
+        String name=prefix+word.label();
+        CharSequence text=highlightMatch?highlight(name):name;
+        var styled=new SpannableStringBuilder(text);
+        styled.setSpan(new StyleSpan(Typeface.BOLD),prefix.length(),name.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if(translated.isEmpty()||translated.equals(groupName))return styled;
+        styled.append("  ");
+        int start=styled.length();
+        styled.append(highlightMatch?highlight(translated):translated);
+        styled.setSpan(new RelativeSizeSpan(.86f),start,styled.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if(styled.getSpans(start,styled.length(),ForegroundColorSpan.class).length==0)
+            styled.setSpan(new ForegroundColorSpan(ui.muted),start,styled.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return styled;
     }
 
     private CharSequence highlight(String label){
@@ -137,7 +167,8 @@ final class MappingRows extends BaseAdapter {
 
     String description(Word w){
         var link=a.session.snapshot.link(w.key());
-        return w.label()+"，"+w.key()+(w.translation().isEmpty()?"":"，"+w.translation())+"，"+
+        String translated=translation(w);
+        return w.label()+(w.key().equals(w.label())?"":"，"+w.key())+(translated.isEmpty()?"":"，"+translated)+"，"+
                 (link.explicit()!=null?"手动关联到"+link.explicit().name():link.inferred()!=null?"同名匹配到"+link.inferred().name():"未关联");
     }
 
@@ -173,7 +204,8 @@ final class MappingRows extends BaseAdapter {
             label.setText(highlight(w.label()));
             boolean ignored=snap.ignoredFeatures.contains(w.key())||linked!=null&&snap.ignoredTags.contains(linked.id());
             String kind=AssistMappingActivity.TYPES[w.type()];
-            String caption=kind+(w.translation().isEmpty()||w.translation().equals(w.label())?"":" · "+w.translation());
+            String translated=translation(w);
+            String caption=kind+(translated.isEmpty()?"":" · "+translated);
             sub.setText(highlight((ignored?"已忽略 · ":"")+caption));
             setContentDescription(description(w)+(ignored?"，已忽略":""));
             mark();
@@ -229,12 +261,8 @@ final class MappingRows extends BaseAdapter {
             if(index>used||b.getTag()!=w){
                 b.setTag(w);
                 var link=a.session.snapshot.link(w.key());
-                String caption=w.label();
-                if(!w.translation().isEmpty()&&!w.translation().equals(caption)&&!w.translation().equals(group.tag().name()))
-                    caption+=" · "+w.translation();
-                if(link.explicit()==null)caption="同名 · "+caption;
-                if(w.type()==4)caption="旧键 · "+caption;
-                b.setText(highlight(caption));
+                String prefix=w.type()==4?"旧键 · ":link.explicit()==null?"同名 · ":"";
+                b.setText(caption(w,prefix,group.tag().name(),true));
                 b.setContentDescription(description(w));
                 b.setTooltipText(b.getContentDescription());
                 mark(b,w);
