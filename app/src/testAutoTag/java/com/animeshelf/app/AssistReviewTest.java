@@ -275,6 +275,37 @@ public class AssistReviewTest {
             assertFalse(context.getSharedPreferences("assist",0).getBoolean("showConfidence",true));
         }
     }
+    @Test public void quickTitleAndLongPressFollowTheSwitchEvenWithAWarmDictionary()throws Exception{
+        image("translation","remilia_scarlet=254");
+        try(var host=open()){
+            var owner=host.get();
+            View home=owner.findViewById(android.R.id.content);
+            var row=owner.currentResult().characters.get(0);
+            for(boolean enabled:new boolean[]{true,false,true}){
+                toggleSetting(settingMenuItem(home,"翻译模型标签"));
+                assertNotNull(owner.stateHolder().translations);
+                owner.workflow().start("新角色",List.of(row),false);
+                settle();
+                var page=dialog();
+                String title=row.title+(enabled?"  蕾米莉亚·斯卡雷特":"");
+                TextView heading=(TextView)containing(page.getWindow().getDecorView(),row.title);
+                assertEquals(title,heading.getText().toString());
+                assertEquals(title,heading.getContentDescription().toString());
+                if(enabled){
+                    var spans=(android.text.Spanned)heading.getText();
+                    int start=row.title.length()+2;
+                    assertTrue(spans.getSpans(start,title.length(),android.text.style.RelativeSizeSpan.class)[0].getSizeChange()<1);
+                    assertEquals(owner.getColor(R.color.muted),spans.getSpans(start,title.length(),
+                            android.text.style.ForegroundColorSpan.class)[0].getForegroundColor());
+                }
+                assertTrue(heading.performLongClick());
+                assertEquals(title,org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+                assertEquals(row.title,owner.getSystemService(android.content.ClipboardManager.class)
+                        .getPrimaryClip().getItemAt(0).getText().toString());
+                page.dismiss();settle();
+            }
+        }
+    }
     private static void assertSideText(ViewGroup row,int column,String expected){
         TextView text=(TextView)row.getChildAt(column);
         assertEquals(expected==null?View.GONE:View.VISIBLE,text.getVisibility());

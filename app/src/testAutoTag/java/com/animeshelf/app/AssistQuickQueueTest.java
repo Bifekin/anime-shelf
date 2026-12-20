@@ -124,17 +124,62 @@ public class AssistQuickQueueTest {
             advance();
             var route=owner.workflow().memory.open;
             var root=dialog().getWindow().getDecorView();
+            assertNotNull(containing(root,"待确认"));
             assertTrue(containing(root,"并继续").performClick());advance();
             assertEquals(1,route.confirmed.size());
+            assertNotNull(containing(root,"待确认"));
             action("上一项");
+            assertNotNull(containing(root,"已确认"));
             action("清空");
+            assertNotNull(containing(root,"已确认 · 修改待确认"));
             assertTrue(containing(root,"移出本批").performClick());advance();
             assertEquals(1,route.at);
             assertTrue(owner.stateHolder().staged.isEmpty());
             assertTrue(route.confirmed.isEmpty());
             assertEquals(Set.of(rows.get(0).key()),route.skipped);
+            action("上一项");
+            assertNotNull(containing(root,"待确认"));
+            assertNull(containing(root,"已确认"));
+            action("下一项");
             action("下一项");
             assertFalse(owner.workflow().active());
+        }
+    }
+
+    @Test public void quickConfirmationSurvivesMappingReturnButDoesNotFollowANewVisit()throws Exception{
+        f.store.link("blue_sky",f.db.createTag("蓝天"));
+        f.store.link("kimono",f.db.createTag("和服"));
+        f.image("two","kimono=246");
+        try(var host=f.open()){
+            var owner=host.get();
+            var flow=owner.workflow();
+            var rows=owner.currentResult().known;
+            flow.start("推荐标签",rows,false);settle();
+            var root=dialog().getWindow().getDecorView();
+            assertTrue(containing(root,"并继续").performClick());settle();
+            dialog().dismiss();settle();
+            AssistMappingManager.open(owner,f.store,()->{});
+            var intent=Shadows.shadowOf(owner).getNextStartedActivity();
+            assertEquals(AssistMappingActivity.class.getName(),intent.getComponent().getClassName());
+            host.pause().stop();
+            try(var page=org.robolectric.Robolectric.buildActivity(AssistMappingActivity.class,intent).setup()){
+                settle();
+                page.get().finish();
+            }
+            host.restart().start().resume().visible();settle();
+            flow.start("推荐标签",owner.currentResult().known,true);settle();
+            assertNotNull(containing(dialog().getWindow().getDecorView(),"已确认"));
+            dialog().dismiss();settle();
+            var staged=owner.stateHolder().staged;
+            var key=rows.get(0).key();
+            var old=staged.get(key);
+            staged.put(key,new AssistStore.Confirmation(old.tag,old.feature,old.name,old.images));
+            flow.start("推荐标签",owner.currentResult().known,true);settle();
+            assertNotNull(containing(dialog().getWindow().getDecorView(),"待确认"));
+            dialog().dismiss();settle();
+        }
+        try(var host=f.open()){
+            assertTrue(host.get().workflow().memory.quickConfirmed.isEmpty());
         }
     }
 
@@ -195,6 +240,7 @@ public class AssistQuickQueueTest {
             var restored=host.get().workflow();
             root=dialog().getWindow().getDecorView();
             assertNotNull(containing(root,"已选 2 / 2"));
+            assertNotNull(containing(root,"已确认 · 修改待确认"));
             assertEquals(Set.of(first.key()),restored.unconfirmedKeys());
             assertEquals(1,host.get().stateHolder().staged.get(first.key()).images.size());
             assertTrue(containing(root,"并继续").performClick());advance();

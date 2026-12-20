@@ -91,12 +91,46 @@ final class AssistImageSheet {
         return this;
     }
 
+    private TextView titleHint;
+    private void hideTitleHint(){
+        if(titleHint!=null&&titleHint.getParent() instanceof ViewGroup parent)parent.removeView(titleHint);
+        titleHint=null;
+    }
+    private void showTitleHint(){
+        String text=heading.getText().toString();
+        if(heading.getLineCount()<2||!(body.getParent() instanceof FrameLayout content)){
+            Toast.makeText(activity,text,Toast.LENGTH_LONG).show();
+            return;
+        }
+        // A system toast can truncate the same long name. Overlay the dialog without
+        // changing the grid height, scroll anchor or the hit targets of the footer.
+        hideTitleHint();
+        var hint=new TextView(activity);
+        titleHint=hint;
+        int pad=Ui.dp(activity,12);
+        hint.setText(text);
+        hint.setTextSize(14);
+        hint.setTextColor(activity.getColor(R.color.snackbar_text));
+        hint.setPadding(pad,pad,pad,pad);
+        Ui.bg(hint,activity.getColor(R.color.snackbar_bg),8);
+        var params=new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER);
+        params.setMargins(body.getPaddingLeft(),body.getPaddingTop(),body.getPaddingRight(),body.getPaddingBottom());
+        content.addView(hint,params);
+        hint.setOnClickListener(v->hideTitleHint());
+        hint.postDelayed(()->{if(titleHint==hint)hideTitleHint();},4500);
+    }
     AssistImageSheet copyTitle(String label){
+        return copyTitle(label,false);
+    }
+    AssistImageSheet copyTitle(String label,boolean showFullTitle){
+        hideTitleHint();
         heading.setOnLongClickListener(v->{
             var clipboard=activity.getSystemService(android.content.ClipboardManager.class);
             if(clipboard==null)return false;
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("标签名",label));
-            if(android.os.Build.VERSION.SDK_INT<33)Ui.toast(activity,"已复制标签名");
+            if(showFullTitle){
+                showTitleHint();
+            }else if(android.os.Build.VERSION.SDK_INT<33)Ui.toast(activity,"已复制标签名");
             return true;
         });
         return this;

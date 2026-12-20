@@ -160,6 +160,14 @@ public class AssistQuickVisualTest {
             assertFalse(flow.active());
             assertEquals(32,owner.stateHolder().staged.get(sky.key()).images.size());
 
+            flow.start("推荐标签",List.of(sky),true);
+            settle();
+            var recheck=dialog();
+            var confirmed=capture("quick-confirmed",recheck);
+            assertNotNull(containing(confirmed,"已确认"));
+            recheck.dismiss();
+            settle();
+
             flow.pending();
             settle();
             var pending=dialog();
@@ -198,6 +206,44 @@ public class AssistQuickVisualTest {
             settle();
             assertEquals(1,owner.stateHolder().staged.size());
             assertTrue(fixture.store.tagsFor(fixture.images.get(0).id,false).isEmpty());
+        }
+    }
+
+    @Test @Config(qualifiers="zh-rCN-w320dp-h640dp-night-mdpi")
+    public void longTranslatedTitleIsReadableWithoutMovingTheGrid()throws Exception{
+        prefix="compact";width=320;height=640;
+        try(var host=fixture.open()){
+            var owner=host.get();
+            var result=owner.currentResult();
+            var sample=result.novel.stream().filter(r->r.feature.key.equals("kimono")).findFirst().orElseThrow();
+            String original="kimono with an exceptionally long embroidered floral pattern and matching accessories";
+            var row=new AssistRank.Row(0,sample.feature,original);
+            row.add(fixture.images.get(0).id,246);
+            result.novel.add(row);
+            owner.stateHolder().translateModelTags=true;
+            String[] dictionary=new String[row.feature.id+1];
+            dictionary[row.feature.id]="花卉刺绣和服与配饰";
+            owner.stateHolder().translations=dictionary;
+            owner.workflow().start("发现新特征",List.of(row),false);
+            settle();
+            var page=dialog();
+            View root=capture("long-title",page);
+            var title=(android.widget.TextView)containing(root,original);
+            String display=original+"  "+dictionary[row.feature.id];
+            assertEquals(display,title.getText().toString());
+            assertTrue(title.getLayout().getEllipsisCount(1)>0);
+            var grid=reviewGrid(root).view;
+            int top=grid.getTop();
+            assertTrue(title.performLongClick());
+            capture("full-title",page);
+            var overlay=(ViewGroup)page.findViewById(android.R.id.content);
+            var hint=(android.widget.TextView)overlay.getChildAt(overlay.getChildCount()-1);
+            assertEquals(display,hint.getText().toString());
+            assertTrue(hint.getLineCount()>2);
+            assertEquals(top,grid.getTop());
+            assertTrue(hint.performClick());
+            assertNull(hint.getParent());
+            page.dismiss();
         }
     }
 

@@ -2,6 +2,10 @@ package com.animeshelf.app;
 
 import android.app.AlertDialog;
 import android.content.SharedPreferences;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
@@ -22,6 +26,8 @@ final class AssistReviewPane {
     private final SearchWrap navigation;
     private boolean opened,attached;
     private int shownStep=-1;
+    private String shownStatus;
+    private boolean confirmed;
     private boolean returned,pressedNext;
     private long lastIndirectNext=-1;
     boolean loading;
@@ -179,7 +185,7 @@ final class AssistReviewPane {
             String label=item==null?"当前候选":item.title;
             sheet.heading.setText(label);
             sheet.heading.setContentDescription(label);
-            sheet.copyTitle(label);
+            sheet.copyTitle(label,true);
         }
         sheet.count.setText(text);
         empty.setVisibility(View.GONE);
@@ -247,18 +253,13 @@ final class AssistReviewPane {
 
         String label=target.label();
         if(quick){
-            context.setVisibility(View.VISIBLE);
-            var route=flow.memory.open;
-            context.setText(a.getString(R.string.assist_quick_step,route.group,route.at+1,route.keys.size()));
+            shownStatus=null;
+            var prior=flow.state.staged.get(stage);
+            confirmed=prior!=null&&flow.memory.quickConfirmed.contains(prior)
+                    &&(target.id()==row.tag||flow.memory.open.confirmed.contains(row.key()));
+            updateStep();
         }else context.setVisibility(View.GONE);
-        String title=label+(unmapped?" · 尚未关联":quick?"":" · 核对标签");
-        if(unmapped&&row.feature!=null){
-            String translated=translation();
-            if(!translated.isEmpty()&&!translated.equals(label))title=label+"  "+translated+" · 尚未关联";
-        }
-        sheet.heading.setText(title);
-        sheet.heading.setContentDescription(title);
-        sheet.copyTitle(label);
+        bindTitle(label);
         sheet.editInViewer(id->flow.review.openReviewViewer(sheet,flow.review.reviewKey(stage,label),label,id));
         sheet.more.setVisibility(View.GONE);
         sheet.more.setOnClickListener(null);
@@ -317,6 +318,34 @@ final class AssistReviewPane {
     private boolean hasScores(){
         for(int i=0;i<row.scores.size();i++)if(row.scores.rawAt(i)>=0)return true;
         return false;
+    }
+    private void updateStep(){
+        String status=check.manual?(confirmed?"已确认 · 修改待确认":"调整待确认"):confirmed?"已确认":"待确认";
+        if(status.equals(shownStatus))return;
+        shownStatus=status;
+        var route=flow.memory.open;
+        var line=new SpannableStringBuilder(a.getString(R.string.assist_quick_step,route.group,route.at+1,route.keys.size()));
+        line.append("  ·  ");
+        if(confirmed&&!check.manual)
+            line.append(status,new ForegroundColorSpan(GalleryPalette.accent(a)),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        else line.append(status);
+        context.setVisibility(View.VISIBLE);
+        context.setText(line);
+    }
+    private void bindTitle(String label){
+        String translated=unmapped&&flow.state.translateModelTags?translation():"";
+        var title=new SpannableStringBuilder(label);
+        if(!translated.isEmpty()&&!translated.equals(label)){
+            title.append("  ");
+            int start=title.length();
+            title.append(translated);
+            title.setSpan(new RelativeSizeSpan(.8f),start,title.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            title.setSpan(new ForegroundColorSpan(a.getColor(R.color.muted)),start,title.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        if(!quick)title.append(unmapped?" · 尚未关联":" · 核对标签");
+        sheet.heading.setText(title);
+        sheet.heading.setContentDescription(title.toString());
+        sheet.copyTitle(label,quick);
     }
     private String translation(){
         String[] words=flow.state.translations;
@@ -413,6 +442,7 @@ final class AssistReviewPane {
     }
     void count(){
         if(check==null||loading)return;
+        if(quick)updateStep();
         int n=check.selected.size(),display=sheet.thumbnails.getItemCount();
         int pending=n-alreadySelected+retainedOutside;
         String text="已选 "+n+" / "+sheet.images.size()+" 张";

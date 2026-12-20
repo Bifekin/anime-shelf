@@ -25,6 +25,9 @@ final class AssistWorkflow {
         final Map<String,Target> mapped=new HashMap<>();
         final Map<String,Set<Long>> excluded=new HashMap<>();
         final Set<String> shortcuts=new HashSet<>();
+        // Route.confirmed counts a single run. Remember the actual decision across rechecks
+        // without retaining removed batches or marking shortcuts and replacement drafts.
+        final Set<Confirmation> quickConfirmed=Collections.newSetFromMap(new WeakHashMap<>());
         final Map<String,AssistCheckSelection> edits=new LinkedHashMap<>();
         Route open;
         String single;
@@ -82,7 +85,7 @@ final class AssistWorkflow {
     void resetScope(){
         destroy();
         memory.excluded.clear();memory.mapped.clear();memory.edits.clear();memory.resumes.clear();
-        memory.open=null;memory.single=null;memory.shortcuts.clear();
+        memory.open=null;memory.single=null;memory.shortcuts.clear();memory.quickConfirmed.clear();
         disposed=false;
     }
     void changed(){
@@ -481,7 +484,11 @@ final class AssistWorkflow {
             if(prev==null)Ui.toast(a,check.selected.isEmpty()?"未选择新图片":"所选图片均已有此标签");
             state.staged.remove(key);
             if(active())memory.open.confirmed.remove(currentKey());
-        }else state.staged.put(key,new Confirmation(tag,kind,target.label,List.copyOf(keep.values()),false,sources));
+        }else{
+            Confirmation decision=new Confirmation(tag,kind,target.label,List.copyOf(keep.values()),false,sources);
+            state.staged.put(key,decision);
+            if(active())memory.quickConfirmed.add(decision);
+        }
         memory.shortcuts.remove(key);
         check.manual=false;
         check.excluded.retainAll(blocked);
