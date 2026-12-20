@@ -49,6 +49,5 @@
     <color name="snackbar_text">#FFFFFF</color>
     <color name="snackbar_action">#A5B9FF</color>
     <color name="semantic_danger">#DC2626</color>
-    <color name="semantic_success">#16A34A</color>
     <color name="semantic_warning">#D97706</color>
 </resources>

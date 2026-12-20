@@ -29,6 +29,7 @@ import java.util.function.Function;
 /** Thin UI shell for assisted tagging review, delegating to AssistReviewController and AssistBatchPresenter. */
 public final class AssistActivity extends BaseGalleryActivity {
     static final int IMPORT = 195, REVIEW_VIEWER = 196, MAPPING = 197;
+    static final String EXTRA_TAG_CREATED = "mappingTagCreated";
 
     interface Callable<T> { T call() throws Exception; }
 
@@ -68,6 +69,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     private ProgressBar refreshProgress;
     private LinearLayout refreshBar;
     private boolean restoreReviewDraft;
+    private boolean startRefresh;
     private volatile int generation;
 
     private final BroadcastReceiver changes = new BroadcastReceiver() {
@@ -309,6 +311,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         else registerReceiver(changes, filter);
         registered = true;
         foreground = null;
+        startRefresh = true;
         scheduleProgress();
         refresh();
         presenter.loadTranslations();
@@ -323,6 +326,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        startRefresh = false;
         if (workflow != null) workflow.resumeInput();
     }
 
@@ -412,6 +416,8 @@ public final class AssistActivity extends BaseGalleryActivity {
         AssistStore currentStore = store;
         var prior = foreground;
         boolean restoreDraft = restoreReviewDraft;
+        // Capture only immutable decisions. A hot progress tick must not walk all staged photos.
+        Map<String, AssistStore.Confirmation> staged = prior == null ? Map.copyOf(state.staged) : Map.of();
         TaskUi.recommendationWorker.execute(() -> {
             if (request != generation) return;
             try {
@@ -456,6 +462,8 @@ public final class AssistActivity extends BaseGalleryActivity {
                 List<AssistStore.Rejection> exclusions = currentStore.rejections(current, currentFeatures);
                 List<AssistStore.Ignore> global = currentStore.ignores();
                 Map<String, AssistStore.Confirmation> draft = restoreDraft ? readReviewDraft(currentStore, current) : Map.of();
+                var changes = AssistWorkflow.mappingChanges(restoreDraft ? draft : staged, found.links,
+                        () -> request != generation);
                 AutoTagStore.Scan job = currentStore.scan(currentStore.engine.request(AssistScanService.selection(selection)));
                 if (current.size() >= 512) {
                     Log.i("AssistRecommendations", "Open " + current.size() + " images"
@@ -484,6 +492,7 @@ public final class AssistActivity extends BaseGalleryActivity {
                             if(draft.values().stream().anyMatch(item->!item.tracked))
                                 Ui.toast(this,"已恢复旧草稿，请在待应用清单复核原有选择");
                         }
+                        if (recommendations.key() != null) workflow.reconcileMappings(found.links, changes);
                         review.syncGlobalIgnores(global, found.links);
                         foreground = displayed;
                         if (!workflow.active()) render();
@@ -591,7 +600,18 @@ public final class AssistActivity extends BaseGalleryActivity {
                 AssistScanService.launch(this, request, data.getData(), false);
             }
         } else if (code == MAPPING && result == RESULT_OK) {
-            definitionChanged();
+            // The mapping page already notified the gallery if it created a formal tag.
+            // A plain link change only affects recommendations, not the parent tag editor.
+            if (data != null && data.getBooleanExtra(EXTRA_TAG_CREATED, false)) {
+                state.libraryChanged = true;
+                setResult(RESULT_OK);
+            }
+            // A stopped activity reloads in onStart, before the result is delivered. In
+            // multi-window the activity may have only paused and still needs that read.
+            if (!startRefresh) {
+                foreground = null;
+                refresh();
+            }
         }
     }
 

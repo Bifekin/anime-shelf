@@ -118,7 +118,7 @@ public class AssistSessionTest {
             awaitRecommendations(activity);
             assertNotNull(containing(activity.findViewById(android.R.id.content),"待应用 0 项"));
             assertEquals(Set.of(tag),f.store.tagsFor(a.id,false));assertEquals(Set.of(tag),f.store.tagsFor(b.id,false));
-            List<AssistMappingManager.Group> groups=AssistMappingManager.groups(f.store);assertEquals(1,groups.size());assertEquals(List.of("blue_sky","cloud"),groups.get(0).features());
+            assertEquals(Set.of("blue_sky","cloud"),new MappingStore(f.store).snapshot().explicit.keySet());
         }
     }
     @Test public void undoStartsOverForEachVisitEvenWhenTheSelectionIsIdentical()throws Exception{
@@ -175,12 +175,13 @@ public class AssistSessionTest {
         Models.MediaItem image=f.image("a");long tag=f.db.createTag("天空"),other=f.db.createTag("风景");f.db.addTagToMedia(image.id,tag,"MANUAL",1);
         f.store.link("blue_sky",tag);f.store.link("sky",tag);
         try(var host=Robolectric.buildActivity(AssistMappingActivity.class,AssistMappingActivity.intent(f.context,f.store.engine)).setup()){
-            settle();
-            ListView groups=child(host.get().getWindow().getDecorView(),ListView.class);row(groups,"天空 blue_sky、sky");
-            child(dialog().getWindow().getDecorView(),ListView.class).performItemClick(null,0,0);action("更改映射对象");row(child(dialog().getWindow().getDecorView(),ListView.class),"风景");settle();
-            assertEquals(2,AssistMappingManager.groups(f.store).size());assertEquals(Set.of(tag),f.store.tagsFor(image.id,false));
+            var a=host.get();AssistNavigationTest.readyMapping(a);
+            a.dialogs.word(a.session.index.word("blue_sky"));action("更改关联");
+            row(child(dialog().getWindow().getDecorView(),ListView.class),"风景");settle();
+            assertEquals(Long.valueOf(tag),f.store.mappings().get("blue_sky"));
+            dialog().getButton(-1).performClick();settle();AssistNavigationTest.readyMapping(a);
+            assertEquals(2,a.rows.getCount());assertEquals(Set.of(tag),f.store.tagsFor(image.id,false));
             assertEquals(Long.valueOf(other),f.store.mappings().get("blue_sky"));assertEquals(Long.valueOf(tag),f.store.mappings().get("sky"));
-            assertEquals("修改映射成功",org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
         }
     }
     @Test public void characterAndArtistRowsUseTheSamePreviewSurface()throws Exception{

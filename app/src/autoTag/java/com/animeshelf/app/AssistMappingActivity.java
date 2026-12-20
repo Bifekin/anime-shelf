@@ -1,696 +1,582 @@
 package com.animeshelf.app;
 
-import android.app.Activity;
-import android.content.Context;
-import android.content.Intent;
-import android.content.SharedPreferences;
+import android.content.*;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.os.Bundle;
-import android.text.Editable;
-import android.text.TextUtils;
-import android.text.TextWatcher;
-import android.view.Gravity;
-import android.view.HapticFeedbackConstants;
-import android.view.Menu;
-import android.view.View;
-import android.view.ViewGroup;
-import android.view.inputmethod.InputMethodManager;
-import android.widget.BaseAdapter;
-import android.widget.EditText;
-import android.widget.FrameLayout;
-import android.widget.ImageButton;
-import android.widget.LinearLayout;
-import android.widget.ListView;
-import android.widget.PopupMenu;
-import android.widget.PopupWindow;
-import android.widget.TextView;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
+import android.text.*;
+import android.view.*;
+import android.view.inputmethod.EditorInfo;
+import android.widget.*;
+import java.util.*;
+import java.util.function.BooleanSupplier;
+import com.animeshelf.app.AssistMappingManager.Page;
+import com.animeshelf.app.MappingIndex.*;
+import com.animeshelf.app.MappingStore.*;
+import static android.view.ViewGroup.LayoutParams.*;
+import static com.animeshelf.app.AssistMappingManager.*;
 
-/** Standalone management screen for library-tag to model-feature mappings with search, sort, and CRUD actions. */
 public final class AssistMappingActivity extends BaseGalleryActivity {
-    static final String EXTRA_ENGINE = "assistEngine";
-
-    private AssistStore store;
-    private AssistMappingManager manager;
-
-    private View backButton;
-    private TextView titleView;
-    private EditText searchInput;
-    private ImageButton searchButton;
-    private ImageButton sortButton;
-    private ImageButton addButton;
-    private SearchWrap categories;
-    private int category;
-    private int loadRevision;
-    private static final String[] TYPES = {"全部", "普通标签", "角色", "画师"};
-    private ImageButton moreButton;
-    private TextView summaryView;
-    private TextView headerTagView;
-    private TextView headerFeatureView;
-    private ListView listView;
-    private TextView emptyView;
-    private MappingTableAdapter adapter;
-    AbsListViewSelectionDrag<Long> selectionDrag;
-
-    private List<AssistMappingManager.Group> allGroups = Collections.emptyList();
-    private List<AssistMappingManager.Group> visibleGroups = new ArrayList<>();
-    private Map<String, String> featureLabels = Collections.emptyMap();
-    private final Set<Long> selectedTagIds = new LinkedHashSet<>();
-
-    private boolean selecting;
-    private boolean searchExpanded;
-    private String searchQuery = "";
-    private boolean mutated;
-
-    static Intent intent(Context context, AssistEngine engine) {
-        Intent i = new Intent(context, AssistMappingActivity.class);
-        if (engine != null) i.putExtra(EXTRA_ENGINE, engine.name());
+    static final String[] TYPES={"全部","普通标签","角色","画师","旧特征"};
+    static final String[] SOURCES={"全部关系","手动关联","同名匹配","未关联","未手动关联"};
+    AssistMappingManager session;
+    SearchStyle ui;
+    MappingDialogs dialogs;
+    MappingRows rows;
+    SafeFastScrollListView list;
+    AbsListViewSelectionDrag<Long> drag;
+    final Set<Long> selectedGroups=new HashSet<>();
+    private int outside,linkedCount,legacyCount;
+    private TextView title,summary,empty,target,filter,subtitle;
+    private ImageButton add,sort,more,clear;
+    private LinearLayout toolbar,tabs,foot,searchBox;
+    private SearchWrap categories,buttons;
+    private EditText search;
+    private boolean switching,querying;
+    private volatile int generation;
+    private int total;
+    private Page displayed;
+    static Intent intent(Context c,AssistEngine engine){
+        Intent i=new Intent(c,AssistMappingActivity.class);
+        if(engine!=null)i.putExtra("assistEngine",engine.name());
         return i;
     }
 
-    @Override
-    protected void onCreate(Bundle savedInstanceState) {
+    @Override protected void onCreate(Bundle saved){
         Ui.prepare(this);
-        super.onCreate(savedInstanceState);
-
-        AssistEngine engine = AssistEngine.selected(this);
-        String requested = getIntent().getStringExtra(EXTRA_ENGINE);
-        if (requested != null) {
-            try {
-                engine = AssistEngine.valueOf(requested);
-            } catch (IllegalArgumentException ignored) {}
+        super.onCreate(saved);
+        Object retained=getLastNonConfigurationInstance();
+        if(retained instanceof AssistMappingManager m)session=m;
+        else{
+            session=new AssistMappingManager(new AssistStore(AppDatabase.get(this),AssistEngine.selected(this)));
+            for(Page p:List.of(session.library,session.features)){
+                String key=sortKey(p);
+                var prefs=getSharedPreferences("display",0);
+                p.sort=prefs.getString(key+"Sort",p.sort);
+                p.ascending=prefs.getBoolean(key+"Ascending",true);
+            }
         }
-        store = new AssistStore(AppDatabase.get(this), engine);
-        manager = new AssistMappingManager(this, store, this::onMappingMutated);
+        session.screen=this;
+        ui=new SearchStyle(this);
+        dialogs=new MappingDialogs(this);
+        build();
+        reportChanges();
+        if(session.index==null&&!session.busy)session.load();
+        updated();
+    }
 
-        if (savedInstanceState != null) {
-            category = savedInstanceState.getInt("category", 0);
-            searchQuery = savedInstanceState.getString("searchQuery", "");
-            searchExpanded = savedInstanceState.getBoolean("searchExpanded", !searchQuery.isEmpty());
-            selecting = savedInstanceState.getBoolean("selecting", false);
-            mutated = savedInstanceState.getBoolean("mutated", false);
-            long[] ids = savedInstanceState.getLongArray("selectedTagIds");
-            if (ids != null) for (long id : ids) selectedTagIds.add(id);
-            if (mutated) setResult(RESULT_OK);
-        }
-
-        LinearLayout root = TagUi.column(this);
+    private String sortKey(Page p){return p.groups?SORT_CATEGORY:"assistFeatures";}
+    private int dp(int n){return ui.dp(n);}
+    static LinearLayout.LayoutParams weight(){return new LinearLayout.LayoutParams(0,WRAP_CONTENT,1);}
+    Page page(){return session.page;}
+    boolean selectionMode(){return page().selecting||page().adding!=null;}
+    boolean ready(){return !session.busy&&!querying&&session.index!=null&&displayed==page()&&!isFinishing()&&!isDestroyed();}
+    private ImageButton icon(String type,String description,Runnable callback){
+        ImageButton v=ToolbarIcons.button(this,type,description,callback);
+        v.setImageDrawable(new ToolbarIcons.Icon(type,Color.WHITE));toolbar.addView(v);return v;
+    }
+    TextView textButton(String label,Runnable callback){
+        var v=ui.text(label,14,ui.accent,false);
+        ActionStyle.secondary(v);ActionStyle.compactSize(v,0,34);
+        v.setFocusable(true);
+        v.setOnClickListener(b->callback.run());
+        return v;
+    }
+    private void build(){
+        var root=TagUi.column(this);
         root.setFitsSystemWindows(true);
-        root.setBackgroundColor(GalleryTone.of(this).page);
-        setContentView(root);
-        Ui.blueChrome(this, root);
-
-        LinearLayout toolbar = Ui.toolbar(this, "标签映射", null, null);
-        backButton = toolbar.getChildAt(0);
-        backButton.setOnClickListener(v -> handleBackNavigation());
-        titleView = (TextView) toolbar.getChildAt(1);
-        titleView.setOnClickListener(v -> {
-            if (!selecting) return;
-            toggleSelectAllVisible();
+        root.setBackgroundColor(ui.bg);setContentView(root);Ui.blueChrome(this,root);
+        toolbar=Ui.toolbar(this,"标签映射",null,null);
+        toolbar.getChildAt(0).setOnClickListener(v->back());
+        title=(TextView)toolbar.getChildAt(1);
+        sort=icon("sort","排序",this::openSort);
+        add=icon("add","新增映射",()->{
+            if(!ready())return;
+            if(page().groups)dialogs.pick(List.of(),this::beginAdd);
+            else enterSelection();
         });
-
-        searchInput = MediaBrowseUi.searchInput(this, "映射", "搜索图库标签、模型原文或译名", searchQuery);
-        searchInput.setVisibility(View.GONE);
-        searchInput.setOnEditorActionListener((v, actionId, event) -> {
-            hideKeyboard();
-            searchInput.clearFocus();
-            return true;
-        });
-        searchInput.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
-                searchQuery = s.toString();
-                applyFilterAndSort();
-            }
-            @Override public void afterTextChanged(Editable s) {}
-        });
-        toolbar.addView(searchInput, 2, new LinearLayout.LayoutParams(0, Ui.dp(this, 40), 1));
-
-        searchButton = ToolbarIcons.button(this, "search", "搜索映射", this::toggleSearch);
-        searchButton.setImageDrawable(new ToolbarIcons.Icon("search", Color.WHITE));
-        toolbar.addView(searchButton);
-
-        sortButton = ToolbarIcons.button(this, "sort", "排序", this::openSort);
-        sortButton.setImageDrawable(new ToolbarIcons.Icon("sort", Color.WHITE));
-        toolbar.addView(sortButton);
-
-        addButton = ToolbarIcons.button(this, "add", "新增映射", manager::addNew);
-        toolbar.addView(addButton);
-        moreButton = ToolbarIcons.button(this, "more", "更多选项", this::openMoreMenu);
-        moreButton.setImageDrawable(new ToolbarIcons.Icon("more", Color.WHITE));
-        toolbar.addView(moreButton);
-
+        more=icon("more","更多选项",this::openMoreMenu);
         root.addView(toolbar);
-        categories = new SearchWrap(this);
-        int margin = Ui.dp(this, 12);
-        categories.setPadding(margin, Ui.dp(this, 8), margin, 0);
-        for (int i=0; i<TYPES.length; i++) {
-            final int type = i;
-            TextView button = new TextView(this);
-            button.setText(TYPES[i]);
-            button.setOnClickListener(v -> {
-                if (selecting || category == type) return;
-                category = type;
-                updateCategories();
-                applyFilterAndSort();
-                listView.setSelection(0);
+        tabs=ui.row();
+        tabs.setPadding(ui.side,dp(4),ui.side,dp(4));
+        for(Page p:List.of(session.library,session.features)){
+            TextView tab=textButton(p.groups?"图库标签":"模型特征",()->{
+                if(page()!=p&&!session.busy){
+                    remember();session.page=p;bindPage();
+                }
             });
-            categories.addView(button, new LinearLayout.LayoutParams(-2, -2));
+            tab.setTextSize(15);
+            tabs.addView(tab);
         }
-        updateCategories();
-        root.addView(categories, new LinearLayout.LayoutParams(-1, -2));
-        summaryView = Ui.muted(this, "");
-        summaryView.setTextSize(12);
-        summaryView.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
-        summaryView.setBackgroundColor(GalleryTone.of(this).card);
-        root.addView(summaryView, new LinearLayout.LayoutParams(-1, -2));
-
-        addHorizontalDivider(root);
-        root.addView(buildTableHeader(), new LinearLayout.LayoutParams(-1, -2));
-        addHorizontalDivider(root);
-
-        FrameLayout body = new FrameLayout(this);
-        listView = new SafeFastScrollListView(this);
-        listView.setFastScrollEnabled(true);
-        listView.setDividerHeight(Ui.dp(this, 1));
-        adapter = new MappingTableAdapter();
-        listView.setAdapter(adapter);
-        selectionDrag = new AbsListViewSelectionDrag<>(listView, new AbsListViewSelectionDrag.Host<>() {
-            @Override public int itemCount() { return visibleGroups.size(); }
-            @Override public Long itemKeyAt(int position) { return visibleGroups.get(position).tag().id; }
-            @Override public boolean isSelectionMode() { return selecting; }
-            @Override public Set<Long> selectedKeys() { return selectedTagIds; }
-            @Override public void enterSelectionMode() { AssistMappingActivity.this.enterSelectionMode(null); }
-            @Override public void onSelectionUpdated() { renderToolbar(); adapter.notifyDataSetChanged(); }
-            @Override public void exitSelectionMode() { AssistMappingActivity.this.exitSelectionMode(); }
+        root.addView(tabs);
+        target=textButton("",()->{
+            if(ready()&&page().adding!=null)
+                dialogs.pick(selectedWords(),t->{page().adding=t;bindPage();});
         });
-        listView.setOnItemClickListener((parent, view, position, id) -> {
-            if (position < 0 || position >= visibleGroups.size()) return;
-            AssistMappingManager.Group group = visibleGroups.get(position);
-            if (selecting) {
-                toggleSelection(group.tag().id);
-            } else {
-                manager.edit(group);
+        target.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        target.setPadding(ui.side,dp(3),ui.side,dp(3));
+        root.addView(target,new LinearLayout.LayoutParams(MATCH_PARENT,WRAP_CONTENT));
+        searchBox=ui.row();
+        searchBox.setBackground(ui.shape(ui.tone,5,ui.rule));
+        var glass=new ImageView(this);
+        glass.setImageDrawable(new ToolbarIcons.Icon("search",ui.muted));
+        var gi=new LinearLayout.LayoutParams(dp(19),dp(19));gi.setMarginStart(dp(10));
+        searchBox.addView(glass,gi);
+        search=TagUi.field(this,"搜索图库标签、原文或译名");
+        search.setBackground(null);search.setTextColor(ui.ink);search.setHintTextColor(ui.muted);
+        search.setTextSize(14);search.setPadding(dp(8),0,0,0);
+        search.setSingleLine();search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        search.setOnEditorActionListener((v,i,k)->{hide();return true;});
+        search.setOnFocusChangeListener((v,f)->searchBox.setBackground(ui.shape(ui.tone,5,f?ui.accent:ui.rule)));
+        search.addTextChangedListener(new TextWatcher(){
+            @Override public void beforeTextChanged(CharSequence s,int i,int n,int end){}
+            @Override public void afterTextChanged(Editable s){}
+            @Override public void onTextChanged(CharSequence s,int i,int n,int end){
+                clear.setVisibility(s.length()==0?View.GONE:View.VISIBLE);
+                if(!switching){page().text=s.toString();query(false);}
             }
         });
-        listView.setOnItemLongClickListener((parent, view, position, id) -> {
-            if (position < 0 || position >= visibleGroups.size()) return false;
-            selectionDrag.begin(position);
-            return true;
+        searchBox.addView(search,weight());
+        clear=ToolbarIcons.button(this,"close","清空搜索",()->search.setText(""));
+        clear.setPadding(dp(9),dp(9),dp(9),dp(9));
+        searchBox.addView(clear,new LinearLayout.LayoutParams(dp(38),dp(38)));
+        var field=new LinearLayout.LayoutParams(MATCH_PARENT,WRAP_CONTENT);
+        field.setMargins(ui.side,dp(3),ui.side,0);
+        searchBox.setMinimumHeight(dp(39));root.addView(searchBox,field);
+        categories=new SearchWrap(this);
+        categories.setPadding(ui.side,dp(9),ui.side,dp(2));
+        for(int i=0;i<4;i++){
+            int type=i;
+            TextView v=textButton(TYPES[i],()->{
+                if(session.busy)return;
+                page().type=type;styleFilters();query(false);
+            });
+            categories.addView(v);
+        }
+        filter=textButton("筛选",()->{if(!session.busy)dialogs.filter();});
+        categories.addView(filter);root.addView(categories);
+        summary=Ui.muted(this,"");
+        summary.setPadding(ui.side,dp(6),ui.side,dp(7));summary.setTextColor(ui.muted);
+        root.addView(summary);
+        ui.line(root,0);
+        var body=new FrameLayout(this);
+        list=new SafeFastScrollListView(this);
+        list.setFastScrollEnabled(true);
+        list.setDivider(new android.graphics.drawable.ColorDrawable(ui.rule));list.setDividerHeight(Math.max(1,dp(1)));
+        rows=new MappingRows(this);list.setAdapter(rows);
+        list.setOnItemClickListener((parent,view,i,id)->{
+            if(!ready())return;
+            if(rows.getItem(i) instanceof Group g){
+                if(selectionMode())selectGroup(g);
+                else if(view instanceof MappingRows.Section section)section.header.performClick();
+            }else click((Word)rows.getItem(i));
         });
-        body.addView(listView, new FrameLayout.LayoutParams(-1, -1));
-
-        emptyView = Ui.muted(this, "");
-        emptyView.setTextSize(14);
-        emptyView.setGravity(Gravity.CENTER);
-        emptyView.setPadding(Ui.dp(this, 24), Ui.dp(this, 24), Ui.dp(this, 24), Ui.dp(this, 24));
-        emptyView.setVisibility(View.GONE);
-        body.addView(emptyView, new FrameLayout.LayoutParams(-1, -1));
-
-        root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
-
-        renderToolbar();
-        reload();
+        drag=new AbsListViewSelectionDrag<>(list,new AbsListViewSelectionDrag.Host<Long>(){
+            public int itemCount(){return ready()&&page().groups?rows.getCount():0;}
+            public Long itemKeyAt(int p){return rows.getItemId(p);}
+            public boolean isSelectionMode(){return selectionMode();}
+            public Set<Long> selectedKeys(){return selectedGroups;}
+            public void enterSelectionMode(){page().selecting=true;}
+            public void onSelectionUpdated(){dragGroups();}
+            public void exitSelectionMode(){if(page().selected.isEmpty())exitSelection();}
+        });
+        body.addView(list);
+        empty=ui.text("",14,ui.muted,false);
+        empty.setGravity(Gravity.CENTER);empty.setPadding(ui.side,0,ui.side,0);
+        body.addView(empty,new FrameLayout.LayoutParams(-1,-1));
+        root.addView(body,new LinearLayout.LayoutParams(-1,0,1));
+        foot=TagUi.column(this);foot.setBackgroundColor(ui.tone);foot.setId(R.id.selectionBar);
+        foot.setPadding(ui.side,dp(5),ui.side,dp(7));
+        subtitle=ui.text("",12,ui.muted,false);
+        foot.addView(subtitle);
+        buttons=new SearchWrap(this,Gravity.END,4);
+        foot.addView(buttons,new LinearLayout.LayoutParams(MATCH_PARENT,WRAP_CONTENT));
+        root.addView(foot);
+        root.setFocusableInTouchMode(true);root.requestFocus();
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                |WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
     }
 
-    @Override
-    protected void onSaveInstanceState(Bundle outState) {
-        super.onSaveInstanceState(outState);
-        outState.putInt("category", category);
-        outState.putString("searchQuery", searchQuery);
-        outState.putBoolean("searchExpanded", searchExpanded);
-        outState.putBoolean("selecting", selecting);
-        outState.putBoolean("mutated", mutated);
-        long[] ids = new long[selectedTagIds.size()];
-        int i = 0;
-        for (long id : selectedTagIds) ids[i++] = id;
-        outState.putLongArray("selectedTagIds", ids);
+    private void hide(){
+        MediaBrowseUi.hideSearchKeyboard(search);
+        search.clearFocus();
     }
-
-    @Override
-    protected void onDestroy() {
-        if (manager != null) manager.closeDialogs();
+    @Override public Object onRetainNonConfigurationInstance(){remember();return session;}
+    @Override protected void onDestroy(){
+        generation++;
+        if(session.screen==this)session.screen=null;
+        dialogs.close();
         super.onDestroy();
     }
-
-    @Override
-    public void onBackPressed() {
-        handleBackNavigation();
+    @Override public void onBackPressed(){back();}
+    void back(){
+        if(session.busy&&session.index!=null)return;
+        hide();
+        if(page().adding!=null&&!page().selected.isEmpty()){dialogs.leave();return;}
+        if(page().adding==null&&page().selecting){exitSelection();return;}
+        if(!session.trail.isEmpty()){pop();return;}
+        if(search.length()>0){search.setText("");return;}
+        finish();
     }
-
-    private void handleBackNavigation() {
-        if (selecting) {
-            exitSelectionMode();
-        } else if (searchExpanded) {
-            toggleSearch();
-        } else {
-            finish();
+    void pop(){
+        hide();
+        session.page=session.trail.pop();
+        bindPage();
+    }
+    void reportChanges(){
+        if(session.changed)setResult(RESULT_OK,new Intent().putExtra(AssistActivity.EXTRA_TAG_CREATED,session.created));
+    }
+    void showBusy(){
+        generation++;
+        summary.setText(session.index==null?"正在读取标签映射…":"正在保存关联…");
+        list.setEnabled(false);
+        search.setEnabled(false);
+        for(int i=0;i<buttons.getChildCount();i++)buttons.getChildAt(i).setEnabled(false);
+    }
+    void updated(){
+        reportChanges();
+        if(session.busy){showBusy();return;}
+        search.setEnabled(true);
+        if(session.index==null){
+            empty.setText("无法读取映射 · 点按重试");
+            empty.setOnClickListener(v->{session.load();showBusy();});
+            empty.setVisibility(View.VISIBLE);
+            summary.setText(session.error);
+            return;
         }
-    }
-
-    private void addHorizontalDivider(LinearLayout parent) {
-        View line = new View(this);
-        line.setBackgroundColor(getColor(R.color.line));
-        parent.addView(line, new LinearLayout.LayoutParams(-1, Ui.dp(this, 1)));
-    }
-
-    private LinearLayout buildTableHeader() {
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setBackgroundColor(GalleryTone.of(this).raised);
-        int padH = Ui.dp(this, 12), padV = Ui.dp(this, 9);
-
-        headerTagView = new TextView(this);
-        headerTagView.setText("图库标签");
-        headerTagView.setTextColor(getColor(R.color.text));
-        headerTagView.setTextSize(13);
-        headerTagView.setTypeface(null, Typeface.BOLD);
-        headerTagView.setFocusable(true);
-        headerTagView.setOnClickListener(v -> sortBy("tag"));
-        headerTagView.setPadding(padH, padV, Ui.dp(this, 8), padV);
-
-        View vDivider = new View(this);
-        vDivider.setBackgroundColor(getColor(R.color.line));
-
-        headerFeatureView = new TextView(this);
-        headerFeatureView.setText("模型特征（标签）");
-        headerFeatureView.setTextColor(getColor(R.color.text));
-        headerFeatureView.setTextSize(13);
-        headerFeatureView.setTypeface(null, Typeface.BOLD);
-        headerFeatureView.setFocusable(true);
-        headerFeatureView.setOnClickListener(v -> sortBy("feature"));
-        headerFeatureView.setPadding(padH, padV, padH, padV);
-
-        header.addView(headerTagView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        header.addView(vDivider, new LinearLayout.LayoutParams(Ui.dp(this, 1), ViewGroup.LayoutParams.MATCH_PARENT));
-        header.addView(headerFeatureView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.8f));
-        return header;
-    }
-
-    private void onMappingMutated() {
-        mutated = true;
-        setResult(RESULT_OK);
-        sendBroadcast(new Intent(getPackageName() + ".FILES_CHANGED").setPackage(getPackageName()));
-        selectedTagIds.clear();
-        selecting = false;
-        renderToolbar();
-        reload();
-    }
-
-    private void updateCategories() {
-        for (int i=0; i<categories.getChildCount(); i++) {
-            TextView button = (TextView)categories.getChildAt(i);
-            ActionStyle.similarFilter(button, category == i);
-            button.setSelected(category == i);
+        if(session.error!=null){
+            Ui.toast(this,session.error);
+            session.error=null;
         }
+        if(session.notice!=null){
+            String msg=session.notice;
+            session.notice=null;
+            if(session.undo.isEmpty())Ui.toast(this,msg);
+            else {
+                var receipt=session.undo;
+                ActionSnackbar.showUndo(this,msg,()->{
+                    if(receipt==session.undo)undo();
+                });
+            }
+        }
+        bindPage();
     }
 
-    void reload() {
-        int request = ++loadRevision;
-        TaskUi.load(this, "读取标签映射", () -> {
-            List<AssistMappingManager.Group> loaded = AssistMappingManager.groups(store);
-            Set<String> wanted = new LinkedHashSet<>();
-            for (var group : loaded) wanted.addAll(group.features());
-            Map<String, String> labels = new HashMap<>();
-            if (!wanted.isEmpty()) {
-                try {
-                    String[] translations = manager.translations();
-                    for (AssistRank.Feature feature : AssistRank.load(this, store.engine)) {
-                        if (!wanted.remove(feature.key())) continue;
-                        String translated = translations == null ? null : translations[feature.id];
-                        labels.put(feature.key(), translated == null ? feature.label : feature.label + " · " + translated);
-                        if (wanted.isEmpty()) break;
-                    }
-                } catch (java.io.IOException e) {
-                    android.util.Log.w("TagMappings","Vocabulary unavailable",e);
+    private boolean panelMode(){return page().adding!=null||page().detail!=null;}
+    private void bindPage(){
+        Page p=page();
+        switching=true;
+        if(!p.text.contentEquals(search.getText())){
+            search.setText(p.text);search.setSelection(p.text.length());
+        }
+        switching=false;
+        clear.setVisibility(p.text.isEmpty()?View.GONE:View.VISIBLE);
+        tabs.setVisibility(panelMode()?View.GONE:View.VISIBLE);
+        title.setText(p.adding!=null?"添加模型特征":p.detail!=null?"关联特征":"标签映射");
+        target.setVisibility(panelMode()?View.VISIBLE:View.GONE);
+        if(panelMode()){
+            target.setText(p.adding!=null?"关联到  "+p.adding.name()+"   ·   更换目标":p.detail.name());
+            target.setEnabled(p.adding!=null);
+            target.setTextColor(p.adding!=null?ui.accent:ui.ink);
+        }
+        add.setVisibility(panelMode()?View.GONE:View.VISIBLE);
+        for(int i=0;i<tabs.getChildCount();i++){
+            var t=(TextView)tabs.getChildAt(i);
+            ActionStyle.sortChoice(t,(i==0)==p.groups);t.setTextSize(15);
+        }
+        search.setHint(p.groups?"搜索图库标签、模型原文或译名":"搜索模型原文、译名或目标标签");
+        styleFilters();
+        query(true);
+    }
+
+    private void styleFilters(){
+        Page p=page();
+        for(int i=0;i<4;i++){
+            TextView t=(TextView)categories.getChildAt(i);
+            if(i==p.type){ActionStyle.primary(t);t.setTextSize(13);ActionStyle.compactSize(t,0,30);}
+            else ActionStyle.similarFilter(t,false);
+            t.setSelected(i==p.type);
+        }
+        String label=p.source==(p.groups?1:0)?"筛选":SOURCES[p.source];
+        if(p.multi)label+=" · 多特征";
+        if(p.ignored)label+=" · 已忽略";
+        filter.setText(label);
+        ActionStyle.choice(filter,!label.equals("筛选"));
+    }
+
+    void remember(){
+        if(displayed!=page()||list.getChildCount()==0)return;
+        int i=list.getFirstVisiblePosition();
+        if(i<0||i>=rows.getCount())return;
+        page().anchor=key(rows.getItem(i));
+        page().position=i;
+        page().offset=list.getChildAt(0).getTop();
+    }
+    private static String key(Object o){
+        return o instanceof Group g?"#"+g.tag().id():((Word)o).key();
+    }
+
+    private record Results(List<Group> groups,List<Word> words,int outside,int size,int first,Target match){}
+    private Results collect(MappingIndex index,Query q,boolean grouped,Target detail,
+                            String anchor,int position,Set<String> outside,BooleanSupplier stop){
+        List<Group> groups=grouped||detail!=null?index.groups(q,stop):List.of();
+        List<Word> words=grouped||detail!=null?List.of():index.words(q,stop);
+        if(stop.getAsBoolean())return null;
+        if(detail!=null){
+            Group match=null;
+            for(Group g:groups)if(g.tag().equals(detail)){match=g;break;}
+            groups=match!=null&&grouped?List.of(match):List.of();
+            if(match!=null&&!grouped){
+                words=match.words();
+                if(!q.asc()){
+                    words=new ArrayList<>(words);
+                    Collections.reverse(words);
                 }
             }
-            return new LoadResult(loaded, labels);
-        }, data -> {
-            if (request != loadRevision || isFinishing() || isDestroyed()) return;
-            allGroups = data.groups;
-            featureLabels = data.labels;
-            Set<Long> liveIds = new LinkedHashSet<>();
-            for (AssistMappingManager.Group g : allGroups) liveIds.add(g.tag().id);
-            selectedTagIds.retainAll(liveIds);
-            if (selecting && allGroups.isEmpty()) selecting = false;
-            renderToolbar();
-            applyFilterAndSort();
+        }
+        int first=position,count=words.size();
+        for(int i=0;i<groups.size();i++){
+            Group g=groups.get(i);
+            if(key(g).equals(anchor))first=i;
+            count+=g.words().size();
+            if(!outside.isEmpty())for(Word w:g.words())outside.remove(w.key());
+        }
+        if(anchor!=null||!outside.isEmpty())for(int i=0;i<words.size();i++){
+            if(stop.getAsBoolean())return null;
+            Word w=words.get(i);
+            if(w.key().equals(anchor))first=i;
+            outside.remove(w.key());
+        }
+        Target match=null;
+        if(grouped&&detail==null&&count==0&&!q.text().trim().isEmpty()){
+            for(Target t:index.targets(q.text(),List.of(),stop)){
+                if(t.name().equalsIgnoreCase(q.text().trim())&&index.manual(t.id()).isEmpty()){match=t;break;}
+            }
+        }
+        return new Results(groups,words,outside.size(),count,first,match);
+    }
+    void query(boolean restore){
+        int ticket=++generation;
+        if(session.index==null||session.busy)return;
+        querying=true;
+        list.setEnabled(false);
+        Page p=page();
+        if(!restore){p.anchor=null;p.position=p.offset=0;}
+        var index=session.index;
+        var data=session.snapshot;
+        var q=p.query();
+        String[] selected=p.selected.toArray(new String[0]);
+        var anchor=p.anchor;
+        int position=p.position;
+        summary.setText("正在筛选…");
+        empty.setVisibility(View.GONE);
+        foot.setVisibility(View.GONE);
+        if(displayed!=p)list.setVisibility(View.INVISIBLE);
+        TaskUi.presentationWorker.execute(()->{
+            if(ticket!=generation)return;
+            int linked=0,legacy=0;
+            var hidden=new HashSet<String>();
+            for(String key:selected){
+                if(ticket!=generation)return;
+                hidden.add(key);
+                if(data.explicit.containsKey(key))linked++;
+                Word word=index.word(key);
+                if(word==null||word.type()==4)legacy++;
+            }
+            Results result=collect(index,q,p.groups,p.detail,anchor,position,hidden,()->ticket!=generation);
+            int manual=linked,unknown=legacy;
+            if(ticket==generation&&result!=null)runOnUiThread(()->{
+                if(ticket!=generation||isFinishing()||isDestroyed())return;
+                querying=false;
+                displayed=p;
+                outside=result.outside();
+                linkedCount=manual;
+                legacyCount=unknown;
+                total=result.size();
+                rows.replace(result.groups(),result.words());
+                list.setVisibility(View.VISIBLE);
+                list.setEnabled(true);
+                drag.resetAnchor();
+                if(rows.getCount()>0)list.setSelectionFromTop(Math.min(rows.getCount()-1,result.first()),p.offset);
+                empty.setVisibility(total==0?View.VISIBLE:View.GONE);
+                String message=!index.available()?"词表不可用，仍可检查已有映射":
+                        p.groups&&data.explicit.isEmpty()&&p.text.isEmpty()?"还没有手动关联，点右上角加号开始":"没有符合条件的关联";
+                if(result.match()!=null)message="为「"+result.match().name()+"」添加关联";
+                empty.setText(message);
+                empty.setTextColor(result.match()==null?ui.muted:ui.accent);
+                empty.setOnClickListener(result.match()==null?null:v->beginAdd(result.match()));
+                selectedGroups.clear();
+                if(p.groups&&!p.selected.isEmpty())for(Group g:result.groups())syncGroup(g);
+                selectionChanged();
+            });
         });
     }
-
-    private static final class LoadResult {
-        final List<AssistMappingManager.Group> groups;
-        final Map<String, String> labels;
-        LoadResult(List<AssistMappingManager.Group> groups, Map<String, String> labels) {
-            this.groups = groups;
-            this.labels = labels;
-        }
+    void applyFilters(int type,int source,boolean multi,boolean ignored){
+        Page p=page();
+        p.type=type;p.source=source;p.multi=multi;p.ignored=ignored;
+        styleFilters();query(false);
     }
-
-    private void applyFilterAndSort() {
-        SharedPreferences prefs = getSharedPreferences("display", 0);
-        String sortKey = prefs.getString(AssistMappingManager.SORT_CATEGORY + "Sort", AssistMappingManager.SORT_KEYS[0]);
-        boolean ascending = prefs.getBoolean(AssistMappingManager.SORT_CATEGORY + "Ascending", true);
-
-        String query = searchQuery == null ? "" : searchQuery.trim().toLowerCase(Locale.ROOT);
-        List<AssistMappingManager.Group> filtered = new ArrayList<>();
-        for (AssistMappingManager.Group group : allGroups) {
-            if (category == 0) {
-                if (matchesQuery(group, query)) filtered.add(group);
-                continue;
-            }
-            List<String> keys = new ArrayList<>();
-            for (String feature : group.features()) {
-                int type = feature.startsWith("character:") ? 2 : feature.startsWith("artist:") ? 3 : 1;
-                if (type == category) keys.add(feature);
-            }
-            if (!keys.isEmpty()) {
-                var subset = new AssistMappingManager.Group(group.tag(), keys);
-                if (matchesQuery(subset, query)) filtered.add(subset);
-            }
-        }
-        visibleGroups = AssistMappingManager.sort(filtered, sortKey, ascending);
-        adapter.submit(visibleGroups);
-        if (selecting) renderToolbar();
-
-        updateHeaderIndicators(sortKey, ascending);
-        updateSummary(query);
-        if (visibleGroups.isEmpty()) {
-            emptyView.setText(allGroups.isEmpty()
-                    ? "还没有标签映射，点右上角 ＋ 新增"
-                    : "没有匹配的标签映射");
-            emptyView.setVisibility(View.VISIBLE);
-        } else {
-            emptyView.setVisibility(View.GONE);
-        }
+    void beginAdd(Target tag){
+        if(!ready())return;
+        hide();remember();
+        Page editor=new Page(false);editor.adding=tag;
+        session.push(editor);
+        bindPage();
     }
-
-    private boolean matchesQuery(AssistMappingManager.Group group, String query) {
-        if (query.isEmpty()) return true;
-        if (group.tag().name.toLowerCase(Locale.ROOT).contains(query)) return true;
-        for (String feature : group.features()) {
-            if (feature.toLowerCase(Locale.ROOT).contains(query)) return true;
-            String label = featureLabels.get(feature);
-            if (label != null && label.toLowerCase(Locale.ROOT).contains(query)) return true;
+    void details(Target tag){
+        if(!ready())return;
+        hide();remember();
+        Page detail=new Page(!page().groups);
+        detail.detail=tag;
+        if(page().groups){
+            // Opening an overflowing row must not silently expand a filtered edit.
+            detail.source=page().source;
+            detail.type=page().type;
+            detail.text=page().text;
+            detail.multi=page().multi;
+            detail.ignored=page().ignored;
+        }else detail.source=0;
+        session.push(detail);
+        bindPage();
+    }
+    void click(Word word){
+        if(selectionMode())toggle(word);
+        else{hide();dialogs.word(word);}
+    }
+    void enterSelection(){
+        if(!ready())return;
+        hide();page().selecting=true;selectionChanged();
+    }
+    void exitSelection(){
+        page().clear();outside=linkedCount=legacyCount=0;
+        selectedGroups.clear();drag.resetAnchor();
+        if(querying)query(true);else selectionChanged();
+    }
+    void toggle(Word w){
+        if(!ready())return;
+        if(w.type()==4&&page().adding!=null){Ui.toast(this,"旧特征只能解除原关联");return;}
+        var p=page();
+        boolean add=!p.selected.contains(w.key());
+        if(add&&p.adding!=null&&p.adding.equals(session.snapshot.explicit.get(w.key()))){
+            Ui.toast(this,"已关联当前标签");return;
         }
-        return false;
+        setSelected(w,add);
+        p.selecting=!p.selected.isEmpty();
+        if(p.groups)for(int i=list.getFirstVisiblePosition();i<=list.getLastVisiblePosition()&&i>=0&&i<rows.getCount();i++)
+            syncGroup((Group)rows.getItem(i));
+        selectionChanged();
     }
-
-    private void sortBy(String key) {
-        SharedPreferences prefs = getSharedPreferences("display", 0);
-        String category = AssistMappingManager.SORT_CATEGORY;
-        String current = prefs.getString(category + "Sort", null);
-        boolean ascending = !key.equals(current) || !prefs.getBoolean(category + "Ascending", true);
-        prefs.edit().putString(category + "Sort", key).putBoolean(category + "Ascending", ascending).apply();
-        applyFilterAndSort();
+    private void syncGroup(Group g){
+        if(g.words().stream().allMatch(w->page().selected.contains(w.key())))selectedGroups.add(g.tag().id());
+        else selectedGroups.remove(g.tag().id());
     }
-
-    private void updateHeaderIndicators(String sortKey, boolean ascending) {
-        boolean tagActive = !"feature".equals(sortKey);
-        headerTagView.setSelected(tagActive);
-        headerFeatureView.setSelected(!tagActive);
-        headerTagView.setTextColor(getColor(tagActive ? R.color.dialog_action : R.color.text));
-        headerFeatureView.setTextColor(getColor(tagActive ? R.color.text : R.color.dialog_action));
-        String arrow = ascending ? " ↑" : " ↓";
-        if ("tag".equals(sortKey)) {
-            headerTagView.setText("图库标签" + arrow);
-            headerFeatureView.setText("模型特征（标签）");
-        } else if ("count".equals(sortKey)) {
-            headerTagView.setText("图库标签（按数量" + arrow + "）");
-            headerFeatureView.setText("模型特征（标签）");
-        } else if ("feature".equals(sortKey)) {
-            headerTagView.setText("图库标签");
-            headerFeatureView.setText("模型特征（标签）" + arrow);
-        } else {
-            headerTagView.setText("图库标签");
-            headerFeatureView.setText("模型特征（标签）");
+    void selectGroup(Group g){
+        boolean select=!selectedGroups.contains(g.tag().id());
+        for(Word w:g.words())setSelected(w,select);
+        syncGroup(g);
+        drag.tapped(g.tag().id());selectionChanged();
+    }
+    private void setSelected(Word w,boolean select){
+        boolean changed=select?page().selected.add(w.key()):page().selected.remove(w.key());
+        if(!changed)return;
+        if(session.snapshot.explicit.containsKey(w.key()))linkedCount+=select?1:-1;
+        if(w.type()==4)legacyCount+=select?1:-1;
+    }
+    private final Set<Long> lastGroups=new HashSet<>();
+    private void dragGroups(){
+        for(int i=0;i<rows.getCount();i++){
+            Group g=(Group)rows.getItem(i);
+            boolean selected=selectedGroups.contains(g.tag().id());
+            if(selected!=lastGroups.contains(g.tag().id()))for(Word w:g.words())setSelected(w,selected);
         }
+        selectionChanged();
     }
-
-    private void updateSummary(String query) {
-        if (query.isEmpty() && category == 0) {
-            int totalFeatures = 0;
-            for (var g : visibleGroups) totalFeatures += g.features().size();
-            summaryView.setText(allGroups.size() + " 个图库标签 · " + totalFeatures + " 个模型特征");
-        } else {
-            summaryView.setText("匹配 " + visibleGroups.size() + " / " + allGroups.size() + " 个图库标签");
-        }
-    }
-
-    void toggleSearch() {
-        if (selecting) return;
-        searchExpanded = !searchExpanded;
-        if (!searchExpanded) {
-            hideKeyboard();
-            searchInput.setText("");
-            searchInput.clearFocus();
-        }
-        renderToolbar();
-        if (searchExpanded) {
-            searchInput.requestFocus();
-            searchInput.post(() -> {
-                if (searchInput.isAttachedToWindow() && searchExpanded && !selecting && !isFinishing()) {
-                    InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-                    if (imm != null) imm.showSoftInput(searchInput, InputMethodManager.SHOW_IMPLICIT);
-                }
-            });
-        }
-    }
-
-    private void hideKeyboard() {
-        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-        if (imm != null && searchInput != null) imm.hideSoftInputFromWindow(searchInput.getWindowToken(), 0);
-    }
-
-    PopupWindow openSort() {
-        return ToolbarChoices.sort(this, sortButton, AssistMappingManager.SORT_CATEGORY,
-                AssistMappingManager.SORT_KEYS, AssistMappingManager.SORT_LABELS, true, this::applyFilterAndSort);
-    }
-
-    PopupMenu openMoreMenu() {
-        PopupMenu menu = new PopupMenu(this, moreButton);
-        Menu items = menu.getMenu();
-        items.setGroupDividerEnabled(true);
-        if (selecting) {
-            List<AssistMappingManager.Group> chosen = selectedGroups();
-            items.add(1, 1, 0, "修改所选").setEnabled(chosen.size() == 1).setOnMenuItemClickListener(item -> {
-                if (chosen.size() == 1) manager.edit(chosen.get(0));
-                return true;
-            });
-            items.add(1, 2, 1, "删除所选").setEnabled(!chosen.isEmpty()).setOnMenuItemClickListener(item -> {
-                manager.confirmDeleteGroups(chosen);
-                return true;
-            });
-        } else {
-            items.add(1, 2, 1, "修改映射").setEnabled(!visibleGroups.isEmpty());
-            items.add(1, 3, 2, "删除映射").setEnabled(!visibleGroups.isEmpty());
-            menu.setOnMenuItemClickListener(item -> {
-                switch (item.getItemId()) {
-                    case 2:
-                        manager.chooseToEdit(visibleGroups);
-                        return true;
-                    case 3:
-                        enterSelectionMode("请选择要删除的映射行，点击右上角更多选项确认删除");
-                        return true;
-                    default:
-                        return false;
-                }
-            });
-        }
-        menu.show();
-        return menu;
-    }
-
-    private void enterSelectionMode(String hint) {
-        if (allGroups.isEmpty()) {
-            Ui.toast(this, "当前没有映射");
-            return;
-        }
-        if (searchExpanded) {
-            hideKeyboard();
-            searchInput.clearFocus();
-        }
-        selecting = true;
-        renderToolbar();
-        adapter.notifyDataSetChanged();
-        if (hint != null) Ui.toast(this, hint);
-    }
-
-    private void exitSelectionMode() {
-        if (selectionDrag != null) selectionDrag.resetAnchor();
-        selecting = false;
-        selectedTagIds.clear();
-        renderToolbar();
-        adapter.notifyDataSetChanged();
-    }
-
-    private void toggleSelection(long tagId) {
-        if (!selectedTagIds.remove(tagId)) selectedTagIds.add(tagId);
-        if (selectedTagIds.isEmpty()) {
-            exitSelectionMode();
-            return;
-        }
-        if (selectionDrag != null) selectionDrag.tapped(tagId);
-        renderToolbar();
-        adapter.notifyDataSetChanged();
-    }
-
-    private boolean allVisibleSelected() {
-        for (AssistMappingManager.Group g : visibleGroups) {
-            if (!selectedTagIds.contains(g.tag().id)) return false;
-        }
-        return !visibleGroups.isEmpty();
-    }
-
-    private void toggleSelectAllVisible() {
-        if (allVisibleSelected()) {
-            for (AssistMappingManager.Group g : visibleGroups) selectedTagIds.remove(g.tag().id);
-        } else {
-            for (AssistMappingManager.Group g : visibleGroups) selectedTagIds.add(g.tag().id);
-        }
-        if (selectionDrag != null) selectionDrag.resetAnchor();
-        if (selectedTagIds.isEmpty()) {
-            exitSelectionMode();
-            return;
-        }
-        renderToolbar();
-        adapter.notifyDataSetChanged();
-    }
-
-    private List<AssistMappingManager.Group> selectedGroups() {
-        List<AssistMappingManager.Group> chosen = new ArrayList<>();
-        for (AssistMappingManager.Group g : visibleGroups) {
-            if (selectedTagIds.contains(g.tag().id)) chosen.add(g);
-        }
-        return chosen;
-    }
-
-    private void renderToolbar() {
-        boolean showSearch = searchExpanded && !selecting;
-        if (backButton instanceof TextView tv) {
-            if (selecting) {
-                SelectionUi.applyCloseButton(tv, "取消选择", null);
-            } else {
-                Ui.setVectorIcon(tv, R.drawable.ic_nav_back);
-                tv.setContentDescription(getString(R.string.common_back));
-                tv.setTooltipText(getString(R.string.common_back));
+    void selectVisible(boolean add){
+        if(!ready())return;
+        for(int i=0;i<rows.getCount();i++){
+            Object entry=rows.getItem(i);
+            if(entry instanceof Group g){
+                for(Word w:g.words())setSelected(w,add);
+                syncGroup(g);
+            }else{
+                Word w=(Word)entry;
+                if(add&&page().adding!=null&&(w.type()==4||page().adding.equals(session.snapshot.explicit.get(w.key()))))continue;
+                setSelected(w,add);
             }
         }
-        if (selecting) {
-            int total = Math.max(visibleGroups.size(), selectedTagIds.size());
-            SelectionUi.bindCountButton(titleView, selectedTagIds.size(), total, "项", this::toggleSelectAllVisible);
-        } else {
-            titleView.setText("标签映射");
-            MarqueeTitleUi.enable(titleView);
-            titleView.setContentDescription(null);
-            titleView.setOnClickListener(null);
-            titleView.setClickable(false);
-        }
-        titleView.setVisibility(showSearch ? View.GONE : View.VISIBLE);
-        searchInput.setVisibility(showSearch ? View.VISIBLE : View.GONE);
-        categories.setVisibility(selecting ? View.GONE : View.VISIBLE);
-        addButton.setVisibility(selecting || showSearch ? View.GONE : View.VISIBLE);
-        searchButton.setVisibility(selecting ? View.GONE : View.VISIBLE);
-        sortButton.setVisibility(selecting ? View.GONE : View.VISIBLE);
-        ToolbarIcons.searchToggle(searchButton, searchExpanded, "映射");
+        page().selecting=!page().selected.isEmpty();selectionChanged();
     }
-
-    private static final class RowHolder {
-        final TextView tagView;
-        final TextView countView;
-        final TextView featuresView;
-        RowHolder(TextView tagView, TextView countView, TextView featuresView) {
-            this.tagView = tagView;
-            this.countView = countView;
-            this.featuresView = featuresView;
+    List<Word> selectedWords(){
+        List<Word> result=new ArrayList<>();
+        for(String key:page().selected){
+            Word w=session.index.word(key);
+            if(w!=null)result.add(w);
+        }
+        return result;
+    }
+    void selectionChanged(){
+        Page p=page();
+        lastGroups.clear();lastGroups.addAll(selectedGroups);
+        rows.selectionChanged(list);
+        String count=p.groups?rows.getCount()+" 个图库标签 · "+total+" 个特征":total+" 个模型特征";
+        summary.setText(count+(!session.index.available()?" · 词表不可用":""));
+        foot.setVisibility(selectionMode()?View.VISIBLE:View.GONE);
+        if(!selectionMode())return;
+        buttons.removeAllViews();
+        int n=p.selected.size(),linked=linkedCount,unknown=legacyCount;
+        String state="已选 "+n+" 项"+(outside==0?"":" · 筛选外 "+outside+" 项");
+        if(p.adding==null&&linked>0&&linked<n)state+=" · 可解除 "+linked+" 项";
+        subtitle.setText(state);
+        if(p.adding!=null){
+            command("完成",this::back,false);
+            if(n>0)command("查看已选",dialogs::picked,false);
+            command("添加 "+n+" 项",()->dialogs.prepare(selectedWords(),p.adding),true).setEnabled(n>0);
+        }else{
+            command("取消",this::exitSelection,false);
+            if(n==0){command("全选当前",()->selectVisible(true),true);return;}
+            command("已选 "+n,dialogs::picked,false);
+            if(linked>0)ActionStyle.danger(command("解除关联",()->dialogs.prepare(selectedWords(),null),false),true);
+            if(unknown<n)command(linked==n?"更改关联":"关联到",()->dialogs.chooseFor(selectedWords()),true);
         }
     }
-
-    private final class MappingTableAdapter extends BaseAdapter {
-        private List<AssistMappingManager.Group> items = Collections.emptyList();
-
-        void submit(List<AssistMappingManager.Group> next) {
-            items = next;
-            notifyDataSetChanged();
+    private TextView command(String name,Runnable action,boolean primary){
+        TextView b=textButton(name,()->{if(ready())action.run();});
+        if(primary)ActionStyle.primary(b);
+        buttons.addView(b);
+        return b;
+    }
+    void undo(){
+        if(!ready()||session.undo.isEmpty())return;
+        remember();
+        session.commit(session.undo,null,true,"已撤销");
+    }
+    PopupWindow openSort(){
+        if(!ready())return null;
+        Page p=page();
+        String key=sortKey(p);
+        return ToolbarChoices.sort(this,sort,key,SORT_KEYS,SORT_LABELS,true,()->{
+            var prefs=getSharedPreferences("display",0);
+            p.sort=prefs.getString(key+"Sort",p.sort);
+            p.ascending=prefs.getBoolean(key+"Ascending",true);
+            query(false);
+        });
+    }
+    PopupMenu openMoreMenu(){
+        if(!ready())return null;
+        PopupMenu popup=new PopupMenu(this,more);
+        Menu m=popup.getMenu();
+        if(!selectionMode())option(m,"多选",this::enterSelection);
+        else{
+            option(m,"全选当前结果",()->selectVisible(true));
+            option(m,"取消当前结果选择",()->selectVisible(false));
+            option(m,"清空全部选择",this::exitSelection);
+            if(page().groups)option(m,"选择完整组",dialogs::wholeGroups).setEnabled(!page().selected.isEmpty());
         }
-
-        @Override public int getCount() { return items.size(); }
-
-        @Override public String getItem(int position) {
-            AssistMappingManager.Group g = items.get(position);
-            return g.tag().name + " " + String.join("、", g.features());
-        }
-
-        @Override public long getItemId(int position) { return items.get(position).tag().id; }
-
-        @Override
-        public View getView(int position, View recycled, ViewGroup parent) {
-            LinearLayout row;
-            RowHolder holder;
-            if (recycled instanceof LinearLayout && recycled.getTag() instanceof RowHolder) {
-                row = (LinearLayout) recycled;
-                holder = (RowHolder) recycled.getTag();
-            } else {
-                row = new LinearLayout(AssistMappingActivity.this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                int padH = Ui.dp(AssistMappingActivity.this, 12);
-                int padV = Ui.dp(AssistMappingActivity.this, 7);
-
-                LinearLayout leftCol = TagUi.column(AssistMappingActivity.this);
-                leftCol.setPadding(padH, padV, Ui.dp(AssistMappingActivity.this, 8), padV);
-
-                TextView tagView = new TextView(AssistMappingActivity.this);
-                tagView.setTextColor(getColor(R.color.text));
-                tagView.setTextSize(14);
-                tagView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-                tagView.setMaxLines(2);
-                tagView.setEllipsize(TextUtils.TruncateAt.END);
-                leftCol.addView(tagView);
-
-                TextView countView = Ui.muted(AssistMappingActivity.this, "");
-                countView.setTextSize(11.5f);
-                countView.setPadding(0, Ui.dp(AssistMappingActivity.this, 2), 0, 0);
-                leftCol.addView(countView);
-
-                View vDivider = new View(AssistMappingActivity.this);
-                vDivider.setBackgroundColor(getColor(R.color.line));
-
-                TextView featuresView = new TextView(AssistMappingActivity.this);
-                featuresView.setTextColor(getColor(R.color.muted));
-                featuresView.setTextSize(13);
-                featuresView.setPadding(padH, padV, padH, padV);
-
-                row.addView(leftCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                row.addView(vDivider, new LinearLayout.LayoutParams(Ui.dp(AssistMappingActivity.this, 1), ViewGroup.LayoutParams.MATCH_PARENT));
-                row.addView(featuresView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.8f));
-                holder = new RowHolder(tagView, countView, featuresView);
-                row.setTag(holder);
-            }
-            AssistMappingManager.Group group = items.get(position);
-            boolean checked = selecting && selectedTagIds.contains(group.tag().id);
-            row.setBackgroundColor(checked ? getColor(R.color.nav_pill_active) : Color.TRANSPARENT);
-            holder.tagView.setText(checked ? "✓ " + group.tag().name : group.tag().name);
-            holder.countView.setText(group.features().size() + " 个特征");
-            StringBuilder labels = new StringBuilder();
-            for (String key : group.features()) {
-                if (labels.length() > 0) labels.append("、");
-                String caption = featureLabels.get(key);
-                labels.append(key);
-                if (caption != null && caption.contains(" · ")) labels.append(" · ").append(caption.substring(caption.lastIndexOf(" · ")+3));
-            }
-            holder.featuresView.setText(labels);
-            return row;
-        }
+        option(m,"撤销上次关联变更",this::undo).setEnabled(!session.undo.isEmpty());
+        option(m,"重新读取",()->{remember();session.load();showBusy();});
+        popup.show();
+        return popup;
+    }
+    private MenuItem option(Menu menu,String label,Runnable fn){
+        return menu.add(label).setOnMenuItemClickListener(item->{if(ready())fn.run();return true;});
     }
 }

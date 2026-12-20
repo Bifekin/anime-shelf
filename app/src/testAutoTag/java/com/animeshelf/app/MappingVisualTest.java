@@ -1,0 +1,251 @@
+package com.animeshelf.app;
+
+import android.app.AlertDialog;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.view.*;
+import android.widget.*;
+import java.io.*;
+import java.util.*;
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.*;
+import org.robolectric.annotation.*;
+import static org.junit.Assert.*;
+import static com.animeshelf.app.AssistReviewTest.*;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk=34,qualifiers="zh-rCN-w390dp-h844dp-notnight-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+public class MappingVisualTest {
+    final AssistReviewTest f=new AssistReviewTest();
+    @Before public void setup()throws Exception{
+        f.setup();
+        map("发型 · 马尾","ponytail","side_ponytail","high_ponytail","short_ponytail","low_ponytail","braided_ponytail","front_ponytail");
+        map("天空","blue_sky","sky","cloud","sunset");
+        map("服饰","kimono","yukata","obi");
+        map("发饰","heart_hair_ornament","hair_ornament","hair_ribbon","hairclip");
+        map("白发","white_hair","grey_hair");
+        map("初音未来","character:hatsune_miku");
+        map("画师 · Kantoku","artist:kantoku");
+        f.db.createTag("风景");
+    }
+    void map(String name,String... words){
+        long id=f.db.createTag(name);
+        for(String w:words)f.store.map(w,id);
+    }
+    @After public void close(){f.stop();}
+    void capture(String name,View view,int w,int h)throws Exception{
+        boolean panel=name.endsWith("-confirm")||name.endsWith("-filters")||name.endsWith("-term");
+        for(int i=0;i<3;i++){
+            settle();
+            if(panel){
+                view.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.AT_MOST));
+                view.layout(0,0,w,view.getMeasuredHeight());
+            }else GalleryInteractionTest.layout(view,w,h);
+            view.getViewTreeObserver().dispatchOnPreDraw();
+        }
+        h=view.getHeight();
+        String dir=System.getProperty("assistScreens");
+        if(dir==null)return;
+        File file=new File(dir,name+".png");
+        file.getParentFile().mkdirs();
+        Bitmap screen=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+        view.draw(new Canvas(screen));
+        try(var out=new FileOutputStream(file)){assertTrue(screen.compress(Bitmap.CompressFormat.PNG,100,out));}
+        finally{screen.recycle();}
+    }
+    void exercise(String key,String theme,int w,int h)throws Exception{
+        f.context.getSharedPreferences("display",0).edit().putString("theme",theme).commit();
+        try(var host=Robolectric.buildActivity(AssistMappingActivity.class,AssistMappingActivity.intent(f.context,f.store.engine)).setup()){
+            var a=host.get();
+            View root=a.findViewById(android.R.id.content);
+            capture(key+"-home",root,w,h);
+            assertTrue(a.ready());
+            assertTrue(a.rows.getCount()>=7);
+            assertNotNull(containing(root,"初音未来"));
+            MappingIndex.Group first=null;
+            for(int i=0;i<a.rows.getCount();i++){
+                var g=(MappingIndex.Group)a.rows.getItem(i);
+                if(g.tag().name().equals("发型 · 马尾"))first=g;
+            }
+            assertNotNull(first);
+            a.list.setSelectionFromTop(1,0);
+            capture(key+"-position",root,w,h);
+            assertTrue(description(root,"为"+first.tag().name()+"添加关联").performClick());
+            capture(key+"-add",root,w,h);
+            assertEquals(first.tag(),a.page().adding);
+            EditText field=child(root,EditText.class);
+            field.setText("ponytail");settle();
+            row(a.list,"key=folded_ponytail,");settle();
+            field.setText("wide_ponytail");settle();
+            row(a.list,"key=wide_ponytail,");settle();
+            capture(key+"-selected",root,w,h);
+            assertEquals(2,a.page().selected.size());
+            assertNotNull(containing(root,"筛选外 1"));
+            assertTrue(ActivitySmokeTest.text(root,"添加 2 项").performClick());settle();settle();
+            assertEquals(first.tag().id(),f.store.mappings().get("folded_ponytail").longValue());
+            assertEquals(first.tag().id(),f.store.mappings().get("wide_ponytail").longValue());
+            assertEquals("wide_ponytail",field.getText().toString());
+            a.onBackPressed();settle();
+            assertTrue(ActivitySmokeTest.text(root,"模型特征").performClick());settle();
+            assertEquals(91664,a.list.getCount());
+            field.setText("hair");settle();
+            capture(key+"-reverse",root,w,h);
+            assertTrue(a.list.getCount()>200);
+            a.dialogs.filter();settle();
+            var form=dialog();
+            var decor=form.getWindow().getDecorView();
+            int width=Math.min(w,480);
+            capture(key+"-filters",decor,width,Math.min(478,h));
+            form.cancel();settle();
+            assertTrue(ActivitySmokeTest.text(root,"图库标签").performClick());settle();
+            assertEquals("",field.getText().toString());
+            assertTrue(ActivitySmokeTest.text(root,"模型特征").performClick());settle();
+            assertEquals("hair",field.getText().toString());
+            a.dialogs.word(a.session.index.word("grey_hair"));
+            capture(key+"-term",dialog().getWindow().getDecorView(),width,Math.min(h,372));
+            dialog().cancel();settle();
+            var target=a.session.snapshot.tags.values().stream().filter(t->t.name().equals("风景")).findFirst().orElseThrow();
+            a.dialogs.prepare(List.of(a.session.index.word("grey_hair"),a.session.index.word("white_hair")),target);
+            capture(key+"-confirm",dialog().getWindow().getDecorView(),width,Math.min(h,362));
+            dialog().cancel();settle();
+            assertTrue(f.store.mappings().get("white_hair")!=target.id());
+        }
+    }
+    @Test public void fiveWordsOneSaveRotationUndoAndRetarget()throws Exception{
+        try(var host=Robolectric.buildActivity(AssistMappingActivity.class,AssistMappingActivity.intent(f.context,f.store.engine)).setup()){
+            var a=host.get();
+            AssistNavigationTest.readyMapping(a);
+            var label=a.session.snapshot.tags.get(f.store.mappings().get("hair_ornament"));
+            a.beginAdd(label);
+            AssistNavigationTest.readyMapping(a);
+            List<String> keys=List.of("star_hair_ornament","wing_hair_ornament","cat_hair_ornament","bone_hair_ornament","moon");
+            for(String key:keys){
+                child(a.findViewById(android.R.id.content),EditText.class).setText(key);
+                AssistNavigationTest.readyMapping(a);
+                row(a.list,"key="+key+",");
+            }
+            assertEquals(5,a.page().selected.size());
+            host.recreate();settle();
+            a=host.get();AssistNavigationTest.readyMapping(a);
+            assertEquals(new LinkedHashSet<>(keys),a.page().selected);
+            assertEquals("moon",a.page().text);
+            assertEquals(label,a.page().adding);
+            View root=a.findViewById(android.R.id.content);
+            assertTrue(ActivitySmokeTest.text(root,"添加 5 项").performClick());
+            host.recreate();settle();a=host.get();AssistNavigationTest.readyMapping(a);
+            assertTrue(a.page().selected.isEmpty());
+            assertEquals(5,a.session.undo.size());
+            for(String key:keys)assertEquals(Long.valueOf(label.id()),f.store.mappings().get(key));
+            a.undo();settle();AssistNavigationTest.readyMapping(a);
+            for(String key:keys)assertFalse(f.store.mappings().containsKey(key));
+            var key="sky";
+            a.toggle(a.session.index.word(key));
+            a.dialogs.prepare(a.selectedWords(),label);
+            assertTrue(dialog().isShowing());
+            assertTrue(containing(dialog().getWindow().getDecorView(),"改绑 1 项")!=null);
+            dialog().cancel();settle();
+            assertEquals("天空",a.session.snapshot.link(key).explicit().name());
+            assertEquals(Set.of(key),a.page().selected);
+        }
+    }
+
+    @Test public void longPressOnMatchedGroupMovesOnlyVisibleKeysUnlessExplicitlyExpanded()throws Exception{
+        try(var host=Robolectric.buildActivity(AssistMappingActivity.class,AssistMappingActivity.intent(f.context,f.store.engine)).setup()){
+            var a=host.get();AssistNavigationTest.readyMapping(a);
+            var root=a.findViewById(android.R.id.content);
+            child(root,EditText.class).setText("blue_sky");
+            AssistNavigationTest.readyMapping(a);
+            var first=(MappingRows.Section)a.list.getChildAt(0);
+            assertTrue(first.header.performLongClick());
+            assertEquals(Set.of("blue_sky"),a.page().selected);
+            a.dialogs.wholeGroups();
+            assertNotNull(containing(dialog().getWindow().getDecorView(),"另外选中 3 项"));
+            dialog().getButton(-1).performClick();settle();
+            assertEquals(Set.of("blue_sky","sky","cloud","sunset"),a.page().selected);
+            a.selectVisible(false);
+            assertEquals(Set.of("sky","cloud","sunset"),a.page().selected);
+            a.exitSelection();
+            assertTrue(a.page().selected.isEmpty());
+        }
+    }
+
+    @Test public void newTargetIsOnlyCreatedAtFinalConfirmationAndKeptOnUndo()throws Exception{
+        try(var host=Robolectric.buildActivity(AssistMappingActivity.class,AssistMappingActivity.intent(f.context,f.store.engine)).setup()){
+            var a=host.get();AssistNavigationTest.readyMapping(a);
+            var root=a.findViewById(android.R.id.content);
+            description(root,"新增映射").performClick();settle();
+            var picker=dialog();
+            child(picker.getWindow().getDecorView(),EditText.class).setText("月色");settle();
+            picker.getButton(-1).performClick();settle();AssistNavigationTest.readyMapping(a);
+            assertFalse(TagDraft.load(f.db,List.of()).names.containsKey("月色"));
+            a.toggle(a.session.index.word("moon"));
+            assertTrue(ActivitySmokeTest.text(root,"添加 1 项").performClick());
+            assertFalse(TagDraft.load(f.db,List.of()).names.containsKey("月色"));
+            dialog().getButton(-1).performClick();settle();AssistNavigationTest.readyMapping(a);
+            long id=f.store.mappings().get("moon");
+            assertEquals("月色",f.db.getTag(id).name);
+            assertEquals(id,a.page().adding.id());
+            a.undo();settle();AssistNavigationTest.readyMapping(a);
+            assertFalse(f.store.mappings().containsKey("moon"));
+            assertEquals("月色",f.db.getTag(id).name);
+        }
+    }
+    @Test public void overflowListAndSelectAllStayWithinSearch()throws Exception{
+        try(var host=Robolectric.buildActivity(AssistMappingActivity.class,AssistMappingActivity.intent(f.context,f.store.engine)).setup()){
+            var a=host.get();AssistNavigationTest.readyMapping(a);
+            var root=a.findViewById(android.R.id.content);
+            child(root,EditText.class).setText("hair");
+            AssistNavigationTest.readyMapping(a);
+            var tag=a.session.snapshot.link("hair_ornament").explicit();
+            a.details(tag);AssistNavigationTest.readyMapping(a);
+            assertEquals("hair",a.page().text);
+            assertEquals(4,a.list.getCount());
+            child(root,EditText.class).setText("hair_ornament");
+            AssistNavigationTest.readyMapping(a);
+            a.selectVisible(true);
+            assertEquals(Set.of("hair_ornament","heart_hair_ornament"),a.page().selected);
+            a.dialogs.picked();settle();
+            ListView selected=child(dialog().getWindow().getDecorView(),ListView.class);
+            selected.performItemClick(null,0,0);
+            dialog().getButton(-1).performClick();settle();
+            assertEquals(1,a.page().selected.size());
+            a.onBackPressed();a.onBackPressed();AssistNavigationTest.readyMapping(a);
+            assertEquals("hair",a.page().text);
+        }
+    }
+
+    @Test public void submitFromBackDoesNotCancelLargePreflight()throws Exception{
+        try(var host=Robolectric.buildActivity(AssistMappingActivity.class,AssistMappingActivity.intent(f.context,f.store.engine)).setup()){
+            var a=host.get();AssistNavigationTest.readyMapping(a);
+            var tag=a.session.snapshot.link("hair_ornament").explicit();
+            a.beginAdd(tag);AssistNavigationTest.readyMapping(a);
+            child(a.findViewById(android.R.id.content),EditText.class).setText("hair");
+            a.applyFilters(1,3,false,false);
+            AssistNavigationTest.readyMapping(a);
+            a.selectVisible(true);
+            var keys=Set.copyOf(a.page().selected);
+            assertTrue(keys.size()>=128);
+            a.onBackPressed();settle();
+            dialog().getButton(-1).performClick();
+            for(int i=0;i<6&&!a.page().selected.isEmpty();i++)settle();
+            assertEquals(keys.size(),a.session.undo.size());
+            var links=f.store.mappings();
+            for(String k:keys)assertEquals(Long.valueOf(tag.id()),links.get(k));
+        }
+    }
+    @Test public void phone()throws Exception{exercise("phone","light",390,844);}
+    @Test @Config(qualifiers="zh-rCN-w320dp-h640dp-night-mdpi")
+    public void compact()throws Exception{exercise("compact","dark",320,640);}
+    @Test @Config(qualifiers="zh-rCN-w740dp-h390dp-land-notnight-mdpi")
+    public void landscape()throws Exception{exercise("land","light",740,390);}
+    @Test @Config(qualifiers="zh-rCN-w800dp-h1000dp-night-mdpi")
+    public void tablet()throws Exception{exercise("tablet","dark",800,1000);}
+    @Test @Config(qualifiers="zh-rCN-w360dp-h780dp-night-mdpi")
+    public void largeText()throws Exception{
+        RuntimeEnvironment.setFontScale(1.3f);
+        try{exercise("large","dark",360,780);}finally{RuntimeEnvironment.setFontScale(1);}
+    }
+}

@@ -8,10 +8,13 @@ import com.animeshelf.app.AssistRank.Row;
 import com.animeshelf.app.AssistStore.Confirmation;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 /** One review surface per activity. Retained state stores keys and decisions, never views. */
 final class AssistWorkflow {
     record Target(long id,String label){}
+    private record Binding(String feature,long tag){}
+    record MappingChange(String key,Confirmation before,Confirmation remaining){}
     static final class Route {
         final String group;
         final List<String> keys;
@@ -23,6 +26,7 @@ final class AssistWorkflow {
     static final class Memory {
         final Map<String,Route> resumes=new HashMap<>();
         final Map<String,Target> mapped=new HashMap<>();
+        final Map<String,Binding> bindings=new HashMap<>();
         final Map<String,Set<Long>> excluded=new HashMap<>();
         final Set<String> shortcuts=new HashSet<>();
         // Route.confirmed counts a single run. Remember the actual decision across rechecks
@@ -84,13 +88,76 @@ final class AssistWorkflow {
     }
     void resetScope(){
         destroy();
-        memory.excluded.clear();memory.mapped.clear();memory.edits.clear();memory.resumes.clear();
+        memory.excluded.clear();memory.mapped.clear();memory.bindings.clear();memory.edits.clear();memory.resumes.clear();
         memory.open=null;memory.single=null;memory.shortcuts.clear();memory.quickConfirmed.clear();
         disposed=false;
     }
     void changed(){
         a.persistReviewDraft();
         if(active())a.updatePending();else a.render();
+    }
+
+    // Compute off the UI thread using the same explicit + inferred links as the ranker.
+    // One target can contain several feature sources. Retain each still valid decision.
+    static List<MappingChange> mappingChanges(Map<String,Confirmation> staged,Map<String,Long> links,
+                                               BooleanSupplier cancelled){
+        if(staged.isEmpty())return List.of();
+        List<MappingChange> changes=new ArrayList<>();
+        for(var entry:staged.entrySet()){
+            Confirmation c=entry.getValue();
+            if(!c.tracked||c.tag<=0||AssistRank.ratingFeature(c.feature)!=null)continue;
+            List<MediaItem> keep=null;
+            for(int i=0;i<c.images.size();i++){
+                if(i%256==0&&cancelled.getAsBoolean())return List.of();
+                MediaItem image=c.images.get(i);
+                String source=c.source(image.id);
+                if(source!=null&&links.getOrDefault(source,0L)!=c.tag){
+                    if(keep==null)keep=new ArrayList<>(c.images.subList(0,i));
+                }else if(keep!=null)keep.add(image);
+            }
+            if(keep!=null)changes.add(new MappingChange(entry.getKey(),c,keep.isEmpty()?null:subset(c,keep)));
+        }
+        return changes;
+    }
+
+    void reconcileMappings(Map<String,Long> links,List<MappingChange> changes){
+        int removed=0,edits=0;
+        for(var change:changes){
+            String key=change.key();
+            Confirmation old=change.before(),remaining=change.remaining();
+            if(state.staged.get(key)!=old)continue;
+            boolean confirmed=memory.quickConfirmed.remove(old);
+            removed+=old.images.size();
+            if(remaining==null){
+                state.staged.remove(key);
+                memory.shortcuts.remove(key);
+                for(var route:memory.resumes.values())route.confirmed.remove(key);
+            }else{
+                removed-=remaining.images.size();
+                state.staged.put(key,remaining);
+                if(confirmed)memory.quickConfirmed.add(remaining);
+            }
+        }
+        // New features and artists keep a feature-based row key across target changes.
+        // A manual pick made for A must never be seeded into the grid for B.
+        for(var it=memory.bindings.entrySet().iterator();it.hasNext();){
+            var entry=it.next();
+            Binding bound=entry.getValue();
+            if(links.getOrDefault(bound.feature(),0L)==bound.tag())continue;
+            String key=entry.getKey();
+            var selection=memory.edits.remove(key);
+            if(selection!=null&&selection.manual)edits++;
+            memory.mapped.remove(key);
+            memory.excluded.remove(key);
+            for(var route:memory.resumes.values()){
+                route.frozen.remove(key);
+                route.confirmed.remove(key);
+            }
+            it.remove();
+        }
+        if(removed>0)a.persistReviewDraft();
+        if(removed>0||edits>0)Ui.toast(a,"映射已变化，"+(removed>0?"移出 "+removed+" 条待应用标注":"")
+                +(removed>0&&edits>0?"，":"")+(edits>0?edits+" 项手选失效":"")+"，请重新核对");
     }
 
     private void index(){
@@ -218,6 +285,7 @@ final class AssistWorkflow {
         if(memory.open!=null)memory.open.frozen.clear();
         memory.single=null;memory.open=null;
         memory.edits.values().removeIf(e->!e.manual);
+        memory.bindings.keySet().removeIf(key->!memory.edits.containsKey(key)&&!memory.mapped.containsKey(key));
         if(refresh){a.reportChange();a.refresh();}
         else if(quick||single!=null&&single.manual)a.render();
     }
@@ -382,6 +450,8 @@ final class AssistWorkflow {
             unavailable("当前候选没有可核对的图片，请重试或查看下一项");
             return;
         }
+        if(row.feature!=null&&AssistRank.linkable(row.feature)&&(row.tag==0||AssistRank.artist(row.feature)))
+            memory.bindings.put(key,new Binding(row.feature.key(),target.id()));
         var edit=memory.edits.computeIfAbsent(key,k->{
             var draft=new AssistCheckSelection();
             draft.order=a.getSharedPreferences("assist",0).getInt(active()?"quickOrder":"detailOrder",
@@ -415,6 +485,7 @@ final class AssistWorkflow {
         if(pane==null)return;
         pane.remember();
         memory.mapped.put(currentKey(),tag);
+        memory.bindings.put(currentKey(),new Binding(pane.row.feature.key(),tag.id()));
         memory.edited=true;
         a.reportChange();
         showCurrent();

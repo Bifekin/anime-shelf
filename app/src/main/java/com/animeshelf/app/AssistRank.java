@@ -77,10 +77,14 @@ final class AssistRank {
         String n=name.trim().toLowerCase(Locale.ROOT);
         return n.startsWith("画师:")||n.startsWith("画师：")||n.startsWith("artist:")||n.startsWith("a-");
     }
+    static final String ARTIST_MEMBERS="SELECT i.tag_id FROM tag_group_items i JOIN tag_groups g ON g.id=i.group_id"
+            +" WHERE lower(trim(g.name)) IN ('画师','作者','插画师','artist','artists')";
+    static final String CHARACTER_MEMBERS="SELECT i.tag_id FROM tag_group_items i JOIN tag_groups g ON g.id=i.group_id"
+            +" WHERE lower(trim(g.name)) IN ('角色','character','characters')";
+
     static Set<Long> artistTags(AssistStore store,TagDraft tags){
         Set<Long> ids=new HashSet<>();for(Models.Tag t:tags.tags.values())if(artistPrefix(t.name))ids.add(t.id);
-        try(Cursor c=store.db().rawQuery("SELECT i.tag_id FROM tag_group_items i JOIN tag_groups g ON g.id=i.group_id"
-                +" WHERE lower(trim(g.name)) IN ('画师','作者','插画师','artist','artists') UNION SELECT tag_id FROM assist_mapping WHERE feature LIKE 'artist:%'",null)){
+        try(Cursor c=store.db().rawQuery(ARTIST_MEMBERS+" UNION SELECT tag_id FROM assist_mapping WHERE feature LIKE 'artist:%'",null)){
             while(c.moveToNext())ids.add(c.getLong(0));
         }
         return ids;
@@ -91,8 +95,7 @@ final class AssistRank {
     }
     static Set<Long> characterTags(AssistStore store){
         Set<Long> ids=new HashSet<>();
-        try(Cursor c=store.db().rawQuery("SELECT i.tag_id FROM tag_group_items i JOIN tag_groups g ON g.id=i.group_id"
-                +" WHERE lower(trim(g.name)) IN ('角色','character','characters') UNION SELECT tag_id FROM assist_mapping WHERE feature LIKE 'character:%'",null)){
+        try(Cursor c=store.db().rawQuery(CHARACTER_MEMBERS+" UNION SELECT tag_id FROM assist_mapping WHERE feature LIKE 'character:%'",null)){
             while(c.moveToNext())ids.add(c.getLong(0));
         }
         return ids;
@@ -476,6 +479,12 @@ final class AssistRank {
 
     // An explicit mapping takes precedence. Apply the same fallback to tag names and
     // aliases when rebuilding suggestions and when revalidating a previously staged source.
+    static Long inferredTag(Map<String,Long> normalized,String source){
+        boolean artist=source.startsWith("artist:"),character=source.startsWith("character:");
+        String key=artist||character?source.substring(source.indexOf(':')+1):source;
+        return inferredTag(normalized,key,artist,character);
+    }
+
     static Long inferredTag(Map<String,Long> normalized,String key,boolean isArtist,boolean isRole){
         String rawKey=key.toLowerCase(Locale.ROOT);
         String spacedLabel=rawKey.replace('_',' ');

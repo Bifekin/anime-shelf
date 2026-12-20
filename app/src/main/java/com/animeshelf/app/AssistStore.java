@@ -737,9 +737,7 @@ public final class AssistStore {
 
         private long infer(String source){
             if(normalized==null)normalized=AssistRank.normalizedNames(draft);
-            boolean artist=source.startsWith("artist:"),character=source.startsWith("character:");
-            String key=artist||character?source.substring(source.indexOf(':')+1):source;
-            Long id=AssistRank.inferredTag(normalized,key,artist,character);
+            Long id=AssistRank.inferredTag(normalized,source);
             return id==null?0L:id;
         }
 
