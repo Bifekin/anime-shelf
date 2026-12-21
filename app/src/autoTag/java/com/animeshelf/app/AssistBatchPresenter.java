@@ -123,7 +123,11 @@ final class AssistBatchPresenter {
         if (cached && !AssistScanService.running)
             note = mine && !"DONE".equals(job.state) ? withoutTiming(note) : "";
         List<Models.MediaItem> images = activity.currentImages();
-        showStatus(activity.currentEngine().title + (cached ? " · 已读取本地识别缓存 " : " · 本批已识别 ") + res.indexed + " 张"
+        var config=activity.getResources().getConfiguration();
+        String engine=activity.currentEngine().title;
+        if(config.screenWidthDp<350&&config.fontScale>1.1f&&activity.currentEngine()==AssistEngine.HARUKA)
+            engine="Haruka";
+        showStatus(engine + (cached ? " · 已读取本地识别缓存 " : " · 本批已识别 ") + res.indexed + " 张"
                 + (images.size() > res.indexed ? " · 待扫描 " + (images.size() - res.indexed) + " 张" : "")
                 + (activity.currentIds().size() > images.size() ? "\n已跳过视频或无法访问的图片" : "")
                 + (note.isEmpty() ? "" : "\n" + note));
@@ -183,8 +187,13 @@ final class AssistBatchPresenter {
 
     private final AssistHomeState home;
     private TextView[] modes;
-    private TextView minimumButton,existingButton;
+    private TextView minimumButton,existingButton,sourceButton;
+    private static final String[] SOURCES={"全部来源","模型推荐","个性化"};
     private List<AssistRank.Row> currentScope=List.of();
+    // Retain one immutable projection only. Searching, sorting or folding a section
+    // must not re-copy a 50k selection, and must never run scoring on the UI thread.
+    private record Projection(AssistRank.Result result,int source,List<AssistRank.Row> rows){}
+    private Projection projection;
     private SearchTerms terms;
 
     View filters(){
@@ -201,6 +210,19 @@ final class AssistBatchPresenter {
                 }
             });
         }
+        sourceButton=chip(bar,"来源 ▾",v->{
+            android.widget.PopupMenu menu=new android.widget.PopupMenu(activity,v);
+            for(int i=0;i<SOURCES.length;i++){
+                int source=i;
+                menu.getMenu().add(1,i+1,i,SOURCES[i]).setCheckable(true).setChecked(i==home.source)
+                        .setOnMenuItemClickListener(item->{
+                            if(home.source!=source){home.source=source;render();}
+                            return true;
+                        });
+            }
+            menu.getMenu().setGroupCheckable(1,true,true);
+            menu.show();
+        });
         existingButton=chip(bar,"仅已有 ×",v->{
             if(home.includeNewInSearch){home.includeNewInSearch=false;render();}
             else existing(false);
@@ -227,6 +249,14 @@ final class AssistBatchPresenter {
         existingButton.setText(home.includeNewInSearch?"全部特征 ×":"仅已有 ×");
         minimumButton.setVisibility(home.minimum>0?View.VISIBLE:View.GONE);
         minimumButton.setText(activity.getString(R.string.assist_minimum_photos,home.minimum));
+        boolean limited=home.source!=AssistHomeState.ANY_SOURCE;
+        boolean available=limited||activity.currentResult().known.stream().anyMatch(r->r.scores.hasPersonal());
+        sourceButton.setVisibility(available?View.VISIBLE:View.GONE);
+        if(available){
+            sourceButton.setText(activity.getString(R.string.assist_source_select,limited?SOURCES[home.source]:"来源"));
+            sourceButton.setContentDescription("推荐来源，"+SOURCES[home.source]);
+            if(sourceButton.isSelected()!=limited)ActionStyle.choice(sourceButton,limited);
+        }
     }
 
     List<AssistRank.Row> filteredRows(){
@@ -244,11 +274,13 @@ final class AssistBatchPresenter {
         var translations=state.translateModelTags?state.translations:null;
         if(terms!=null&&(terms.result!=result||terms.translations!=translations))terms=null;
         if(!query.isEmpty()&&terms==null)terms=new SearchTerms(activity,result,translations);
+        if(projection!=null&&(projection.result()!=result||projection.source()!=home.source))projection=null;
         PageRows snapshot=new PageRows();
         boolean ready=activity.recommendationsLoaded();
         publishing=true;
-        recommendationRows.submit(snapshot::build,snapshot.size(),(lines,applyChange)->{
+        recommendationRows.submit(snapshot::build,snapshot.sourceFilter==0?snapshot.size():Integer.MAX_VALUE,(lines,applyChange)->{
             currentScope=java.util.Collections.unmodifiableList(snapshot.scope);
+            projection=snapshot.projected;
             viewport.publish(lines,page,ready,applyChange);
             publishing=false;
             updateBatchActions();
@@ -312,10 +344,11 @@ final class AssistBatchPresenter {
         final boolean showConfidence=state.showConfidence, showData=state.showDataLine;
         final boolean shortcuts=home.shortcuts, descending=home.descending, defaultSort=!home.sortChosen;
         final boolean stagedOnly=home.mode==AssistHomeState.STAGED;
-        final int mode=home.mode, minimum=home.minimum, sorting=state.recommendationSort;
+        final int mode=home.mode, minimum=home.minimum, sorting=state.recommendationSort, sourceFilter=home.source;
         final int total=activity.currentImages().size();
         final String[] translations=state.translateModelTags?state.translations:null;
         final AssistRank.Result result=activity.currentResult();
+        Projection projected=projection;
         final Map<String,AssistStore.Confirmation> staged=new LinkedHashMap<>(state.staged);
         final Map<String,AssistRank.Row> ignored=new LinkedHashMap<>(state.ignored);
         final List<AssistStore.Ignore> globalIgnores=List.copyOf(state.globalIgnores);
@@ -369,7 +402,22 @@ final class AssistBatchPresenter {
                 if(rule.tag()>0)hiddenTags.add(rule.tag());
                 else hiddenFeatures.add(rule.feature());
             }
-            group("known","推荐标签",result.known,known,()->state.showRecommendations=!state.showRecommendations);
+            if(sourceFilter!=0&&projected==null){
+                List<AssistRank.Row> matches=new ArrayList<>();
+                for(var original:result.known){
+                    var subset=original.filtered(sourceFilter);
+                    if(subset!=null)matches.add(subset);
+                }
+                projected=new Projection(result,sourceFilter,List.copyOf(matches));
+            }
+            group("known","推荐标签",projected==null?result.known:projected.rows(),known,
+                    ()->state.showRecommendations=!state.showRecommendations);
+            if(sourceFilter!=0){
+                if(scope.isEmpty())message(lines,"source:empty","当前来源没有匹配项 · 查看全部来源",()->{
+                    home.source=0;render();
+                });
+                return lines;
+            }
             if(!linkedOnly)group("novel","发现新特征",result.novel,novel,()->state.discovery=!state.discovery);
             group("char","角色候选",result.characters,roles,()->state.showCharacters=!state.showCharacters);
             group("artist","画师候选",result.artists,artists,()->state.showArtists=!state.showArtists);
@@ -388,7 +436,11 @@ final class AssistBatchPresenter {
 
         int stagedCount(AssistRank.Row row){
             var c=staged.get(row.key());
-            return c!=null&&c.tag==row.tag?c.images.size():0;
+            if(c==null||c.tag!=row.tag)return 0;
+            if(sourceFilter==0)return c.images.size();
+            int n=0;
+            for(var image:c.images)if(row.scores.containsKey(image.id))n++;
+            return n;
         }
 
         void order(List<AssistRank.Row> list,boolean fresh){
@@ -397,18 +449,19 @@ final class AssistBatchPresenter {
                 list.sort(java.util.Comparator.comparingInt((AssistRank.Row r)->r.scores.size()).reversed());
                 return;
             }
-            if(defaultSort)return;
+            if(defaultSort&&sourceFilter==0)return;
             java.text.Collator names=java.text.Collator.getInstance(Locale.CHINA);
             names.setStrength(java.text.Collator.PRIMARY);
             java.util.Comparator<AssistRank.Row> byName=java.util.Comparator.comparing((AssistRank.Row r)->r.title,names)
                     .thenComparing(r->r.title);
-            java.util.Comparator<AssistRank.Row> byScore=java.util.Comparator.comparingDouble(r->r.scores.rawMean());
+            java.util.Comparator<AssistRank.Row> byScore=java.util.Comparator.comparingDouble(r->
+                    r.scores.rawMean()>=0?r.scores.rawMean():r.scores.fitMean());
             java.util.Comparator<AssistRank.Row> selected=switch(sorting){
                 case AssistRank.SORT_COUNT->java.util.Comparator.comparingInt(r->r.scores.size());
                 case AssistRank.SORT_NAME->byName;
                 default->byScore;
             };
-            if(descending)selected=selected.reversed();
+            if(descending||defaultSort)selected=selected.reversed();
             if(sorting==AssistRank.SORT_CONFIDENCE)
                 selected=java.util.Comparator.comparing((AssistRank.Row r)->r.scores.rawMean()<0).thenComparing(selected);
             if(sorting==AssistRank.SORT_COUNT)selected=selected.thenComparing(byScore.reversed());
@@ -424,7 +477,7 @@ final class AssistBatchPresenter {
             int count=0;
             for(AssistRank.Row row:source){
                 if(hiddenKeys.contains(row.key())||hiddenTags.contains(row.tag)
-                        ||row.feature!=null&&hiddenFeatures.contains(row.feature.key()))continue;
+                        ||row.tag<=0&&row.feature!=null&&hiddenFeatures.contains(row.feature.key()))continue;
                 boolean newItem=split&&row.tag<=0;
                 if(newItem&&linkedOnly)continue;
                 count++;
@@ -432,7 +485,7 @@ final class AssistBatchPresenter {
                 (newItem?fresh:primary).add(row);
             }
             int visible=primary.size()+fresh.size();
-            if(visible==0&&(searching||minimum>0||stagedOnly||linkedOnly&&split))return;
+            if(visible==0&&(sourceFilter!=0||searching||minimum>0||stagedOnly||linkedOnly&&split))return;
             order(primary,pureNew);
             order(fresh,true);
             scope.addAll(primary);
@@ -506,7 +559,8 @@ final class AssistBatchPresenter {
             int checked=stagedCount(row);
             boolean manual=adjusted.contains(row.key())||adjustedTargets.contains(row.tag);
             String reviewed=manual?(checked>0?" · 调整未确认":" · 已调整"):checked>0?" · 已核对 "+checked+" 张":"";
-            String text=row.title+" · "+row.scores.size()+"/"+total+reviewed;
+            String origin=row.scores.hasPersonal()?(rawMean<0?" · 个性化":" · 混合"):"";
+            String text=row.title+origin+" · "+row.scores.size()+"/"+total+reviewed;
             float proportion=-1f;
             int sort=defaultSort&&fresh?AssistRank.SORT_COUNT:sorting;
             if(showData&&!row.scores.isEmpty()){
@@ -516,10 +570,10 @@ final class AssistBatchPresenter {
                     proportion=Math.min(1f,(float)row.scores.size()/total);
             }
             AssistRecommendationAdapter.Extra extra=null;
-            if(shortcuts&&row.tag>0&&row.feature!=null&&AssistRank.linkable(row.feature)
-                    &&!section.equals("rating")&&rawMean>=0){
+            if(shortcuts&&row.tag>0&&!section.equals("rating")&&(row.scores.hasPersonal()
+                    ||row.feature!=null&&AssistRank.linkable(row.feature)&&rawMean>=0)){
                 boolean auto=checked>0&&!manual&&instant.contains(row.key());
-                if(auto||checked==0){
+                if((auto||checked==0)&&(sourceFilter==0||!staged.containsKey(row.key()))){
                     String hint=auto?"撤回快捷加入":manual?"继续核对手动选择":"加入本批";
                     extra=new AssistRecommendationAdapter.Extra(auto?"−":"＋",hint+"，"+row.title,
                             manual?action:guarded(()->activity.workflow().shortcut(row,auto)),null);
@@ -618,6 +672,12 @@ final class AssistBatchPresenter {
         m.getMenu().add(2, m.getMenu().size() + 1, 0, "标签映射")
                 .setOnMenuItemClickListener(i -> {
                     if (activity.requireRecommendations()) AssistMappingManager.open(activity, activity.currentStore(), activity::definitionChanged);
+                    return true;
+                });
+        m.getMenu().add(2, m.getMenu().size() + 1, 0, "个性化推荐")
+                .setOnMenuItemClickListener(i -> {
+                    if(activity.requireRecommendations())
+                        PersonalActivity.open(activity,0,activity.getIntent().getStringExtra("selection"));
                     return true;
                 });
         m.getMenu().add(2, m.getMenu().size() + 1, 0, "忽略与不符合")
@@ -770,19 +830,22 @@ final class AssistBatchPresenter {
             return;
         }
         List<AssistStore.Confirmation> pending = new ArrayList<>(selected.values());
+        Projection visibleSource=projection;
         Set<Long> created = new HashSet<>(state.createdTags);
         AssistStore current = activity.currentStore();
         batchWork("正在核对本批标签…", () -> {
             AssistStore.Preview approved=current.preview(pending,created);
             Set<Long> media=new HashSet<>();
             for(var choice:approved.decisions())for(var image:choice.images)media.add(image.id);
-            return new Approval(approved,media.size(),remaining(selected,approved.decisions()));
+            int outside=visibleSource==null?0:outsideSource(approved.decisions(),visibleSource.rows());
+            return new Approval(approved,media.size(),outside,remaining(selected,approved.decisions()));
         }, result -> {
             AssistStore.Preview approved=result.preview();
             List<AssistStore.BatchTag> summary=approved.tags();
             if (summary.isEmpty()) { Ui.toast(activity, "没有可新增的标注，原草稿已保留"); activity.refresh(); return; }
             TagUi.confirm(activity, "应用 " + summary.size() + " 项标签",
                     result.media()+" 张图片 · 新增 "+approved.total()+" 条关联"
+                            +(result.outside()==0?"":"\n包含当前来源筛选之外的 "+result.outside()+" 条已暂存关联")
                             +(held.isEmpty()?"":"\n另有 "+held.size()+" 项调整未确认，保留在待应用中")
                             +(approved.skipped()>0?"\n跳过 "+approved.skipped()+" 条，含已标 "+approved.existing()+" 条":"")
                             +"\n本次写入图库，未写入 XMP\n\n"+batchText(summary),
@@ -825,7 +888,18 @@ final class AssistBatchPresenter {
         });
     }
 
-    private record Approval(AssistStore.Preview preview,int media,Map<String,AssistStore.Confirmation> remaining){}
+    private record Approval(AssistStore.Preview preview,int media,int outside,Map<String,AssistStore.Confirmation> remaining){}
+
+    static int outsideSource(List<AssistStore.Confirmation> choices,List<AssistRank.Row> rows){
+        Map<Long,AssistRank.RowScores> visible=new java.util.HashMap<>();
+        for(var row:rows)visible.put(row.tag,row.scores);
+        int outside=0;
+        for(var choice:choices){
+            var scores=visible.get(choice.tag);
+            for(var image:choice.images)if(scores==null||!scores.containsKey(image.id))outside++;
+        }
+        return outside;
+    }
 
     /** Only release the exact pairs accepted by the atomic preview. Keep skipped decisions editable. */
     static Map<String,AssistStore.Confirmation> remaining(Map<String,AssistStore.Confirmation> selected,
@@ -842,14 +916,8 @@ final class AssistBatchPresenter {
             var ids=accepted.get(target);
             if(ids==null){remaining.put(key,c);return;}
             List<Models.MediaItem> keep=new ArrayList<>();
-            Map<Long,String> sources=new LinkedHashMap<>();
-            for(var image:c.images)if(!ids.contains(image.id)){
-                keep.add(image);
-                String source=c.sources.get(image.id);
-                if(source!=null)sources.put(image.id,source);
-            }
-            if(!keep.isEmpty())remaining.put(key,new AssistStore.Confirmation(c.tag,c.feature,c.name,
-                    keep,c.updateMapping,c.tracked?sources:null));
+            for(var image:c.images)if(!ids.contains(image.id))keep.add(image);
+            if(!keep.isEmpty())remaining.put(key,AssistWorkflow.subset(c,keep));
         });
         return remaining;
     }

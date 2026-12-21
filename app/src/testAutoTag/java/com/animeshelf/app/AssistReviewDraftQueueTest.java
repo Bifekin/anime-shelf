@@ -185,7 +185,7 @@ public class AssistReviewDraftQueueTest {
             assertTrue(file.length()>0);
             System.out.println("ASSIST_DRAFT links=100000 unique="+unique+" queued=1 v2_bytes="+old+" v3_bytes="+file.length());
             try(var in=new java.io.DataInputStream(new java.util.zip.GZIPInputStream(new java.io.FileInputStream(file)))){
-                assertEquals("The new draft must replace the old file",3,in.readInt());
+                assertEquals("The new draft must replace the old file",4,in.readInt());
             }
             if(unique==1000)assertTrue("High-overlap snapshot should shrink",file.length()<old);
         }

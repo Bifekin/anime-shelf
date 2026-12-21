@@ -100,6 +100,7 @@
         <activity android:name=".AutoTagActivity" android:exported="false" />
         <activity android:name=".AssistActivity" android:exported="false" />
         <activity android:name=".AssistMappingActivity" android:exported="false" />
+        <activity android:name=".PersonalActivity" android:exported="false" />
         <service android:name=".AssistScanService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".accel.AcceleratorService" android:exported="false" android:process=":accelerator" />
         <activity android:name=".imagesearch.ImageSearchActivity" android:exported="false" android:launchMode="singleTop" />

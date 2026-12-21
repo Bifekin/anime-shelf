@@ -15,15 +15,22 @@ import java.util.*;
 import static android.view.ViewGroup.LayoutParams.*;
 import static com.animeshelf.app.AssistMappingActivity.weight;
 
-/** A read-only window over one feature's validated pages. No gallery query or editable selection. */
+/** Shared, read-only window over validated pages. No gallery query or editable selection. */
 final class MappingSamples {
-    private final AssistMappingActivity a;
+    interface Guard {
+        Models.MediaItem current(int position,java.util.function.BooleanSupplier stopped) throws java.io.IOException;
+    }
+
+    private final BaseGalleryActivity a;
+    private final SearchStyle ui;
     private final AlertDialog panel;
     private final AssistThumbnailGrid grid;
     private final AssistThumbnailAdapter tiles;
     private final TextView count,more;
-    private final MappingHits data;
-    private final String key;
+    private final Guard guard;
+    private final int total;
+    private final String description;
+    private final Runnable invalidate;
     private final boolean confidence;
     private final Map<Long,Integer> scores=new HashMap<>();
     private final Runnable onClose;
@@ -31,19 +38,36 @@ final class MappingSamples {
     private boolean closed;
 
     MappingSamples(AssistMappingActivity a,MappingIndex.Word word,MappingHits data,Runnable loadMore,Runnable onClose){
+        this(a,a.ui,caption(a,word),relation(a.session.snapshot.link(word.key())),"本批样图",data.count(word.key()),
+                (position,stop)->{
+                    var page=data.samples(word.key(),position,1,stop);
+                    return page.isEmpty()?null:page.get(0).item();
+                },loadMore,onClose,a.batch::invalidate);
+    }
+
+    private static CharSequence caption(AssistMappingActivity a,MappingIndex.Word word){
+        var target=a.session.snapshot.link(word.key()).effective();
+        return a.rows.caption(word,"",target==null?null:target.name(),false);
+    }
+    private static String relation(MappingStore.Link link){
+        return link.effective()==null?"未关联":(link.explicit()==null?"自动匹配":"手动关联")+"「"+link.effective().name()+"」";
+    }
+
+    MappingSamples(BaseGalleryActivity a,SearchStyle ui,CharSequence caption,String source,String description,int total,
+                   Guard guard,Runnable loadMore,Runnable onClose,Runnable invalidate){
         this.a=a;
-        this.data=data;
-        key=word.key();
+        this.ui=ui;
+        this.guard=guard;
+        this.total=total;
+        this.description=description;
+        this.invalidate=invalidate;
         this.onClose=onClose;
         confidence=a.getSharedPreferences("assist",0).getBoolean("showConfidence",true);
-        var ui=a.ui;
         var body=TagUi.column(a);
         body.setPadding(ui.dp(12),ui.dp(6),ui.dp(12),ui.dp(12));
         var top=ui.row();
-        var link=a.session.snapshot.link(word.key());
-        var target=link.effective();
         var title=ui.text("",17,ui.ink,false);
-        title.setText(a.rows.caption(word,"",target==null?null:target.name(),false));
+        title.setText(caption);
         title.setAccessibilityHeading(true);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
@@ -51,7 +75,6 @@ final class MappingSamples {
         top.addView(title,weight());
         ui.icon(top,"close","关闭样图",ui.ink,this::close);
         body.addView(top);
-        String source=target==null?"未关联":(link.explicit()==null?"自动匹配":"手动关联")+"「"+target.name()+"」";
         var relation=ui.text(source,13,ui.muted,false);
         relation.setSingleLine();
         relation.setEllipsize(TextUtils.TruncateAt.END);
@@ -59,9 +82,10 @@ final class MappingSamples {
         body.addView(relation);
         var summary=ui.row();
         summary.setPadding(0,ui.dp(4),0,ui.dp(4));
-        count=ui.text("正在读取本批样图…",13,ui.ink,false);
+        count=ui.text("正在读取"+description+"…",13,ui.ink,false);
         summary.addView(count,weight());
-        more=a.textButton("查看更多",()->{});
+        more=ui.text("查看更多",14,ui.accent,false);
+        more.setFocusable(true);
         ActionStyle.choice(more,false);
         more.setVisibility(View.INVISIBLE);
         more.setOnClickListener(v->{
@@ -79,9 +103,7 @@ final class MappingSamples {
         int width=a.getResources().getConfiguration().screenWidthDp;
         ((GridLayoutManager)grid.getLayoutManager()).setSpanCount(Math.max(3,Math.min(5,(width-48)/105)));
         tiles=new AssistThumbnailAdapter(grid,List.of(),false,id->false,id->false,scores::get,
-                (position,ignored)->{
-                    if(!closed&&photo==null)photo=new Photo(position);
-                });
+                (position,ignored)->preview(position));
         grid.addRecyclerListener(holder->{
             var picture=((AssistThumbnailAdapter.Tile)holder).picture;
             ThumbnailLoader.get(a).cancel(picture);
@@ -101,14 +123,18 @@ final class MappingSamples {
         if(confidence)scores.putAll(pageScores);
         tiles.append(items);
         int loaded=tiles.getItemCount();
-        count.setText(loaded==0&&!hasMore?"暂无可查看的样图":"本批样图  "+loaded+" / "+data.count(key)+" 张");
+        count.setText(loaded==0&&!hasMore?"暂无可查看的样图":description+"  "+loaded+" / "+total+" 张");
         more.setEnabled(hasMore);
         more.setText("查看更多");
         more.setVisibility(hasMore?View.VISIBLE:View.INVISIBLE);
         int rows=(loaded+tiles.columns()-1)/tiles.columns();
         int height=rows*tiles.edge()+Math.max(0,rows-1)*tiles.gap();
-        AssistDialogs.fit(a,panel,grid,Math.max(a.ui.dp(48),height),.9f);
+        AssistDialogs.fit(a,panel,grid,Math.max(ui.dp(48),height),.9f);
         if(anchor!=null)grid.restore(anchor,anchor.position());
+    }
+
+    void preview(int position){
+        if(!closed&&photo==null&&position>=0&&position<tiles.getItemCount())photo=new Photo(position);
     }
 
     void close(){
@@ -132,7 +158,6 @@ final class MappingSamples {
         private volatile int position;
 
         Photo(int start){
-            var ui=a.ui;
             int bar=GalleryTone.of(a).viewerBar(),ink=GalleryTone.barInk(bar);
             var column=TagUi.column(a);
             column.setFitsSystemWindows(true);
@@ -187,8 +212,7 @@ final class MappingSamples {
             boolean valid;
             try{
                 // Revalidate the original hit, including its media version and access, before decode.
-                var page=data.samples(key,requested,1,()->position!=requested||previews.closed);
-                var current=page.isEmpty()?null:page.get(0).item();
+                var current=guard.current(requested,()->position!=requested||previews.closed);
                 valid=AutoTagStore.same(item,current)&&Objects.equals(item.hash,current.hash);
             }catch(java.util.concurrent.CancellationException cancelled){
                 return null;
@@ -202,7 +226,7 @@ final class MappingSamples {
                 if(photo!=this||requested!=position||tiles.items().get(position).id!=item.id)return;
                 Ui.toast(a,"样图范围已变化，请重新查看");
                 MappingSamples.this.close();
-                a.batch.invalidate();
+                invalidate.run();
             });
             return null;
         }

@@ -31,7 +31,7 @@ import java.util.zip.GZIPOutputStream;
 
 /** Private scratch data for restoring the same review after Android recreates its activity. */
 final class AssistReviewDraft {
-    private static final int FORMAT=3, PREVIOUS=2, MAX_GROUPS=100_000, MAX_IMAGES=3_000_000;
+    private static final int FORMAT=4, PREVIOUS=2, MAX_GROUPS=100_000, MAX_IMAGES=3_000_000;
     private static final long MAX_AGE=7L*24*60*60*1000;
     private static long lastCleanup;
 
@@ -155,6 +155,7 @@ final class AssistReviewDraft {
                     out.writeBoolean(choice.updateMapping);
                     out.writeBoolean(choice.tracked);
                     out.writeInt(choice.images.size());
+                    int decision=0;
                     for(Models.MediaItem image:choice.images){
                         Integer at=positions.get(image.id);
                         if(at==null){
@@ -172,6 +173,7 @@ final class AssistReviewDraft {
                             String source=choice.sources.get(image.id);
                             out.writeBoolean(source!=null);
                             if(source!=null)out.writeUTF(source);
+                            out.writeByte(choice.decision(decision++));
                         }
                     }
                 }
@@ -195,7 +197,7 @@ final class AssistReviewDraft {
         try(FileInputStream raw=file.openRead();
             DataInputStream in=new DataInputStream(new BufferedInputStream(new GZIPInputStream(raw,32768),32768))){
             int format=in.readInt();
-            if(format!=PREVIOUS&&format!=FORMAT)throw new IOException("无法识别核对草稿");
+            if(format<PREVIOUS||format>FORMAT)throw new IOException("无法识别核对草稿");
             if(!selection.equals(in.readUTF())||!store.engine.id.equals(in.readUTF()))return Map.of();
             if(System.currentTimeMillis()-file.getBaseFile().lastModified()>MAX_AGE)
                 throw new IOException("核对草稿已过期");
@@ -211,22 +213,30 @@ final class AssistReviewDraft {
                 String feature=in.readBoolean()?in.readUTF():null;
                 String name=in.readUTF();
                 boolean updateMapping=in.readBoolean();
-                boolean tracked=format==FORMAT&&in.readBoolean();
+                boolean tracked=format>=3&&in.readBoolean();
                 Map<Long,String> sources=tracked?new HashMap<>():null;
                 int size=count(in,remaining);
                 remaining-=size;
+                byte[] marks=tracked&&format>=4?new byte[size]:null;
                 List<Models.MediaItem> valid=new ArrayList<>();
                 for(int i=0;i<size;i++){
-                    int at=format==FORMAT?in.readInt():-1;
+                    int at=format>=3?in.readInt():-1;
                     if(at< -1||at>=identities.size())throw new IOException("图片引用无效");
                     Models.MediaItem image=at<0?readIdentity(in,byId):identities.get(at);
-                    if(at<0&&format==FORMAT)identities.add(image);
+                    if(at<0&&format>=3)identities.add(image);
                     String source=tracked&&in.readBoolean()?in.readUTF():null;
+                    int mark=marks==null?0:in.readUnsignedByte();
+                    if(mark>AssistStore.Confirmation.HIGH
+                            ||mark==AssistStore.Confirmation.HIGH&&source==null
+                            ||mark==AssistStore.Confirmation.PERSONAL&&(tag<=0||source!=null||feature!=null))
+                        throw new IOException("核对依据无效");
                     if(image==null)continue;
+                    if(marks!=null)marks[valid.size()]=(byte)mark;
                     valid.add(image);
                     if(source!=null)sources.put(image.id,source);
                 }
-                if(!valid.isEmpty())result.put(key,new AssistStore.Confirmation(tag,feature,name,valid,updateMapping,sources));
+                if(!valid.isEmpty())result.put(key,new AssistStore.Confirmation(tag,feature,name,valid,updateMapping,sources,
+                        marks==null||valid.size()==size?marks:java.util.Arrays.copyOf(marks,valid.size())));
             }
             if(in.read()!=-1)throw new IOException("核对草稿未完整保存");
             dropApplied(store,result);
@@ -293,7 +303,7 @@ final class AssistReviewDraft {
                 pending.add(image);
                 if(choice.tracked&&choice.sources.containsKey(image.id))sources.put(image.id,choice.sources.get(image.id));
             }
-            return new AssistStore.Confirmation(choice.tag,choice.feature,choice.name,pending,choice.updateMapping,sources);
+            return new AssistStore.Confirmation(choice.tag,choice.feature,choice.name,pending,choice.updateMapping,sources,choice.marksFor(pending));
         });
         decisions.values().removeIf(choice->choice.images.isEmpty());
     }

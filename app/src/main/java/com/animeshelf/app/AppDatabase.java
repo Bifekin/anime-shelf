@@ -20,7 +20,7 @@ import java.util.Set;
 public class AppDatabase extends SQLiteOpenHelper {
 
     static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 36;
+    static final int DB_VERSION = 37;
     final MenuCounts menuCounts = new MenuCounts();
     private static final byte[] SQLITE_MAGIC = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
     private volatile boolean openedOnce;
@@ -222,6 +222,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             ModelTasks.install(db);
             AssistStore.install(db);
             AssistRecommendationCache.install(db);
+            PersonalSettings.watchStacks(db);
             ImageSearchIndex.install(db);
             ImageSearchIndex.installSimilarGroups(db);
             MenuCounts.install(db);
@@ -404,6 +405,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             ModelTasks.retireLegacyIndexes(db);
         }
         if(oldVersion>=33&&oldVersion<36&&newVersion>=36)BatchStore.compactIdleSchema(db);
+        if(oldVersion<37&&newVersion>=37)PersonalSettings.upgrade(db);
     }
 
     static void ensureVideoCoverFrame(SQLiteDatabase db){

@@ -3,8 +3,9 @@ package com.animeshelf.app;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
-import android.util.AtomicFile;
 import java.io.*;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.List;
@@ -12,12 +13,12 @@ import java.util.function.BooleanSupplier;
 
 /** Keeps the most recent large recommendation summary for each model. */
 final class AssistRecommendationCache {
-    private static final int FORMAT=5, MIN_MEDIA=512, MAX_BYTES=64*1024*1024, MAX_LINKS=250_000;
+    private static final int FORMAT=6, MIN_MEDIA=512, MAX_BYTES=64*1024*1024, MAX_LINKS=250_000;
     // Keep the common score entry at two bytes. Extra data exists only for merged
     // features or a ranking score adjusted by the collection's examples.
-    private static final int HAS_SOURCE=0x8000, HAS_RAW=0x4000, RANK_MASK=0x3fff;
+    private static final int HAS_SOURCE=0x8000, HAS_RAW=0x4000, HAS_FIT=0x2000, RANK_MASK=0x1fff;
     // Up to 18 general, 3 character, 1 artist, 2 rating and 4 personal results per image.
-    private static final int MAX_SCORES_PER_IMAGE=AssistRank.LIMIT_PER_IMAGE+10;
+    private static final int MAX_SCORES_PER_IMAGE=AssistRank.LIMIT_PER_IMAGE+6+AssistRank.PERSONAL_LIMIT;
 
     private static final String BULK_TAG_GUARD="NOT EXISTS(SELECT 1 FROM library_settings WHERE [key]='assist_rank_bulk_tags')";
 
@@ -243,10 +244,10 @@ final class AssistRecommendationCache {
                        AssistRank.ScoreMemo memo,java.util.function.IntConsumer progress){
         if(stopped.getAsBoolean())return new Loaded(new AssistRank.Result(),null);
         if(scope==null)return new Loaded(AssistRank.recommend(store,features,media,stopped,true,null,progress),null);
-        AtomicFile file=media.size()<MIN_MEDIA?null:
-                new AtomicFile(new File(context.getCacheDir(),"assist-summary-"+store.engine.name()+".bin"));
+        File file=media.size()<MIN_MEDIA?null:
+                new File(context.getCacheDir(),"assist-summary-"+store.engine.name()+".bin");
         AssistRank.Result cached=file==null?null:read(file,store.engine,scope.stamp(),scope.ids(),features,scope.ordered().size());
-        if(cached!=null&&scope.current(store)){
+        if(cached!=null&&referencesVisible(store,cached,stopped)&&scope.current(store)){
             android.util.Log.i("AssistRecommendations","Summary hit for "+scope.ordered().size()+" images");
             return new Loaded(cached,scope.key());
         }
@@ -256,11 +257,26 @@ final class AssistRecommendationCache {
         boolean stable=!stopped.getAsBoolean()&&scope.current(store);
         if(memo!=null)memo.finish(stable);
         if(!stopped.getAsBoolean()){
-            boolean stored=stable&&file!=null&&write(file,store.engine,scope.stamp(),scope.ids(),result);
+            boolean stored=stable&&file!=null&&!result.accessMiss&&result.referenceIds.size()<=MAX_LINKS
+                    &&write(file,store.engine,scope.stamp(),scope.ids(),result);
             if(file!=null)android.util.Log.i("AssistRecommendations","Summary rebuilt for "+scope.ordered().size()+" images in "
                     +(android.os.SystemClock.elapsedRealtime()-start)+" ms (stable="+stable+", stored="+stored+")");
         }
         return new Loaded(result,stable?scope.key():null);
+    }
+
+    // The library revision cannot detect an OS permission change while this screen was stopped.
+    // Only recheck the bounded set of historical examples, never open the selected images.
+    private static boolean referencesVisible(AssistStore store,AssistRank.Result result,BooleanSupplier stopped){
+        if(result.referenceIds.isEmpty())return true;
+        var access=new MappingReadAccess(store.library.appContext());
+        var ids=List.copyOf(result.referenceIds);
+        for(int offset=0;offset<ids.size();offset+=AssistStore.READ_PAGE){
+            if(stopped.getAsBoolean())return false;
+            var page=ids.subList(offset,Math.min(ids.size(),offset+AssistStore.READ_PAGE));
+            if(PersonalSamples.readable(store,access,page).size()!=page.size())return false;
+        }
+        return access.current();
     }
 
     private static boolean unchanged(AssistStore store,List<Models.MediaItem> media,String stamp,String ids,long mediaStampRev){
@@ -342,22 +358,28 @@ final class AssistRecommendationCache {
         throw new IOException("Invalid recommendation media ID");
     }
 
-    private static AssistRank.Result read(AtomicFile file,AssistEngine engine,String stamp,String ids,
+    private static AssistRank.Result read(File file,AssistEngine engine,String stamp,String ids,
                                          List<AssistRank.Feature> features,int mediaCount){
-        if(file.getBaseFile().length()>MAX_BYTES)return null;
-        try(DataInputStream in=new DataInputStream(new BufferedInputStream(file.openRead()))){
+        if(file.length()>MAX_BYTES)return null;
+        try(DataInputStream in=new DataInputStream(new BufferedInputStream(new FileInputStream(file)))){
             if(in.readInt()!=FORMAT||in.readInt()!=BuildConfig.VERSION_CODE||!engine.id.equals(in.readUTF())
                     ||!stamp.equals(in.readUTF())||!ids.equals(in.readUTF()))return null;
             AssistRank.Result result=new AssistRank.Result();
             result.indexed=count(in,mediaCount);
+            int references=count(in,MAX_LINKS);
+            long reference=0;
+            for(int n=0;n<references;n++){
+                reference=readId(in,reference);
+                result.referenceIds.add(reference);
+            }
             int links=count(in,MAX_LINKS);
             long remaining=(long)result.indexed*MAX_SCORES_PER_IMAGE;
-            int remainingRows=features.size()+102;
+            long remainingRows=features.size()+3L+(long)result.indexed*AssistRank.PERSONAL_LIMIT;
             java.util.Map<String,Long> mapped=new java.util.HashMap<>();
             for(int i=0;i<links;i++)mapped.put(in.readUTF(),in.readLong());
             result.links=mapped;
             for(List<AssistRank.Row> group:groups(result)){
-                int rows=count(in,remainingRows);
+                int rows=count(in,(int)Math.min(Integer.MAX_VALUE,remainingRows));
                 remainingRows-=rows;
                 for(int i=0;i<rows;i++){
                     long tag=in.readLong();
@@ -370,11 +392,15 @@ final class AssistRecommendationCache {
                         int packed=in.readUnsignedShort(),score=packed&RANK_MASK;
                         var source=(packed&HAS_SOURCE)==0?row.feature:feature(features,in.readInt());
                         int raw=(packed&HAS_RAW)==0?score:in.readUnsignedByte();
-                        if(source!=row.feature&&(source==null||row.feature==null
-                                ||source.category!=row.feature.category||mapped.getOrDefault(source.key(),0L)!=tag))
+                        float fit=(packed&HAS_FIT)==0?-1:in.readFloat();
+                        if((packed&HAS_FIT)!=0&&(!(fit>=0&&fit<=1.00001f)||tag<=0||group!=result.known))
+                            throw new IOException("Invalid example match");
+                        if(source==null){
+                            if(fit<0||(packed&HAS_RAW)!=0)throw new IOException("Missing recommendation source");
+                        }else if(source!=row.feature&&(row.feature==null||source.category!=row.feature.category
+                                ||mapped.getOrDefault(source.key(),0L)!=tag))
                             throw new IOException("Invalid recommendation source");
-                        // Without HAS_RAW a score above the model range is rank-only.
-                        row.scores.add(id,score,raw,source);
+                        row.add(id,score,raw,source,fit);
                     }
                     group.add(row);
                 }
@@ -383,17 +409,36 @@ final class AssistRecommendationCache {
         }catch(IOException error){return null;}
     }
 
-    private static boolean write(AtomicFile file,AssistEngine engine,String stamp,String ids,AssistRank.Result result){
-        FileOutputStream raw=null;
+    // Only writers share the staging name. A reader sees the old snapshot or the
+    // finished replacement. A failed rename must never be reported as a cache hit.
+    private static synchronized boolean write(File file,AssistEngine engine,String stamp,String ids,AssistRank.Result result){
+        File pending=new File(file+".pending");
         try{
-            raw=file.startWrite();
-            DataOutputStream out=new DataOutputStream(new BufferedOutputStream(raw));
+            writeContents(pending,engine,stamp,ids,result);
+            Files.move(pending.toPath(),file.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+            return true;
+        }catch(IOException error){
+            try{Files.deleteIfExists(pending.toPath());}catch(IOException cleanup){error.addSuppressed(cleanup);}
+            android.util.Log.w("AssistRecommendations","Could not write recommendation summary",error);
+            return false;
+        }
+    }
+
+    private static void writeContents(File pending,AssistEngine engine,String stamp,String ids,AssistRank.Result result)throws IOException{
+        try(FileOutputStream raw=new FileOutputStream(pending);
+            DataOutputStream out=new DataOutputStream(new BufferedOutputStream(raw))){
             out.writeInt(FORMAT);
             out.writeInt(BuildConfig.VERSION_CODE);
             out.writeUTF(engine.id);
             out.writeUTF(stamp);
             out.writeUTF(ids);
             out.writeInt(result.indexed);
+            out.writeInt(result.referenceIds.size());
+            long reference=0;
+            for(long id:result.referenceIds){
+                writeDelta(out,id-reference);
+                reference=id;
+            }
             out.writeInt(result.links.size());
             for(var link:result.links.entrySet()){
                 out.writeUTF(link.getKey());
@@ -414,21 +459,18 @@ final class AssistRecommendationCache {
                         int score=row.scores.scoreAt(i),rawScore=row.scores.rawAt(i);
                         if(score<0||score>RANK_MASK)throw new IOException("Invalid recommendation rank");
                         boolean adjusted=rawScore>=0&&rawScore!=score;
-                        out.writeShort(score|(source!=row.feature?HAS_SOURCE:0)|(adjusted?HAS_RAW:0));
+                        float fit=row.scores.fitAt(i);
+                        out.writeShort(score|(source!=row.feature?HAS_SOURCE:0)|(adjusted?HAS_RAW:0)|(fit>=0?HAS_FIT:0));
                         if(source!=row.feature)out.writeInt(featureCode(source));
                         if(adjusted)out.writeByte(rawScore);
+                        if(fit>=0)out.writeFloat(fit);
                         previous=id;
                     }
                 }
             }
             out.flush();
             if(raw.getChannel().position()>MAX_BYTES)throw new IOException("Recommendation summary is too large");
-            file.finishWrite(raw);
-            return true;
-        }catch(IOException error){
-            if(raw!=null)file.failWrite(raw);
-            android.util.Log.w("AssistRecommendations","Could not write recommendation summary",error);
-            return false;
+            raw.getFD().sync();
         }
     }
 }

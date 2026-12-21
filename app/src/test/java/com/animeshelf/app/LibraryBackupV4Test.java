@@ -233,6 +233,48 @@ public class LibraryBackupV4Test {
                         media.height,digest,AssistStore.pack(new byte[AssistEngine.HARUKA.outputs])});
     }
 
+    @Test public void personalArchives()throws Exception{
+        long implicit=f.db.createTag("JK"),disabled=f.db.createTag("jk"),custom=f.db.createTag("自定义");
+        AssistStore store=new AssistStore(f.db);
+        PersonalSettings.save(store,List.of(custom),true,2);
+        PersonalSettings.save(store,List.of(disabled),false,1);
+        store.reject(null,custom,List.of(fixture.item),false);
+        Uri current=Uri.fromFile(fixture.archive("personal"));
+        File database=File.createTempFile("cfg", ".db", f.c.getCacheDir());
+        JSONObject manifest;
+        try(ZipFile zip=new ZipFile(new File(current.getPath()))){
+            Files.write(database.toPath(),zip.getInputStream(zip.getEntry("library.db")).readAllBytes());
+            manifest=new JSONObject(new String(zip.getInputStream(zip.getEntry("manifest.json")).readAllBytes(),
+                    StandardCharsets.UTF_8)).put("schema",36);
+        }
+        try(SQLiteDatabase old=SQLiteDatabase.openDatabase(database.getPath(),null,SQLiteDatabase.OPEN_READWRITE)){
+            old.execSQL("ALTER TABLE assist_personal RENAME TO current_personal");
+            old.execSQL("CREATE TABLE assist_personal(tag_id INTEGER PRIMARY KEY REFERENCES tags(id) ON DELETE CASCADE,"
+                    +" enabled INTEGER NOT NULL)");
+            old.execSQL("INSERT INTO assist_personal SELECT tag_id,enabled FROM current_personal");
+            old.execSQL("DROP TABLE current_personal");
+            old.setVersion(36);
+        }
+        File previous=File.createTempFile("personal-previous-", ".zip", f.dir);
+        writeV4Zip(previous,manifest.toString().getBytes(StandardCharsets.UTF_8),Files.readAllBytes(database.toPath()),true,null);
+        Uri legacy=Uri.fromFile(previous);
+        for(Uri input:List.of(legacy,legacy,current)){
+            store.db().delete("assist_personal",null,null);
+            JSONObject stage=LibraryBackup.inspect(f.c,input);
+            try{
+                assertTrue(PersonalSettings.load(store).isEmpty());
+                LibraryBackup.restore(f.c,stage);
+                var settings=PersonalSettings.load(store);
+                boolean migrated=legacy.equals(input);
+                assertEquals(migrated?new PersonalSettings.Config(true,0):null,settings.get(implicit));
+                assertEquals(new PersonalSettings.Config(false,migrated?0:1),settings.get(disabled));
+                assertEquals(new PersonalSettings.Config(true,migrated?0:2),settings.get(custom));
+                assertEquals(1,NavigationMenu.scalar(f.db,"SELECT COUNT(*) FROM autotag_excluded WHERE tag_id="+custom
+                        +" AND media_id="+fixture.item.id));
+            }finally{LibraryBackup.discardStage(f.c,stage);}
+        }
+    }
+
     @Test public void dualArchivePreservesHarukaAndMappings()throws Exception{
         cacheHaruka();
         long tag=f.db.createTag("蓝天");

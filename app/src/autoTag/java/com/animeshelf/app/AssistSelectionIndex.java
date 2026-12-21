@@ -80,7 +80,12 @@ final class AssistSelectionIndex {
             int p=position(image.id);
             if(p<0)throw new IllegalArgumentException("图片不在本次选区");
             int raw=AssistRank.ratingCandidate(row.feature)?-1:row.scores.rawScore(image.id);
-            int bucket=raw<0||raw>255?256:ascending?raw:255-raw;
+            int bucket;
+            if(raw>=0&&raw<=255)bucket=ascending?raw:255-raw;
+            else{
+                float match=row.scores.fit(image.id);
+                bucket=match<0?Integer.MAX_VALUE:256+Math.round((ascending?match:1f-match)*1000000);
+            }
             keys[i++]=((long)bucket<<32)|p;
         }
         Arrays.sort(keys);

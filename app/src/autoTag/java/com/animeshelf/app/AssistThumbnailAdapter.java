@@ -29,6 +29,8 @@ final class AssistThumbnailAdapter extends RecyclerView.Adapter<AssistThumbnailA
     private boolean selectable;
     private final LongPredicate checked,alreadyTagged;
     private final LongFunction<Integer> modelScore;
+    private java.util.function.LongToDoubleFunction matchScore;
+    void matchScore(java.util.function.LongToDoubleFunction reader){matchScore=reader;}
     private final BiConsumer<Integer,Boolean> opened;
 
     AssistThumbnailAdapter(RecyclerView grid,List<Models.MediaItem> images,boolean selectable,LongPredicate checked,
@@ -147,12 +149,19 @@ final class AssistThumbnailAdapter extends RecyclerView.Adapter<AssistThumbnailA
         Integer raw=modelScore.apply(image.id);
         String percent=raw==null?"":AssistRank.percent(raw);
         if(raw!=null&&(raw==203||raw==242))percent=raw==203?"79.6%":"94.9%";
+        double fit=matchScore==null?-1:matchScore.applyAsDouble(image.id);
+        String match="";
+        if(fit>=0){
+            int digits=(int)Math.round(Math.min(1,fit)*100);
+            match=digits==100?"1.00":digits<10?"0.0"+digits:"0."+digits;
+        }
         boolean tagged=alreadyTagged.test(image.id);
-        tile.score.setText(percent);
-        tile.score.setVisibility(raw==null?View.GONE:View.VISIBLE);
+        tile.score.setText(fit<0?percent:raw==null?"匹配 "+match:percent+"\n匹配 "+match);
+        tile.score.setVisibility(raw==null&&fit<0?View.GONE:View.VISIBLE);
         tile.already.setVisibility(tagged?View.VISIBLE:View.GONE);
         tile.name=image.name;
-        tile.details=(tagged?"，已有此标签":"")+(raw==null?"":"，模型分 "+percent);
+        tile.details=(tagged?"，已有此标签":"")+(raw==null?"":"，模型分 "+percent)
+                +(fit<0?"":"，示例匹配值 "+match);
         bindChecked(tile,image.id);
         ThumbnailLoader.get(grid.getContext()).load(image,tile.picture,Math.min(edge(),256));
     }
@@ -196,6 +205,7 @@ final class AssistThumbnailAdapter extends RecyclerView.Adapter<AssistThumbnailA
             already.setPadding(Ui.dp(context,4),Ui.dp(context,2),Ui.dp(context,4),Ui.dp(context,2));
             box.addView(already,new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.START));
             score=new TextView(context);
+            score.setGravity(Gravity.END);
             score.setTextSize(12);
             score.setTextColor(0xffffffff);
             score.setBackgroundColor(0xbb202020);

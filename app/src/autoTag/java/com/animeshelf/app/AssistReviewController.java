@@ -55,10 +55,14 @@ final class AssistReviewController {
     }
 
     void chooseKnown(AssistRank.Row row) {
+        chooseKnown(row,state.home.source);
+    }
+
+    void chooseKnown(AssistRank.Row row,int scope) {
         String key = row.feature != null && (AssistRank.role(row.feature)
                 || AssistRank.artist(row.feature) || AssistRank.ratingCandidate(row.feature))
                 ? row.feature.key() : null;
-        choose(row, row.tag, key, row.title);
+        choose(row, row.tag, key, row.title, scope);
     }
 
     void discover(AssistRank.Row row) {
@@ -335,23 +339,23 @@ final class AssistReviewController {
         filter.run();
     }
 
-    private void choose(AssistRank.Row row, long tag, String feature, String name) {
+    private void choose(AssistRank.Row row, long tag, String feature, String name, int scope) {
         AssistDialogs.Navigator navigation = new AssistDialogs.Navigator();
         if (name.isEmpty()) { Ui.toast(activity, "请输入标签名称"); return; }
         AssistStore current = activity.currentStore();
         String stageKey = AssistRank.rowKey(tag, row.feature);
         AssistStore.Confirmation prior = state.staged.get(stageKey);
-        Set<Long> retained = AssistWorkflow.extras(activity.workflow().memory.edits.get(row.key()), prior);
+        Set<Long> retained = scope==0?AssistWorkflow.extras(activity.workflow().memory.edits.get(row.key()), prior):Set.of();
         String draft = state.reviewDrafts.getString(reviewKey(stageKey, name));
         AssistSelectionIndex index=activity.index();
         activity.read(() -> {
             Set<Long> extra = new HashSet<>(retained);
-            if (draft != null) {
+            if (draft != null && scope==0) {
                 try { extra.addAll(SelectionStore.read(activity, draft)); }
                 catch (IOException unavailable) { /* The review reports an expired draft when it opens. */ }
             }
             return current.reviewImages(index.candidates(row, extra), tag, row.tag > 0 ? null : feature, ignored -> {});
-        }, found -> { if(activity.index()==index&&navigation.active())showReview(row, tag, feature, name, found, navigation); });
+        }, found -> { if(activity.index()==index&&navigation.active())showReview(row, tag, feature, name, found, navigation,scope); });
     }
 
     String reviewKey(String stageKey, String name) {
@@ -390,7 +394,7 @@ final class AssistReviewController {
     }
 
     private void showReview(AssistRank.Row row, long tag, String feature, String name,
-                            AssistStore.ReviewImages found, AssistDialogs.Navigator navigation) {
+                            AssistStore.ReviewImages found, AssistDialogs.Navigator navigation,int scope) {
         if (activity.workflow().reviewing()) return;
         boolean artist = row.feature != null && AssistRank.artist(row.feature);
         boolean rating = AssistRank.ratingCandidate(row.feature);
@@ -412,7 +416,7 @@ final class AssistReviewController {
                 state.reviewDrafts.remove(draftKey);
             }
         }
-        activity.workflow().detail(row,tag,name,found,navigation,checked);
+        activity.workflow().detail(row,tag,name,found,navigation,checked,scope);
     }
 
     private static List<Long> mediaIds(List<Models.MediaItem> items) {

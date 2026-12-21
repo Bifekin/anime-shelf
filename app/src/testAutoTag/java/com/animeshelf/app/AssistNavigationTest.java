@@ -802,7 +802,7 @@ public class AssistNavigationTest {
             List<String> actual=new ArrayList<>();for(int n=0;n<menu.size();n++)actual.add(menu.getItem(n).getTitle().toString());
             List<String> expected=new ArrayList<>(List.of("模型与任务","模型任务管理"));
             expected.add("模型加速配置");
-            expected.addAll(List.of("标签映射与记录","标签映射","忽略与不符合",
+            expected.addAll(List.of("标签映射与记录","标签映射","个性化推荐","忽略与不符合",
                     "显示设置","翻译模型标签","显示置信度","显示标签数据线","仅显示已有标签","显示快捷加入",
                     "最低推荐张数","本批操作","批量加入高置信推荐","撤销上一批标签标注"));
             assertEquals(expected,actual);

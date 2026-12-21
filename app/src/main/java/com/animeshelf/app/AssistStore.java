@@ -89,7 +89,7 @@ public final class AssistStore {
         installCandidates(db);
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_mapping(feature TEXT PRIMARY KEY,tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE)");
         db.execSQL("CREATE INDEX IF NOT EXISTS assist_mapping_tag ON assist_mapping(tag_id)");
-        db.execSQL("CREATE TABLE IF NOT EXISTS assist_personal(tag_id INTEGER PRIMARY KEY REFERENCES tags(id) ON DELETE CASCADE,enabled INTEGER NOT NULL)");
+        PersonalSettings.install(db);
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_rejected(feature TEXT NOT NULL,media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,PRIMARY KEY(feature,media_id))");
         db.execSQL("CREATE INDEX IF NOT EXISTS assist_rejected_media ON assist_rejected(media_id)");
         db.execSQL("CREATE TABLE IF NOT EXISTS assist_ignore_tags(tag_id INTEGER PRIMARY KEY REFERENCES tags(id) ON DELETE CASCADE)");
@@ -510,7 +510,7 @@ public final class AssistStore {
         }
     }
     void personal(long tag,boolean enabled){
-        db().execSQL("INSERT OR REPLACE INTO assist_personal(tag_id,enabled) VALUES(?,?)",new Object[]{tag,enabled?1:0});
+        PersonalSettings.save(this,List.of(tag),enabled,null);
     }
     boolean rejected(String feature,long id){
         try(Cursor c=db().rawQuery("SELECT 1 FROM assist_rejected WHERE feature=? AND media_id=?",new String[]{feature,""+id})){return c.moveToFirst();}
@@ -617,9 +617,11 @@ public final class AssistStore {
                             ||(artist&&(!engine.supportsArtists()||characters.contains(tag))))
                         throw new IllegalArgumentException("请使用对应的候选类型确认标签");
                     List<Models.MediaItem> eligible=new ArrayList<>();
+                    int decisionAt=0;
                     for(Models.MediaItem m:c.images){
+                        boolean changedType=c.decision(decisionAt++)==Confirmation.PERSONAL&&characters.contains(tag);
                         String source=c.source(m.id);
-                        if(!rules.allows(c,source,tag,false)||!inputs.eligible(m,source,tag,artist,authors,artistPicked)){
+                        if(changedType||!rules.allows(c,source,tag,false)||!inputs.eligible(m,source,tag,artist,authors,artistPicked)){
                             if(approved!=null)throw new IllegalStateException("标注或映射范围已变化，请重新核对");
                             continue;
                         }
@@ -797,6 +799,13 @@ public final class AssistStore {
         return preview(decisions,created,true,cancelled);
     }
 
+    // Explicitly tapping a single ordinary tag may include examples without a model score.
+    Preview previewShortcut(Confirmation decision,BooleanSupplier cancelled){
+        if(decision.tag<=0||!decision.tracked||decision.feature!=null||decision.updateMapping)
+            throw new IllegalArgumentException("请重新核对目标标签");
+        return preview(List.of(decision),Set.of(),false,cancelled);
+    }
+
     private Preview preview(List<Confirmation> decisions,Set<Long> created,boolean automatic,BooleanSupplier cancelled){
         checkCancelled(cancelled);
         long visibility=com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision(),epoch=library.fileEpoch();
@@ -845,6 +854,7 @@ public final class AssistStore {
             int i=0;
             for(Models.MediaItem image:choice.images){
                 if(i++%READ_PAGE==0)checkCancelled(cancelled);
+                if(choice.decision(i-1)==Confirmation.PERSONAL&&characters.contains(id))continue;
                 String source=choice.source(image.id);
                 if(!rules.allows(choice,source,id,automatic))continue;
                 if(!inputs.eligible(image,source,id,artist,authors,artistPicked)){
@@ -859,7 +869,7 @@ public final class AssistStore {
             }
             total+=matched.size();
             if(!matched.isEmpty())accepted.add(new Confirmation(id,choice.feature,name,matched,
-                    !automatic&&choice.updateMapping,sources));
+                    !automatic&&choice.updateMapping,sources,choice.marksFor(matched)));
         }
         List<BatchTag> summary=new ArrayList<>();
         for(String key:grouped.keySet())if(!grouped.get(key).isEmpty())summary.add(new BatchTag(names.get(key),grouped.get(key).size(),added.get(key)));
@@ -932,6 +942,9 @@ public final class AssistStore {
         }
     }
     static final class Confirmation {
+        static final byte REVIEW=0, PERSONAL=1, HIGH=2;
+        // Parallel to images. Old drafts and hand-picked supplements default to REVIEW.
+        private final byte[] decisions;
         final long tag; final String feature,name; final List<Models.MediaItem> images;
         final boolean updateMapping;
         final Map<Long,String> sources;
@@ -942,10 +955,26 @@ public final class AssistStore {
         }
         Confirmation(long tag,String feature,String name,List<Models.MediaItem> images,boolean updateMapping,
                      Map<Long,String> sources){
+            this(tag,feature,name,images,updateMapping,sources,null);
+        }
+        Confirmation(long tag,String feature,String name,List<Models.MediaItem> images,boolean updateMapping,
+                     Map<Long,String> sources,byte[] marks){
+            if(marks!=null&&marks.length!=images.size())throw new IllegalArgumentException("选择记录不一致");
+            decisions=marks==null?null:marks.clone();
             this.tag=tag;this.feature=feature;this.name=name;this.images=List.copyOf(images);
             this.updateMapping=updateMapping;
             tracked=sources!=null;
             this.sources=sources==null?Map.of():Map.copyOf(sources);
+        }
+        byte decision(int index){return decisions==null?REVIEW:decisions[index];}
+        byte[] marksFor(List<Models.MediaItem> subset){
+            if(decisions==null)return null;
+            byte[] kept=new byte[subset.size()];
+            int at=0;
+            for(int i=0;i<images.size()&&at<kept.length;i++)
+                if(images.get(i).id==subset.get(at).id)kept[at++]=decisions[i];
+            if(at!=kept.length)throw new IllegalArgumentException("待应用清单已变更");
+            return kept;
         }
         String source(long imageId){return sources.getOrDefault(imageId,feature);}
         boolean artist(){return feature!=null&&feature.startsWith("artist:");}

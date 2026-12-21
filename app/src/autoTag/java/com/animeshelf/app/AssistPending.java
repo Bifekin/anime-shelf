@@ -354,7 +354,7 @@ final class AssistPending {
         if(rows.isEmpty()){Ui.toast(a,"当前范围没有可加入的推荐");return;}
         if(shortcut){
             Row row=rows.get(0);
-            if(flow.reviewing()||dialog!=null||flow.resolve(row.key())!=row){
+            if(flow.reviewing()||dialog!=null||flow.resolve(row.key())!=row&&!a.filteredRows().contains(row)){
                 Ui.toast(a,"推荐已变化，请重新选择");return;
             }
             var edit=flow.memory.edits.get(row.key());
@@ -481,6 +481,7 @@ final class AssistPending {
 
     private void prepare(String group,List<Row> rows,int percent,boolean shortcut){
         Scope scope=capture();
+        int sourceFilter=state.home.source;
         int ticket=++generation;
         TextView status=shortcut?null:loading(group+" · "+rows.size()+" 项");
         Set<Long> editedTargets=editedTargets(scope.edits());
@@ -504,7 +505,7 @@ final class AssistPending {
                             a.runOnUiThread(()->{
                                 if(valid(ticket))status.setText(a.getString(R.string.assist_pending_progress,group,done,eligible.size()));
                             });
-                        });
+                        },shortcut,sourceFilter);
                 a.runOnUiThread(()->{
                     if(shortcut){
                         finishShortcut(ticket,scope,rows.get(0),proposal,null);

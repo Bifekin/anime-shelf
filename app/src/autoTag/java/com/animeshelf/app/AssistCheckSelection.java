@@ -16,6 +16,7 @@ final class AssistCheckSelection {
     int filter,below,order,sample,offset;
     long anchor=-1;
     boolean initialized,joined,manual;
+    private int lastSource;
     private Set<Long> sampleIds=Collections.emptySet();
     private Change undo;
     private record Change(Set<Long> selected,Set<Long> included,Set<Long> excluded,
@@ -27,16 +28,24 @@ final class AssistCheckSelection {
     }
 
     void seed(List<MediaItem> images,AssistRank.Row row,AssistStore.Confirmation staged,Set<Long> prior){
+        seed(images,row,staged,prior,0);
+    }
+    void seed(List<MediaItem> images,AssistRank.Row row,AssistStore.Confirmation staged,Set<Long> prior,int source){
         Set<Long> valid=new HashSet<>();
         for(MediaItem image:images)valid.add(image.id);
-        if(!initialized){
-            if(staged!=null){
+        if(!initialized||lastSource!=source){
+            // A different source can expose a disjoint part of the same target. Keep
+            // explicit picks and removals, but don't add staged, out-of-scope photos.
+            boolean here=staged!=null&&(source==0||staged.images.stream().anyMatch(m->valid.contains(m.id)));
+            if(here){
                 for(MediaItem image:staged.images)if(valid.contains(image.id))selected.add(image.id);
                 // Old drafts contain positive decisions only. Do not regenerate unselected defaults.
                 for(MediaItem image:images)if(!selected.contains(image.id)&&row.scores.containsKey(image.id))
                     excluded.add(image.id);
                 included.addAll(selected);
             }else for(MediaItem image:images)if(row.scores.containsKey(image.id))selected.add(image.id);
+            if(manual)for(long id:included)if(valid.contains(id))selected.add(id);
+            lastSource=source;
             initialized=true;
         }
         // An earlier confirmation can still exclude an image the user has just reselected.

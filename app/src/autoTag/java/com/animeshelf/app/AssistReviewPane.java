@@ -67,6 +67,15 @@ final class AssistReviewPane {
         sheet.count.setTextSize(12);
         sheet.count.setPadding(0,0,0,dp(6));
         sheet.actions.setPadding(0,dp(6),0,0);
+        var config=a.getResources().getConfiguration();
+        if(config.screenWidthDp>config.screenHeightDp&&config.screenHeightDp<500){
+            // Leave enough height for at least one complete row including both score badges.
+            int spans=Math.min(7,Math.max(4,config.screenWidthDp/136));
+            ((androidx.recyclerview.widget.GridLayoutManager)sheet.grid.getLayoutManager()).setSpanCount(spans);
+        }else if(quick){
+            int spans=Math.min(6,Math.max(3,config.screenWidthDp/152));
+            ((androidx.recyclerview.widget.GridLayoutManager)sheet.grid.getLayoutManager()).setSpanCount(spans);
+        }
         if(quick){
             // Keep Previous and Skip anchored even when the primary action changes width.
             sheet.quickRow.removeView(sheet.more);
@@ -81,8 +90,6 @@ final class AssistReviewPane {
             footer.addView(navigation,new LinearLayout.LayoutParams(-2,-2));
             footer.addView(sheet.actions,new LinearLayout.LayoutParams(0,-2,1));
             sheet.body.addView(footer,slot,new LinearLayout.LayoutParams(-1,-2));
-            int columns=Math.min(6,Math.max(3,a.getResources().getConfiguration().screenWidthDp/152));
-            ((androidx.recyclerview.widget.GridLayoutManager)sheet.grid.getLayoutManager()).setSpanCount(columns);
             sheet.dialog.setCanceledOnTouchOutside(false);
         }else navigation=null;
     }
@@ -246,6 +253,7 @@ final class AssistReviewPane {
         rating=AssistRank.ratingCandidate(row.feature);
         unmapped=target.id()==0&&!rating;
         sheet.checked=edit.selected;
+        sheet.thumbnails.matchScore(flow.state.showConfidence&&row.scores.hasPersonal()?row.scores::fit:null);
         sheet.existing=new HashSet<>(result.tagged());
         sheet.images.clear();sheet.images.addAll(result.eligible());
         updateRetained();
@@ -259,6 +267,10 @@ final class AssistReviewPane {
                     &&(target.id()==row.tag||flow.memory.open.confirmed.contains(row.key()));
             updateStep();
         }else context.setVisibility(View.GONE);
+        if(row.scores.hasPersonal()){
+            context.setVisibility(View.VISIBLE);
+            if(!quick)context.setText(sourceSummary(row));
+        }
         bindTitle(label);
         sheet.editInViewer(id->flow.review.openReviewViewer(sheet,flow.review.reviewKey(stage,label),label,id));
         sheet.more.setVisibility(View.GONE);
@@ -316,8 +328,13 @@ final class AssistReviewPane {
     }
     private int threshold(){return prefs.getInt("singleConfidence",80);}
     private boolean hasScores(){
-        for(int i=0;i<row.scores.size();i++)if(row.scores.rawAt(i)>=0)return true;
-        return false;
+        return row.scores.rawCount()>0;
+    }
+    static String sourceSummary(Row row){
+        int models=row.scores.rawCount(),total=row.scores.size(),personal=0;
+        for(int i=0;i<total;i++)if(row.scores.fitAt(i)>=0)personal++;
+        if(models==0)return "个性化推荐 · "+personal+" 张";
+        return "模型 "+models+" · 个性化 "+personal+" · 重合 "+(models+personal-total)+" · 共 "+total+" 张";
     }
     private void updateStep(){
         String status=check.manual?(confirmed?"已确认 · 修改待确认":"调整待确认"):confirmed?"已确认":"待确认";
@@ -329,6 +346,7 @@ final class AssistReviewPane {
         if(confirmed&&!check.manual)
             line.append(status,new ForegroundColorSpan(GalleryPalette.accent(a)),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         else line.append(status);
+        if(row.scores.hasPersonal())line.append(row.scores.rawCount()>0?" · 混合":" · 个性化");
         context.setVisibility(View.VISIBLE);
         context.setText(line);
     }
@@ -447,6 +465,7 @@ final class AssistReviewPane {
         int pending=n-alreadySelected+retainedOutside;
         String text="已选 "+n+" / "+sheet.images.size()+" 张";
         if(check.hasFilter())text+=" · 当前显示 "+display+" 张";
+        else if(row.scores.hasPersonal())text+=" · 点此查看推荐依据";
         else if(!quick)text+=" · 点按勾选，长按看大图";
         if(!sheet.existing.isEmpty()||retainedOutside!=0){
             text+="\n本批 "+pending+" 张";
@@ -454,6 +473,8 @@ final class AssistReviewPane {
             if(retainedOutside>0)text+=" · 含已暂存的其他 "+retainedOutside+" 张";
         }
         sheet.count.setText(text);
+        sheet.count.setOnClickListener(row.scores.hasPersonal()?v->showEvidence():null);
+        sheet.count.setClickable(row.scores.hasPersonal());
         if(primary!=null){
             boolean remove=pending==0&&flow.state.staged.containsKey(stage);
             boolean compact=a.getResources().getConfiguration().screenWidthDp<370
@@ -537,12 +558,22 @@ final class AssistReviewPane {
             form.dismiss();action.accept(p);
         });
     }
+    private void showEvidence(){
+        if(loading||row==null||!row.scores.hasPersonal())return;
+        String summary=sourceSummary(row);
+        if(row.scores.rawCount()>0&&flow.state.showConfidence)
+            summary+="\n模型平均置信度 "+AssistRank.percent(row.scores.rawMean())+"（"+row.scores.rawCount()+" 张）";
+        if(flow.state.showConfidence)summary+="\n示例平均匹配值 "+String.format(Locale.ROOT,"%.2f",row.scores.fitMean());
+        summary+="\n\n仅示例命中需手动确认。点图片可调整本批选择，取消勾选不会记为不符合。";
+        new GalleryDialogBuilder(a).setTitle("推荐依据").setMessage(summary).setPositiveButton("知道了",null).show();
+    }
     private void options(){
         if(loading)return;
         PopupMenu popup=new PopupMenu(a,menu);
         Menu m=popup.getMenu();
         if(check.canUndo())link(m,"撤销上次选择",()->{check.undo();refreshChecks();});
-        link(m,"恢复模型默认",()->{check.reset(sheet.images,row);refreshChecks();});
+        if(row.scores.hasPersonal())link(m,"推荐依据",this::showEvidence);
+        link(m,row.scores.hasPersonal()?"恢复推荐默认":"恢复模型默认",()->{check.reset(sheet.images,row);refreshChecks();});
         if(!rating&&!unmapped)link(m,"同叠补图 · 仅本次选区",this::stacks);
         if(quick||unmapped)link(m,"标记不符合",this::correction);
         if((quick||unmapped)&&row.tag==target.id())link(m,"忽略标签",()->flow.review.ignoreMenu(row,rating,menu,sheet.dialog::dismiss));

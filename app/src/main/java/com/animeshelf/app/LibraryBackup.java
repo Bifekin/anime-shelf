@@ -1018,6 +1018,9 @@ public final class LibraryBackup {
             staged.beginTransaction();
             try{
                 staged.execSQL("PRAGMA defer_foreign_keys=ON");
+                if(presentTables.contains("assist_personal")){
+                    PersonalSettings.prepareArchive(staged,schema);
+                }
                 FolderMigration.writeMigrationSnapshot(staged,migrationRows);
                 requireSupportedMediaStates(staged,"media",true);
                 staged.execSQL("UPDATE media SET scan_token=0");

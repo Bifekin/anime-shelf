@@ -28,7 +28,17 @@ public class AssistFlowTest {
         features=AssistRank.load(context);store.start("run","scope");
     }
     private Models.MediaItem picture(String name,String path,String... scores){
-        Models.MediaItem m=new Models.MediaItem();m.name=name+".png";m.uri="content://test/"+m.name;
+        return pictureAt("content://test/"+name+".png",name,path,scores);
+    }
+    private int providerId;
+    private Models.MediaItem readable(String name,String path,String... scores){
+        org.robolectric.Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(
+                android.os.Build.VERSION.SDK_INT>=33?android.Manifest.permission.READ_MEDIA_IMAGES:
+                        android.Manifest.permission.READ_EXTERNAL_STORAGE);
+        return pictureAt("content://media/external_primary/images/media/"+(++providerId),name,path,scores);
+    }
+    private Models.MediaItem pictureAt(String uri,String name,String path,String... scores){
+        Models.MediaItem m=new Models.MediaItem();m.name=name+".png";m.uri=uri;
         m.relativePath=path;m.width=100;m.height=100;m.size=1024;m.dateModified=10;
         m=db.getMedia(db.upsertMedia(m));assertTrue(store.cache(m,name,AssistStore.pack(values(scores)),"run"));return m;
     }
@@ -179,7 +189,7 @@ public class AssistFlowTest {
         fail("Missing row "+prefix);
     }
     @Test public void oldIndexSupportsNewMappingAndPauseOnlyLeavesMissingOrChanged()throws Exception{
-        Models.MediaItem a=picture("a","Pictures/A/","kimono=245"),b=picture("b","Pictures/B/","kimono=233");
+        Models.MediaItem a=readable("a","Pictures/A/","kimono=245"),b=picture("b","Pictures/B/","kimono=233");
         long custom=db.createTag("新建传统服饰");store.map("kimono",custom);
         LibraryQuery all=new LibraryQuery(),folder=new LibraryQuery();folder.mode="folder";folder.folder="primary|Pictures/A";
         assertEquals(Set.of(a.id,b.id),AssistRank.backfill(store,features,all,custom,List.of(),Set.of(),()->false).scores().keySet());
@@ -198,15 +208,17 @@ public class AssistFlowTest {
         assertTrue(store.cache(db.getMedia(a.id),"edited",AssistStore.pack(values("night=245")),"resume"));
         assertEquals(Set.of(b.id),AssistRank.backfill(store,features,all,custom,List.of(),Set.of(),()->false).scores().keySet());
     }
-    @Test public void jkUsesOnlyConfirmedExamplesAndExplicitNegatives()throws Exception{
+    @Test public void newJkRequiresOptInAndUsesOnlyConfirmedExamplesAndExplicitNegatives()throws Exception{
         long jk=db.createTag("JK");
-        Models.MediaItem p1=picture("p1","Pictures/","serafuku=250","pleated_skirt=250","sailor_collar=200");
-        Models.MediaItem p2=picture("p2","Pictures/","serafuku=240","pleated_skirt=230","bow=188");
-        Models.MediaItem positive=picture("positive","Pictures/","serafuku=250","pleated_skirt=245","sailor_collar=180","bow=170");
-        Models.MediaItem negative=picture("negative","Pictures/","school_uniform=255","serafuku=243","blazer=230","necktie=228");
-        Models.MediaItem rejected=picture("rejected","Pictures/","serafuku=250","pleated_skirt=245","sailor_collar=180","bow=170");
+        Models.MediaItem p1=readable("p1","Pictures/","serafuku=250","pleated_skirt=250","sailor_collar=200");
+        Models.MediaItem p2=readable("p2","Pictures/","serafuku=240","pleated_skirt=230","bow=188");
+        Models.MediaItem positive=readable("positive","Pictures/","serafuku=250","pleated_skirt=245","sailor_collar=180","bow=170");
+        Models.MediaItem negative=readable("negative","Pictures/","school_uniform=255","serafuku=243","blazer=230","necktie=228");
+        Models.MediaItem rejected=readable("rejected","Pictures/","serafuku=250","pleated_skirt=245","sailor_collar=180","bow=170");
         assertTrue(forImages(positive,negative).known.isEmpty());
         db.addTagToMedia(p1.id,jk,"MANUAL",1);db.addTagToMedia(p2.id,jk,"MANUAL",1);
+        assertTrue(forImages(positive,negative).known.isEmpty());
+        PersonalSettings.save(store,List.of(jk),true,null);
         AssistRank.Row rec=forImages(positive,negative).known.stream().filter(r->r.tag==jk).findFirst().orElseThrow();
         assertEquals(Set.of(positive.id),rec.scores.keySet());
         store.reject(null,jk,List.of(rejected),false);assertTrue(forImages(positive).known.isEmpty());

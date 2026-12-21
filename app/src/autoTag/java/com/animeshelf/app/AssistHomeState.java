@@ -6,7 +6,8 @@ import android.os.Bundle;
 /** Persist display preferences, but never carry a review scope into a new selection. */
 final class AssistHomeState {
     static final int ALL=0, PENDING=1, STAGED=2;
-    int mode=PENDING, minimum;
+    static final int ANY_SOURCE=0, MODEL=1, PERSONAL=2;
+    int mode=PENDING, minimum, source;
     boolean existingOnly,shortcuts,newCharacters,newArtists,descending,sortChosen,includeNewInSearch;
 
     void load(Context context){
@@ -21,6 +22,8 @@ final class AssistHomeState {
     void restore(Bundle b){
         if(b==null)return;
         mode=b.getInt("reviewFilter",PENDING);
+        source=b.getInt("reviewSource",ANY_SOURCE);
+        if(source<ANY_SOURCE||source>PERSONAL)source=ANY_SOURCE;
         minimum=b.getInt("minimumMatches",0);
         newCharacters=b.getBoolean("newCharacters");
         newArtists=b.getBoolean("newArtists");
@@ -29,6 +32,7 @@ final class AssistHomeState {
 
     void save(Bundle b){
         b.putInt("reviewFilter",mode);
+        b.putInt("reviewSource",source);
         b.putInt("minimumMatches",minimum);
         b.putBoolean("newCharacters",newCharacters);
         b.putBoolean("newArtists",newArtists);

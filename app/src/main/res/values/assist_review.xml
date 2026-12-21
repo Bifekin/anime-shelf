@@ -11,4 +11,9 @@
     <string name="assist_read_error">读取失败 · %1$s</string>
     <string name="assist_review_sample">低于 80%% 的图片及最多 12 张高分图 · 第 %1$d 批</string>
     <string name="assist_selected_group">标签组 · %1$s</string>
+    <string name="assist_source_select">%1$s ▾</string>
+    <string name="personal_selection">已选 %1$d 项</string>
+    <string name="personal_selection_outside">已选 %1$d 项 · 筛选外 %2$d 项</string>
+    <string name="personal_disabled">已关闭「%1$s」</string>
+    <string name="personal_batch_count">本批入选 %1$d 张 · 含模型同时命中的图片</string>
 </resources>

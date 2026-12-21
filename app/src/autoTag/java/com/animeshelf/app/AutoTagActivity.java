@@ -11,6 +11,7 @@ import java.util.function.Consumer;
 
 public final class AutoTagActivity extends BaseGalleryActivity {
     private static final int IMPORT_MODEL=152, PICK_PAGE=96;
+    static final int PERSONAL=153;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Set<Long> checked=new LinkedHashSet<>();
     private final List<Long> examples=new ArrayList<>();
@@ -25,6 +26,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     private int page,totalCandidates,exampleCount;
     private long exclusionAfter;
     private boolean registered,busy,morePage,resultsVisible,refreshing,refreshQueued,artistResults;
+    private boolean useConfirmed;
     private record Found(List<Models.MediaItem> images,int examples,boolean artist) {}
     private String mode="results",scopeName="全库";
     private String pickerFilename="";
@@ -56,6 +58,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
             scopeName=saved==null?scopeLabel():saved.getString("scopeName",scopeLabel());
         }catch(Exception invalid){Ui.toast(this,"原来的识别范围不可用");finish();return;}
         if(saved!=null){
+            useConfirmed=saved.getBoolean("confirmedExamples");
             long[] selected=saved.getLongArray("examples");
             if(selected!=null)for(long id:selected)examples.add(id);
         }
@@ -87,6 +90,9 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         reject=rowButton(actions,"不符合",this::reject);
         skip=rowButton(actions,"跳过",this::skip);
         render();
+        if(getIntent().getBooleanExtra("showExclusions",false)){
+            mode="excluded";checked.clear();loadPage();
+        }
     }
     private Button rowButton(LinearLayout row,String title,Runnable action){
         Button button=Ui.button(this,title);button.setAllCaps(false);button.setMinWidth(0);button.setMinimumWidth(0);
@@ -104,9 +110,21 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         m.getMenu().add("模型任务").setOnMenuItemClickListener(item->{startActivity(new Intent(this,ModelTasksActivity.class));return true;});
         m.getMenu().add("查看已排除图片").setOnMenuItemClickListener(item->{mode="excluded";checked.clear();page=0;exclusionAfter=0;loadPage();return true;});
         if(!skipped.isEmpty())m.getMenu().add("重新显示本次跳过").setOnMenuItemClickListener(item->{skipped.clear();find();return true;});
-        m.getMenu().add("恢复使用已标注示例").setOnMenuItemClickListener(item->{examples.clear();backToResults();refresh();return true;});
+        m.getMenu().add("使用已标注示例").setOnMenuItemClickListener(item->{
+            examples.clear();useConfirmed=true;backToResults();find();return true;
+        });
+        if(useConfirmed)m.getMenu().add("恢复默认查找").setOnMenuItemClickListener(item->{
+            examples.clear();useConfirmed=false;backToResults();refresh();return true;
+        });
         m.getMenu().add("关联动漫识别特征").setOnMenuItemClickListener(item->{mapFeature();return true;});
-        m.getMenu().add("管理模型关联与示例推荐").setOnMenuItemClickListener(item->{manageAssist();return true;});
+        m.getMenu().add("解除模型关联").setOnMenuItemClickListener(item->{
+            TagUi.confirm(this,"解除手动关联？","保留已有标注和同名匹配。",()->
+                    work(()->{new AssistStore(db,engine).unmap(tag);return true;},ok->{Ui.toast(this,"已解除手动关联");find();}));
+            return true;
+        });
+        m.getMenu().add("管理模型关联与示例推荐").setOnMenuItemClickListener(item->{
+            PersonalActivity.open(this,tag,null);return true;
+        });
         m.getMenu().add("使用说明").setOnMenuItemClickListener(item->{
             new GalleryDialogBuilder(this).setTitle("查找待补标图片")
                     .setMessage("候选来自已识别图片。选择范围后点「识别图片」可补齐缺失结果。用已关联的模型特征查找，或参考已标注和手选的示例。长按预览，点按勾选。「不符合」会为当前标签排除图片，「跳过」只对本次生效。")
@@ -164,22 +182,6 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     private void next(){if(busy)return;page++;loadPage();}
     private String request(){return AssistScanService.scope(scope.json(),tag);}
     private String modelRequest(){return engine.request(request());}
-    private void manageAssist(){
-        AssistStore assist=new AssistStore(db,engine);
-        work(()->{
-            TagDraft draft=TagDraft.load(db,Collections.emptyList());
-            if(AssistRank.reservedRating(draft.label(tag)))throw new IllegalArgumentException("分级请单独维护");
-            return AssistRank.artistTags(assist,draft).contains(tag)?null:assist.personal().getOrDefault(tag,"JK".equalsIgnoreCase(draft.label(tag)));
-        },enabled->{
-            AlertDialog.Builder dialog=new GalleryDialogBuilder(this).setTitle("模型关联与示例推荐")
-                    .setNeutralButton("解除模型关联",(d,w)->work(()->{assist.unmap(tag);return true;},ok->{Ui.toast(this,"已解除手动关联");find();}))
-                    .setNegativeButton("取消",null);
-            if(enabled==null)dialog.setMessage("画师候选使用当前模型的画师词表。解除手动关联不会修改已经确认的画师标签。");
-            else dialog.setMessage("示例推荐会参考已确认的示例和排除记录。解除关联只移除手动设置。")
-                    .setPositiveButton(enabled?"关闭示例推荐":"开启示例推荐",(d,w)->work(()->{assist.personal(tag,!enabled);return true;},ok->Ui.toast(this,"设置已保存")));
-            dialog.show();
-        });
-    }
     private void mapFeature(){
         work(()->{
             TagDraft draft=TagDraft.load(db,Collections.emptyList());
@@ -208,6 +210,11 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     }
     @Override protected void onActivityResult(int code,int result,Intent data){
         super.onActivityResult(code,result,data);
+        if(code==PERSONAL&&result==RESULT_OK){
+            if(data!=null&&data.getBooleanExtra("showExclusions",false)){
+                mode="excluded";checked.clear();page=0;exclusionAfter=0;loadPage();
+            }else if(resultsVisible&&"results".equals(mode))find();
+        }
         if(code==IMPORT_MODEL&&result==RESULT_OK&&data!=null&&data.getData()!=null)
             AssistScanService.launch(this,modelRequest(),data.getData(),false);
     }
@@ -257,7 +264,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
             boolean artist=AssistRank.artistTags(assist,draft).contains(tag)||linked.stream().anyMatch(AssistRank::artist);
             if(artist&&!engine.supportsArtists())throw new IllegalArgumentException("当前模型不支持画师候选");
             if(artist&&linked.stream().noneMatch(AssistRank::artist))throw new IllegalArgumentException("请先在右上角关联当前模型的画师名称");
-            AssistRank.Backfill recognition=AssistRank.backfill(assist,vocabulary,current,tag,sample,hidden,stopped);
+            AssistRank.Backfill recognition=AssistRank.backfill(assist,vocabulary,current,tag,sample,hidden,stopped,useConfirmed);
             List<Long> ids=new ArrayList<>(recognition.scores().keySet());
             Map<Long,Models.MediaItem> media=new HashMap<>();
             for(Models.MediaItem item:store.media(ids))media.put(item.id,item);
@@ -291,7 +298,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     }
     private void apply(){
         if("examples".equals(mode)){
-            examples.clear();examples.addAll(checked);backToResults();refresh();return;
+            examples.clear();examples.addAll(checked);useConfirmed=false;backToResults();refresh();return;
         }
         List<Models.MediaItem> batch=picked();if(batch.isEmpty())return;
         if("excluded".equals(mode)){work(()->store.exclude(tag,batch,true),count->reviewed(batch,"已撤销 "+count+" 张的排除"));return;}
@@ -344,12 +351,12 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         reject.setEnabled(!busy&&!checked.isEmpty());skip.setEnabled(!busy&&!checked.isEmpty());grid.setEnabled(!busy);
         String text=picking?"勾选典型图片："+checked.size()+" / 16"+(images.isEmpty()?" · 当前没有匹配图片":""):!results?
                 "已排除 · 已选 "+checked.size()+(images.isEmpty()?" · 本页没有排除记录":""):
-                "已选 "+checked.size()+" 张 · "+(examples.isEmpty()?"使用已标注图片":("手选 "+examples.size()+" 张示例"));
+                "已选 "+checked.size()+" 张 · "+(examples.isEmpty()?(useConfirmed?"使用已标注示例":"默认查找"):("手选 "+examples.size()+" 张示例"));
         if(results&&resultsVisible&&artistResults){
             text="已选 "+checked.size()+" 张 · "+(images.isEmpty()?"没有把握足够的画师候选":"按画风推测，请核对署名或来源 · "+images.size()+" 个候选");
         }else if(results&&resultsVisible){
             text+="\n"+(exampleCount==0&&images.isEmpty()?"没有匹配结果，请确认当前范围和示例图片已识别":
-                    (exampleCount==0?"模型特征":("参考 "+exampleCount+" 张示例"))
+                    (exampleCount==0?"模型特征":exampleCount==1?"仅 1 张示例":("参考 "+exampleCount+" 张示例"))
                     +" · 显示 "+images.size()+" / "+totalCandidates+" 个候选 · 已跳过 "+skipped.size());
         }
         selection.setText(busy?"正在处理…":text);adapter.notifyDataSetChanged();
@@ -397,6 +404,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     }
     @Override public void onBackPressed(){if(busy)return;if(!"results".equals(mode)){backToResults();refresh();}else super.onBackPressed();}
     @Override protected void onSaveInstanceState(Bundle out){
+        out.putBoolean("confirmedExamples",useConfirmed);
         out.putLongArray("examples",examples.stream().mapToLong(Long::longValue).toArray());
         out.putString("request",request());out.putString("scopeName",scopeName);out.putLongArray("checked",checked.stream().mapToLong(Long::longValue).toArray());
         super.onSaveInstanceState(out);

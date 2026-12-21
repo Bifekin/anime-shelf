@@ -28,6 +28,13 @@ final class AssistAcceptance {
     static Result prepare(AssistStore store,AssistSelectionIndex index,List<AssistRank.Row> rows,int percent,
                           Map<String,AssistStore.Confirmation> staged,Map<String,Set<Long>> excluded,
                           BooleanSupplier cancelled,IntConsumer progress){
+        return prepare(store,index,rows,percent,staged,excluded,cancelled,progress,false,0);
+    }
+
+    static Result prepare(AssistStore store,AssistSelectionIndex index,List<AssistRank.Row> rows,int percent,
+                          Map<String,AssistStore.Confirmation> staged,Map<String,Set<Long>> excluded,
+                          BooleanSupplier cancelled,IntConsumer progress,boolean shortcut,int sourceFilter){
+        if(shortcut&&rows.size()>1)throw new IllegalArgumentException("快捷加入仅限当前标签");
         if(percent<0||percent>100)throw new IllegalArgumentException("置信度应在 0 到 100 之间");
         check(cancelled);
         var before=AssistRecommendationCache.reviewRevision(store);
@@ -50,13 +57,14 @@ final class AssistAcceptance {
             check(cancelled);
             int size=row.scores.size();
             total+=size;
-            if(row.tag<=0||row.feature==null||!AssistRank.linkable(row.feature)
+            boolean personal=shortcut&&row.scores.hasPersonal();
+            if(row.tag<=0||!personal&&(row.feature==null||!AssistRank.linkable(row.feature))
                     ||AssistRank.reservedRating(row.title)||ignoredTags.contains(row.tag)||!seen.add(row.key())){
                 unsupported+=size;
             }else if(protectedTags.contains(row.tag)||staged.containsKey(row.key())){
                 protectedCount+=size;
             }else{
-                boolean artist=AssistRank.artist(row.feature);
+                boolean artist=row.feature!=null&&AssistRank.artist(row.feature);
                 var blocked=excluded.getOrDefault(row.key(),Set.of());
                 var blockedTarget=excluded.getOrDefault("t"+row.tag,Set.of());
                 List<Models.MediaItem> images=new ArrayList<>();
@@ -65,9 +73,11 @@ final class AssistAcceptance {
                     if(i%AssistStore.READ_PAGE==0)check(cancelled);
                     int raw=row.scores.rawAt(i);
                     String source=row.scores.sourceAt(i);
-                    if(source==null||!passes(raw,percent)){insufficient++;continue;}
+                    boolean example=personal&&(source==null||sourceFilter==AssistHomeState.PERSONAL)&&row.scores.fitAt(i)>=0;
+                    if(example)source=null;
+                    if(!example&&(source==null||!passes(raw,shortcut?0:percent))){insufficient++;continue;}
                     long id=row.scores.idAt(i);
-                    if(blocked.contains(id)||blockedTarget.contains(id)||ignoredFeatures.contains(source)){
+                    if(blocked.contains(id)||blockedTarget.contains(id)||source!=null&&ignoredFeatures.contains(source)){
                         protectedCount++;
                         continue;
                     }
@@ -75,16 +85,24 @@ final class AssistAcceptance {
                     if(image==null||image.hidden){unsupported++;continue;}
                     if(artist&&artistImages.contains(id)){conflicts++;continue;}
                     images.add(image);
-                    sources.put(id,source);
+                    if(source!=null)sources.put(id,source);
                 }
-                if(!images.isEmpty())candidates.add(new AssistStore.Confirmation(row.tag,
-                        artist?row.feature.key():null,row.title,images,false,sources));
+                if(!images.isEmpty()){
+                    byte[] marks=new byte[images.size()];
+                    if(!shortcut)java.util.Arrays.fill(marks,AssistStore.Confirmation.HIGH);
+                    else if(personal)for(int j=0;j<images.size();j++)
+                        if(!sources.containsKey(images.get(j).id))marks[j]=AssistStore.Confirmation.PERSONAL;
+                    candidates.add(new AssistStore.Confirmation(row.tag,
+                            artist?row.feature.key():null,row.title,images,false,sources,marks));
+                }
             }
             progress.accept(++done);
         }
         check(cancelled);
         // Use a single grouped validation, including cross-artist conflicts and fresh database identities.
-        var approved=store.previewBatch(candidates,Set.of(),cancelled);
+        var approved=shortcut&&!candidates.isEmpty()&&rows.get(0).scores.hasPersonal()
+                ?store.previewShortcut(candidates.get(0),cancelled)
+                :store.previewBatch(candidates,Set.of(),cancelled);
         check(cancelled);
         var choices=new LinkedHashMap<String,AssistStore.Confirmation>();
         Set<Long> images=new HashSet<>(),tags=new HashSet<>();
@@ -105,7 +123,7 @@ final class AssistAcceptance {
             throw new IllegalStateException("推荐或图库已变化，请重新预览");
         int links=approved.total(),skipped=total-links;
         conflicts+=approved.conflicts();
-        StringBuilder summary=new StringBuilder("高置信 ≥").append(percent).append("% · ")
+        StringBuilder summary=new StringBuilder(shortcut?"快捷加入 · ":"高置信 ≥"+percent+"% · ")
                 .append(tags.size()).append(" 个标签 · ").append(images.size()).append(" 张图片")
                 .append("\n预计新增 ").append(links).append(" 条关联");
         for(var entry:counts.entrySet())summary.append("\n").append(entry.getKey()).append(" · ").append(entry.getValue()).append(" 条");

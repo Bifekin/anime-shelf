@@ -19,6 +19,7 @@ final class AssistWorkflow {
         final String group;
         final List<String> keys;
         final Map<String,Row> frozen=new HashMap<>();
+        int source;
         final Set<String> confirmed=new HashSet<>(),skipped=new HashSet<>();
         int at;
         Route(String name,List<String> keys){this.group=name;this.keys=keys;}
@@ -35,6 +36,7 @@ final class AssistWorkflow {
         final Map<String,AssistCheckSelection> edits=new LinkedHashMap<>();
         Route open;
         String single;
+        int singleSource;
         boolean edited;
     }
     final AssistActivity a;
@@ -184,16 +186,23 @@ final class AssistWorkflow {
         if(row==null||row.tag!=c.tag){
             Ui.toast(a,"该候选或映射已变化，请移出后重新核对");return;
         }
-        review.chooseKnown(row);
+        // Editing the pending list always shows the entire decision, even if home is filtered.
+        review.chooseKnown(row,AssistHomeState.ANY_SOURCE);
     }
     void start(String group,List<Row> rows,boolean recheck){
         if(!a.requireRecommendations()||reviewing())return;
         ArrayList<String> keys=new ArrayList<>();
-        for(Row row:rows)if(recheck==state.staged.containsKey(row.key()))keys.add(row.key());
+        for(Row row:rows){
+            Confirmation prior=state.staged.get(row.key());
+            boolean checked=prior!=null&&(state.home.source==0||
+                    prior.images.stream().anyMatch(image->row.scores.containsKey(image.id)));
+            if(recheck==checked)keys.add(row.key());
+        }
         if(keys.isEmpty()){Ui.toast(a,"当前分组没有可核对的项目");return;}
         Route route=new Route(group,List.copyOf(keys));
+        route.source=state.home.source;
         Route old=memory.resumes.get(group);
-        int pos=old==null||old.at>=old.keys.size()?-1:keys.indexOf(old.keys.get(old.at));
+        int pos=old==null||old.source!=route.source||old.at>=old.keys.size()?-1:keys.indexOf(old.keys.get(old.at));
         if(pos>=0&&(pos>0||old.at>0)){
             Row previous=resolve(keys.get(pos));
             new GalleryDialogBuilder(a).setTitle(group+" · "+keys.size()+" 项")
@@ -207,10 +216,13 @@ final class AssistWorkflow {
     }
     private void enter(Route route){
         if(reviewing()||!a.requireRecommendations())return;
-        for(String key:route.keys){
-            Row frozen=resolve(key);
-            if(frozen!=null)route.frozen.put(key,frozen);
-        }
+        route.frozen.clear();
+        if(route.source==0){
+            for(String key:route.keys){
+                Row frozen=resolve(key);
+                if(frozen!=null)route.frozen.put(key,frozen);
+            }
+        }else for(Row shown:a.filteredRows())route.frozen.put(shown.key(),shown);
         memory.open=route;
         memory.resumes.put(route.group,route);
         showCurrent();
@@ -222,6 +234,7 @@ final class AssistWorkflow {
         }
     }
     boolean active(){return memory.open!=null;}
+    int sourceFilter(){return active()?memory.open.source:memory.singleSource;}
     boolean reviewing(){return active()||memory.single!=null||pane!=null;}
     private String currentKey(){return active()?memory.open.keys.get(memory.open.at):memory.single;}
     void remember(){if(pane!=null)pane.remember();}
@@ -347,26 +360,37 @@ final class AssistWorkflow {
             else closed();
             return;
         }
+        int source=sourceFilter();
         Row item=active()?memory.open.frozen.getOrDefault(key,live):live;
         Target target=memory.mapped.getOrDefault(key,new Target(item.tag,item.title));
         AssistSelectionIndex index=a.index();
         AssistStore store=a.currentStore();
         AssistCheckSelection choice=memory.edits.get(key);
         Confirmation prior=state.staged.get(AssistRank.rowKey(target.id,item.feature));
-        Set<Long> retained=extras(choice,prior);
+        Set<Long> retained=source==0?extras(choice,prior):Set.of();
         if(pane!=null)pane.preparing(target.label);
 
         TaskUi.interactionWorker.execute(()->{
             if(ticket!=generation)return;
             try{
+                Row scoped=source==0?item:live.filtered(source);
+                if(scoped==null){
+                    a.runOnUiThread(()->{
+                        if(!current(ticket,index))return;
+                        if(active())unavailable("该来源已无可核对图片");
+                        else if(pane!=null)pane.sheet.navigation.close();
+                        else closed();
+                    });
+                    return;
+                }
                 Prepared result=ready!=null&&ready.index==index&&ready.key.equals(key)&&retained.isEmpty()
                         &&ready.revision.equals(AssistRecommendationCache.reviewRevision(store))
-                        ?ready:prepare(store,index,key,item,target,retained);
-                if(item!=live)result.found.eligible().removeIf(m->!live.scores.containsKey(m.id)&&!retained.contains(m.id));
+                        ?ready:prepare(store,index,key,scoped,target,retained);
+                if(scoped!=live)result.found.eligible().removeIf(m->!live.scores.containsKey(m.id)&&!retained.contains(m.id));
                 a.runOnUiThread(()->{
                     if(!current(ticket,index))return;
                     if(!valid(result,store)){a.refresh();return;}
-                    bind(item,target,result.found,new AssistDialogs.Navigator());
+                    bind(scoped,target,result.found,new AssistDialogs.Navigator());
                 });
             }catch(Exception error){
                 a.runOnUiThread(()->{
@@ -430,10 +454,14 @@ final class AssistWorkflow {
     }
 
     void detail(Row row,long id,String label,AssistStore.ReviewImages found,AssistDialogs.Navigator nav,Set<Long> restored){
+        detail(row,id,label,found,nav,restored,0);
+    }
+    void detail(Row row,long id,String label,AssistStore.ReviewImages found,AssistDialogs.Navigator nav,Set<Long> restored,int source){
         // A delayed individual read must not replace the current quick review or a newer sheet.
         if(disposed||paused||active()||memory.single!=null||pane!=null&&pane.sheet.navigation!=nav)return;
         String key=row.key();
         memory.single=key;
+        memory.singleSource=source;
         Target target=new Target(id,label);
         if(id!=row.tag)memory.mapped.put(key,target);
         if(restored!=null){
@@ -468,7 +496,7 @@ final class AssistWorkflow {
                 edit.selected.add(image.id);
             edit.joined=true;
         }
-        edit.seed(found.eligible(),row,prior,guard);
+        edit.seed(found.eligible(),row,prior,guard,sourceFilter());
         String draftKey=review.reviewKey(stage,target.label());
         String token=state.reviewDrafts.getString(draftKey);
         if(token!=null){
@@ -500,7 +528,7 @@ final class AssistWorkflow {
                 if(key!=null)sources.put(image.id,key);
             }
         }
-        return new Confirmation(c.tag,c.feature,c.name,List.copyOf(keep),c.updateMapping,sources);
+        return new Confirmation(c.tag,c.feature,c.name,List.copyOf(keep),c.updateMapping,sources,c.marksFor(keep));
     }
     void exclude(Row row,List<MediaItem> removed){
         Set<Long> ids=new HashSet<>();
@@ -533,20 +561,27 @@ final class AssistWorkflow {
         Map<Long,String> sources=new HashMap<>();
         LinkedHashMap<Long,MediaItem> keep=new LinkedHashMap<>();
         Confirmation prev=state.staged.get(key);
+        byte[] marks=new byte[(prev==null?0:prev.images.size())+selected.size()];
         if(prev!=null&&prev.tag==tag){
             Set<Long> shown=new HashSet<>();
             for(MediaItem image:view.sheet.images)shown.add(image.id);
-            for(MediaItem image:prev.images)if(!shown.contains(image.id)&&!blocked.contains(image.id)){
+            for(int i=0;i<prev.images.size();i++){
+                MediaItem image=prev.images.get(i);
+                if(shown.contains(image.id)||blocked.contains(image.id))continue;
+                marks[keep.size()]=prev.decision(i);
                 keep.put(image.id,image);
                 if(prev.sources.containsKey(image.id))sources.put(image.id,prev.sources.get(image.id));
             }
         }
         for(MediaItem image:selected){
             if(blocked.contains(image.id))continue;
-            keep.put(image.id,image);
             String source=row.scores.source(image.id);
-            if(source==null&&prev!=null)source=prev.sources.get(image.id);
-            if(source==null&&row.feature!=null&&AssistRank.linkable(row.feature))source=row.feature.key();
+            // An example or an added stack sibling has no implicit model feature.
+            if(row.scores.fit(image.id)>=0&&(source==null||sourceFilter()==AssistHomeState.PERSONAL)){
+                marks[keep.size()]=Confirmation.PERSONAL;
+                source=null;
+            }else if(source==null&&prev!=null)source=prev.sources.get(image.id);
+            keep.put(image.id,image);
             if(source!=null)sources.put(image.id,source);
         }
         boolean rating=AssistRank.ratingCandidate(row.feature);
@@ -556,7 +591,8 @@ final class AssistWorkflow {
             state.staged.remove(key);
             if(active())memory.open.confirmed.remove(currentKey());
         }else{
-            Confirmation decision=new Confirmation(tag,kind,target.label,List.copyOf(keep.values()),false,sources);
+            Confirmation decision=new Confirmation(tag,kind,target.label,List.copyOf(keep.values()),false,sources,
+                    Arrays.copyOf(marks,keep.size()));
             state.staged.put(key,decision);
             if(active())memory.quickConfirmed.add(decision);
         }
