@@ -58,6 +58,13 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     private Button button(LinearLayout parent,String title,Runnable action){
         return ui.action(parent,title,action);
     }
+    // Only labels on this window's panels need wallpaper contrast. Search fields,
+    // pills and the floating filter card retain their own opaque surfaces.
+    private TextView panelText(String label,float size,int color,boolean bold){
+        TextView text=ui.text(label,size,color,bold);
+        Ui.themeText(text,ui.bg);
+        return text;
+    }
     private LinearLayout strip(LinearLayout page){
         return ui.strip(page);
     }
@@ -131,10 +138,14 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         var fieldParams=new LinearLayout.LayoutParams(0,-2,1);fieldParams.setMargins(ui.dp(2),0,ui.dp(2),0);bar.addView(field,fieldParams);
         filters=ui.row();filters.setMinimumHeight(ui.dp(44));filters.setMinimumWidth(ui.dp(44));
         filters.setPadding(ui.dp(5),0,ui.dp(7),0);filters.setGravity(Gravity.CENTER);filters.setTag("filters");
-        filters.addView(ui.glyph("filter",android.graphics.Color.WHITE,19,23));
+        ImageView filterIcon=ui.glyph("filter",android.graphics.Color.WHITE,19,23);
+        filters.addView(filterIcon);
+        ThemeLayers.icon(filterIcon,ui.head);
         var config=getResources().getConfiguration();
         if(config.screenWidthDp>=360&&config.fontScale<=1.2f){
-            filters.addView(ui.text(getString(R.string.live_search_filter),14,android.graphics.Color.WHITE,false));
+            TextView label=ui.text(getString(R.string.live_search_filter),14,android.graphics.Color.WHITE,false);
+            filters.addView(label);
+            Ui.themeText(label,ui.head);
         }
         badge=ui.text("",11,ui.accent,true);badge.setGravity(Gravity.CENTER);badge.setMinWidth(ui.dp(17));badge.setMinHeight(ui.dp(16));
         badge.setBackground(ui.shape(ui.bg,4,0));badge.setPadding(ui.dp(3),0,ui.dp(3),0);
@@ -153,9 +164,11 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         tabs=strip(page);chips=strip(page);
         shortcutsBar=new SearchWrap(this);
         shortcutsBar.setPadding(ui.dp(13),ui.dp(6),ui.dp(13),ui.dp(6));
+        Ui.themeOverlay(shortcutsBar,ui.bg);
         page.addView(shortcutsBar,new LinearLayout.LayoutParams(-1,-2));
         suggestions=strip(page);
         ((HorizontalScrollView)tabs.getParent()).setFillViewport(true);
+        Ui.themeOverlay((View)tabs.getParent(),ui.bg);
         tabs.setPadding(ui.dp(5),0,ui.dp(5),ui.dp(1));
         var divider=new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{
                 new android.graphics.drawable.ColorDrawable(ui.rule)});
@@ -166,7 +179,8 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             rail.setMinimumHeight(ui.dp(32));
         }
         LinearLayout actions=ui.row();actions.setMinimumHeight(ui.dp(45));
-        status=ui.text("",ui.narrow?12:13,ui.muted,false);status.setPadding(ui.dp(14),0,0,0);
+        Ui.themeOverlay(actions,ui.bg);
+        status=panelText("",ui.narrow?12:13,ui.muted,false);status.setPadding(ui.dp(14),0,0,0);
         actions.addView(status,new LinearLayout.LayoutParams(0,-2,1));
         if(returnDraft){
             Button save=button(actions,"应用",this::saveQuery);
@@ -176,26 +190,20 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         open.setTextColor(ui.accent);
         var mark=ui.drawable("select",ui.accent);mark.setBounds(0,0,ui.dp(17),ui.dp(17));
         open.setCompoundDrawables(mark,null,null,null);open.setCompoundDrawablePadding(ui.dp(5));
+        Ui.themeText(open,ui.bg);
         more=ui.icon(actions,"more",getString(R.string.live_search_more),ui.ink,this::menu);
+        ThemeLayers.icon(more,ui.bg);
         page.addView(actions);
         scroll=new ScrollView(this);list=TagUi.column(this);scroll.addView(list);
+        Ui.themeOverlay(list,ui.bg);
         page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         grid=new MediaRecyclerView(this);adapter=new MediaAdapter(this);grid.setMediaAdapter(adapter);
         grid.setMediaColumns(MediaRecyclerView.adaptiveColumns(this,getSharedPreferences("display",0).getInt("columns",3)));
         grid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(this));
         page.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
         setContentView(page);
-        getWindow().setStatusBarColor(ui.head);getWindow().setNavigationBarColor(ui.bg);
-        Ui.applySystemBarContrast(getWindow(),false,android.graphics.Color.luminance(ui.bg)>.5f);
-        page.setBackgroundColor(ui.bg);
-        page.setOnApplyWindowInsetsListener((v,insets)->{
-            int top=insets.getSystemWindowInsetTop();
-            var paint=new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{
-                    new android.graphics.drawable.ColorDrawable(ui.bg),new android.graphics.drawable.ColorDrawable(ui.head)});
-            paint.setLayerHeight(1,top);paint.setLayerGravity(1,Gravity.TOP|Gravity.FILL_HORIZONTAL);
-            v.setBackground(paint);return v.onApplyWindowInsets(insets);
-        });
-        page.requestApplyInsets();
+        // Redispatching IME insets changes the foreground, not the wallpaper drawable.
+        Ui.pageChrome(this,getWindow(),page,ui.bg);
         pager=new PagedGrid(this,grid,adapter,count->{
             if(!pager.ready()||stopped)return;
             ready=true;
@@ -332,6 +340,10 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         ui.tool(button(shortcutsBar,getString(R.string.sf_score),()->showFilters(SearchDraft.COMMON)),null,items.contains("rating"));
         ui.tool(button(shortcutsBar,getString(R.string.sf_stack),()->showFilters(SearchDraft.COMMON)),null,items.contains("stack"));
         ui.tool(button(shortcutsBar,getString(R.string.studio_rules),this::advanced),"fields",!spec.advanced.isEmpty());
+        for(int i=0;i<shortcutsBar.getChildCount();i++){
+            View shortcut=shortcutsBar.getChildAt(i);
+            if(shortcut instanceof Button b&&!b.isSelected())Ui.themeText(b,ui.bg);
+        }
         filters.setContentDescription(getString(R.string.live_search_filter)+" "+count+" · "+getString(R.string.sf_reset_hint));
         tabs.removeAllViews();chips.removeAllViews();
         showStrip(tabs,spec.active());showStrip(chips,count>0);
@@ -400,6 +412,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
                 underline.setLayerSize(0,ui.dp(25),ui.dp(3));underline.setLayerGravity(0,Gravity.CENTER_HORIZONTAL|Gravity.BOTTOM);
                 b.setBackground(underline);
             }
+            Ui.themeText(b,ui.bg);
         }
     }
     private void dispatch(){
@@ -427,9 +440,9 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
                     for(var hit:hits)showHit(hit);
                     if(lookup.hasSmartHints())deferSmartHints(lookup,n,revision);
                     if(category==5)for(var field:List.of(GlobalSearch.Category.METADATA,GlobalSearch.Category.STATUS,GlobalSearch.Category.MODELS))
-                        if(request.fields.contains(field))button(list,"按"+field.label+"查看图片",()->{
+                        if(request.fields.contains(field))Ui.themeText(button(list,"按"+field.label+"查看图片",()->{
                             spec.fields.clear();spec.fields.add(field);apply(spec);
-                        });
+                        }),ui.bg);
                 });
             }catch(Exception ex){runOnUiThread(()->{if(valid(n)&&category>1)status.setText(SidecarManager.message(ex));});}
         });
@@ -460,10 +473,12 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         if(tab==0)ui.split(row,hit.label(),glyph,false,false,visit);
         else{
             row.addView(ui.glyph(glyph,ui.accent));
-            button(row,hit.label(),visit).setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+            Button label=button(row,hit.label(),visit);
+            label.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+            Ui.themeText(label,ui.bg);
         }
         if(tab==0)ui.pillIcon(row,"add",getString(R.string.live_search_add)+hit.label(),ui.accent,()->add(hit));
-        else ui.icon(row,"add",getString(R.string.live_search_add)+hit.label(),ui.accent,()->add(hit));
+        else ThemeLayers.icon(ui.icon(row,"add",getString(R.string.live_search_add)+hit.label(),ui.accent,()->add(hit)),ui.bg);
     }
     private void add(SearchCandidates.Hit hit){
         spec.filters.put(hit.key(),hit.label());spec.term="";apply(spec);MediaBrowseUi.focusSearch(input);
@@ -493,7 +508,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     private void record(){if(history!=null)history.record(spec);}
     private LinearLayout section(int label){
         LinearLayout row=ui.row();row.setMinimumHeight(ui.dp(40));list.addView(row);
-        TextView heading=ui.text(getString(label),15,ui.ink,true);
+        TextView heading=panelText(getString(label),15,ui.ink,true);
         heading.setAccessibilityHeading(true);
         row.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
         return row;
@@ -522,11 +537,11 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         if(normal){
             LinearLayout recentTitle=section(R.string.live_search_recent);
             if(history.recent.isEmpty()){
-                TextView state=ui.text(getString(history.enabled?R.string.studio_empty:R.string.studio_paused),12,ui.muted,false);
+                TextView state=panelText(getString(history.enabled?R.string.studio_empty:R.string.studio_paused),12,ui.muted,false);
                 state.setMaxLines(2);
                 recentTitle.addView(state);
             }
-            ui.icon(recentTitle,"moreHorizontal",getString(R.string.live_search_history),ui.ink,19,48,()->historyMenu(recentTitle));
+            ThemeLayers.icon(ui.icon(recentTitle,"moreHorizontal",getString(R.string.live_search_history),ui.ink,19,48,()->historyMenu(recentTitle)),ui.bg);
             if(!history.recent.isEmpty()){
                 LinearLayout recentRow=new SearchWrap(this);
                 list.addView(recentRow);
@@ -570,7 +585,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             apply(spec);
             });
         }
-        button(header,getString(R.string.sf_edit),()->{
+        Button edit=button(header,getString(R.string.sf_edit),()->{
             List<String> next=new ArrayList<>(history.quick);
             boolean[] checked=new boolean[SearchHistory.shortcuts.size()];
             for(int i=0;i<checked.length;i++)checked[i]=next.contains(SearchHistory.shortcuts.get(i));
@@ -578,21 +593,23 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
                     (d,i,on)->{String key=SearchHistory.shortcuts.get(i);if(on)next.add(key);else next.remove(key);})
                     .setPositiveButton(R.string.live_search_apply,(d,i)->{history.quick.clear();history.quick.addAll(next);history.persist();home();})
                     .setNegativeButton(getString(R.string.live_search_cancel),null).show();
-        }).setTextColor(ui.accent);
+        });
+        edit.setTextColor(ui.accent);
+        Ui.themeText(edit,ui.bg);
         if(normal&&!pinned.isEmpty()&&!returnDraft){
-            TextView title=ui.text("置顶智能相册",16,ui.ink,true);
+            TextView title=panelText("置顶智能相册",16,ui.ink,true);
             title.setPadding(0,ui.dp(16),0,ui.dp(6));list.addView(title);
             for(var entry:pinned.entrySet()){
                 long id=entry.getKey();String name=entry.getValue();
                 LinearLayout row=ui.row();list.addView(row);
                 row.addView(ui.glyph("pin",ui.accent));
-                TextView label=ui.text(name==null?"相册已删除":name,14,ui.ink,false);
+                TextView label=panelText(name==null?"相册已删除":name,14,ui.ink,false);
                 label.setPadding(ui.dp(6),ui.dp(12),0,ui.dp(12));row.addView(label,new LinearLayout.LayoutParams(0,-2,1));
                 label.setOnClickListener(v->{
                     if(name!=null)startActivity(new Intent(this,GalleryActivity.class).putExtra("mode","smart")
                             .putExtra("id",id).putExtra("title",name));
                 });
-                ui.icon(row,"close","取消置顶",ui.muted,()->{SearchHistory.pin(this,id,false);loadHistory();});
+                ThemeLayers.icon(ui.icon(row,"close","取消置顶",ui.muted,()->{SearchHistory.pin(this,id,false);loadHistory();}),ui.bg);
             }
         }
         if(!normal||history.saved.isEmpty())return;
@@ -605,17 +622,17 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             ImageView glyph=ui.glyph(entry.pinned()?"pin":"bookmark",ui.accent,19,36);
             glyph.setBackground(ui.shape(ui.tint,11,0));row.addView(glyph);
             LinearLayout info=TagUi.column(this);info.setPadding(ui.dp(12),ui.dp(5),0,ui.dp(5));
-            info.addView(ui.text(entry.name(),14,ui.ink,false));
+            info.addView(panelText(entry.name(),14,ui.ink,false));
             String summary;
             try{SearchSpec saved=SearchSpec.parse(entry.query());summary=(saved.legacy?"兼容搜索 · ":"")+ui.summary(saved);}
             catch(RuntimeException invalid){summary="条件已损坏 · 点按修复";}
-            TextView subtitle=ui.text(summary,12,ui.muted,false);
+            TextView subtitle=panelText(summary,12,ui.muted,false);
             subtitle.setPadding(0,ui.dp(3),0,0);info.addView(subtitle);
             info.setMinimumHeight(ui.dp(55));info.setGravity(Gravity.CENTER_VERTICAL);
             info.setOnClickListener(v->openSaved(entry));
             glyph.setOnClickListener(v->info.performClick());
             row.addView(info,new LinearLayout.LayoutParams(0,-2,1));
-            ui.icon(row,"moreHorizontal",getString(R.string.live_search_manage)+" "+entry.name(),ui.ink,19,40,
+            ImageButton menu=ui.icon(row,"moreHorizontal",getString(R.string.live_search_manage)+" "+entry.name(),ui.ink,19,40,
                     ()->new GalleryDialogBuilder(this).setItems(new String[]{"改名","编辑",entry.pinned()?"取消置顶":"置顶","删除"},(d,i)->{
                 if(i==0){name(entry.name(),value->{history.saved.set(history.saved.indexOf(entry),entry.update(value,entry.query(),entry.pinned()));history.persist();home();});return;}
                 if(i==1){editing=entry;openSaved(entry);return;}
@@ -623,6 +640,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
                 else history.saved.remove(entry);
                 history.persist();home();
             }).show());
+            ThemeLayers.icon(menu,ui.bg);
         }
     }
     private void name(String initial,Consumer<String> save){

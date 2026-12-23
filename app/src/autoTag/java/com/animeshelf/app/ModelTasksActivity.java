@@ -35,6 +35,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
         moreMenu.setVisibility(selected==0?View.VISIBLE:View.GONE);
         root.addView(bar);
         scroll=new ScrollView(this);
+        Ui.themeOverlay(scroll,GalleryTone.of(this).settings);
         scroll.setFillViewport(true);
         body=TagUi.column(this);
         body.setPadding(0,0,0,Ui.dp(this,12));
@@ -183,6 +184,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
                 prev.setEnabled(page>0);
                 prev.setOnClickListener(v->go(0,page-1));
                 TextView pageText=Ui.muted(this,"第 "+(page+1)+" 页");
+                Ui.themeText(pageText,GalleryTone.of(this).settings);
                 pageText.setGravity(Gravity.CENTER);
                 Button next=Ui.button(this,"下一页");
                 next.setEnabled(hasNext);

@@ -146,7 +146,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         LinearLayout toolbar = Ui.toolbar(this, "推荐标签", null, null);
         root.addView(toolbar);
         refreshBar = TagUi.column(this);
-        refreshBar.setBackgroundColor(getColor(R.color.surface));
+        Ui.themePanel(refreshBar, getColor(R.color.surface));
         refreshStatus = SettingsUi.note(this, "");
         refreshStatus.setPadding(Ui.dp(this, 16), Ui.dp(this, 4), Ui.dp(this, 16), Ui.dp(this, 4));
         refreshStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -178,6 +178,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         statusRow.setGravity(Gravity.CENTER_VERTICAL);
         statusRow.setPadding(Ui.dp(this, 16), Ui.dp(this, 4), Ui.dp(this, 16), Ui.dp(this, 8));
         status = Ui.muted(this, "");
+        Ui.themeText(status, GalleryTone.of(this).page);
         statusRow.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
         retry = Ui.button(this, "重试");
         retry.setVisibility(View.GONE);
@@ -198,6 +199,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         scan.setOnClickListener(v -> scan());
 
         FrameLayout listBody = new FrameLayout(this);
+        Ui.themeOverlay(listBody, GalleryTone.of(this).page);
         rows = new RecyclerView(this);
         rows.setLayoutManager(new LinearLayoutManager(this));
         rows.setItemAnimator(null);
@@ -215,6 +217,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         root.addView(listBody, new LinearLayout.LayoutParams(-1, 0, 1));
 
         TextView batchStatus = Ui.muted(this, "");
+        Ui.themeText(batchStatus, Color.TRANSPARENT);
         batchStatus.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
         batchStatus.setVisibility(View.GONE);
         batchStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -224,6 +227,8 @@ public final class AssistActivity extends BaseGalleryActivity {
         confirmed.setGravity(Gravity.CENTER);
         confirmed.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
         LinearLayout footer = new LinearLayout(this);
+        Ui.themeOverlay(footer, GalleryTone.of(this).card);
+        Ui.themeText(confirmed, GalleryTone.of(this).card);
         footer.setId(R.id.selectionBar);
         footer.setGravity(Gravity.CENTER_VERTICAL);
         footer.setPadding(Ui.dp(this, 14), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 4));

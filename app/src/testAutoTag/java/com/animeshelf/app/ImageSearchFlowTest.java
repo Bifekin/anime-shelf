@@ -302,6 +302,34 @@ public class ImageSearchFlowTest {
     }
 
     @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void hiddenSourceKeepsWallpaperOffUntilAnOrdinaryPictureReplacesIt() throws Exception {
+        Models.MediaItem hidden=readableImage("private-source");
+        Models.MediaItem ordinary=readableImage("ordinary-source");
+        db.getWritableDatabase().execSQL("UPDATE media SET hidden=1 WHERE id=?",new Object[]{hidden.id});
+        assertFalse(com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp());
+        Intent intent=new Intent(context,ImageSearchActivity.class).putExtra("imageSearchSource",hidden.id);
+        try(var host=Robolectric.buildActivity(ImageSearchActivity.class,intent).setup().visible()){
+            ImageSearchActivity activity=host.get();
+            BaseGalleryActivity page=activity;
+            assertTrue(page.themeArtRestricted());
+            settleSearch(activity);
+            Models.MediaItem source=ReflectionHelpers.getField(activity,"sourceMedia");
+            assertNotNull(source);
+            assertTrue(source.hidden);
+            assertTrue(page.themeArtRestricted());
+            assertTrue(ActivitySmokeTest.text(activity.getWindow().getDecorView(),"选图").performClick());
+            var pick=Shadows.shadowOf(activity).getNextStartedActivityForResult();
+            assertNotNull(pick);
+            activity.onActivityResult(pick.requestCode,android.app.Activity.RESULT_OK,
+                    new Intent().putExtra(ImageSearchPickerActivity.IMAGE_ID,ordinary.id));
+            settleSearch(activity);
+            source=ReflectionHelpers.getField(activity,"sourceMedia");
+            assertEquals(ordinary.id,source.id);
+            assertFalse(page.themeArtRestricted());
+        }
+    }
+
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
     public void similaritySettingChangesResultsAndSurvivesRecreation() throws Exception {
         Models.MediaItem query=readableImage("threshold-query");
         Models.MediaItem loose=image("loose","Pictures/B/"),balanced=image("balanced","Pictures/B/");

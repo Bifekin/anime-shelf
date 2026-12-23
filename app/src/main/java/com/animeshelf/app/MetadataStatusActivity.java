@@ -81,9 +81,14 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         root.addView(bar);
 
         LinearLayout heading=new LinearLayout(this);heading.setOrientation(LinearLayout.VERTICAL);
+        int settings=GalleryTone.of(this).settings;
+        Ui.themeOverlay(heading,settings);
         heading.setPadding(Ui.dp(this,16),Ui.dp(this,12),Ui.dp(this,16),Ui.dp(this,10));
         summary=Ui.title(this,"正在读取保存状态…",16);summary.setTypeface(summary.getTypeface(),Typeface.NORMAL);heading.addView(summary);
         runNote=Ui.muted(this,"");runNote.setTextSize(13);runNote.setPadding(0,Ui.dp(this,4),0,0);runNote.setVisibility(View.GONE);heading.addView(runNote);
+
+        Ui.themeText(summary,settings);
+        Ui.themeText(runNote,settings);
 
         // Compact active batch controls (shown only when a batch is active)
         batchActionRow=new SearchWrap(this);
@@ -126,6 +131,7 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         root.addView(heading);SettingsUi.divider(root);
 
         scroll=new ScrollView(this);
+        Ui.themeOverlay(scroll,settings);
         scroll.setFillViewport(true);
         body=new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -144,6 +150,7 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
         pagerBar.setVisibility(View.GONE);
         previousBtn=Ui.button(this,"上一页");nextBtn=Ui.button(this,"下一页");
         pageLabel=Ui.muted(this,"第 1 页");pageLabel.setGravity(Gravity.CENTER);
+        Ui.themeText(pageLabel,settings);
         pageLabel.setPadding(Ui.dp(this,8),0,Ui.dp(this,8),0);
         pagerBar.addView(previousBtn,new LinearLayout.LayoutParams(-2,-2));
         pagerBar.addView(pageLabel,new LinearLayout.LayoutParams(-2,-2));

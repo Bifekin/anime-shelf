@@ -157,6 +157,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         });
         target.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
         target.setPadding(ui.side,dp(3),ui.side,dp(3));
+        Ui.themeText(target,Color.TRANSPARENT);
         root.addView(target,new LinearLayout.LayoutParams(MATCH_PARENT,WRAP_CONTENT));
         searchBox=ui.row();
         searchBox.setBackground(ui.shape(ui.tone,5,ui.rule));
@@ -199,9 +200,11 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         categories.addView(filter);root.addView(categories);
         summary=Ui.muted(this,"");
         summary.setPadding(ui.side,dp(6),ui.side,dp(7));summary.setTextColor(ui.muted);
+        Ui.themeText(summary,Color.TRANSPARENT);
         root.addView(summary);
         ui.line(root,0);
         var body=new FrameLayout(this);
+        Ui.themeOverlay(body,ui.bg);
         list=new SafeFastScrollListView(this);
         list.setFastScrollEnabled(true);
         list.setDivider(new android.graphics.drawable.ColorDrawable(ui.rule));list.setDividerHeight(Math.max(1,dp(1)));
@@ -224,12 +227,14 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         });
         body.addView(list);
         empty=ui.text("",14,ui.muted,false);
+        Ui.themeText(empty,ui.bg);
         empty.setGravity(Gravity.CENTER);empty.setPadding(ui.side,0,ui.side,0);
         body.addView(empty,new FrameLayout.LayoutParams(-1,-1));
         root.addView(body,new LinearLayout.LayoutParams(-1,0,1));
-        foot=TagUi.column(this);foot.setBackgroundColor(ui.tone);foot.setId(R.id.selectionBar);
+        foot=TagUi.column(this);Ui.themePanel(foot,ui.tone);foot.setId(R.id.selectionBar);
         foot.setPadding(ui.side,dp(5),ui.side,dp(7));
         subtitle=ui.text("",12,ui.muted,false);
+        Ui.themeText(subtitle,ui.tone);
         foot.addView(subtitle);
         buttons=new SearchWrap(this,Gravity.END,4);
         foot.addView(buttons,new LinearLayout.LayoutParams(MATCH_PARENT,WRAP_CONTENT));

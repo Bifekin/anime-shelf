@@ -27,6 +27,7 @@ public final class ExcludedFoldersActivity extends BaseGalleryActivity {
         page.addView(SettingsUi.toolbar(this,"排除文件夹"));
 
         ScrollView scroll=new ScrollView(this);
+        Ui.themeOverlay(scroll,GalleryTone.of(this).settings);
         LinearLayout body=new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.addView(option("排除以「.」开头的文件夹",FolderRules.DOT_DIRECTORIES));
@@ -46,6 +47,7 @@ public final class ExcludedFoldersActivity extends BaseGalleryActivity {
         check.setPadding(Ui.dp(this,12),0,Ui.dp(this,12),0);
         check.setMinHeight(Ui.dp(this,44));
         check.setText(title);
+        Ui.themeText(check,GalleryTone.of(this).settings);
         check.setChecked(FolderRules.excludeDot(this,key));
         check.setOnCheckedChangeListener((button,value)->{
             FolderRules.settings(this).edit().putBoolean(key,value).apply();
@@ -89,7 +91,10 @@ public final class ExcludedFoldersActivity extends BaseGalleryActivity {
         TextView path=Ui.muted(this,folder.getAbsolutePath()+(direct?"\n仅直属媒体":""));
         path.setTextColor(getColor(R.color.settings_secondary));
         path.setTextSize(12);
-        labels.addView(Ui.title(this,name,16));
+        TextView heading=Ui.title(this,name,16);
+        Ui.themeText(heading,GalleryTone.of(this).settings);
+        Ui.themeText(path,GalleryTone.of(this).settings);
+        labels.addView(heading);
         labels.addView(path);
         row.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
         ImageButton more=ToolbarIcons.button(this,"more","管理 "+name,()->{});

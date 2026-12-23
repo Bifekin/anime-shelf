@@ -27,6 +27,8 @@ final class ThemeImages {
         @Override protected int sizeOf(String key, Bitmap bitmap) { return bitmap.getAllocationByteCount(); }
     };
     private static boolean pruned;
+    // Single writer under render's lock. Instrumentation reads deltas, never asset identities.
+    static volatile long decodeCount, renderCount, writeCount, blurCount;
 
     private ThemeImages() {}
 
@@ -142,6 +144,11 @@ final class ThemeImages {
             File file = master(context, id);
             Bitmap image = cached(context, key, target);
             if (image == null) {
+                if(BuildConfig.DEBUG){
+                    decodeCount++;
+                    renderCount++;
+                    if(target.radius()>0)blurCount++;
+                }
                 image = ThemePixels.cover(ImageDecoder.createSource(file), target, fx / 10000f, fy / 10000f);
                 requireVisible(context, id);
                 cache(context, key, image);
@@ -208,6 +215,7 @@ final class ThemeImages {
         try {
             File file = new File(directory(context.getCacheDir()), key + ".png");
             if (!file.isFile() || Files.isSymbolicLink(file.toPath())) return null;
+            if(BuildConfig.DEBUG)decodeCount++;
             Bitmap image = ThemePixels.read(ImageDecoder.createSource(file), Math.max(target.width(), target.height()));
             if (image.getWidth() == target.width() && image.getHeight() == target.height()) return image;
             image.recycle();
@@ -222,6 +230,7 @@ final class ThemeImages {
         try {
             File dir = directory(context.getCacheDir());
             stage = new File(dir, key + ".tmp");
+            if(BuildConfig.DEBUG)writeCount++;
             write(stage, image, false);
             if (!stage.renameTo(new File(dir, key + ".png"))) return;
             File[] entries = dir.listFiles((parent, name) -> name.endsWith(".png"));

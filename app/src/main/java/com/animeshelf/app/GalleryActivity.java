@@ -56,6 +56,13 @@ public class GalleryActivity extends BaseGalleryActivity {
     private boolean lastShowGroupHeaders=true;
     private boolean showHidden = com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp();
 
+    // The dedicated hidden query works even while normal gallery pages hide private media.
+    @Override protected boolean themeArtRestricted(){
+        return super.themeArtRestricted() || "hidden".equals(filter)
+                || (pager!=null && pager.query!=null && "hidden".equals(pager.query.filter))
+                || (sessionView!=null && "hidden".equals(sessionView.filter));
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         Ui.prepare(this);
@@ -88,6 +95,9 @@ public class GalleryActivity extends BaseGalleryActivity {
         originalMediaId = getIntent().getLongExtra(EXTRA_ORIGINAL_ID,0);
         grid.recyclerAdapter().setOriginalMediaId(originalMediaId);
         empty = findViewById(R.id.empty);
+        for(int i=0;i<empty.getChildCount();i++){
+            if(empty.getChildAt(i) instanceof TextView label)Ui.themeText(label,android.graphics.Color.TRANSPARENT);
+        }
         selectionBar = findViewById(R.id.selectionBar);
         selCount = findViewById(R.id.selCount);
         selectBtn = findViewById(R.id.btnSelect);

@@ -59,7 +59,7 @@ public final class NavigationMenu {
         LinearLayout root=TagUi.column(activity);
         root.setPadding(Ui.dp(activity,12),Ui.dp(activity,12),Ui.dp(activity,12),Ui.dp(activity,16));
         ThemeSurface art=null;
-        if(activity instanceof MainActivity home&&ThemeSpec.hasArt(home,true)&&ThemeSpec.allowed(home)){
+        if(activity instanceof MainActivity home&&home.allowsWallpaper()&&ThemeSpec.hasArt(home,true)){
             ThemeSpec theme=home.appearance();
             TextView banner=theme.headerId().isEmpty()?null:header(home,root);
             if(theme.hasBackground()||banner!=null)art=ThemeSurface.drawer(home,scroll,root,banner);

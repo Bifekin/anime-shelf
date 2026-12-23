@@ -218,8 +218,15 @@ public final class AppLockManager {
         cooldownUntilElapsed = 0L;
     }
 
+    private static final java.util.Set<Runnable> lockObservers =
+            new java.util.concurrent.CopyOnWriteArraySet<>();
+    public static void observeLock(Runnable observer, boolean add) {
+        if(add)lockObservers.add(observer);
+        else lockObservers.remove(observer);
+    }
     public static void lockNow() {
         sessionUnlocked = false;
+        for(Runnable observer:lockObservers)observer.run();
     }
 
     public static boolean needsUnlock(Context context) {

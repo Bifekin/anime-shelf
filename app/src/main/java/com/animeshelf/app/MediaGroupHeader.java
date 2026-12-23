@@ -13,6 +13,7 @@ import java.util.Locale;
 public class MediaGroupHeader extends LinearLayout {
     public static final int HEIGHT_DP=34, REVIEW_HEIGHT_DP=48;
     private int badges;
+    private int surface;
     private final TextView title,count;
     private final LinearLayout leftArea;
     private LinearLayout rightActions;
@@ -24,7 +25,6 @@ public class MediaGroupHeader extends LinearLayout {
         super(context);
         setGravity(Gravity.CENTER_VERTICAL);
         setPadding(Ui.dp(context,10),0,Ui.dp(context,10),0);
-        setBackgroundColor(GalleryPalette.toolbar(context));
         setLayoutParams(new AbsListView.LayoutParams(-1,Ui.dp(context,HEIGHT_DP)));
         setAccessibilityHeading(true);
         leftArea=new LinearLayout(context);
@@ -33,16 +33,41 @@ public class MediaGroupHeader extends LinearLayout {
         title=new TextView(context);
         title.setSingleLine();
         title.setEllipsize(TextUtils.TruncateAt.END);
-        title.setTextColor(Color.WHITE);
         title.setTextSize(14);
         leftArea.addView(title,new LayoutParams(0,-2,1));
         count=new TextView(context);
         count.setSingleLine();
         count.setEllipsize(TextUtils.TruncateAt.END);
-        count.setTextColor(0xd9ffffff);
         count.setTextSize(12);
         count.setPaddingRelative(Ui.dp(context,4),0,0,0);
         leftArea.addView(count);
+        bindSurface(GalleryPalette.toolbar(context));
+    }
+
+    private void bindSurface(int color){
+        surface=color;
+        Ui.themePanel(this,surface);
+        title.setTextColor(Color.WHITE);
+        count.setTextColor(0xd9ffffff);
+        Ui.themeText(title,surface);
+        Ui.themeText(count,surface);
+        if(rightActions!=null){
+            ActionStyle.similarAction(btnStack,true);
+            ActionStyle.similarAction(btnIgnore,false);
+            Ui.themeText(btnIgnore,surface);
+            check.setTextColor(Color.WHITE);
+            Ui.themeText(check,surface);
+        }
+    }
+
+    @Override protected void onAttachedToWindow(){
+        super.onAttachedToWindow();
+        // The grid shares holders across windows. The holder's context is intentionally
+        // application-scoped; read the current host's palette without retaining that host.
+        if(getParent() instanceof android.view.View parent && parent.getContext() instanceof BaseGalleryActivity host){
+            int next=GalleryPalette.toolbar(host);
+            if(surface!=next)bindSurface(next);
+        }
     }
 
     public void review(boolean active,boolean selecting,int picked,int total,
@@ -97,6 +122,7 @@ public class MediaGroupHeader extends LinearLayout {
         check=new TextView(c);
         check.setTextSize(18);
         check.setTextColor(Color.WHITE);
+        Ui.themeText(check,surface);
         rightActions.addView(check);
     }
 
@@ -107,6 +133,7 @@ public class MediaGroupHeader extends LinearLayout {
         };
         button.setText(label);
         ActionStyle.similarAction(button,primary);
+        if(!primary)Ui.themeText(button,surface);
         button.setFocusable(true);
         LayoutParams lp=new LayoutParams(LayoutParams.WRAP_CONTENT,LayoutParams.WRAP_CONTENT);
         if(!primary)lp.setMarginStart(Ui.dp(c,8));

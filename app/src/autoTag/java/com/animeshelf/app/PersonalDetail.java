@@ -29,11 +29,13 @@ final class PersonalDetail {
         this.catalog=catalog;
         this.token=token;
         view=new ScrollView(a);
+        Ui.themeOverlay(view,ui.bg);
         body=TagUi.column(a);
         body.setPadding(ui.side,ui.dp(14),ui.side,ui.dp(22));
         view.addView(body);
         var head=ui.row();
         var name=ui.text(label.name(),18,ui.ink,true);
+        Ui.themeText(name,ui.bg);
         name.setPadding(0,0,ui.dp(6),0);
         head.addView(name,weight());
         var toggle=a.button("",()->{});
@@ -44,6 +46,7 @@ final class PersonalDetail {
     private LinearLayout.LayoutParams weight(){return new LinearLayout.LayoutParams(0,WRAP_CONTENT,1);}
     private TextView caption(String text){
         var t=ui.text(text,13,ui.muted,false);
+        Ui.themeText(t,ui.bg);
         t.setPadding(0,ui.dp(6),0,ui.dp(8));
         body.addView(t);return t;
     }
@@ -51,6 +54,7 @@ final class PersonalDetail {
         ui.line(body,0);
         var row=ui.row();row.setPadding(0,ui.dp(10),0,ui.dp(4));
         var heading=ui.text(title,15,ui.ink,true);heading.setAccessibilityHeading(true);
+        Ui.themeText(heading,ui.bg);
         row.addView(heading,weight());body.addView(row);return row;
     }
 
@@ -59,7 +63,9 @@ final class PersonalDetail {
         if(!label.restricted()){
             var levels=new SearchWrap(a);
             levels.setPadding(0,ui.dp(2),0,ui.dp(10));
-            levels.addView(ui.text("推荐倾向",14,ui.ink,false));
+            var caption=ui.text("推荐倾向",14,ui.ink,false);
+            Ui.themeText(caption,ui.bg);
+            levels.addView(caption);
             for(int i=0;i<LEVELS.length;i++){
                 int mode=i;
                 var b=a.button(LEVELS[i],()->a.save(Set.of(id),null,mode));

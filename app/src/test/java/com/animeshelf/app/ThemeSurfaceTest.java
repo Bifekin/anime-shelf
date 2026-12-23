@@ -81,7 +81,7 @@ public class ThemeSurfaceTest {
     }
     private Intent home(){return new Intent(app,MainActivity.class).putExtra("section",0);}
 
-    @Test public void motionClipsOnlyCoveredPixelsWithoutRescalingTheWallpaper(){
+    @Test public void staticBarsClipOnlyCoveredPixelsWithoutRescalingTheWallpaper(){
         Bitmap target=Bitmap.createBitmap(10,30,Bitmap.Config.ARGB_8888);
         android.graphics.Canvas canvas=new android.graphics.Canvas(target);
         var clips=new java.util.ArrayList<android.graphics.Rect>();
@@ -100,19 +100,19 @@ public class ThemeSurfaceTest {
         assertEquals(Color.RED,target.getPixel(5,2));
         assertEquals(Color.BLUE,target.getPixel(5,25));
         assertEquals(Color.BLACK,target.getPixel(5,26));
-        frame.setArtBottom(9);
+        frame.bottom=0;
         frame.draw(canvas);
-        assertEquals(new android.graphics.Rect(0,3,10,9),clips.get(1));
+        assertEquals(new android.graphics.Rect(0,3,10,30),clips.get(1));
         assertEquals(Color.BLUE,target.getPixel(5,8));
-        assertEquals(Color.BLACK,target.getPixel(5,9));
-        frame.setArtBottom(0);
+        assertEquals(Color.BLUE,target.getPixel(5,29));
+        frame.bottom=4;
         frame.draw(canvas);
         assertEquals(clips.get(0),clips.get(2));
         assertEquals(Color.BLUE,target.getPixel(5,9));
         assertEquals(frame.getBounds(),canvas.getClipBounds());
     }
 
-    @Test public void switchingPageAndHiddenModeCloseBothLayersBeforeTheNextFrame() throws Exception {
+    @Test public void ordinaryTabsRetainPixelsButHiddenModeClearsBothLayersImmediately() throws Exception {
         try(var host=Robolectric.buildActivity(MainActivity.class,home()).setup()){
             MainActivity a=host.get();
             SettingsLayoutTest.settle();
@@ -121,7 +121,8 @@ public class ThemeSurfaceTest {
             View nav=a.findViewById(R.id.bottomNav);
             assertEquals(Math.round(255*.7f),alpha(nav));
             assertEquals(1f,nav.getAlpha(),0f);
-            assertNotNull(a.findViewById(R.id.bottomNavContainer).getBackground());
+            assertNull(a.findViewById(R.id.bottomNavContainer).getBackground());
+            assertTrue(a.pageArt.hasWall());
             int bound=ThemeSurface.limit(a.palette.tone.page,45,a.palette.tone.card,70,false);
             TextView folders=a.findViewById(R.id.navTabFolders);
             assertTrue(ColorUtils.calculateContrast(folders.getCurrentTextColor(),bound)>=4.5);
@@ -145,14 +146,73 @@ public class ThemeSurfaceTest {
             menu.dismiss();
             drain();
             assertNull(a.drawerArt);
+            ThemeSurface original=a.pageArt;
             host.pause();
-            assertEquals(255,alpha(nav));
+            assertTrue(a.pageArt.hasWall());
             host.resume();
-            // An already queued result must never decorate a different tab.
-            a.showSection(3);
+            long decodes=ThemeImages.decodeCount;
+            for(int tab:new int[]{3,1,2,0,3}){
+                a.showSection(tab);
+                assertSame(original,a.pageArt);
+                assertTrue(original.hasWall());
+                assertEquals(Math.round(255*.7f),alpha(nav));
+            }
             drain();
+            assertEquals(decodes,ThemeImages.decodeCount);
+            host.pause().stop();
+            assertFalse(original.hasWall());
+        }
+    }
+
+    @Test public void dismissedFullScreenReviewIsNotReboundWhenWallpaperReturns() throws Exception {
+        try(var host=Robolectric.buildActivity(MainActivity.class,home()).setup()){
+            MainActivity a=host.get();
+            GalleryInteractionTest.layout(a.getWindow().getDecorView(),360,800);
+            drain();
+            Dialog dialog=new Dialog(a);
+            View body=new android.widget.FrameLayout(a);
+            dialog.setContentView(body);
+            dialog.show();
+            // Dialog.show posts the first traversal. Exercise the already-attached
+            // promotion used by the review sheet, not a still-detached window.
+            drain();
+            assertTrue(body.isAttachedToWindow());
+            assertTrue(a.pageArt.hasWall());
+            Ui.themeSheet(body,Color.DKGRAY);
+            assertFalse(body.getBackground() instanceof ColorDrawable);
+            dialog.dismiss();
+            drain();
+            assertFalse(body.isAttachedToWindow());
+            assertEquals(Color.DKGRAY,((ColorDrawable)body.getBackground()).getColor());
+            a.themePrivacyPrompt(true);
+            a.themePrivacyPrompt(false);
+            drain();
+            assertTrue(a.pageArt.hasWall());
+            assertEquals(Color.DKGRAY,((ColorDrawable)body.getBackground()).getColor());
+        }
+    }
+
+    @Test public void fullyMaskedPageNeedsNoPixelsAndPromptNeverShowsWallpaper() throws Exception {
+        spec.mask=100;
+        spec.opacity=0;
+        spec.save(app);
+        ThemeImages.trim();
+        long before=ThemeImages.decodeCount;
+        try(var host=Robolectric.buildActivity(MainActivity.class,home()).setup()){
+            MainActivity a=host.get();
+            GalleryInteractionTest.layout(a.getWindow().getDecorView(),360,800);
+            drain();
+            View nav=a.findViewById(R.id.bottomNav);
+            assertTrue(a.pageArt.hasWall());
+            assertEquals(0,alpha(nav));
+            assertEquals(1f,nav.getAlpha(),0f);
+            a.themePrivacyPrompt(true);
+            assertFalse(a.pageArt.hasWall());
             assertEquals(255,alpha(nav));
-            assertNull(a.pageArt);
+            a.themePrivacyPrompt(false);
+            drain();
+            assertTrue(a.pageArt.hasWall());
+            assertEquals(before,ThemeImages.decodeCount);
         }
     }
 
@@ -221,7 +281,8 @@ public class ThemeSurfaceTest {
             assertEquals(ThemeStudioActivity.class.getName(),
                     Shadows.shadowOf(a).getNextStartedActivity().getComponent().getClassName());
             host.pause();
-            assertNull(scroll.getBackground());
+            assertTrue(a.pageArt.hasWall());
+            assertEquals(Math.round(255*.7f),alpha(scroll));
             spec.opacity=92;
             spec.save(app);
             host.resume();

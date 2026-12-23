@@ -118,6 +118,7 @@ final class AlbumBrowser extends LinearLayout {
         area.addView(grid, new FrameLayout.LayoutParams(-1, -1));
         empty = Ui.muted(a, "");
         empty.setGravity(Gravity.CENTER);
+        Ui.themeText(empty, android.graphics.Color.TRANSPARENT);
         area.addView(empty, new FrameLayout.LayoutParams(-1, -1));
         if (a instanceof BaseGalleryActivity) {
             area.bind((BaseGalleryActivity) a, grid, () -> selection != null && selection.active());

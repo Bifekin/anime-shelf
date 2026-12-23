@@ -5,12 +5,15 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.os.Bundle;
 import android.os.Looper;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.SeekBar;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -20,8 +23,11 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowDialog;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.*;
@@ -38,8 +44,8 @@ public class ThemeStudioTest {
     }
 
     private static <T extends View> T find(View root, Class<T> type, String text) {
-        if (type.isInstance(root) && (text == null || root instanceof Button b
-                && text.contentEquals(b.getText()))) return type.cast(root);
+        if (type.isInstance(root) && (text == null || text.equals(root.getContentDescription())
+                || root instanceof Button b && text.contentEquals(b.getText()))) return type.cast(root);
         if (root instanceof ViewGroup group) for (int i = 0; i < group.getChildCount(); i++) {
             T result = find(group.getChildAt(i), type, text);
             if (result != null) return result;
@@ -54,6 +60,96 @@ public class ThemeStudioTest {
     }
 
     private static AlertDialog dialog() { return (AlertDialog) ShadowDialog.getLatestDialog(); }
+
+    @Test public void draftContrastUsesActualBackgroundAndKeepsSelectionAndReboundColors() {
+        ThemeSpec draft = ThemeSpec.defaults();
+        draft.mask = 100;
+        draft.opacity = 0;
+        var colors = new android.content.res.ColorStateList(
+                new int[][]{{android.R.attr.state_selected}, {}}, new int[]{0xffffc107, 0xffffffff});
+        var title = new android.widget.TextView(app);
+        title.setText("全部媒体");
+        title.setTextColor(colors);
+        ThemeInk.protect(title, draft, 0xff27334e, true, 0xff000000, 0xffffffff);
+        assertNull(title.getBackground());
+        ThemeInk.protect(title, draft, 0xff27334e, true, 0xffffffff, 0xffffffff);
+        assertNotNull(title.getBackground());
+        title.setSelected(true);
+        assertEquals(0xffffc107, title.getCurrentTextColor());
+        ThemeInk.restore(title);
+        assertNull(title.getBackground());
+        assertSame(colors, title.getTextColors());
+        var icon = new android.widget.ImageView(app);
+        ThemeInk.protect(icon, draft, 0xff27334e, true, 0xffffffff, 0xff000000);
+        assertNull(icon.getBackground());
+        draft.mask = 0;
+        ThemeInk.protect(icon, draft, 0xff27334e, true, 0xffffffff, 0xff000000);
+        assertNotNull(icon.getBackground());
+        draft.enhance = false;
+        ThemeInk.protect(icon, draft, 0xff27334e, true, 0xffffffff, 0xff000000);
+        assertNull(icon.getBackground());
+        draft.enhance = true;
+        title.setTextColor(0xff999999);
+        ThemeInk.protect(title, draft, 0xff27334e, true, 0xffffffff, 0xffffffff);
+        title.setTextColor(0xffabc123);
+        ThemeInk.restore(title);
+        assertEquals(0xffabc123, title.getCurrentTextColor());
+    }
+
+    private static void adjust(SeekBar bar, int percent) {
+        Bundle value = new Bundle();
+        value.putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, percent);
+        assertTrue(bar.performAccessibilityAction(
+                AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.getId(), value));
+    }
+
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void transparencyIsInvertedOnlyAtTheSliderAndControlsSurviveRotation() throws Exception {
+        new ActivitySmokeTest().setup();
+        File file = new File(app.getCacheDir(), "test-paper.png");
+        Bitmap illustration = Bitmap.createBitmap(360, 640, Bitmap.Config.ARGB_8888);
+        illustration.eraseColor(0xffa9b3eb);
+        try (var stream = new FileOutputStream(file)) {
+            assertTrue(illustration.compress(Bitmap.CompressFormat.PNG, 100, stream));
+        }
+        illustration.recycle();
+        ThemeSpec old = ThemeSpec.load(app);
+        old.background = ThemeImages.importImage(app, Uri.fromFile(file));
+        old.enabled = true;
+        old.mask = 68;
+        old.opacity = 85;
+        old.blur = 12;
+        old.save(app);
+        try (var host = Robolectric.buildActivity(ThemeStudioActivity.class).setup()) {
+            ThemeStudioActivity a = host.get();
+            SeekBar transparency = find(a.editor, SeekBar.class, "面板透明度");
+            SeekBar mask = find(a.editor, SeekBar.class, "背景遮罩");
+            assertEquals(15, transparency.getProgress());
+            assertEquals(68, mask.getProgress());
+            assertEquals(0, mask.getMin());
+            assertEquals(100, transparency.getMax());
+            adjust(transparency, 100);
+            adjust(mask, 0);
+            assertEquals(0, a.draft().opacity);
+            assertEquals(0, a.draft().mask);
+            button(a, "展开高级设置").performClick();
+            adjust(find(a.editor, SeekBar.class, "背景模糊"), 0);
+            button(a, "自动增强文字可读性，开启").performClick();
+            button(a, "F-Stop 经典").performClick();
+            assertEquals(0, a.draft().blur);
+            assertEquals(0, a.draft().opacity);
+            assertFalse(a.draft().enhance);
+            host.recreate();
+            a = host.get();
+            assertEquals(100, find(a.editor, SeekBar.class, "面板透明度").getProgress());
+            assertTrue(button(a, "收起高级设置").isEnabled());
+            assertFalse(a.draft().enhance);
+            assertTrue(old.same(ThemeSpec.load(app)));
+        } finally {
+            ThemeSpec.defaults().save(app);
+            ThemeImages.trim();
+        }
+    }
 
     @Test public void previewNeverPublishesAndResetCanBeDiscarded() {
         ThemeSpec old = ThemeSpec.load(app);

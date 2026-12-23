@@ -47,7 +47,19 @@ public final class CoverCards {
         Holder h=recycled!=null&&recycled.getTag() instanceof Holder?(Holder)recycled.getTag():null;View root=recycled;
         if(h==null||h.mode!=mode){h=new Holder();h.mode=mode;h.image=new ImageView(c);h.image.setScaleType(ImageView.ScaleType.CENTER_CROP);LinearLayout caption=new LinearLayout(c);caption.setOrientation(LinearLayout.VERTICAL);caption.setPadding(Ui.dp(c,10),Ui.dp(c,8),Ui.dp(c,10),Ui.dp(c,8));
             h.name=new Caption(c);h.name.setTextColor(mode==1?c.getColor(R.color.text):Color.WHITE);h.detail=text(c,12,mode==1?c.getColor(R.color.muted):0xffdddddd);caption.addView(h.name);caption.addView(h.detail);
-            if(mode==1){h.extra=text(c,12,c.getColor(R.color.muted));caption.addView(h.extra);LinearLayout row=new LinearLayout(c);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(Ui.dp(c,12),Ui.dp(c,6),Ui.dp(c,12),Ui.dp(c,6));row.addView(h.image,new LinearLayout.LayoutParams(Ui.dp(c,64),Ui.dp(c,64)));row.addView(caption,new LinearLayout.LayoutParams(0,-2,1));root=row;}
+            if(mode==CategoryView.LIST){
+                h.extra=text(c,12,c.getColor(R.color.muted));caption.addView(h.extra);
+                LinearLayout row=new LinearLayout(c);row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(Ui.dp(c,12),Ui.dp(c,6),Ui.dp(c,12),Ui.dp(c,6));
+                row.addView(h.image,new LinearLayout.LayoutParams(Ui.dp(c,64),Ui.dp(c,64)));
+                row.addView(caption,new LinearLayout.LayoutParams(0,-2,1));root=row;
+                // Only the list caption faces the wallpaper. Never tint a cover or its photo caption.
+                int surface=GalleryTone.of(c).card;
+                Ui.themeOverlay(row,surface);
+                Ui.themeText(h.name,surface);
+                Ui.themeText(h.detail,surface);
+                Ui.themeText(h.extra,surface);
+            }
             else{FrameLayout card=new FrameLayout(c);card.addView(h.image,new FrameLayout.LayoutParams(-1,-1));caption.setBackgroundColor(0xa6000000);card.addView(caption,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));root=card;}root.setTag(h);
         }
         int height=cardHeight(c,parent,mode,columns);

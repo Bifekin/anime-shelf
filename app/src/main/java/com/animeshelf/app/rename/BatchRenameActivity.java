@@ -83,10 +83,12 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
         LinearLayout previewCard = card(true);
         TextView previewTitle = Ui.title(this, "实时示例预览", 13);
         previewTitle.setTextColor(getColor(R.color.accent));
+        Ui.themeText(previewTitle, getColor(R.color.surface));
         previewCard.addView(previewTitle);
         livePreview = new TextView(this);
         livePreview.setTextSize(13);
         livePreview.setTextColor(getColor(R.color.text));
+        Ui.themeText(livePreview, getColor(R.color.surface));
         livePreview.setLineSpacing(Ui.dp(this, 3), 1f);
         livePreview.setPadding(0, Ui.dp(this, 6), 0, 0);
         livePreview.setText("示例预览：加载中…");
@@ -147,6 +149,8 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
         ignoreCase.setText("忽略大小写");
         com.animeshelf.app.ActionStyle.toggle(ignoreCase);
         ignoreCase.setChecked(state != null && state.getBoolean("ignoreCase", false));
+        Ui.themeText(useRegex, getColor(R.color.surface));
+        Ui.themeText(ignoreCase, getColor(R.color.surface));
         flagsRow.addView(useRegex, new LinearLayout.LayoutParams(0, -2, 1));
         flagsRow.addView(ignoreCase, new LinearLayout.LayoutParams(0, -2, 1));
         transformCard.addView(flagsRow, topMarginLp(6));
@@ -217,6 +221,7 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
         bg.setCornerRadius(Ui.dp(this, 12));
         bg.setStroke(Ui.dp(this, 1), getColor(accentBorder ? R.color.accent : R.color.line));
         box.setBackground(bg);
+        Ui.themePanel(box, getColor(R.color.surface));
         return box;
     }
 
@@ -235,18 +240,21 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
     private TextView cardHeading(String text) {
         TextView tv = Ui.title(this, text, 14);
         tv.setTextColor(getColor(R.color.text));
+        Ui.themeText(tv, getColor(R.color.surface));
         return tv;
     }
 
     private TextView fieldLabel(String text) {
         TextView tv = Ui.muted(this, text);
         tv.setTextSize(12);
+        Ui.themeText(tv, getColor(R.color.surface));
         return tv;
     }
 
     private EditText createInput(String value, boolean numeric) {
         EditText input = new EditText(this);
         input.setTextColor(getColor(R.color.text));
+        Ui.themeText(input, getColor(R.color.surface));
         input.setTextSize(14);
         input.setSingleLine(true);
         input.setText(value == null ? "" : value);

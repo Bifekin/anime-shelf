@@ -45,6 +45,7 @@ public final class AlbumDestinationActivity extends BaseGalleryActivity {
         heading=SettingsUi.note(this,"正在读取相册…");
         root.addView(heading);
         ListView list=new ListView(this);
+        Ui.themeOverlay(list,GalleryTone.of(this).settings);
         list.setId(android.R.id.list);
         list.setAdapter(adapter);
         list.setOnItemClickListener((parent,view,position,id)->{
@@ -81,6 +82,11 @@ public final class AlbumDestinationActivity extends BaseGalleryActivity {
             Destination row=getItem(position);
             View view=TagUi.choiceRow(AlbumDestinationActivity.this,new TagUi.Choice(row.id,row.name,row.hint,row.depth),
                     selected==row.id,false,recycled);
+            if(view!=recycled&&view.getTag() instanceof TagUi.ChoiceViews labels){
+                int background=GalleryTone.of(AlbumDestinationActivity.this).settings;
+                Ui.themeText(labels.name,background);
+                Ui.themeText(labels.hint,background);
+            }
             view.setEnabled(row.enabled);
             view.setAlpha(row.enabled?1f:.5f);
             return view;

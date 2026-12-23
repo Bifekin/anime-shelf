@@ -356,6 +356,7 @@ public class LibraryBackupV4Test {
         display.edit().putString("themeBackgroundId",local).putBoolean("themeLocalEnabled",true)
                 .putString("themeHeaderId",local).putInt("themeLocalHeaderMode",2)
                 .putInt("themeMask",76).putLong("themeLocalRevision",12)
+                .putInt("themeOpacity",0).putInt("themeBlur",0).putBoolean("themeEnhance",false)
                 .putString(GalleryTone.PREF,"#162144").apply();
         Uri archive=Uri.fromFile(new File(f.dir,"appearance.zip"));
         LibraryBackup.export(f.c,archive);
@@ -372,6 +373,9 @@ public class LibraryBackupV4Test {
             LibraryBackup.restore(f.c,stage);
             ThemeSpec restored=ThemeSpec.load(f.c);
             assertEquals(76,restored.mask);
+            assertEquals(0,restored.opacity);
+            assertEquals(0,restored.blur);
+            assertFalse(restored.enhance);
             assertEquals("#162144",restored.tone);
             assertFalse(ThemeSpec.hasArt(f.c,true));
             assertEquals("",restored.background);

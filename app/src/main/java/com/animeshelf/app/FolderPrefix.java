@@ -72,8 +72,12 @@ final class FolderPrefix implements MediaRecyclerView.Prefix {
             TextView heading = recycled instanceof TextView ? (TextView) recycled : new TextView(activity);
             heading.setText("文件夹 · " + folders.size());
             heading.setTextSize(16);
-            heading.setTextColor(android.graphics.Color.WHITE);
-            heading.setBackgroundColor(GalleryPalette.toolbar(activity));
+            if (heading != recycled) {
+                int surface = GalleryPalette.toolbar(activity);
+                heading.setTextColor(android.graphics.Color.WHITE);
+                Ui.themePanel(heading, surface);
+                Ui.themeText(heading, surface);
+            }
             heading.setGravity(Gravity.CENTER_VERTICAL);
             heading.setPadding(Ui.dp(activity, 10), 0, Ui.dp(activity, 10), 0);
             int headerHeight = Ui.dp(activity, 36);

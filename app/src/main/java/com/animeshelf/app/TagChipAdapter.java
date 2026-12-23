@@ -36,9 +36,13 @@ final class TagChipAdapter extends BaseAdapter {
     final Context context;final LongConsumer clicked;final java.util.function.Consumer<View> chooseGroup;final java.util.function.BiConsumer<String,View> menu;List<Row> rows=new ArrayList<>();
     LongConsumer onLongClick;
     boolean compactFlow;
+    private final int editorSurface;
     TagChipAdapter(Context c,LongConsumer action){this(c,action,null);}
     TagChipAdapter(Context c,LongConsumer action,java.util.function.Consumer<View> group){this(c,action,group,null);}
-    TagChipAdapter(Context c,LongConsumer action,java.util.function.Consumer<View> group,java.util.function.BiConsumer<String,View> menu){context=c;clicked=action;chooseGroup=group;this.menu=menu;compactFlow=menu!=null;}
+    TagChipAdapter(Context c,LongConsumer action,java.util.function.Consumer<View> group,java.util.function.BiConsumer<String,View> menu){
+        context=c;clicked=action;chooseGroup=group;this.menu=menu;compactFlow=menu!=null;
+        editorSurface=c instanceof TagEditorActivity?GalleryTone.of(c).settings:0;
+    }
     static void section(List<Row> rows,String title,List<Chip> chips,int available,Paint paint,int padding,int gap){
         section(rows,title,chips,available,paint,padding,gap,0);
     }
@@ -59,8 +63,11 @@ final class TagChipAdapter extends BaseAdapter {
             if(holder.root==null){holder.root=new LinearLayout(context);holder.root.setGravity(Gravity.CENTER_VERTICAL);holder.root.setPadding(Ui.dp(context,14),Ui.dp(context,8),Ui.dp(context,6),0);holder.root.setMinimumHeight(Ui.dp(context,44));holder.root.setTag(holder);holder.label=Ui.title(context,"",16);holder.label.setSingleLine(true);holder.label.setEllipsize(TextUtils.TruncateAt.END);
                 FrameLayout heading=new FrameLayout(context);holder.root.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
                 heading.addView(holder.label,new FrameLayout.LayoutParams(-2,-2));
+                if(editorSurface!=0)Ui.themeText(holder.label,editorSurface);
                 holder.label.setCompoundDrawablePadding(Ui.dp(context,4));
-                holder.more=new ImageButton(context);holder.more.setImageDrawable(new ToolbarIcons.Icon("moreHorizontal",context.getColor(R.color.text)));holder.more.setPadding(Ui.dp(context,10),Ui.dp(context,10),Ui.dp(context,10),Ui.dp(context,10));ActionStyle.icon(holder.more);holder.root.addView(holder.more,new LinearLayout.LayoutParams(Ui.dp(context,40),Ui.dp(context,40)));}
+                holder.more=new ImageButton(context);holder.more.setImageDrawable(new ToolbarIcons.Icon("moreHorizontal",context.getColor(R.color.text)));holder.more.setPadding(Ui.dp(context,10),Ui.dp(context,10),Ui.dp(context,10),Ui.dp(context,10));ActionStyle.icon(holder.more);holder.root.addView(holder.more,new LinearLayout.LayoutParams(Ui.dp(context,40),Ui.dp(context,40)));
+                if(editorSurface!=0)ThemeLayers.icon(holder.more,editorSurface);
+            }
             boolean selectable=row.groupSelector&&chooseGroup!=null;
             ToolbarIcons.Icon arrow=selectable?new ToolbarIcons.Icon("down",context.getColor(R.color.muted)):null;
             if(arrow!=null)arrow.setBounds(0,0,Ui.dp(context,18),Ui.dp(context,18));
@@ -87,6 +94,7 @@ final class TagChipAdapter extends BaseAdapter {
             if(view.getPaint().measureText(chip.label)>available)view.setTextSize(compact?12:13);
             view.setPadding(horizontal,vertical,horizontal,vertical);view.setMinHeight(Ui.dp(context,compact?32:36));view.setText(chip.label);view.setGravity(row.columns>0?Gravity.CENTER_VERTICAL|Gravity.START:Gravity.CENTER);view.setContentDescription(chip.description);view.setSelected(chip.state==TagDraft.ALL);
             TagChipStyle.apply(view,chip.state,row.markDraftChanges&&chip.draftOutline);
+            if(editorSurface!=0)Ui.themeText(view,editorSurface);
             view.setOnLongClickListener(longAction!=null&&chip.id>0?v->{longAction.accept(chip.id);return true;}:null);
             view.setLongClickable(longAction!=null&&chip.id>0);
             LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(row.widths.get(i),chipHeight);params.rightMargin=i<row.chips.size()-1?gapPx:0;view.setLayoutParams(params);

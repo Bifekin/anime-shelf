@@ -126,6 +126,7 @@ public final class FolderBrowser extends LinearLayout {
         frame.addView(grid, new FrameLayout.LayoutParams(-1, -1));
         empty = Ui.muted(a, "还没有文件夹\n从左上角菜单扫描手机图库");
         empty.setGravity(Gravity.CENTER);
+        Ui.themeText(empty, android.graphics.Color.TRANSPARENT);
         frame.addView(empty, new FrameLayout.LayoutParams(-1, -1));
         if (a instanceof BaseGalleryActivity) {
             frame.bind((BaseGalleryActivity) a, grid, () -> selection != null && selection.active());
@@ -134,7 +135,9 @@ public final class FolderBrowser extends LinearLayout {
         if (nested) {
             TextView location = SettingsUi.note(a, "存储");
             location.setTextColor(android.graphics.Color.WHITE);
-            location.setBackgroundColor(GalleryPalette.toolbar(a));
+            int surface = GalleryPalette.toolbar(a);
+            Ui.themePanel(location, surface);
+            Ui.themeText(location, surface);
             location.setOnClickListener(v -> reload());
             addView(location);
         }

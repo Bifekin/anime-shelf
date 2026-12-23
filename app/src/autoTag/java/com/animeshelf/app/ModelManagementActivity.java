@@ -203,6 +203,7 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
         root.addView(bar);
 
         scroll = new ScrollView(this);
+        Ui.themeOverlay(scroll, GalleryTone.of(this).settings);
         scroll.setFillViewport(true);
         body = TagUi.column(this);
         body.setPadding(0, 0, 0, Ui.dp(this, 16));
@@ -343,6 +344,7 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
         topLine.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView titleView = Ui.title(this, slot.title, 16);
+        Ui.themeText(titleView, GalleryTone.of(this).settings);
         titleView.setTypeface(titleView.getTypeface(), Typeface.NORMAL);
         titleView.setSingleLine(true);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
@@ -381,6 +383,7 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
         TextView purposeView = Ui.muted(this, slot.purpose);
         purposeView.setTextSize(13);
         purposeView.setTextColor(getColor(R.color.settings_secondary));
+        Ui.themeText(purposeView, GalleryTone.of(this).settings);
         purposeView.setPadding(0, Ui.dp(this, 3), 0, 0);
         row.addView(purposeView);
 
@@ -403,6 +406,7 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
         TextView detailView = Ui.muted(this, detailText);
         detailView.setTextSize(12);
         detailView.setTextColor(detailColor);
+        Ui.themeText(detailView, GalleryTone.of(this).settings);
         detailView.setPadding(0, Ui.dp(this, 2), 0, 0);
         row.addView(detailView);
 

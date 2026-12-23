@@ -70,15 +70,18 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         ImageButton menu=ToolbarIcons.button(this,"moreHorizontal","补标选项",()->{});toolbar.addView(menu);
         menu.setOnClickListener(v->menu(menu));
         controls=new LinearLayout(this);root.addView(controls);
+        Ui.themeOverlay(controls,GalleryTone.of(this).card);
         rowButton(controls,"搜索范围",()->chooseScope(false));
         rowButton(controls,"挑选示例",this::pickExamples);
         scan=rowButton(controls,"识别图片",this::scan);
         status=Ui.muted(this,"");status.setPadding(Ui.dp(this,12),Ui.dp(this,6),Ui.dp(this,12),Ui.dp(this,6));root.addView(status);
+        Ui.themeText(status,android.graphics.Color.TRANSPARENT);
         LinearLayout row=new LinearLayout(this);root.addView(row);
         search=rowButton(row,"查找候选",this::find);
         undo=rowButton(row,"撤销上批",this::undo);
         filter=rowButton(row,"按文件名找示例",this::filterExamples);
         selection=Ui.muted(this,"");selection.setPadding(Ui.dp(this,12),0,Ui.dp(this,12),Ui.dp(this,4));root.addView(selection);
+        Ui.themeText(selection,android.graphics.Color.TRANSPARENT);
         grid=new GridView(this);grid.setNumColumns(Math.max(2,getSharedPreferences("display",0).getInt("columns",3)));
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);grid.setVerticalSpacing(Ui.dp(this,3));grid.setHorizontalSpacing(Ui.dp(this,3));
         grid.setAdapter(adapter);grid.setOnItemClickListener((parent,v,position,id)->toggle(id));
@@ -86,6 +89,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         root.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
         more=Ui.button(this,"下一批");more.setOnClickListener(v->next());root.addView(more);
         actions=new LinearLayout(this);root.addView(actions);
+        Ui.themeOverlay(actions,GalleryTone.of(this).card);
         apply=rowButton(actions,"批量应用",this::apply);
         reject=rowButton(actions,"不符合",this::reject);
         skip=rowButton(actions,"跳过",this::skip);

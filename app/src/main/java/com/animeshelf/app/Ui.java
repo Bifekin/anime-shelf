@@ -185,16 +185,25 @@ public final class Ui {
         GalleryTone tone=GalleryTone.of(a);
         int base=background==R.color.ink?tone.page:
                 background==R.color.settings_background?tone.settings:a.getColor(background);
+        pageChrome(a,window,root,base);
+    }
+    static void pageChrome(Activity a,android.view.Window window,View root,int base){
+        pageChrome(a,window,root,base,GalleryPalette.toolbar(a));
+    }
+    static void pageChrome(Activity a,android.view.Window window,View root,int base,int topColor){
         if(root instanceof ViewGroup group&&group.getChildAt(0) instanceof SelectionToolbar bar)
-            bar.setBackgroundColor(GalleryPalette.toolbar(a));
-        window.setStatusBarColor(GalleryPalette.toolbar(a));window.setNavigationBarColor(base);
+            bar.setBackgroundColor(topColor);
+        window.setStatusBarColor(topColor);window.setNavigationBarColor(base);
         applySystemBarContrast(window,false,Color.luminance(base)>0.5f);
         int dimension=a.getResources().getIdentifier("status_bar_height","dimen","android");final int[] height={dimension>0?a.getResources().getDimensionPixelSize(dimension):dp(a,24)};
-        SystemBarBackground frame=new SystemBarBackground(base,GalleryPalette.toolbar(a),height[0]);
+        SystemBarBackground frame=new SystemBarBackground(base,topColor,height[0]);
         root.setBackground(frame);
+        SystemBarBackground fallback=new SystemBarBackground(base,topColor,height[0]);
+        window.setBackgroundDrawable(fallback);
         java.util.function.IntConsumer paint=top->{
             // Restored content may begin below a transparent Android 15 status bar.
-            window.setBackgroundDrawable(new SystemBarBackground(base,GalleryPalette.toolbar(a),top));
+            fallback.height=top;
+            fallback.invalidateSelf();
             frame.height=top;
             frame.invalidateSelf();
         };
@@ -204,7 +213,13 @@ public final class Ui {
             int top=statusInset(insets);if(top<=0&&v.getRootWindowInsets()!=null)top=statusInset(v.getRootWindowInsets());
             if(top>0)height[0]=top;paint.accept(height[0]);return v.onApplyWindowInsets(insets);
         });root.requestApplyInsets();
+        if(a instanceof BaseGalleryActivity host && window==a.getWindow())host.chromeReady(root);
     }
+    public static void themePanel(View v,int color){ThemeLayers.panel(v,color,ThemeLayers.PANEL);}
+    public static void themeContent(View v,int color){ThemeLayers.panel(v,color,ThemeLayers.CONTENT);}
+    public static void themeOverlay(View v,int color){ThemeLayers.panel(v,color,ThemeLayers.OVERLAY);}
+    public static void themeSheet(View v,int color){ThemeLayers.panel(v,color,ThemeLayers.SHEET);}
+    public static void themeText(TextView v,int surface){ThemeLayers.text(v,surface);}
     static void applySystemBarContrast(android.view.Window window,boolean lightStatus,boolean lightNav){
         View decor=window.getDecorView();
         int flags=decor.getSystemUiVisibility();
@@ -231,15 +246,9 @@ public final class Ui {
         private android.graphics.drawable.Drawable art;
         final android.graphics.Paint paint=new android.graphics.Paint();
         SystemBarBackground(int b,int t,int h){base=b;top=t;height=h;}
-        private int artBottom;
-        void setArt(android.graphics.drawable.Drawable next){art=next;artBottom=0;invalidateSelf();}
-        void setArtBottom(int end){
-            if(end==artBottom)return;
-            artBottom=end;
-            invalidateSelf();
-        }
+        void setArt(android.graphics.drawable.Drawable next){art=next;invalidateSelf();}
         public void draw(android.graphics.Canvas c){
-            if(art==null||artBottom>0)c.drawColor(base);
+            if(art==null)c.drawColor(base);
             if(art!=null){
                 art.setBounds(getBounds());
                 int save=c.save();
@@ -247,10 +256,9 @@ public final class Ui {
                 android.graphics.Rect bounds=getBounds();
                 int from=Color.alpha(top)==255?bounds.top+height:bounds.top;
                 int to=bounds.bottom-(Color.alpha(base)==255?bottom:0);
-                if(artBottom>0)to=Math.min(to,artBottom);
                 if(c.clipRect(bounds.left,from,bounds.right,to))art.draw(c);
                 c.restoreToCount(save);
-                if(bottom>0&&artBottom==0){
+                if(bottom>0){
                     paint.setColor(base);
                     c.drawRect(getBounds().left,getBounds().bottom-bottom,getBounds().right,getBounds().bottom,paint);
                 }

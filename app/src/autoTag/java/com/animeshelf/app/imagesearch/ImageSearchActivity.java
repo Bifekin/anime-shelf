@@ -165,6 +165,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         bar.addView(moreButton,new LinearLayout.LayoutParams(dp(48),-1));
         root.addView(bar);
         indexProgress=SettingsUi.note(this,"");
+        Ui.themeText(indexProgress,Color.TRANSPARENT);
         indexProgress.setPadding(dp(16),dp(6),dp(16),dp(6));
         indexProgress.setMaxLines(4);
         indexProgress.setEllipsize(TextUtils.TruncateAt.END);
@@ -175,6 +176,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         queryRow.setGravity(Gravity.CENTER_VERTICAL);
         queryRow.setPadding(dp(10),dp(8),dp(10),dp(8));
         Ui.bg(queryRow,getColor(R.color.surface),12);
+        Ui.themePanel(queryRow,getColor(R.color.surface));
         queryPreview=new ImageSearchPreview(this);
         queryPreview.setContentDescription(getString(R.string.image_search_open_original));
         queryPreview.setOnClickListener(v->openQueryPreview());
@@ -201,11 +203,13 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         root.addView(queryRow,queryCard);
 
         tabs=new SearchWrap(this);
+        Ui.themeOverlay(tabs,getColor(R.color.surface));
         tabs.setPadding(dp(12),dp(6),dp(12),dp(6));
         similarButton=addTabButton(tabs,"相似图片",()->switchTab(false),()->openResultsInGallery(false));
         copiesButton=addTabButton(tabs,"同图版本",()->switchTab(true),()->openResultsInGallery(true));
         root.addView(tabs);
         resultsStatus=SettingsUi.note(this,"");
+        Ui.themeText(resultsStatus,Color.TRANSPARENT);
         resultsStatus.setGravity(Gravity.CENTER);
         resultsStatus.setTextSize(14);
         resultsStatus.setPadding(dp(16),dp(10),dp(16),dp(10));
@@ -345,6 +349,12 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         });
     }
 
+    @Override protected boolean themeArtRestricted() {
+        // An explicit source can be from Hidden even when global visibility is off.
+        // Keep the canvas plain until the normal query loader has resolved that ID.
+        return super.themeArtRestricted() || explicitHiddenQuery>0 || (sourceMedia!=null && sourceMedia.hidden);
+    }
+
     @Override protected void onStart() {
         super.onStart();
         if (engine==null) return;
@@ -479,6 +489,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     preview=decoded;
                     restoreAnchor=null;
                     restoreComparisonId=0;
+                    recheckThemeArt();
                     showPreview();
                     search(false);
                 });
@@ -671,6 +682,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
             preview=null;
             results=new ArrayList<>();
             searchStatus=null;
+            recheckThemeArt();
             showPreview();
             render(null);
             loadPreview();
@@ -699,8 +711,10 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     if (request!=previewGeneration || isDestroyed() || visibility!=HiddenPrefs.visibilityRevision()) { image.recycle(); return; }
                     preview=image;
                     source=uri;
+                    boolean wasRestricted=themeArtRestricted();
                     sourceMedia=item;
                     if(item==null||!item.hidden)explicitHiddenQuery=0;
+                    if(wasRestricted!=themeArtRestricted())recheckThemeArt();
                     showPreview();
                     search(true);
                 });

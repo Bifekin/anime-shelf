@@ -31,6 +31,7 @@ public final class AppLockSettings {
         session++;
         if(prompt!=null){prompt.cancel();prompt=null;}
         if(pinDialog!=null)pinDialog.dismiss();
+        activity.themePrivacyPrompt(false);
     }
 
     public void toggle() {
@@ -47,6 +48,7 @@ public final class AppLockSettings {
         if(prompt!=null)return;
         CancellationSignal signal=new CancellationSignal();
         prompt=signal;
+        activity.themePrivacyPrompt(true);
         int request=session;
         Runnable fallback=()->{
             if(prompt!=signal||request!=session)return;
@@ -72,7 +74,7 @@ public final class AppLockSettings {
                         } catch(RuntimeException failure){error=failure.getMessage();}
                         String result=error;
                         activity.runOnUiThread(()->{
-                            if(prompt==signal)prompt=null;
+                            if(prompt==signal){prompt=null;activity.themePrivacyPrompt(false);}
                             if(!active())return;
                             if(result==null)success("已关闭应用锁");else Ui.toast(activity,result);
                         });
@@ -82,7 +84,10 @@ public final class AppLockSettings {
                 @Override public void onAuthenticationError(int errorCode,CharSequence error){
                     if(prompt!=signal||request!=session||!active())return;
                     if(errorCode==BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
-                            ||errorCode==BiometricPrompt.BIOMETRIC_ERROR_CANCELED)prompt=null;
+                            ||errorCode==BiometricPrompt.BIOMETRIC_ERROR_CANCELED){
+                        prompt=null;
+                        activity.themePrivacyPrompt(false);
+                    }
                     else fallback.run();
                 }
             });
@@ -102,6 +107,7 @@ public final class AppLockSettings {
         if(newPin!=null){form.addView(newPin);form.addView(repeat);}
         TextView feedback=Ui.muted(activity,"");
         form.addView(feedback);
+        activity.themePrivacyPrompt(true);
         AlertDialog dialog=DisplayOptions.plain(new com.animeshelf.app.GalleryDialogBuilder(activity).setTitle(title).setView(form)
                 .setPositiveButton(disable?"关闭":"保存",null).setNegativeButton("取消",null).show());
         pinDialog=dialog;
@@ -119,7 +125,7 @@ public final class AppLockSettings {
         };
         java.util.concurrent.atomic.AtomicBoolean showing=new java.util.concurrent.atomic.AtomicBoolean(true);
         dialog.setOnDismissListener(ignored->{
-            if(pinDialog==dialog)pinDialog=null;
+            if(pinDialog==dialog){pinDialog=null;activity.themePrivacyPrompt(false);}
             showing.set(false);
             feedback.removeCallbacks(tick);
         });

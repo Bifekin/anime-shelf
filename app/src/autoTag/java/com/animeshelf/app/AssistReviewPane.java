@@ -104,7 +104,12 @@ final class AssistReviewPane {
             if(sheet.body.getParent() instanceof ViewGroup parent)parent.removeView(sheet.body);
             int surface=a.getColor(R.color.surface);
             w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(surface));
-            sheet.body.setBackgroundColor(surface);
+            // The full-screen review borrows the page image, never the content below it.
+            Ui.themeSheet(sheet.body,surface);
+            Ui.themeText(sheet.heading,surface);
+            Ui.themeText(sheet.count,surface);
+            Ui.themeText(context,surface);
+            Ui.themeText(empty,surface);
             // fitsSystemWindows replaces the content padding. Add only unconsumed insets
             // to fixed gutters instead, including on the second dispatch after rotation.
             int gutter=dp(12);

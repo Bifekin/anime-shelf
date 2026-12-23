@@ -57,6 +57,7 @@ public final class SettingsUi {
         title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         title.setTextColor(GalleryPalette.readable(GalleryPalette.action(c),GalleryTone.of(c).settings,Ui.isLight(c)));
         title.setPaddingRelative(Ui.dp(c,16),Ui.dp(c,12),Ui.dp(c,16),Ui.dp(c,4));
+        Ui.themeText(title,GalleryTone.of(c).settings);
         return title;
     }
 
@@ -82,6 +83,7 @@ public final class SettingsUi {
         name.setTypeface(Typeface.DEFAULT);
         name.setIncludeFontPadding(false);
         name.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        Ui.themeText(name,GalleryTone.of(c).settings);
         row.addView(name);
         if(!TextUtils.isEmpty(subtitle)){
             TextView detail=Ui.muted(c,subtitle);
@@ -93,6 +95,7 @@ public final class SettingsUi {
             detail.setPadding(0,Ui.dp(c,2),0,0);
             detail.setLineSpacing(Ui.dp(c,2),1);
             detail.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            Ui.themeText(detail,GalleryTone.of(c).settings);
             row.addView(detail);
         }
         if(compact)for(int i=0;i<row.getChildCount();i++){
@@ -154,5 +157,5 @@ public final class SettingsUi {
         int surface=GalleryTone.of(c).settings;
         return surface==GalleryTone.FSTOP_BLUE?GalleryPalette.readable(color,surface,false):color;
     }
-    public static TextView note(Context c,String text){TextView note=Ui.muted(c,text);note.setTextSize(13);note.setTextColor(secondary(c,c.getColor(R.color.settings_secondary)));note.setLineSpacing(Ui.dp(c,3),1);note.setPadding(Ui.dp(c,20),Ui.dp(c,14),Ui.dp(c,20),Ui.dp(c,14));return note;}
+    public static TextView note(Context c,String text){TextView note=Ui.muted(c,text);note.setTextSize(13);note.setTextColor(secondary(c,c.getColor(R.color.settings_secondary)));note.setLineSpacing(Ui.dp(c,3),1);note.setPadding(Ui.dp(c,20),Ui.dp(c,14),Ui.dp(c,20),Ui.dp(c,14));Ui.themeText(note,GalleryTone.of(c).settings);return note;}
 }

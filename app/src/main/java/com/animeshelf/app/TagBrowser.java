@@ -86,11 +86,12 @@ public final class TagBrowser extends LinearLayout {
         groupChanged = changed;
         prefs = a.getSharedPreferences("display", 0);
         setOrientation(VERTICAL);
-        setBackgroundColor(GalleryTone.of(a).page);
+        Ui.themeContent(this, GalleryTone.of(a).page);
         groupLabel = initialLabel(group);
         searchExpanded = searchVisible || !initialSearch.isEmpty();
 
         groupButton = new TagGroupTitle(a);
+        Ui.themeText(groupButton, GalleryPalette.toolbar(a));
         groupButton.setOnClickListener(v -> chooseGroup());
 
         search = MediaBrowseUi.localizedInput(a, R.string.studio_tags_hint, R.string.studio_tags_desc, initialSearch);
@@ -102,6 +103,7 @@ public final class TagBrowser extends LinearLayout {
         });
 
         count = Ui.muted(a, "");
+        Ui.themeText(count, android.graphics.Color.TRANSPARENT);
         count.setPadding(Ui.dp(a, 16), 0, Ui.dp(a, 16), Ui.dp(a, 8));
         addView(count);
         count.setVisibility(GONE);
@@ -163,6 +165,7 @@ public final class TagBrowser extends LinearLayout {
         frame.addView(grid, new FrameLayout.LayoutParams(-1, -1));
         empty = Ui.muted(a, "没有包含可浏览媒体的标签");
         empty.setGravity(Gravity.CENTER);
+        Ui.themeText(empty, android.graphics.Color.TRANSPARENT);
         frame.addView(empty, new FrameLayout.LayoutParams(-1, -1));
         if (a instanceof BaseGalleryActivity) {
             frame.bind((BaseGalleryActivity) a, grid, () -> adapter.selecting);

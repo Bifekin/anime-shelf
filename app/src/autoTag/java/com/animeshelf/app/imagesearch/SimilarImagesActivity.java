@@ -164,6 +164,9 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         status.setPadding(dp(10), dp(4), dp(10), dp(4));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         LinearLayout summary=new LinearLayout(this);
+        int surface=getColor(R.color.surface);
+        Ui.themeOverlay(summary,surface);
+        Ui.themeText(status,surface);
         summary.setOrientation(LinearLayout.VERTICAL);
         summary.setBaselineAligned(false);
         summary.setPaddingRelative(dp(10),dp(2),dp(10),dp(6));
@@ -217,6 +220,8 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         empty = findViewById(R.id.empty);
         emptyTitle = (TextView) empty.getChildAt(0);
         emptyHint = findViewById(R.id.emptyHint);
+        Ui.themeText(emptyTitle,Color.TRANSPARENT);
+        Ui.themeText(emptyHint,Color.TRANSPARENT);
         selectionBar = findViewById(R.id.selectionBar);
         selectBtn = findViewById(R.id.btnSelect);
         Ui.setVectorIcon(selectBtn, R.drawable.ic_nav_more);

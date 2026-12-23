@@ -65,6 +65,7 @@ public final class MediaBrowseUi {
                 new int[][]{{android.R.attr.state_focused},{android.R.attr.state_hovered},{}},
                 new int[]{0xb3ffffff,0x80ffffff,0x38ffffff}));
         input.setBackground(field);
+        Ui.themeText(input,GalleryPalette.toolbar(a));
         input.setPaddingRelative(Ui.dp(a,10),0,Ui.dp(a,10),0);
         input.setMinimumWidth(0);
         input.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);

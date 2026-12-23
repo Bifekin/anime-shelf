@@ -139,6 +139,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         top.addView(titleView, new LinearLayout.LayoutParams(0, -2, 1));
 
         groupBtn = new TagGroupTitle(this);
+        Ui.themeText(groupBtn, GalleryPalette.toolbar(this));
         groupBtn.setOnClickListener(v -> chooseGroup());
         groupSlot = new LinearLayout(this);
         groupSlot.setOrientation(LinearLayout.HORIZONTAL);
@@ -160,6 +161,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         clearSearchBtn = ToolbarIcons.button(this, "close", "清空搜索", () -> searchInput.setText(""));
         clearSearchBtn.setId(R.id.btnClearTagSearch);
         clearSearchBtn.setImageDrawable(new ToolbarIcons.Icon("close", Color.WHITE));
+        ThemeLayers.icon(clearSearchBtn, GalleryPalette.toolbar(this));
         clearSearchBtn.setVisibility(View.GONE);
         searchContainer.addView(clearSearchBtn, new LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 48)));
         top.addView(searchContainer, new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1));
@@ -221,8 +223,10 @@ public final class TagManagementActivity extends BaseGalleryActivity {
 
         empty = Ui.muted(this, "");
         empty.setGravity(Gravity.CENTER);
+        Ui.themeText(empty, Color.TRANSPARENT);
         area.addView(empty, new FrameLayout.LayoutParams(-1, -1));
         list.setEmptyView(empty);
+        Ui.themeOverlay(list, GalleryTone.of(this).page);
 
         updateToolbarUi();
         updateEmptyText();
@@ -1036,6 +1040,9 @@ public final class TagManagementActivity extends BaseGalleryActivity {
                 h.delete = ToolbarIcons.button(TagManagementActivity.this, "close", "删除", () -> {});
                 h.delete.setImageDrawable(new ToolbarIcons.Icon("close", getColor(R.color.text)));
                 h.row.addView(h.delete);
+                int surface = GalleryTone.of(TagManagementActivity.this).page;
+                ThemeLayers.icon(h.edit, surface);
+                ThemeLayers.icon(h.delete, surface);
                 h.row.setTag(h);
             }
             if (!groups && h.color == null) {
@@ -1046,6 +1053,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
                 h.more = ToolbarIcons.button(TagManagementActivity.this, "more", "更多操作", () -> {});
                 h.more.setImageDrawable(new ToolbarIcons.Icon("more", getColor(R.color.text)));
                 h.row.addView(h.more);
+                ThemeLayers.icon(h.more, GalleryTone.of(TagManagementActivity.this).page);
             }
             Row row = getItem(n);
 
@@ -1060,6 +1068,7 @@ public final class TagManagementActivity extends BaseGalleryActivity {
             h.delete.setOnClickListener(v -> remove(row));
             if (h.color != null) {
                 h.color.setImageDrawable(new ToolbarIcons.Icon("tag", row.color == 0 ? getColor(R.color.text) : row.color));
+                ThemeLayers.icon(h.color, GalleryTone.of(TagManagementActivity.this).page);
                 h.color.setContentDescription("标签颜色：" + row.name);
                 h.color.setOnClickListener(v -> TagColors.edit(TagManagementActivity.this, row.id,
                         value -> applyColorsLocally(Collections.singleton(row.id), value)));
@@ -1128,6 +1137,9 @@ public final class TagManagementActivity extends BaseGalleryActivity {
             h.count.setAlpha(row.count > 0 ? 1f : .4f);
         }
         int trailingVis = selectionMode ? View.GONE : View.VISIBLE;
+        int surface = GalleryTone.of(this).page;
+        Ui.themeText(h.name, surface);
+        Ui.themeText(h.count, surface);
         h.edit.setVisibility(trailingVis);
         h.delete.setVisibility(trailingVis);
         if (h.color != null) h.color.setVisibility(trailingVis);

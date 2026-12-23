@@ -1,0 +1,5 @@
+<resources>
+    <item name="themeOwner" type="id"/>
+    <item name="themeLayer" type="id"/>
+    <item name="themeInk" type="id"/>
+</resources>

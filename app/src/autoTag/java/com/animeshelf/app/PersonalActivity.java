@@ -95,12 +95,14 @@ public final class PersonalActivity extends BaseGalleryActivity {
         }
         home.addView(tabs);
         summary=ui.text("正在读取图库标签…",13,ui.muted,false);
+        Ui.themeText(summary,Color.TRANSPARENT);
         summary.setPadding(ui.side,ui.dp(8),ui.side,ui.dp(8));
         home.addView(summary);
         ui.line(home,0);
         var line=new BrowseProgress(this);
         home.addView(line,MATCH_PARENT,BrowseProgress.height(this));
         var frame=new FrameLayout(this);
+        Ui.themeOverlay(frame,ui.bg);
         home.addView(frame,new LinearLayout.LayoutParams(MATCH_PARENT,0,1));
         list=new SafeFastScrollListView(this);
         list.setFastScrollEnabled(true);
@@ -129,6 +131,7 @@ public final class PersonalActivity extends BaseGalleryActivity {
         });
         frame.addView(list);
         empty=ui.text("",14,ui.muted,false);
+        Ui.themeText(empty,ui.bg);
         empty.setGravity(Gravity.CENTER);empty.setPadding(ui.side,0,ui.side,0);
         frame.addView(empty);
         actions();
@@ -187,15 +190,17 @@ public final class PersonalActivity extends BaseGalleryActivity {
     private void actions(){
         undoBar=ui.row();
         undoBar.setPadding(ui.side,ui.dp(7),ui.side,ui.dp(7));
-        undoBar.setBackgroundColor(ui.tone);
+        Ui.themePanel(undoBar,ui.tone);
         undoText=ui.text("",13,ui.ink,false);
+        Ui.themeText(undoText,ui.tone);
         undoBar.addView(undoText,new LinearLayout.LayoutParams(0,WRAP_CONTENT,1));
         undoBar.addView(button("撤销",()->{if(visit.undo>0)save(Set.of(visit.undo),true,null);}));
         ui.icon(undoBar,"close","关闭提示",ui.muted,()->{visit.undo=0;undoBar.setVisibility(View.GONE);});
         undoBar.setVisibility(View.GONE);home.addView(undoBar);
-        footer=TagUi.column(this);footer.setBackgroundColor(ui.tone);footer.setId(R.id.selectionBar);
+        footer=TagUi.column(this);Ui.themePanel(footer,ui.tone);footer.setId(R.id.selectionBar);
         footer.setPadding(ui.side,ui.dp(6),ui.side,ui.dp(7));
         selectedCount=ui.text("",13,ui.ink,false);
+        Ui.themeText(selectedCount,ui.tone);
         selectedCount.setPadding(0,0,0,ui.dp(6));footer.addView(selectedCount);
         var controls=new SearchWrap(this,Gravity.END,5);
         controls.addView(button("取消",this::endSelection));
@@ -312,6 +317,8 @@ public final class PersonalActivity extends BaseGalleryActivity {
         private final TextView toggle=button("",()->{});
         Card(){
             super(PersonalActivity.this);
+            Ui.themeText(name,ui.bg);
+            Ui.themeText(info,ui.bg);
             setGravity(Gravity.CENTER_VERTICAL);
             setPadding(ui.side,ui.dp(9),ui.side,ui.dp(9));
             var text=TagUi.column(PersonalActivity.this);

@@ -20,6 +20,11 @@ public final class FileJobsActivity extends BaseGalleryActivity {
     String selected,rendered="",renderedSelection;
     String itemFilter="all";
     boolean unfinished,loading,resumed;
+    private boolean privateTask;
+
+    @Override protected boolean themeArtRestricted(){
+        return super.themeArtRestricted()||privateTask;
+    }
     int page,generation,listPage,pageSize;
     String newest;
     final Set<String> selectedItemIds=new LinkedHashSet<>();
@@ -29,6 +34,8 @@ public final class FileJobsActivity extends BaseGalleryActivity {
     @Override public void onCreate(Bundle saved){
         Ui.prepare(this);super.onCreate(saved);
         selected=saved==null?getIntent().getStringExtra("task"):saved.getString("task");
+        // A direct launch has only a task ID until the normal summary query returns.
+        privateTask=selected!=null;
         pageSize=getSharedPreferences("display",0).getInt("fileLogPageSize",20);
         unfinished=getIntent().getBooleanExtra("onlyUnfinished",false);
         String initialFilter=getIntent().getStringExtra("filter");
@@ -50,6 +57,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         root.addView(bar);
 
         ScrollView scroll=new ScrollView(this);
+        Ui.themeOverlay(scroll,GalleryTone.of(this).settings);
         scroll.setFillViewport(true);
         body=new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -210,6 +218,11 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         int offset=Objects.equals(viewKey,renderedSelection)?scroll.getScrollY():0;
         renderedSelection=viewKey;
         body.removeAllViews();
+        boolean vaultMove=task!=null&&VaultMoveJobs.OPERATION.equals(task.operation);
+        if(privateTask!=vaultMove){
+            privateTask=vaultMove;
+            recheckThemeArt();
+        }
         body.post(()->scroll.scrollTo(0,offset));
 
         if(selected==null){showRecent(tasks,totalPages,recoverable);return;}
@@ -235,7 +248,6 @@ public final class FileJobsActivity extends BaseGalleryActivity {
                     return jobs.convergeResult(id);
                 },this::render));
         }
-        boolean vaultMove=VaultMoveJobs.OPERATION.equals(task.operation);
         boolean unfinishedTask=!"COMPLETE".equals(task.status)&&!"LIBRARY_CHANGED".equals(task.status);
         boolean supportsBatchConflict=!running&&!vaultMove&&"PARTIAL".equals(task.status)
                 &&task.failed>0&&TransferConflictResolver.supportsConflictBatch(task.operation);
@@ -326,6 +338,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(Ui.dp(this,16),Ui.dp(this,2),Ui.dp(this,16),Ui.dp(this,6));
         TextView scope=Ui.muted(this,scopeText);
+        Ui.themeText(scope,GalleryTone.of(this).settings);
         scope.setTextSize(12);
         header.addView(scope,new LinearLayout.LayoutParams(0,-2,1));
 
@@ -334,6 +347,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         toggle.setTextSize(12);
         toggle.setTypeface(null,Typeface.BOLD);
         toggle.setTextColor(getColor(R.color.dialog_action));
+        Ui.themeText(toggle,GalleryTone.of(this).settings);
         toggle.setPadding(Ui.dp(this,8),Ui.dp(this,4),Ui.dp(this,4),Ui.dp(this,4));
         toggle.setOnClickListener(v->{
             if(!selectedItemIds.isEmpty()){
@@ -570,6 +584,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
             LinearLayout itemRow=SettingsUi.compactRow(this,FileJobs.label(task.operation),hint,subColor,boldSub,open);
             line.addView(itemRow,new LinearLayout.LayoutParams(0,-2,1));
             TextView time=Ui.muted(this,Ui.operationTime(task.updated));time.setTextSize(11);time.setGravity(Gravity.END);
+            Ui.themeText(time,GalleryTone.of(this).settings);
             time.setPadding(0,0,Ui.dp(this,16),0);time.setOnClickListener(v->open.run());line.addView(time);
             body.addView(line);SettingsUi.divider(body);
         }

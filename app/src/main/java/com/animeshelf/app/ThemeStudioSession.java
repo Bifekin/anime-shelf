@@ -23,7 +23,7 @@ final class ThemeStudioSession {
     private final long openedAt;
     ThemeSpec draft;
     int page, scroll;
-    boolean collapsed, picking, importing, saving, saved;
+    boolean collapsed, advanced, picking, importing, saving, saved;
     String message;
     Runnable listener;
     private final HashSet<String> imported = new HashSet<>();

@@ -31,9 +31,10 @@ public class ThemeSpecTest {
     @Test public void openingIsReadOnlyAndUsesAllExistingPreferences() {
         ThemeSpec original=ThemeSpec.load(app);
         assertTrue(original.same(ThemeSpec.defaults()));
-        assertEquals(68,original.mask);
-        assertEquals(12,original.blur);
-        assertEquals(85,original.opacity);
+        assertEquals(20,original.mask);
+        assertEquals(0,original.blur);
+        assertEquals(35,original.opacity);
+        assertTrue(original.enhance);
         assertFalse(ThemeSpec.hasArt(app,true));
         assertEquals(-1,original.selectedPreset());
         assertTrue(display.getAll().isEmpty());
@@ -70,10 +71,67 @@ public class ThemeSpecTest {
         s.save(app);
         ThemeSpec after=ThemeSpec.load(app);
         assertTrue(after.same(s));
-        assertEquals(-1,after.selectedPreset());
+        assertEquals(5,after.selectedPreset());
         assertEquals(0,after.blur);
         assertEquals(45,after.mask);
         assertEquals(70,after.opacity);
+    }
+
+    @Test public void upgradingOldImagesAndRecipesKeepsExplicitValuesAndRestoresMissingOnes() {
+        String id=UUID.randomUUID().toString();
+        display.edit().putString("themeBackgroundId",id).putBoolean("themeLocalEnabled",true)
+                .putFloat("themeLocalX",.76f).putFloat("themeLocalHeadX",.34f).apply();
+        ThemeSpec old=ThemeSpec.load(app);
+        assertEquals(id,old.background);
+        assertEquals(68,old.mask);
+        assertEquals(12,old.blur);
+        assertEquals(85,old.opacity);
+        assertEquals(.76f,old.bgX,0f);
+        assertEquals(.34f,old.headX,0f);
+        assertFalse(display.contains("themeEnhance"));
+        display.edit().putInt("themeRecipe",5).apply();
+        ThemeSpec sparse=ThemeSpec.load(app);
+        assertEquals(5,sparse.selectedPreset());
+        assertEquals(72,sparse.mask);
+        assertEquals(92,sparse.opacity);
+        assertEquals(12,sparse.blur);
+        display.edit().putInt("themeMask",0).putInt("themeOpacity",0).putInt("themeBlur",0).apply();
+        ThemeSpec transparent=ThemeSpec.load(app);
+        assertEquals(0,transparent.mask);
+        assertEquals(0,transparent.opacity);
+        assertEquals(0,transparent.blur);
+        assertEquals(5,transparent.selectedPreset());
+    }
+
+    @Test public void colorsNeverRewriteWallpaperAndAllPercentagesRoundTrip() throws Exception {
+        ThemeSpec s=ThemeSpec.defaults();
+        ThemeSpec changed=s.copy();
+        changed.enhance=false;
+        assertFalse(s.same(changed));
+        changed.save(app);
+        assertTrue(changed.same(ThemeSpec.load(app)));
+        assertFalse(ThemeSpec.deviceOnly("themeEnhance"));
+        s.headerMode=1;
+        for(int i:new int[]{1,5,0,2,3}){
+            s.preset(i);
+            assertEquals(20,s.mask);
+            assertEquals(35,s.opacity);
+            assertEquals(0,s.blur);
+            assertEquals(1,s.headerMode);
+            assertEquals(i,s.selectedPreset());
+        }
+        s.blur=19;
+        for(int v:new int[]{0,1,50,99,100}){
+            s.mask=v;
+            s.opacity=100-v;
+            s.preset(5);
+            s.save(app);
+            ThemeSpec saved=ThemeSpec.load(app);
+            assertEquals(v,saved.mask);
+            assertEquals(100-v,saved.opacity);
+            assertEquals(19,saved.blur);
+            assertEquals(5,saved.selectedPreset());
+        }
     }
 
     @Test public void restoringDisplayInvalidatesAnyOutstandingEditor() {

@@ -123,6 +123,7 @@ final class MappingRows extends BaseAdapter {
     }
     private TextView secondary(String label){
         TextView t=ui.text(label,12,ui.muted,false);
+        Ui.themeText(t,ui.bg);
         truncate(t);return t;
     }
 
@@ -136,6 +137,7 @@ final class MappingRows extends BaseAdapter {
         int position;
         Section(){
             super(a);setOrientation(VERTICAL);
+            Ui.themeText(title,ui.bg);
             caret.setImageDrawable(new ToolbarIcons.Icon("down",ui.muted));
             header.addView(caret,new LayoutParams(dp(16),dp(16)));
             truncate(title);title.setPadding(dp(6),0,dp(6),0);title.setAccessibilityHeading(true);
@@ -206,6 +208,9 @@ final class MappingRows extends BaseAdapter {
             sub.setPadding(0,dp(3),0,0);
             addView(left,new LayoutParams(0,WRAP_CONTENT,1.65f));
             ActionStyle.icon(count);
+            Ui.themeText(label,ui.bg);
+            Ui.themeText(count,ui.bg);
+            Ui.themeText(target,ui.bg);
             count.setMinimumHeight(dp(36));
             count.setMinimumWidth(dp(56));
             count.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);

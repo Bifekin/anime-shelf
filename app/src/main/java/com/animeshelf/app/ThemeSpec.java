@@ -14,7 +14,8 @@ import java.util.Map;
 /** Mutable only while editing. No file I/O is needed to read the current appearance. */
 final class ThemeSpec {
     static final String[] NAMES = {"星夜靛蓝", "樱雾粉", "苍空青瓷", "暮紫幻境", "极简纯黑", "F-Stop 经典"};
-    private record Recipe(String accent, String tone, int mask, int opacity) {}
+    // The two legacy percentages only fill missing fields when loading old presets.
+    private record Recipe(String accent, String tone, int legacyMask, int legacyOpacity) {}
     private static final Recipe[] RECIPES = {
             new Recipe("indigo", "original", 70, 88), new Recipe("rose", "sakura", 64, 84),
             new Recipe("jade", "pine", 66, 85), new Recipe("iris", "violet", 62, 82),
@@ -27,8 +28,8 @@ final class ThemeSpec {
 
     String mode = "dark", accent = GalleryPalette.DEFAULT, tone = GalleryTone.DEFAULT;
     String background = "", header = "";
-    boolean enabled;
-    int headerMode, mask = 68, blur = 12, opacity = 85;
+    boolean enabled, enhance = true;
+    int headerMode, mask = 20, blur, opacity = 35;
     float bgX = .5f, bgY = .5f, headX = .5f, headY = .5f;
     private int recipe = -1;
 
@@ -38,7 +39,7 @@ final class ThemeSpec {
         ThemeSpec s = defaults();
         s.mode = mode; s.accent = accent; s.tone = tone; s.recipe = recipe;
         s.background = background; s.header = header; s.headerMode = headerMode;
-        s.enabled = enabled; s.mask = mask; s.blur = blur; s.opacity = opacity;
+        s.enabled = enabled; s.enhance = enhance; s.mask = mask; s.blur = blur; s.opacity = opacity;
         s.bgX = bgX; s.bgY = bgY; s.headX = headX; s.headY = headY;
         return s;
     }
@@ -47,7 +48,7 @@ final class ThemeSpec {
         return other != null && mode.equals(other.mode) && accent.equals(other.accent)
                 && tone.equals(other.tone) && background.equals(other.background)
                 && header.equals(other.header) && headerMode == other.headerMode
-                && enabled == other.enabled && mask == other.mask && blur == other.blur
+                && enabled == other.enabled && enhance == other.enhance && mask == other.mask && blur == other.blur
                 && opacity == other.opacity && bgX == other.bgX && bgY == other.bgY
                 && headX == other.headX && headY == other.headY && selectedPreset() == other.selectedPreset();
     }
@@ -55,7 +56,7 @@ final class ThemeSpec {
     void preset(int index) {
         Recipe r = RECIPES[index];
         recipe = index;
-        accent = r.accent; tone = r.tone; mask = r.mask; opacity = r.opacity; blur = 12;
+        accent = r.accent; tone = r.tone;
         if (index == 4) {
             enabled = false;
             headerMode = 0;
@@ -65,8 +66,8 @@ final class ThemeSpec {
     int selectedPreset() {
         if (recipe < 0 || recipe >= RECIPES.length) return -1;
         Recipe r = RECIPES[recipe];
-        return accent.equals(r.accent) && tone.equals(r.tone) && mask == r.mask && opacity == r.opacity
-                && blur == 12 && (recipe != 4 || (!enabled && headerMode == 0)) ? recipe : -1;
+        return accent.equals(r.accent) && tone.equals(r.tone)
+                && (recipe != 4 || (!enabled && headerMode == 0)) ? recipe : -1;
     }
 
     boolean hasBackground() { return enabled && !background.isEmpty(); }
@@ -146,6 +147,12 @@ final class ThemeSpec {
     static ThemeSpec load(Context c) {
         Map<String, ?> m = prefs(c).getAll();
         ThemeSpec s = defaults();
+        int index = number(m, "themeRecipe", -1, -1, RECIPES.length);
+        if (index >= 0 && index < RECIPES.length) {
+            s.recipe = index;
+            s.accent = RECIPES[index].accent;
+            s.tone = RECIPES[index].tone;
+        }
         if (m.get("theme") instanceof String v && ("system".equals(v) || "light".equals(v))) s.mode = v;
         if (m.get(GalleryPalette.PREF) instanceof String v) s.accent = v;
         if (m.get(GalleryTone.PREF) instanceof String v) s.tone = v;
@@ -154,10 +161,18 @@ final class ThemeSpec {
         s.headerMode = number(m, HEADER_MODE, 0, 0, 2);
         s.bgX = focus(m, "themeLocalX"); s.bgY = focus(m, "themeLocalY");
         s.headX = focus(m, "themeLocalHeadX"); s.headY = focus(m, "themeLocalHeadY");
-        s.mask = number(m, "themeMask", 68, 45, 90);
-        s.blur = number(m, "themeBlur", 12, 0, 24);
-        s.opacity = number(m, "themeOpacity", 85, 70, 100);
-        s.recipe = number(m, "themeRecipe", -1, -1, RECIPES.length - 1);
+        // A 316/317 config may be incomplete after a restore. An explicit zero still wins.
+        if (!m.containsKey("themeEnhance") && (s.recipe >= 0 || !s.background.isEmpty()
+                || !s.header.isEmpty() || m.containsKey("themeMask") || m.containsKey("themeBlur")
+                || m.containsKey("themeOpacity"))) {
+            s.mask = s.recipe >= 0 ? RECIPES[s.recipe].legacyMask : 68;
+            s.opacity = s.recipe >= 0 ? RECIPES[s.recipe].legacyOpacity : 85;
+            s.blur = 12;
+        }
+        s.mask = number(m, "themeMask", s.mask, 0, 100);
+        s.blur = number(m, "themeBlur", s.blur, 0, 24);
+        s.opacity = number(m, "themeOpacity", s.opacity, 0, 100);
+        s.enhance = !Boolean.FALSE.equals(m.get("themeEnhance"));
         return s;
     }
 
@@ -169,6 +184,7 @@ final class ThemeSpec {
                 .putFloat("themeLocalX", bgX).putFloat("themeLocalY", bgY)
                 .putFloat("themeLocalHeadX", headX).putFloat("themeLocalHeadY", headY)
                 .putInt("themeMask", mask).putInt("themeBlur", blur).putInt("themeOpacity", opacity)
+                .putBoolean("themeEnhance", enhance)
                 .putLong(REV, rev);
     }
 

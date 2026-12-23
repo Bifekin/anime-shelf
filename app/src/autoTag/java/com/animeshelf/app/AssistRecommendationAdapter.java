@@ -196,6 +196,7 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
                 setBackgroundColor(c.getColor(R.color.surface2));
             }else{
                 title=Ui.muted(c,"");
+                Ui.themeText(title,GalleryTone.of(c).page);
                 title.setPaddingRelative(Ui.dp(c,16),Ui.dp(c,6),Ui.dp(c,6),Ui.dp(c,6));
                 title.setGravity(Gravity.CENTER_VERTICAL);
                 title.setAccessibilityHeading(true);
@@ -235,6 +236,7 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
     private static TextView plainRow(Context context,ViewGroup parent) {
         TextView view=(TextView)LayoutInflater.from(context).inflate(android.R.layout.simple_list_item_1,parent,false);
         view.setTextColor(context.getColor(R.color.text));
+        Ui.themeText(view,GalleryTone.of(context).page);
         view.setSingleLine(false);
         view.setEllipsize(null);
         return view;
@@ -280,12 +282,14 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
             title.setPaddingRelative(inset,vertical,gap,vertical);
             addView(title,new LinearLayout.LayoutParams(0,-2,2));
             reference=Ui.muted(context,"");
+            Ui.themeText(reference,GalleryTone.of(context).page);
             reference.setGravity(Gravity.END);
             addView(reference,new LinearLayout.LayoutParams(0,-2,1));
             confidence=Ui.muted(context,"");
             confidence.setTextSize(11);
             confidence.setSingleLine(true);
             confidence.setTextColor(context.getColor(R.color.recommendation_confidence));
+            Ui.themeText(confidence,GalleryTone.of(context).page);
             confidence.setPaddingRelative(gap,vertical,hasShortcut?0:inset,vertical);
             addView(confidence,new LinearLayout.LayoutParams(-2,-2));
             shortcut=hasShortcut?new TextView(context):null;

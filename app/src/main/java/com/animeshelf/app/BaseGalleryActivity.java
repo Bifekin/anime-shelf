@@ -17,19 +17,69 @@ public abstract class BaseGalleryActivity extends Activity {
     private long appearanceRevision;
     private ThemeSpec appearanceSnapshot;
     private long snapshotRevision;
-    private boolean appearanceActive, themeRestarting;
-    private final Runnable privacyChanged = () -> runOnUiThread(() -> {
-        if (appearanceActive) onThemePrivacyChanged();
-    });
+    private boolean appearanceActive, themeRestarting, privacyPrompt;
+    final ThemeLayers layers = new ThemeLayers();
+    private final Runnable privacyChanged = new PrivacyObserver(this);
+    // Both visibility publishers live for the whole process. Neither those publishers
+    // nor a pending UI callback should keep a discarded window and its artwork alive.
+    private static final class PrivacyObserver implements Runnable {
+        private final java.lang.ref.WeakReference<BaseGalleryActivity> target;
+        PrivacyObserver(BaseGalleryActivity activity){
+            target=new java.lang.ref.WeakReference<>(activity);
+        }
+        @Override public void run(){
+            BaseGalleryActivity activity=target.get();
+            if(activity==null)return;
+            if(Looper.myLooper()!=Looper.getMainLooper())activity.runOnUiThread(this);
+            else if(activity.appearanceActive)activity.onThemePrivacyChanged();
+        }
+    }
     ThemeSurface pageArt, drawerArt;
 
     boolean themeRestarting(){return themeRestarting;}
     boolean themeActive(){return appearanceActive&&!isFinishing()&&!isDestroyed();}
     private boolean supportsThemeArt(){
-        return this instanceof MainActivity||this instanceof ToolsActivity||this instanceof ThemeStudioActivity;
+        return !(this instanceof VaultActivity || this instanceof AppLockActivity
+                || this instanceof ViewerActivity || this instanceof EditorActivity);
+    }
+    /** Query-dependent privacy checks run after onCreate, and again before a worker can paint. */
+    protected boolean themeArtRestricted(){return false;}
+    final boolean allowsWallpaper(){
+        return themeActive()&&supportsThemeArt()&&!(this instanceof ThemeStudioActivity)
+                &&!privacyPrompt&&!themeArtRestricted()&&ThemeSpec.allowed(this);
+    }
+    protected final void recheckThemeArt(){
+        if(appearanceActive)onThemePrivacyChanged();
+    }
+    public final void themePrivacyPrompt(boolean visible){
+        if(privacyPrompt==visible)return;
+        privacyPrompt=visible;
+        recheckThemeArt();
+    }
+    @Override public void onContentChanged(){
+        super.onContentChanged();
+        android.view.ViewGroup content=findViewById(android.R.id.content);
+        if(content==null||!supportsThemeArt()||this instanceof ThemeStudioActivity)return;
+        content.setTag(R.id.themeOwner,this);
+        if(appearanceActive)bindWallpaper();
+    }
+    final void chromeReady(android.view.View root){
+        if(appearanceActive&&root.getParent()==findViewById(android.R.id.content))bindWallpaper();
+    }
+    private void bindWallpaper(){
+        android.view.ViewGroup content=findViewById(android.R.id.content);
+        if(content==null||content.getChildCount()==0)return;
+        if(!(content.getChildAt(0) instanceof android.view.ViewGroup root))return;
+        if(pageArt!=null&&!pageArt.owns(root)){
+            pageArt.clear();
+            pageArt=null;
+        }
+        if(pageArt==null&&allowsWallpaper()&&ThemeSpec.hasArt(this,false))
+            pageArt=ThemeSurface.page(this,root);
+        if(pageArt!=null)pageArt.refresh();
     }
     void onThemePrivacyChanged(){
-        if(pageArt!=null)pageArt.refresh();
+        bindWallpaper();
         if(drawerArt!=null)drawerArt.refresh();
     }
     void onAppearanceChanged(){}
@@ -40,11 +90,6 @@ public abstract class BaseGalleryActivity extends Activity {
             snapshotRevision=current;
         }
         return appearanceSnapshot;
-    }
-    void setPageArt(ThemeSurface next){
-        if(pageArt!=null)pageArt.clear();
-        pageArt=next;
-        if(themeActive()&&next!=null)next.refresh();
     }
     GalleryPalette palette;
     private static final long MODEL_REFRESH_INTERVAL_MS = 800;
@@ -100,6 +145,7 @@ public abstract class BaseGalleryActivity extends Activity {
         else getWindow().clearFlags(secure);
     }
     @Override protected void onStop() {
+        stopAppearance();
         modelChangeHandler.removeCallbacks(modelChangeTask);
         if (filesRegistered) {
             unregisterReceiver(filesReceiver);
@@ -108,13 +154,20 @@ public abstract class BaseGalleryActivity extends Activity {
         AppLockManager.onActivityStopped(this);
         super.onStop();
     }
-    @Override protected void onPause(){
+    private void stopAppearance(){
         if(appearanceActive){
             appearanceActive=false;
             HiddenPrefs.observeVisibility(privacyChanged,false);
+            AppLockManager.observeLock(privacyChanged,false);
             if(pageArt!=null)pageArt.clear();
             if(drawerArt!=null)drawerArt.clear();
         }
+    }
+    @Override protected void onPause(){
+        // A paused window can still be visible during a transition or in split screen.
+        // Keep observing privacy until stop. Never leave a locked or private snapshot.
+        if(appearanceActive&&(this instanceof ThemeStudioActivity||!allowsWallpaper()
+                ||AppLockManager.isEnabled(this)&&!isInMultiWindowMode()))stopAppearance();
         AutoScan.pause(this);
         super.onPause();
     }
@@ -175,8 +228,11 @@ public abstract class BaseGalleryActivity extends Activity {
                 appearanceRevision=next;
                 onAppearanceChanged();
             }
-            appearanceActive=true;
-            HiddenPrefs.observeVisibility(privacyChanged,true);
+            if(!appearanceActive){
+                appearanceActive=true;
+                HiddenPrefs.observeVisibility(privacyChanged,true);
+                AppLockManager.observeLock(privacyChanged,true);
+            }
             onThemePrivacyChanged();
         }
         if(allowsAutoScan()&&(this instanceof MainActivity||this instanceof GalleryActivity||this instanceof ViewerActivity))AutoScan.resume(this);

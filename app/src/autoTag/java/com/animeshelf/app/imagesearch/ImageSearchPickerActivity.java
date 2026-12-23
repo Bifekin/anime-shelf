@@ -80,6 +80,7 @@ public final class ImageSearchPickerActivity extends BaseGalleryActivity {
         });
         pictures.addView(grid,new FrameLayout.LayoutParams(-1,-1));
         empty=SettingsUi.note(this,"正在读取图片…");
+        Ui.themeText(empty,android.graphics.Color.TRANSPARENT);
         empty.setGravity(Gravity.CENTER);
         pictures.addView(empty,new FrameLayout.LayoutParams(-1,-1));
         root.addView(pictures,new LinearLayout.LayoutParams(-1,0,1));

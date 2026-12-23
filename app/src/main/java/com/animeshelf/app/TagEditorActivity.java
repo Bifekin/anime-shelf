@@ -54,6 +54,7 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         clear=ToolbarIcons.button(this,"close","清空标签搜索",()->search.setText(""));clear.setId(R.id.btnClearTagSearch);clear.setImageDrawable(new ToolbarIcons.Icon("close",android.graphics.Color.WHITE));toolbar.addView(clear,new LinearLayout.LayoutParams(Ui.dp(this,40),Ui.dp(this,48)));clear.setVisibility(View.GONE);
         save=ToolbarIcons.button(this,"check","保存标签",this::commit);save.setId(R.id.btnSaveTags);save.setImageDrawable(new ToolbarIcons.Icon("check",android.graphics.Color.WHITE));save.setEnabled(false);toolbar.addView(save,new LinearLayout.LayoutParams(Ui.dp(this,48),Ui.dp(this,48)));
         addTag=new TextView(this);addTag.setId(R.id.tagEditorAdd);addTag.setTextColor(getColor(R.color.text));addTag.setTextSize(16);addTag.setGravity(Gravity.CENTER_VERTICAL);addTag.setPadding(Ui.dp(this,16),0,Ui.dp(this,12),0);addTag.setVisibility(View.GONE);addTag.setOnClickListener(v->create());root.addView(addTag,new LinearLayout.LayoutParams(-1,Ui.dp(this,48)));
+        Ui.themeText(addTag,android.graphics.Color.TRANSPARENT);
         strip=new RecyclerView(this);
         strip.setId(R.id.tagEditorPreview);
         strip.setHorizontalScrollBarEnabled(false);
@@ -63,13 +64,15 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         previewAdapter=new PreviewAdapter();
         strip.setAdapter(previewAdapter);
         root.addView(strip,new LinearLayout.LayoutParams(-1,Ui.dp(this,96)));
-        if(!removeOnly){Button assist=Ui.button(this,"推荐标签");root.addView(assist);assist.setOnClickListener(v->{
+        if(!removeOnly){Button assist=Ui.button(this,"推荐标签");root.addView(assist);Ui.themeText(assist,android.graphics.Color.TRANSPARENT);assist.setOnClickListener(v->{
             if(draft==null||saving)return;
             startActivityForResult(new Intent(this,com.animeshelf.app.AssistActivity.class)
                     .putExtra("selection",getIntent().getStringExtra("selection")),ASSIST);
         });}
         status=Ui.muted(this,"正在读取当前标签…");status.setPadding(Ui.dp(this,14),0,Ui.dp(this,12),Ui.dp(this,6));root.addView(status);
         list=new SafeFastScrollListView(this);list.setDivider(null);list.setPadding(0,0,0,0);list.setClipToPadding(false);list.setScrollBarStyle(View.SCROLLBARS_OUTSIDE_OVERLAY);list.setFastScrollEnabled(true);adapter=new TagChipAdapter(this,this::toggleTag,this::chooseGroup,this::sectionMenu);adapter.onLongClick=this::openTagGallery;list.setAdapter(adapter);root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
+        Ui.themeText(status,android.graphics.Color.TRANSPARENT);
+        Ui.themeOverlay(list,GalleryTone.of(this).settings);
         setContentView(root);SettingsUi.chrome(this,root);
         if(saved!=null)search.setText(saved.getString("search",""));updateSearchUi();search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void afterTextChanged(Editable value){}public void onTextChanged(CharSequence s,int start,int before,int count){updateSearchUi();if(draft==null||saving||!alive())return;if(draft.tags.size()<=ASYNC_SEARCH_THRESHOLD){rebuild();list.setSelection(0);}else scheduleSearchRebuild();}});
         list.addOnLayoutChangeListener((v,l,t,r,b,oldL,oldT,oldR,oldB)->{if(r-l!=oldR-oldL)rebuild();});load();

@@ -44,7 +44,7 @@ public final class HarukaDictionaryActivity extends BaseGalleryActivity {
         root.addView(SettingsUi.toolbar(this,"Haruka 翻译词典"));
 
         LinearLayout panel=TagUi.column(this);
-        panel.setBackgroundColor(getColor(R.color.surface));
+        Ui.themePanel(panel,getColor(R.color.surface));
         panel.setPadding(dp(14),dp(12),dp(14),dp(10));
         root.addView(panel,new LinearLayout.LayoutParams(-1,-2));
         LinearLayout search=new LinearLayout(this);
@@ -68,6 +68,7 @@ public final class HarukaDictionaryActivity extends BaseGalleryActivity {
         modes.setPadding(0,dp(8),0,dp(8));
         panel.addView(modes,new LinearLayout.LayoutParams(-1,-2));
         status=Ui.muted(this,"正在加载离线词典…");
+        Ui.themeText(status,getColor(R.color.surface));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         panel.addView(status);
         list=new RecyclerView(this);
@@ -176,6 +177,10 @@ public final class HarukaDictionaryActivity extends BaseGalleryActivity {
             card.setGravity(Gravity.CENTER_VERTICAL);
             card.setPadding(dp(14),dp(12),dp(14),dp(12));
             card.setBackground(Ui.roundRect(getColor(R.color.surface),dp(12)));
+            int surface=getColor(R.color.surface);
+            Ui.themePanel(card,surface);
+            Ui.themeText(title,surface);
+            Ui.themeText(subtitle,surface);
             var lines=TagUi.column(HarukaDictionaryActivity.this);
             lines.setPadding(0,0,dp(10),0);
             lines.addView(title);

@@ -491,7 +491,6 @@ public class MainActivity extends BaseGalleryActivity {
         }
     }
     void showSection(int index){
-        setPageArt(null);
         MediaBrowseUi.saveAction(this,false);
         if(browseUi!=null){mediaFilterExpanded=browseUi.expanded();browseUi.close();browseUi=null;}
         toolbarIcon(R.id.btnSearch,"search",getString(R.string.action_search),this::searchCurrent);
@@ -529,6 +528,7 @@ public class MainActivity extends BaseGalleryActivity {
             modelRecommendations=new ModelRecommendationBrowser(this);
             content.addView(modelRecommendations,new FrameLayout.LayoutParams(-1,-1));
         }
+        if(pageArt!=null)pageArt.refreshControls();
     }
 
     @Override public boolean onKeyShortcut(int key,android.view.KeyEvent event){
@@ -618,7 +618,7 @@ public class MainActivity extends BaseGalleryActivity {
         FrameLayout root = new FrameLayout(this);
         root.setClipChildren(false);
         root.setClipToPadding(false);
-        root.setBackgroundColor(GalleryTone.of(this).page);
+        Ui.themeContent(root,GalleryTone.of(this).page);
 
         browseUi=new MediaBrowseUi(this,title,findViewById(R.id.btnSearch),query,mediaFilterExpanded||!query.isEmpty(),value->{query=value;filterPhotos();});
         search=browseUi.input;
@@ -710,10 +710,6 @@ public class MainActivity extends BaseGalleryActivity {
 
 
         content.addView(root);
-        if("all".equals(filter)){
-            ViewGroup window=(ViewGroup)((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);
-            setPageArt(ThemeSurface.home(this,window,root,photosGrid));
-        }
         loadPhotos();
         if("offline".equals(filter))OfflineMedia.request(this);
     }

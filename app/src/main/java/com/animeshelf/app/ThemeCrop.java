@@ -48,7 +48,7 @@ final class ThemeCrop extends View {
         TextView hint = s.text("拖动图片调整位置，也可使用方向键", 13, s.muted, false);
         hint.setPadding(0, s.dp(8), 0, 0);
         body.addView(hint, -2, -2);
-        AlertDialog dialog = new AlertDialog.Builder(host).setTitle(header ? "调整头图" : "调整背景")
+        AlertDialog dialog = new AlertDialog.Builder(host).setTitle(header ? "调整头图" : "调整壁纸")
                 .setView(body).setNegativeButton("取消", null).setNeutralButton("复位", null)
                 .setPositiveButton("确定", (d, i) -> {
                     if (ThemeSpec.allowed(host)) accept.position(crop.x, crop.y);

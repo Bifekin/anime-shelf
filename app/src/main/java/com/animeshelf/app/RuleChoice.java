@@ -155,6 +155,12 @@ final class RuleChoice extends LinearLayout {
         chips.add(button);
     }
 
+    // The outer smart-album editor sits directly on the page panel. Nested groups and
+    // dialog choices keep their solid backgrounds and do not need contrast bindings.
+    void protectPanelChoices() {
+        for (Button chip : chips) if (!chip.isSelected()) Ui.themeText(chip, ui.bg);
+    }
+
     void onChange(IntConsumer action) { listener = action; }
     int getSelectedItemPosition() { return selected; }
     int getCount() { return labels.length; }

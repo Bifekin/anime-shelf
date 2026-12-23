@@ -245,6 +245,7 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
         grid.setHorizontalSpacing(Ui.dp(this,2));grid.setVerticalSpacing(Ui.dp(this,2));grid.setAdapter(adapter);
         stage.addView(grid,new FrameLayout.LayoutParams(-1,-1));page.addView(stage,new LinearLayout.LayoutParams(-1,0,1));
         selectionBar=buildSelectionBar();
+        Ui.themeOverlay(selectionBar,GalleryTone.of(this).card);
         page.addView(selectionBar,new LinearLayout.LayoutParams(-1,-2));
         note=SettingsUi.note(this,"正在读取…");page.addView(note);setContentView(page);Ui.blueChrome(this,page);
         TaskUi.worker.execute(()->readDraft(state));
@@ -271,6 +272,7 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
         btn.setGravity(Gravity.CENTER);
         btn.setPadding(Ui.dp(this,12),Ui.dp(this,10),Ui.dp(this,12),Ui.dp(this,10));
         btn.setBackground(Ui.roundRect(0x1a3f78e0,Ui.dp(this,8)));
+        Ui.themeText(btn,GalleryTone.of(this).card);
         btn.setContentDescription(label);
         btn.setOnClickListener(v->action.run());
         return btn;

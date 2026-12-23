@@ -42,7 +42,7 @@ public final class ThemeStudioActivity extends BaseGalleryActivity {
     private boolean tracking;
     private final Runnable drawFinal = () -> {
         if (themeActive()) {
-            preview.show(draft(), visit.page, true);
+            preview.finishAdjustment();
             showState();
         }
     };
@@ -267,7 +267,7 @@ public final class ThemeStudioActivity extends BaseGalleryActivity {
     }
 
     private void setupBackground() {
-        TextView state = section("图库背景");
+        TextView state = section("应用壁纸");
         SearchWrap controls = flow(parameters);
         choice(controls, "关闭", () -> !draft().enabled, () -> {
             draft().enabled = false;
@@ -289,9 +289,39 @@ public final class ThemeStudioActivity extends BaseGalleryActivity {
         samples = flow(parameters);
         LinearLayout sliders = vertical();
         parameters.addView(sliders, -1, -2);
-        slider(sliders, "背景遮罩", 45, 90, "%", () -> draft().mask, v -> draft().mask = v);
-        slider(sliders, "背景模糊", 0, 24, " dp", () -> draft().blur, v -> draft().blur = v);
-        slider(sliders, "面板不透明度", 70, 100, "%", () -> draft().opacity, v -> draft().opacity = v);
+        slider(sliders, "背景遮罩", 100, "%", () -> draft().mask, v -> draft().mask = v);
+        // The stored and rendered value remains opacity, including after a backup restore.
+        slider(sliders, "面板透明度", 100, "%", () -> 100 - draft().opacity, v -> draft().opacity = 100 - v);
+        LinearLayout readability = settingRow(sliders, "自动增强文字可读性");
+        Button enhance = action(readability, "开启", () -> {
+            draft().enhance = !draft().enhance;
+            refresh();
+        });
+        LinearLayout advanced = settingRow(sliders, "高级设置");
+        TextView summary = s.text("", 12, s.muted, false);
+        summary.setPadding(0, 0, s.dp(8), 0);
+        advanced.addView(summary, -2, -2);
+        Button toggle = action(advanced, "展开", () -> {
+            visit.advanced = !visit.advanced;
+            refresh();
+        });
+        LinearLayout effects = vertical();
+        sliders.addView(effects, -1, -2);
+        slider(effects, "背景模糊", 24, " dp", () -> draft().blur, v -> draft().blur = v);
+        bindings.add(() -> {
+            styleChoice(enhance, draft().enhance, 48);
+            enhance.setText(draft().enhance ? "开启" : "关闭");
+            enhance.setContentDescription("自动增强文字可读性，" + enhance.getText());
+            enhance.setEnabled(!visit.busy());
+            effects.setVisibility(visit.advanced ? View.VISIBLE : View.GONE);
+            summary.setVisibility(visit.advanced ? View.GONE : View.VISIBLE);
+            summary.setText(draft().blur == 0 ? "模糊关闭"
+                    : "模糊 " + getString(R.string.theme_adjustment, draft().blur, " dp"));
+            styleChoice(toggle, false, 48);
+            toggle.setText(visit.advanced ? "收起" : "展开");
+            toggle.setContentDescription(toggle.getText() + "高级设置");
+            toggle.setEnabled(!visit.busy());
+        });
         bindings.add(() -> {
             boolean has = !draft().background.isEmpty();
             boolean allowed = ThemeSpec.allowed(this);
@@ -307,24 +337,26 @@ public final class ThemeStudioActivity extends BaseGalleryActivity {
             if (adjust.isEnabled()) adjust.setTextColor(editorPalette.accent);
             remove.setVisibility(has ? View.VISIBLE : View.GONE);
             sliders.setVisibility(allowed && draft().hasBackground() ? View.VISIBLE : View.GONE);
-            reason.setVisibility(sliders.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
-            reason.setText(allowed ? "开启后可取色，调整遮罩、模糊和面板不透明度。"
+            reason.setText(allowed ? "普通页面共用，查看原图及隐私页面除外。"
                     : "隐私保护已开启，仅显示纯色，暂时无法选图。");
         });
     }
 
-    private void slider(LinearLayout host, String label, int from, int to, String unit,
-                        IntSupplier get, IntConsumer set) {
+    private LinearLayout settingRow(LinearLayout host, String title) {
         LinearLayout row = s.row();
-        TextView name = s.text(label, 13, s.ink, false);
-        row.addView(name, Ui.lp(0, -2, 1));
+        row.setPadding(0, s.dp(8), 0, 0);
+        row.addView(s.text(title, 13, s.ink, false), Ui.lp(0, -2, 1));
+        host.addView(row, -1, -2);
+        return row;
+    }
+
+    private void slider(LinearLayout host, String label, int to, String unit,
+                        IntSupplier get, IntConsumer set) {
+        LinearLayout row = settingRow(host, label);
         TextView value = s.text("", 13, s.accent, true);
         row.addView(value, -2, -2);
-        row.setPadding(0, s.dp(8), 0, 0);
-        host.addView(row, -1, -2);
         SeekBar bar = new SeekBar(this);
         bar.setContentDescription(label);
-        bar.setMin(from);
         bar.setMax(to);
         bar.setPadding(s.dp(10), 0, s.dp(10), 0);
         host.addView(bar, -1, s.dp(30));
@@ -349,7 +381,6 @@ public final class ThemeStudioActivity extends BaseGalleryActivity {
                 set.accept(progress);
                 value.setText(getString(R.string.theme_adjustment, progress, unit));
                 if (Build.VERSION.SDK_INT >= 30) b.setStateDescription(value.getText());
-                syncRecipe();
                 preview.adjust();
                 apply.setEnabled(false);
                 MAIN.removeCallbacks(drawFinal);
@@ -361,7 +392,7 @@ public final class ThemeStudioActivity extends BaseGalleryActivity {
     private void setupHeader() {
         TextView state = section("主菜单头图");
         SearchWrap modes = flow(parameters);
-        String[] labels = {"关闭", "跟随背景", "独立选图"};
+        String[] labels = {"关闭", "跟随壁纸", "独立选图"};
         for (int i = 0; i < labels.length; i++) {
             int mode = i;
             Button option = choice(modes, labels[i], () -> draft().headerMode == mode, () -> {
@@ -395,7 +426,7 @@ public final class ThemeStudioActivity extends BaseGalleryActivity {
                 replace.setTextColor(editorPalette.accent);
             }
             remove.setVisibility(has ? View.VISIBLE : View.GONE);
-            help.setText(draft().headerMode == 1 && !shown ? "请先开启图库背景，或改用独立选图。"
+            help.setText(draft().headerMode == 1 && !shown ? "请先开启应用壁纸，或改用独立选图。"
                     : "头图可单独调整位置，关闭后保留素材。");
         });
     }
@@ -449,7 +480,7 @@ public final class ThemeStudioActivity extends BaseGalleryActivity {
         boolean displayColors = themeActive() && ThemeSpec.allowed(this) && preview.colors.length > 0;
         samples.setVisibility(displayColors ? View.VISIBLE : View.GONE);
         if (displayColors) {
-            samples.addView(s.text("从背景取色", 13, s.ink, false), s.large || s.narrow ? -1 : -2, -2);
+            samples.addView(s.text("从壁纸取色", 13, s.ink, false), s.large || s.narrow ? -1 : -2, -2);
             for (int color : preview.colors) {
                 String key = ThemeColors.hex(color);
                 Button swatch = action(samples, key, () -> {
@@ -485,7 +516,7 @@ public final class ThemeStudioActivity extends BaseGalleryActivity {
 
     private void pick(boolean header) {
         AlertDialog notice = new AlertDialog.Builder(this)
-                .setTitle(header ? "选择主菜单头图" : "选择图库背景")
+                .setTitle(header ? "选择主菜单头图" : "选择应用壁纸")
                 .setMessage("将保存独立的主题副本，移动或删除图库原图不会移除该副本。动态图片仅保留静帧。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("选择图片", (d, i) -> {

@@ -91,6 +91,22 @@ public class SettingsLayoutTest {
             ((View)text(a.body,"统一文件授权").getParent()).performClick();AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertEquals(View.GONE,dialog.getButton(AlertDialog.BUTTON_NEUTRAL).getVisibility());
         }
     }
+
+    @Test public void taskHistoryCanUseWallpaperButNeverAVaultTaskDetail() throws Exception {
+        try(var host=Robolectric.buildActivity(FileJobsActivity.class).setup()){
+            FileJobsActivity activity=host.get();
+            settle();
+            assertFalse(activity.themeArtRestricted());
+            FileJobs.Summary task=new FileJobs.Summary();
+            task.id="private";task.operation=VaultMoveJobs.OPERATION;task.status="COMPLETE";
+            activity.selected=task.id;
+            activity.display(List.of(),task,List.of(),Map.of(),false,1,0,false);
+            assertTrue(activity.themeArtRestricted());
+            activity.selected=null;
+            activity.display(List.of(task),null,List.of(),Map.of(),false,1,0,false);
+            assertFalse(activity.themeArtRestricted());
+        }
+    }
     @Test public void emptyFileTasksStillOfferRecoveryUntilTheJournalIsCleared()throws Exception{
         ActivitySmokeTest.resetFileJobs(f.context);
         Models.MediaItem image=f.media("interrupted.jpg");

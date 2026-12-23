@@ -48,8 +48,9 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         toolbar.getChildAt(0).setOnClickListener(v->onBackPressed());
         root.addView(toolbar);
         Ui.blueChrome(this,root);
-        ScrollView scroll=new ScrollView(this);body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(style.side,style.dp(6),style.side,style.dp(24));body.setBackgroundColor(style.bg);scroll.addView(body);
+        ScrollView scroll=new ScrollView(this);body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(style.side,style.dp(6),style.side,style.dp(24));Ui.themePanel(body,style.bg);scroll.addView(body);
         TextView nameLabel=Ui.muted(this,"智能相册名称：");nameLabel.setTextSize(13);nameLabel.setPadding(0,0,0,style.dp(7));body.addView(nameLabel);
+        Ui.themeText(nameLabel,style.bg);
         name=new EditText(this);name.setTextSize(16);name.setMinimumHeight(Ui.dp(this,48));name.setSingleLine(true);name.setHint("相册名称");name.setTextColor(getColor(R.color.text));
         if(album!=null)name.setText(album.name);
         body.addView(name);
@@ -70,6 +71,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         parentOnly=new CheckBox(this);
         parentOnly.setText("仅使用上级相册的图片");
         ActionStyle.toggle(parentOnly);
+        Ui.themeText(parentOnly,style.bg);
         parentOnly.setChecked(r.parentOnly);
         parentOnly.setVisibility(parentId!=null||r.parentOnly?View.VISIBLE:View.GONE);
         parentOnly.setOnCheckedChangeListener((button,checked)->changed());
@@ -79,12 +81,14 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         editor=new GroupEditor(g,0,null);body.addView(editor.root);
         repair=Ui.button(this,"重新设置条件");repair.setVisibility(invalidOriginal==null?View.GONE:View.VISIBLE);repair.setOnClickListener(v->TagUi.confirm(this,"重新设置条件","放弃原有无效规则，重新选择条件；只有保存后才更新相册。",()->{int position=body.indexOfChild(editor.root);body.removeView(editor.root);editor=new GroupEditor(new SmartRule.Group(),0,null);editor.mode.setSelection(0);body.addView(editor.root,position);invalidOriginal=null;repair.setVisibility(View.GONE);changed();}));body.addView(repair);
         preview=Ui.muted(this,"");preview.setTextSize(14);preview.setPadding(Ui.dp(this,4),Ui.dp(this,12),Ui.dp(this,4),0);preview.setVisibility(View.GONE);body.addView(preview);
+        Ui.themeText(preview,style.bg);
+        Ui.themeText(repair,style.bg);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         SearchWrap actions=style.footer();
-        actions.setBackgroundColor(style.bg);
+        Ui.themePanel(actions,style.bg);
         actions.setPaddingRelative(style.side,style.dp(6),style.side,style.dp(8));
-        if(!treeEditor)style.action(actions,"搜索与筛选",this::searchDraft).setTextColor(style.accent);
-        style.action(actions,"预览结果",this::preview).setTextColor(style.accent);
+        if(!treeEditor)secondaryAction(actions,"搜索与筛选",this::searchDraft);
+        secondaryAction(actions,"预览结果",this::preview);
         style.footerAction(actions,treeEditor?"应用":"保存",true,this::save);
         root.addView(actions);setContentView(root);
         baseline=saved==null?snapshot():saved.getString("baseline",snapshot());loading=false;
@@ -92,6 +96,12 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         if(saved!=null&&saved.containsKey("form"))try{org.json.JSONObject state=new org.json.JSONObject(saved.getString("form"));GroupEditor parent=editor;org.json.JSONArray path=state.getJSONArray("path");for(int i=0;i<path.length();i++)parent=parent.gs.get(path.getInt(i));int index=state.getInt("index");ConditionEditor row=index<0?null:parent.cs.get(index);openCondition(parent,row,new SmartRule.Condition(state.getString("field"),state.getString("op"),state.getString("value")));if(state.optBoolean("expanded"))activeForm.field.expand(true);}catch(Exception e){Ui.toast(this,"条件表单恢复失败，已保留相册草稿");}
 
     }
+    private void secondaryAction(SearchWrap actions,String title,Runnable click){
+        Button action=style.action(actions,title,click);
+        action.setTextColor(style.accent);
+        Ui.themeText(action,style.bg);
+    }
+
     SmartRule draft(){
         SmartRule.Group g=editor.value();SmartRule r=new SmartRule();r.view=view;r.match=g.match;r.not=g.not;r.parentOnly=parentOnly.isChecked();r.conditions.addAll(g.conditions);r.groups.addAll(g.groups);return r;
     }
@@ -105,6 +115,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
     private void showParentAlbum(){
         if(parentId!=null){
             TextView location=style.text("上级相册",13,style.muted,false);body.addView(location);
+            Ui.themeText(location,style.bg);
             worker.execute(()->{
                 String value;
                 try{value=ScopeCatalog.albumPath(db,parentId);}catch(Exception e){value="上级相册已失效";}
@@ -254,7 +265,10 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         GroupEditor(SmartRule.Group g,int d,GroupEditor parent){
             this.parent=parent;depth=d;excluded=g.not;libraryScoped=g.libraryScoped;root.setOrientation(LinearLayout.VERTICAL);root.setPadding(d==0?0:Ui.dp(SmartAlbumActivity.this,8),Ui.dp(SmartAlbumActivity.this,8),d==0?0:Ui.dp(SmartAlbumActivity.this,4),Ui.dp(SmartAlbumActivity.this,8));if(d>0){android.graphics.drawable.GradientDrawable background=new android.graphics.drawable.GradientDrawable();background.setColor(GalleryTone.of(SmartAlbumActivity.this).card);background.setCornerRadius(Ui.dp(SmartAlbumActivity.this,3));background.setStroke(Ui.dp(SmartAlbumActivity.this,1),GalleryTone.of(SmartAlbumActivity.this).edge);root.setBackground(background);}
             mode.setSelection("any".equals(g.match)?1:0);logicLabels();LinearLayout top=new LinearLayout(SmartAlbumActivity.this);top.setGravity(Gravity.CENTER_VERTICAL);top.addView(mode,new LinearLayout.LayoutParams(0,-2,1));top.addView(more);root.addView(top);more.setOnClickListener(v->menu());
-            mode.onChange(index->changed());
+            mode.onChange(index->{
+                if(depth==0)mode.protectPanelChoices();
+                changed();
+            });
             LinearLayout actions=style.row();actions.setTag("smartGroupActions");
             add.setTextSize(14);ActionStyle.compactSize(add,48,34);
             add.setOnClickListener(v->{
@@ -268,6 +282,10 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
             add.setCompoundDrawablesRelative(plus,null,null,null);
             add.setCompoundDrawablePadding(style.dp(4));
             add.setPaddingRelative(style.dp(3),0,style.dp(8),0);
+            if(d==0){
+                Ui.themeText(add,style.bg);
+                ThemeLayers.icon(more,style.bg);
+            }
             root.addView(conditions,new LinearLayout.LayoutParams(-1,-2));
             children.setOrientation(LinearLayout.VERTICAL);root.addView(children);
             for(SmartRule.Condition c:g.conditions)add(c);for(SmartRule.Group sub:g.groups)addGroup(sub);
@@ -275,6 +293,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
         void logicLabels(){
             String prefix=excluded?"排除 · ":"";
             mode.replace(new String[]{prefix+"全部满足",prefix+"任意满足"},mode.getSelectedItemPosition());
+            if(depth==0)mode.protectPanelChoices();
             more.setContentDescription(excluded?"排除条件组操作":"条件组操作");
         }
         PopupMenu menu(){PopupMenu menu=new PopupMenu(SmartAlbumActivity.this,more);SubMenu groups=menu.getMenu().addSubMenu(0,1,0,"添加条件组");groups.add(1,11,0,"全部满足（且）");groups.add(1,12,1,"任意满足（或）");groups.add(1,13,2,"排除条件组");groups.getItem().setEnabled(depth<8);menu.getMenu().add(0,2,1,"排除符合本组的图片").setCheckable(true).setChecked(excluded);if(parent!=null)menu.getMenu().add(0,3,2,"删除条件组");menu.setOnMenuItemClickListener(item->{int id=item.getItemId();if(id>=11&&id<=13){if(depth>=8)return true;SmartRule.Group group=new SmartRule.Group();group.match=id==12?"any":"all";group.not=id==13;addGroup(group);changed();}else if(id==2){excluded=!excluded;logicLabels();changed();}else if(id==3&&parent!=null){Runnable remove=()->{parent.gs.remove(this);parent.children.removeView(root);changed();};if(cs.isEmpty()&&gs.isEmpty())remove.run();else TagUi.confirm(SmartAlbumActivity.this,"删除条件组？","本组及其中条件将从当前草稿移除，保存后才更新相册。",remove);}else return false;return true;});menu.show();return menu;}

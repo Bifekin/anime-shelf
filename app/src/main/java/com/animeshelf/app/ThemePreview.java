@@ -19,12 +19,14 @@ import static com.animeshelf.app.ThemeStudioSession.MAIN;
 final class ThemePreview extends FrameLayout {
     private record Layer(String id, int w, int h, float x, float y, int blur) {}
     private record Picture(Layer key, Bitmap bitmap) {}
-    private record Panel(View view, int color, int radius) {}
+    private record Panel(GradientDrawable background, int color) {}
+    private record Caption(View view, int surface, int ink) {}
     private final Context app;
     private final ImageView wallpaper, banner;
     private final View mask;
     private final LinearLayout scene;
     private final ArrayList<Panel> panels = new ArrayList<>();
+    private final ArrayList<Caption> captions = new ArrayList<>();
     private final Runnable onState;
     private GalleryPalette p;
     private ThemeSpec spec;
@@ -79,6 +81,7 @@ final class ThemePreview extends FrameLayout {
         setBackground(Ui.roundRect(base, dp(8)));
         if (banner.getParent() instanceof FrameLayout holder) holder.removeView(banner);
         panels.clear();
+        captions.clear();
         scene.removeAllViews();
         if (page == 1) menu();
         else if (page == 2) settings();
@@ -92,9 +95,23 @@ final class ThemePreview extends FrameLayout {
         boolean behind = visible && spec.hasBackground();
         mask.setBackgroundColor(behind ? ThemeSurface.layer(p.tone.page, spec.mask) : Color.TRANSPARENT);
         for (Panel panel : panels) {
-            int color = behind ? ThemeSurface.layer(panel.color, spec.opacity) : panel.color;
-            panel.view.setBackground(Ui.roundRect(color, dp(panel.radius)));
+            int color = behind ? ThemeSurface.panelColor(spec, panel.color, light) : panel.color;
+            panel.background.setColor(color);
         }
+        for (Caption caption : captions) {
+            ThemeInk.protect(caption.view, behind ? spec : null, caption.surface, light, p.tone.page, caption.ink);
+        }
+    }
+
+    void finishAdjustment() {
+        // Reuse the existing sample views. Only a changed blur alters the wallpaper request.
+        request();
+    }
+
+    private void panel(View view, int surface, int radius) {
+        GradientDrawable drawable = Ui.roundRect(surface, dp(radius));
+        view.setBackground(drawable);
+        panels.add(new Panel(drawable, surface));
     }
 
     void hideImages() {
@@ -226,8 +243,15 @@ final class ThemePreview extends FrameLayout {
         return v;
     }
 
-    private void icon(LinearLayout row, String key, int color) {
+    private TextView caption(String text, int sp, int color, boolean strong, int surface) {
+        TextView v = label(text, sp, color, strong);
+        if (surface != Color.TRANSPARENT) captions.add(new Caption(v, surface, color));
+        return v;
+    }
+
+    private void icon(LinearLayout row, String key, int color, int surface) {
         ImageView v = new ImageView(getContext());
+        if (surface != Color.TRANSPARENT) captions.add(new Caption(v, surface, color));
         v.setImageDrawable(new ToolbarIcons.Icon(key, color));
         v.setPadding(dp(5), dp(4), dp(5), dp(4));
         row.addView(v, dp(28), dp(26));
@@ -236,14 +260,14 @@ final class ThemePreview extends FrameLayout {
     private void toolbar(String title) {
         LinearLayout bar = row();
         bar.setPadding(dp(4), 0, dp(6), 0);
-        bar.setBackgroundColor(p.bar);
-        icon(bar, page == 0 ? "menu" : "back", Color.WHITE);
-        TextView text = label(title, 13, Color.WHITE, true);
+        panel(bar, p.bar, 0);
+        icon(bar, page == 0 ? "menu" : "back", Color.WHITE, p.bar);
+        TextView text = caption(title, 13, Color.WHITE, true, p.bar);
         text.setPadding(dp(5), 0, 0, 0);
         bar.addView(text, Ui.lp(0, -2, 1));
         if (page == 0) {
-            icon(bar, "sort", Color.WHITE);
-            icon(bar, "search", Color.WHITE);
+            icon(bar, "sort", Color.WHITE, p.bar);
+            icon(bar, "search", Color.WHITE, p.bar);
         }
         scene.addView(bar, -1, dp(32));
     }
@@ -272,19 +296,12 @@ final class ThemePreview extends FrameLayout {
         }
         LinearLayout actions = row();
         actions.setPadding(dp(12), 0, dp(8), 0);
-        panels.add(new Panel(actions, p.tone.card, 0));
-        actions.addView(label("已选择 1 张", 12, legible(ink, p.tone.card), true), Ui.lp(0, -2, 1));
-        icon(actions, "tag", legible(muted, p.tone.card));
-        icon(actions, "folder", legible(muted, p.tone.card));
-        icon(actions, "album", legible(muted, p.tone.card));
+        panel(actions, p.tone.card, 0);
+        actions.addView(caption("已选择 1 张", 12, ink, true, p.tone.card), Ui.lp(0, -2, 1));
+        icon(actions, "tag", muted, p.tone.card);
+        icon(actions, "folder", muted, p.tone.card);
+        icon(actions, "album", muted, p.tone.card);
         scene.addView(actions, -1, dp(32));
-    }
-
-    // Use the worst permitted slider positions, so changes while dragging never flash pale text.
-    private int legible(int seed, int surface) {
-        int limit = visible && spec.hasBackground()
-                ? ThemeSurface.limit(p.tone.page, 45, surface, 70, light) : surface;
-        return GalleryPalette.readable(seed, limit, light);
     }
 
     private void menu() {
@@ -293,7 +310,7 @@ final class ThemePreview extends FrameLayout {
         if (decorated) {
             top.setBackgroundColor(p.tone.drawer);
             top.addView(banner);
-            TextView title = label("次元相册", 14, legible(ink, p.tone.drawer), true);
+            TextView title = label("次元相册", 14, GalleryPalette.readable(ink, p.tone.drawer, light), true);
             title.setGravity(Gravity.START | Gravity.BOTTOM);
             title.setPaddingRelative(dp(8), 0, dp(8), dp(4));
             title.setBackground(ThemeSurface.bannerShade(p.tone.drawer, title));
@@ -301,10 +318,10 @@ final class ThemePreview extends FrameLayout {
         } else {
             LinearLayout row = row();
             row.setPadding(dp(6), 0, dp(10), 0);
-            panels.add(new Panel(row, p.tone.card, 4));
-            icon(row, "album", legible(muted, p.tone.card));
-            row.addView(label("相册", 13, legible(ink, p.tone.card), true), Ui.lp(0, -2, 1));
-            row.addView(label("24", 12, legible(muted, p.tone.card), false));
+            panel(row, p.tone.card, 4);
+            icon(row, "album", muted, p.tone.card);
+            row.addView(caption("相册", 13, ink, true, p.tone.card), Ui.lp(0, -2, 1));
+            row.addView(caption("24", 12, muted, false, p.tone.card));
             LayoutParams params = new LayoutParams(-1, -1);
             params.setMargins(dp(8), dp(9), dp(8), 0);
             top.addView(row, params);
@@ -325,15 +342,16 @@ final class ThemePreview extends FrameLayout {
                 GradientDrawable selected = Ui.roundRect(solid, dp(4));
                 selected.setStroke(dp(1), p.outline);
                 tile.setBackground(selected);
-            } else panels.add(new Panel(tile, solid, 4));
+            } else panel(tile, solid, 4);
+            int surface = i == 0 ? Color.TRANSPARENT : solid;
             LinearLayout count = row();
-            int color = i == 0 ? p.onSoft : legible(muted, solid);
-            icon(count, icons[i], color);
-            TextView number = label(numbers[i], 11, color, false);
+            int color = i == 0 ? p.onSoft : muted;
+            icon(count, icons[i], color, surface);
+            TextView number = caption(numbers[i], 11, color, false, surface);
             number.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             count.addView(number, Ui.lp(0, -2, 1));
             tile.addView(count, -1, -2);
-            TextView caption = label(names[i], 11, i == 0 ? p.onSoft : legible(ink, solid), i == 0);
+            TextView caption = caption(names[i], 11, i == 0 ? p.onSoft : ink, i == 0, surface);
             caption.setPadding(dp(6), 0, 0, 0);
             tile.addView(caption, -1, -2);
             var lp = Ui.lp(0, -1, 1);
@@ -345,25 +363,21 @@ final class ThemePreview extends FrameLayout {
 
     private void settings() {
         toolbar("设置");
-        LinearLayout card = new LinearLayout(getContext());
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(dp(12), 0, dp(12), 0);
-        panels.add(new Panel(card, p.tone.card, 6));
-        card.addView(label("外观与主题", 13, legible(ink, p.tone.card), true));
-        card.addView(label((light ? "浅色" : "深色") + "  ·  " + p.label, 11,
-                legible(muted, p.tone.card), false));
+        settingsRow("settings", "外观与主题", light ? "浅色" : "深色", 8);
+        settingsRow("folder", "启动画面", "文件夹", 0);
+    }
+
+    private void settingsRow(String glyph, String title, String value, int top) {
+        LinearLayout item = row();
+        int surface = p.tone.card;
+        item.setPadding(dp(5), 0, dp(12), 0);
+        panel(item, surface, 5);
+        icon(item, glyph, p.accent, surface);
+        item.addView(caption(title, 13, ink, true, surface), Ui.lp(0, -2, 1));
+        item.addView(caption(value, 11, muted, false, surface), -2, -2);
         var lp = Ui.lp(-1, 0, 1);
-        lp.setMargins(dp(10), dp(10), dp(10), dp(10));
-        scene.addView(card, lp);
-        LinearLayout actions = row();
-        actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        TextView action = label("应用", 12, p.onFill, true);
-        action.setPadding(dp(12), dp(4), dp(12), dp(4));
-        action.setBackground(Ui.roundRect(p.fill, dp(4)));
-        actions.addView(action, -2, -2);
-        actions.setPadding(0, 0, dp(10), dp(6));
-        scene.addView(actions, -1, -2);
+        lp.setMargins(dp(9), dp(top), dp(9), dp(8));
+        scene.addView(item, lp);
     }
 
     /** Built-in landscape illustrations, deliberately independent of the user's photo collection. */

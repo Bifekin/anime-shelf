@@ -23,6 +23,7 @@ public final class BookmarkOrderActivity extends BaseGalleryActivity {
         bar.addView(save);
         page.addView(bar);
         ScrollView scroll=new ScrollView(this);
+        Ui.themeOverlay(scroll,GalleryTone.of(this).settings);
         rows=TagUi.column(this);
         scroll.addView(rows);
         page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));

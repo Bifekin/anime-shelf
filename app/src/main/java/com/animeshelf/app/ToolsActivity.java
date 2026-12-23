@@ -26,12 +26,12 @@ public class ToolsActivity extends BaseGalleryActivity {
     }
 
     private void startPage(LinearLayout page,boolean backup){
-        setPageArt(null);
         rememberPage();
         if(backupStats!=null)backupStats.invalidate();
         backupStats=null;
         backupPage=backup;
         scroll=new SettingsScroll(this);
+        Ui.themeOverlay(scroll,GalleryTone.of(this).settings);
         scroll.restorePosition(backup?backupPosition:homePosition);
         body=scroll.body;
         page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
@@ -188,7 +188,6 @@ public class ToolsActivity extends BaseGalleryActivity {
         button(R.string.settings_diagnostics,diagnosticsSummary(),this::showDiagnostics);
         body.addView(SettingsUi.note(this,getString(R.string.settings_footer_note,BuildConfig.VERSION_NAME)));
         setContentView(page);SettingsUi.chrome(this,page);
-        setPageArt(ThemeSurface.settings(this,page,scroll));
 
         refreshModelSummary();
     }
@@ -230,6 +229,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         control.setText(label);
         control.setContentDescription(label+"，"+hint);
         control.setTextColor(getColor(R.color.text));
+        Ui.themeText(control,palette.tone.settings);
         control.setMinHeight(Ui.dp(this,48));
         control.setPadding(Ui.dp(this,16),0,Ui.dp(this,16),0);
         control.setChecked(settings.getBoolean(key,defaultValue));
@@ -241,6 +241,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         body.addView(control);
         TextView description=Ui.muted(this,hint);
         description.setTextSize(13);
+        Ui.themeText(description,palette.tone.settings);
         description.setPadding(Ui.dp(this,16),0,Ui.dp(this,16),Ui.dp(this,8));
         scroll.identify(description,key+":hint");
         body.addView(description);
