@@ -30,7 +30,9 @@ final class GalleryTone {
             new Preset("charcoal", "中性深灰", 0xff191919, 0xffefefef),
             new Preset("black", "纯黑 / 纯白", Color.BLACK, Color.WHITE),
             new Preset("warm", "暖砂灰", 0xff201b17, 0xfff7f1e8),
-            new Preset("pine", "雾松绿", 0xff101e1c, 0xffeaf4ef));
+            new Preset("pine", "雾松绿", 0xff101e1c, 0xffeaf4ef),
+            new Preset("sakura", "樱雾粉", 0xff1b141d, 0xfffff5f7),
+            new Preset("violet", "暮紫幻境", 0xff161324, 0xfff5f3ff));
 
     final String key, label;
     final int page, drawer, card, raised, edge, settings, tile, tileBorder, divider;

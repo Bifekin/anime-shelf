@@ -51,7 +51,10 @@ public final class GalleryPalette {
     }
     static int foreground(int color){return Color.luminance(color)>.179f?Color.BLACK:Color.WHITE;}
     GalleryPalette(Context c,String selection){
-        tone=new GalleryTone(c,GalleryTone.stored(c));
+        this(c,selection,GalleryTone.stored(c));
+    }
+    GalleryPalette(Context c,String selection,String pageKey){
+        tone=new GalleryTone(c,pageKey);
         Preset preset=OPTIONS.get(0);
         for(var p:OPTIONS)if(p.key.equals(selection))preset=p;
         if(selection!=null&&selection.matches("#[a-fA-F0-9]{6}")){

@@ -158,7 +158,8 @@
     <string name="settings_remember_position_hint">返回各文件夹时继续上次的浏览位置</string>
     <string name="settings_advance_rating">评级后继续</string>
     <string name="settings_advance_rating_hint">在大图模式对图像评级后自动切换到下一张图像</string>
-    <string name="settings_theme">主题</string>
+    <string name="settings_theme">主题预设</string>
+    <string name="theme_adjustment">%1$d%2$s</string>
     <string name="settings_theme_dark">深色</string>
     <string name="settings_theme_light">浅色</string>
     <string name="settings_theme_system">跟随系统</string>

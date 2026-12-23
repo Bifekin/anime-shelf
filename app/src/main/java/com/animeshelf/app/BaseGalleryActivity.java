@@ -7,12 +7,45 @@ import android.content.IntentFilter;
 import android.content.res.Configuration;
 import android.os.Handler;
 import android.os.Looper;
+import com.animeshelf.app.hidden.HiddenPrefs;
 import com.animeshelf.app.security.AppLockActivity;
 import com.animeshelf.app.security.AppLockManager;
 
 /** Apply resource configuration before Activity creation can touch theme resources. */
 public abstract class BaseGalleryActivity extends Activity {
     private String appliedTheme,appliedAccent,appliedTone;
+    private long appearanceRevision;
+    private ThemeSpec appearanceSnapshot;
+    private long snapshotRevision;
+    private boolean appearanceActive, themeRestarting;
+    private final Runnable privacyChanged = () -> runOnUiThread(() -> {
+        if (appearanceActive) onThemePrivacyChanged();
+    });
+    ThemeSurface pageArt, drawerArt;
+
+    boolean themeRestarting(){return themeRestarting;}
+    boolean themeActive(){return appearanceActive&&!isFinishing()&&!isDestroyed();}
+    private boolean supportsThemeArt(){
+        return this instanceof MainActivity||this instanceof ToolsActivity||this instanceof ThemeStudioActivity;
+    }
+    void onThemePrivacyChanged(){
+        if(pageArt!=null)pageArt.refresh();
+        if(drawerArt!=null)drawerArt.refresh();
+    }
+    void onAppearanceChanged(){}
+    final ThemeSpec appearance(){
+        long current=ThemeSpec.revision(this);
+        if(appearanceSnapshot==null||snapshotRevision!=current){
+            appearanceSnapshot=ThemeSpec.load(this);
+            snapshotRevision=current;
+        }
+        return appearanceSnapshot;
+    }
+    void setPageArt(ThemeSurface next){
+        if(pageArt!=null)pageArt.clear();
+        pageArt=next;
+        if(themeActive()&&next!=null)next.refresh();
+    }
     GalleryPalette palette;
     private static final long MODEL_REFRESH_INTERVAL_MS = 800;
     private boolean filesRegistered;
@@ -75,7 +108,16 @@ public abstract class BaseGalleryActivity extends Activity {
         AppLockManager.onActivityStopped(this);
         super.onStop();
     }
-    @Override protected void onPause(){AutoScan.pause(this);super.onPause();}
+    @Override protected void onPause(){
+        if(appearanceActive){
+            appearanceActive=false;
+            HiddenPrefs.observeVisibility(privacyChanged,false);
+            if(pageArt!=null)pageArt.clear();
+            if(drawerArt!=null)drawerArt.clear();
+        }
+        AutoScan.pause(this);
+        super.onPause();
+    }
     private static final int PULL_SCAN_PERMISSION=7311;
     String pullScanFolder(){return null;}
     void requestPullScan(){
@@ -106,6 +148,7 @@ public abstract class BaseGalleryActivity extends Activity {
         PerformanceBudget.bind(base);
         String mode=base.getSharedPreferences("display",0).getString("theme","dark");
         appliedTheme=mode;appliedAccent=GalleryPalette.stored(base);appliedTone=GalleryTone.stored(base);
+        if(supportsThemeArt())appearanceRevision=ThemeSpec.revision(base);
         // The image canvas and its overlays stay dark. The viewer resolves its bars independently.
         int night=this instanceof ViewerActivity?Configuration.UI_MODE_NIGHT_YES:galleryNightMode(base,mode);
         configuration.uiMode=(configuration.uiMode&~Configuration.UI_MODE_NIGHT_MASK)|night;
@@ -116,16 +159,26 @@ public abstract class BaseGalleryActivity extends Activity {
     @Override protected void onResume(){
         super.onResume();
         refreshScreenProtection();
-        if(allowsAutoScan()&&(this instanceof MainActivity||this instanceof GalleryActivity||this instanceof ViewerActivity))AutoScan.resume(this);
+        if(themeRestarting)return;
         String mode=getSharedPreferences("display",0).getString("theme","dark");
         boolean themeChanged=!java.util.Objects.equals(appliedTheme,mode);
         boolean accentChanged=!java.util.Objects.equals(appliedAccent,GalleryPalette.stored(this));
         boolean toneChanged=!java.util.Objects.equals(appliedTone,GalleryTone.stored(this));
         if((themeChanged||accentChanged||toneChanged)&&!isFinishing()){
-            appliedTone=GalleryTone.stored(this);
-            appliedAccent=GalleryPalette.stored(this);
-            appliedTheme=mode;
+            themeRestarting=true;
             recreate();
+            return;
         }
+        if(supportsThemeArt()){
+            long next=ThemeSpec.revision(this);
+            if(next!=appearanceRevision){
+                appearanceRevision=next;
+                onAppearanceChanged();
+            }
+            appearanceActive=true;
+            HiddenPrefs.observeVisibility(privacyChanged,true);
+            onThemePrivacyChanged();
+        }
+        if(allowsAutoScan()&&(this instanceof MainActivity||this instanceof GalleryActivity||this instanceof ViewerActivity))AutoScan.resume(this);
     }
 }

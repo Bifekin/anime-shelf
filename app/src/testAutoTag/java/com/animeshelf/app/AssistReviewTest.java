@@ -755,15 +755,15 @@ public class AssistReviewTest {
             for(int i=0;i<result.indexed;i++)row.add(firstId+i*step,280);
             result.novel.add(row);
         }
-        android.util.AtomicFile file=new android.util.AtomicFile(new File(context.getCacheDir(),"dense-summary-test"));
+        File file=new File(context.getCacheDir(),"dense-summary-test");
         Class<?> cache=AssistRecommendationCache.class;
-        var write=cache.getDeclaredMethod("write",android.util.AtomicFile.class,AssistEngine.class,
+        var write=cache.getDeclaredMethod("write",File.class,AssistEngine.class,
                 String.class,String.class,AssistRank.Result.class);
         write.setAccessible(true);
         assertEquals(true,write.invoke(null,file,AssistEngine.HARUKA,"stamp","images",result));
-        assertTrue(file.getBaseFile().length()<12*1024*1024);
+        assertTrue(file.length()>0&&file.length()<12*1024*1024);
 
-        var read=cache.getDeclaredMethod("read",android.util.AtomicFile.class,AssistEngine.class,
+        var read=cache.getDeclaredMethod("read",File.class,AssistEngine.class,
                 String.class,String.class,List.class,int.class);
         read.setAccessible(true);
         AssistRank.Result restored=(AssistRank.Result)read.invoke(null,file,AssistEngine.HARUKA,

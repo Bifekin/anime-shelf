@@ -46,6 +46,7 @@ public class MainActivity extends BaseGalleryActivity {
     private FrameLayout content;
     private TextView title;
     private int tab;
+    private PagedGrid.Position savedPhotoAnchor;
     private long tagGroup=TagGroups.ALL;
     private TagBrowser tagBrowser;
     private FolderBrowser folderBrowser;private RatingBrowser ratingBrowser;private String[] savedFolderSelection;
@@ -135,6 +136,11 @@ public class MainActivity extends BaseGalleryActivity {
         tagGroup=StartupView.lastTagGroup(this);
         if(savedInstanceState!=null){tagGroup=savedInstanceState.getLong("tagGroup",tagGroup);filter=savedInstanceState.getString("filter","all");query=savedInstanceState.getString("query","");albumSearch=savedInstanceState.getString("albumSearch","");folderSearch=savedInstanceState.getString("folderSearch","");tagSearch=savedInstanceState.getString("tagSearch","");tagSearchVisible=savedInstanceState.getBoolean("tagSearchVisible");}
         if(savedInstanceState!=null)savedFolderSelection=savedInstanceState.getStringArray("folderSelection");
+        if(savedInstanceState!=null&&savedInstanceState.containsKey("homeAnchor")){
+            savedPhotoAnchor=new PagedGrid.Position(savedInstanceState.getLongArray("homeAnchor"),
+                    savedInstanceState.getInt("homeIndex"),-1,savedInstanceState.getInt("homeOffset"),
+                    savedInstanceState.getLong("homeStack"));
+        }
         if(savedInstanceState!=null)savedAlbumSelection=savedInstanceState.getLongArray("albumSelection");
         if(savedInstanceState!=null)albumSearchExpanded=savedInstanceState.getBoolean("albumSearchExpanded",!albumSearch.isEmpty());
         if(savedInstanceState!=null)folderSearchExpanded=savedInstanceState.getBoolean("folderSearchExpanded",!folderSearch.isEmpty());
@@ -256,7 +262,7 @@ public class MainActivity extends BaseGalleryActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (db == null) return;
+        if (db == null||themeRestarting()) return;
         if(photosGrid!=null)photosGrid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(this));
         foreground=true;
         boolean hideShortcuts=hideHomeShortcuts();
@@ -484,6 +490,7 @@ public class MainActivity extends BaseGalleryActivity {
         }
     }
     void showSection(int index){
+        setPageArt(null);
         MediaBrowseUi.saveAction(this,false);
         if(browseUi!=null){mediaFilterExpanded=browseUi.expanded();browseUi.close();browseUi=null;}
         toolbarIcon(R.id.btnSearch,"search",getString(R.string.action_search),this::searchCurrent);
@@ -690,6 +697,10 @@ public class MainActivity extends BaseGalleryActivity {
 
 
         content.addView(root);
+        if("all".equals(filter)){
+            ViewGroup window=(ViewGroup)((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);
+            setPageArt(ThemeSurface.home(this,window,root,photosGrid));
+        }
         loadPhotos();
         if("offline".equals(filter))OfflineMedia.request(this);
     }
@@ -742,7 +753,11 @@ public class MainActivity extends BaseGalleryActivity {
             });
         }
         LibraryQuery q=photosQuery();
-        DisplayOptions.applyMedia(this,q);photosPager.filter(q);
+        DisplayOptions.applyMedia(this,q);
+        if(savedPhotoAnchor!=null){
+            photosPager.load(q,savedPhotoAnchor);
+            savedPhotoAnchor=null;
+        }else photosPager.filter(q);
 
     }
 
@@ -862,6 +877,11 @@ public class MainActivity extends BaseGalleryActivity {
         }
         if(index==NavigationMenu.MODEL_TASKS){startActivity(new Intent(this,com.animeshelf.app.ModelTasksActivity.class));return;}
         if(index==NavigationMenu.MODEL_RECOMMENDATIONS){showSection(6);return;}
+        if(index==NavigationMenu.HIDDEN||index==NavigationMenu.PROTECTION){
+            // Detach before Android snapshots the outgoing page for a private destination.
+            if(drawerArt!=null)drawerArt.clear();
+            if(pageArt!=null)pageArt.clear();
+        }
         if(index==NavigationMenu.HIDDEN){
             LibraryQuery hidden=new LibraryQuery();hidden.filter="hidden";
             startActivity(new Intent(this,GalleryActivity.class).putExtra("query",hidden.json())
@@ -951,6 +971,16 @@ public class MainActivity extends BaseGalleryActivity {
 
     private void deleteMedia(List<Long> ids) {TrashUi.confirm(this,ids);}
 
-    @Override protected void onSaveInstanceState(Bundle out){if(recoveringStartup){if(deferredStartupState!=null)out.putAll(deferredStartupState);super.onSaveInstanceState(out);return;}if(folderBrowser!=null&&folderBrowser.selection!=null)out.putStringArray("folderSelection",folderBrowser.selection.selected.toArray(new String[0]));if(albumBrowser!=null)out.putLongArray("albumSelection",albumBrowser.selection.ids());out.putBoolean("albumSearchExpanded",albumBrowser==null?albumSearchExpanded:albumBrowser.header.expanded());out.putBoolean("folderSearchExpanded",folderBrowser!=null&&folderBrowser.header!=null?folderBrowser.header.expanded():folderSearchExpanded);out.putBoolean("mediaFilterExpanded",browseUi==null?mediaFilterExpanded:browseUi.expanded());out.putInt("tab",tab);out.putLong("tagGroup",tagGroup);out.putString("filter",filter);out.putString("query",query);out.putString("albumSearch",albumBrowser==null?albumSearch:albumBrowser.text);out.putString("folderSearch",folderBrowser==null?folderSearch:folderBrowser.text);out.putString("tagSearch",tagBrowser==null?tagSearch:tagBrowser.search.getText().toString());out.putBoolean("tagSearchVisible",tagBrowser==null?tagSearchVisible:tagBrowser.searchVisible());if(tagBrowser!=null){out.putBoolean("tagSelecting",tagBrowser.isSelecting());out.putLongArray("tagSelection",tagBrowser.selectedIds());}super.onSaveInstanceState(out);}
+    @Override protected void onSaveInstanceState(Bundle out){
+        if(tab==0&&photosPager!=null){
+            PagedGrid.Position position=photosPager.position();
+            if(position!=null&&position.ids().length>0){
+                out.putLongArray("homeAnchor",position.ids());
+                out.putInt("homeIndex",position.index());
+                out.putInt("homeOffset",position.offset());
+                out.putLong("homeStack",position.stack());
+            }
+        }
+        if(recoveringStartup){if(deferredStartupState!=null)out.putAll(deferredStartupState);super.onSaveInstanceState(out);return;}if(folderBrowser!=null&&folderBrowser.selection!=null)out.putStringArray("folderSelection",folderBrowser.selection.selected.toArray(new String[0]));if(albumBrowser!=null)out.putLongArray("albumSelection",albumBrowser.selection.ids());out.putBoolean("albumSearchExpanded",albumBrowser==null?albumSearchExpanded:albumBrowser.header.expanded());out.putBoolean("folderSearchExpanded",folderBrowser!=null&&folderBrowser.header!=null?folderBrowser.header.expanded():folderSearchExpanded);out.putBoolean("mediaFilterExpanded",browseUi==null?mediaFilterExpanded:browseUi.expanded());out.putInt("tab",tab);out.putLong("tagGroup",tagGroup);out.putString("filter",filter);out.putString("query",query);out.putString("albumSearch",albumBrowser==null?albumSearch:albumBrowser.text);out.putString("folderSearch",folderBrowser==null?folderSearch:folderBrowser.text);out.putString("tagSearch",tagBrowser==null?tagSearch:tagBrowser.search.getText().toString());out.putBoolean("tagSearchVisible",tagBrowser==null?tagSearchVisible:tagBrowser.searchVisible());if(tagBrowser!=null){out.putBoolean("tagSelecting",tagBrowser.isSelecting());out.putLongArray("tagSelection",tagBrowser.selectedIds());}super.onSaveInstanceState(out);}
     @Override protected void onDestroy(){searchHandler.removeCallbacks(refreshSearch);searchHandler.removeCallbacks(refreshMetadataCount);if(showStartupIndicator!=null){searchHandler.removeCallbacks(showStartupIndicator);showStartupIndicator=null;}if(photosPager!=null)photosPager.close();io.shutdownNow();super.onDestroy();}
 }

@@ -58,10 +58,15 @@ public final class NavigationMenu {
         scroll.setBackgroundColor(drawerBackground);
         LinearLayout root=TagUi.column(activity);
         root.setPadding(Ui.dp(activity,12),Ui.dp(activity,12),Ui.dp(activity,12),Ui.dp(activity,16));
+        ThemeSurface art=null;
+        if(activity instanceof MainActivity home&&ThemeSpec.hasArt(home,true)&&ThemeSpec.allowed(home)){
+            ThemeSpec theme=home.appearance();
+            TextView banner=theme.headerId().isEmpty()?null:header(home,root);
+            if(theme.hasBackground()||banner!=null)art=ThemeSurface.drawer(home,scroll,root,banner);
+        }
         scroll.addView(root);
 
-        int screenWidth=activity.getResources().getDisplayMetrics().widthPixels;
-        int drawerWidth=Math.min(Ui.dp(activity,316),screenWidth-Ui.dp(activity,36));
+        int drawerWidth=drawerWidth(activity);
         int columns=drawerWidth>=Ui.dp(activity,282)
                 &&activity.getResources().getConfiguration().fontScale<=1.2f?3:2;
         Map<Integer,TextView> badges=new HashMap<>();
@@ -87,6 +92,12 @@ public final class NavigationMenu {
         }
         dialog.show();
         if(window!=null)window.setLayout(drawerWidth,-1);
+        final ThemeSurface surface=art;
+        if(surface!=null&&activity instanceof MainActivity home){
+            if(home.drawerArt!=null)home.drawerArt.clear();
+            home.drawerArt=surface;
+            surface.refresh();
+        }
 
         var revision = new java.util.concurrent.atomic.AtomicInteger();
         var taskRevision = new java.util.concurrent.atomic.AtomicInteger();
@@ -145,12 +156,38 @@ public final class NavigationMenu {
         if(android.os.Build.VERSION.SDK_INT>=33)activity.registerReceiver(changes,changesFilter,Context.RECEIVER_NOT_EXPORTED);
         else activity.registerReceiver(changes,changesFilter);
         dialog.setOnDismissListener(d -> {
+            if(surface!=null&&activity instanceof MainActivity home){
+                surface.clear();
+                if(home.drawerArt==surface)home.drawerArt=null;
+            }
             revision.incrementAndGet();
             taskRevision.incrementAndGet();
             activity.unregisterReceiver(changes);
         });
         bookmarks.reload();
         refresh.run();
+    }
+    static int drawerWidth(Context context){
+        int screenWidth=context.getResources().getDisplayMetrics().widthPixels;
+        return Math.max(1,Math.min(Ui.dp(context,316),screenWidth-Ui.dp(context,36)));
+    }
+    static int headerHeightDp(Context context){
+        var config=context.getResources().getConfiguration();
+        return config.screenHeightDp<480||config.screenWidthDp>config.screenHeightDp?68:104;
+    }
+    private static TextView header(MainActivity home,LinearLayout root){
+        TextView name=Ui.title(home,"次元相册",17);
+        name.setAccessibilityHeading(true);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        name.setGravity(Gravity.START|Gravity.BOTTOM);
+        name.setPaddingRelative(Ui.dp(home,18),0,Ui.dp(home,12),Ui.dp(home,8));
+        int inset=Ui.dp(home,12);
+        var size=new LinearLayout.LayoutParams(-1,Ui.dp(home,headerHeightDp(home)));
+        size.setMargins(-inset,-inset,-inset,0);
+        root.setClipToPadding(false);
+        root.addView(name,size);
+        return name;
     }
     private static void showCount(Activity activity,Dialog dialog,TextView badge,int index,int count){
         if(!dialog.isShowing()||activity.isFinishing()||activity.isDestroyed())return;

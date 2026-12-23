@@ -9,11 +9,22 @@ public final class HiddenPrefs {
     public static boolean showHiddenInApp() { return showHidden; }
 
     private static long visibilityRevision;
+    private static final java.util.concurrent.CopyOnWriteArraySet<Runnable> observers =
+            new java.util.concurrent.CopyOnWriteArraySet<>();
+
+    /** Visible theme surfaces must disappear before the next frame, ahead of database refreshes. */
+    public static void observeVisibility(Runnable observer, boolean enabled) {
+        if (enabled) observers.add(observer);
+        else observers.remove(observer);
+    }
 
     public static synchronized long visibilityRevision() { return visibilityRevision; }
 
-    static synchronized void toggle() {
-        showHidden = !showHidden;
-        visibilityRevision++;
+    static void toggle() {
+        synchronized (HiddenPrefs.class) {
+            showHidden = !showHidden;
+            visibilityRevision++;
+        }
+        for (Runnable observer : observers) observer.run();
     }
 }

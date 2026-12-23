@@ -816,7 +816,7 @@ public final class LibraryBackup {
         // The selected engine has its own normalized field in the manifest.
         return !key.startsWith("asked")
                 &&!("assist".equals(group)&&"model".equals(key))
-                &&!("display".equals(group)&&"language".equals(key));
+                &&!("display".equals(group)&&("language".equals(key)||ThemeSpec.deviceOnly(key)));
     }
 
     private static JSONObject preferences(Context context,String group)throws JSONException{
@@ -1354,7 +1354,10 @@ public final class LibraryBackup {
     }
 
     private static void restorePreferences(Context context,JSONObject backup,String backupKey,String group)throws JSONException{
-        if(!backup.has(backupKey))return;
+        if(!backup.has(backupKey)){
+            if("display".equals(group))ThemeSpec.detachImages(context);
+            return;
+        }
         JSONObject values=new JSONObject(backup.getString(backupKey));
         SharedPreferences preferences=context.getSharedPreferences(group,0);
         SharedPreferences.Editor editor=preferences.edit();
@@ -1372,7 +1375,9 @@ public final class LibraryBackup {
             else if(value instanceof Number number)editor.putInt(key,number.intValue());
             else if(value instanceof String text)editor.putString(key,text);
         }
-        editor.apply();
+        // A portable restore must never reattach local artwork, even on the original device.
+        if("display".equals(group))ThemeSpec.detachImages(context,editor);
+        else editor.apply();
     }
 
     private static String shortId(){

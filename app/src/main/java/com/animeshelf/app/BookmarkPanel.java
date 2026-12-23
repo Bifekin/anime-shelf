@@ -139,7 +139,9 @@ final class BookmarkPanel {
         body.removeAllViews();
         if(cards.isEmpty()){
             TextView note=SettingsUi.note(activity,HELP);
-            note.setTextColor(activity.getColor(R.color.drawer_muted));
+            int muted=activity.getColor(R.color.drawer_muted);
+            note.setTextColor(activity instanceof MainActivity a&&a.drawerArt!=null
+                    ?a.drawerArt.drawerInk(muted):muted);
             body.addView(note);
             return;
         }

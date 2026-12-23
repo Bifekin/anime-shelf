@@ -26,6 +26,7 @@ public class ToolsActivity extends BaseGalleryActivity {
     }
 
     private void startPage(LinearLayout page,boolean backup){
+        setPageArt(null);
         rememberPage();
         if(backupStats!=null)backupStats.invalidate();
         backupStats=null;
@@ -78,9 +79,18 @@ public class ToolsActivity extends BaseGalleryActivity {
     }
     @Override protected void onResume(){
         super.onResume();
+        if(themeRestarting())return;
         if(backupStats!=null)backupStats.load();
         else if(!backupPage)refreshModelSummary();
     }
+    @Override void onAppearanceChanged(){
+        if(!backupPage&&appearanceRow!=null){
+            String summary=appearance().summary(this);
+            ((TextView)appearanceRow.getChildAt(1)).setText(summary);
+            appearanceRow.setContentDescription("外观与主题，"+summary);
+        }
+    }
+    private LinearLayout appearanceRow;
     void section(String text){if(body.getChildCount()>0)SettingsUi.divider(body);body.addView(SettingsUi.section(this,text));}
     private LinearLayout button(int title,String hint,Runnable action){
         return button("res:"+title,getString(title),hint,action);
@@ -170,22 +180,20 @@ public class ToolsActivity extends BaseGalleryActivity {
         displayToggle(getString(R.string.settings_advance_rating),getString(R.string.settings_advance_rating_hint),"advanceRating");
         displayToggle(getString(R.string.settings_auto_advance_quick_tag),getString(R.string.settings_auto_advance_quick_tag_hint),"autoAdvanceQuickTag");
         displayToggle(getString(R.string.settings_haptic_feedback),getString(R.string.settings_haptic_feedback_hint),Haptics.PREF_ENABLED,true);
-        String theme=getSharedPreferences("display",0).getString("theme","dark");
-        String[] themeLabels={getString(R.string.settings_theme_dark),getString(R.string.settings_theme_light),getString(R.string.settings_theme_system)};
-        button(R.string.settings_theme,"light".equals(theme)?themeLabels[1]:"system".equals(theme)?themeLabels[2]:themeLabels[0],()->new GalleryDialogBuilder(this).setTitle(getString(R.string.settings_theme)).setItems(themeLabels,(d,n)->{getSharedPreferences("display",0).edit().putString("theme",new String[]{"dark","light","system"}[n]).apply();recreate();}).show());
-        button("主题色",GalleryPalette.of(this).label,()->GalleryPalette.choose(this));
-        button("背景色调",GalleryTone.of(this).label,()->GalleryTone.choose(this));
+        appearanceRow=button("appearance","外观与主题",appearance().summary(this),
+                ()->startActivity(new Intent(this,ThemeStudioActivity.class)));
         button(R.string.settings_clear_thumb_cache,getString(R.string.settings_clear_thumb_cache_hint),()->{ThumbnailLoader.get(this).clearMemory();ThumbnailLoader.get(this).clearDisk();Ui.toast(this,getString(R.string.settings_clear_thumb_cache_done));});
         section(getString(R.string.settings_section_help));
         button(R.string.settings_app_guide,getString(R.string.settings_app_guide_hint),()->startActivity(new Intent(this,AppGuideActivity.class)));
         button(R.string.settings_diagnostics,diagnosticsSummary(),this::showDiagnostics);
         body.addView(SettingsUi.note(this,getString(R.string.settings_footer_note,BuildConfig.VERSION_NAME)));
         setContentView(page);SettingsUi.chrome(this,page);
+        setPageArt(ThemeSurface.settings(this,page,scroll));
 
         refreshModelSummary();
     }
     private void refreshModelSummary(){
-        if(modelRow==null)return;
+        if(modelRow==null||!themeActive())return;
         LinearLayout targetRow=modelRow;
         Context app=getApplicationContext();
         TaskUi.worker.execute(()->{
@@ -211,6 +219,14 @@ public class ToolsActivity extends BaseGalleryActivity {
     private void displayToggle(String label,String hint,String key,boolean defaultValue){
         android.content.SharedPreferences settings=getSharedPreferences("display",0);
         Switch control=new Switch(this);
+        if(!palette.classic){
+            int[][] states={{android.R.attr.state_checked},{}};
+            int accent=GalleryPalette.readable(palette.accent,palette.tone.settings,Ui.isLight(this));
+            int idle=getColor(R.color.muted);
+            control.setThumbTintList(new android.content.res.ColorStateList(states,new int[]{accent,idle}));
+            control.setTrackTintList(new android.content.res.ColorStateList(states,
+                    new int[]{ThemeSurface.layer(accent,38),ThemeSurface.layer(idle,25)}));
+        }
         control.setText(label);
         control.setContentDescription(label+"，"+hint);
         control.setTextColor(getColor(R.color.text));

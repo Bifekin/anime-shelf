@@ -190,13 +190,17 @@ public final class Ui {
         window.setStatusBarColor(GalleryPalette.toolbar(a));window.setNavigationBarColor(base);
         applySystemBarContrast(window,false,Color.luminance(base)>0.5f);
         int dimension=a.getResources().getIdentifier("status_bar_height","dimen","android");final int[] height={dimension>0?a.getResources().getDimensionPixelSize(dimension):dp(a,24)};
+        SystemBarBackground frame=new SystemBarBackground(base,GalleryPalette.toolbar(a),height[0]);
+        root.setBackground(frame);
         java.util.function.IntConsumer paint=top->{
             // Restored content may begin below a transparent Android 15 status bar.
             window.setBackgroundDrawable(new SystemBarBackground(base,GalleryPalette.toolbar(a),top));
-            root.setBackground(new SystemBarBackground(base,GalleryPalette.toolbar(a),top));
+            frame.height=top;
+            frame.invalidateSelf();
         };
         paint.accept(height[0]);
         root.setOnApplyWindowInsetsListener((v,insets)->{
+            frame.bottom=insets.getSystemWindowInsetBottom();
             int top=statusInset(insets);if(top<=0&&v.getRootWindowInsets()!=null)top=statusInset(v.getRootWindowInsets());
             if(top>0)height[0]=top;paint.accept(height[0]);return v.onApplyWindowInsets(insets);
         });root.requestApplyInsets();
@@ -222,8 +226,34 @@ public final class Ui {
     }
     private static int statusInset(android.view.WindowInsets insets){int top=insets.getSystemWindowInsetTop();if(android.os.Build.VERSION.SDK_INT>=30)top=Math.max(top,insets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars()).top);return top;}
     static final class SystemBarBackground extends android.graphics.drawable.Drawable{
-        final int base,top,height;final android.graphics.Paint paint=new android.graphics.Paint();SystemBarBackground(int b,int t,int h){base=b;top=t;height=h;}
-        public void draw(android.graphics.Canvas c){c.drawColor(base);paint.setColor(top);c.drawRect(getBounds().left,getBounds().top,getBounds().right,getBounds().top+height,paint);}
+        final int base,top;
+        int height,bottom;
+        private android.graphics.drawable.Drawable art;
+        final android.graphics.Paint paint=new android.graphics.Paint();
+        SystemBarBackground(int b,int t,int h){base=b;top=t;height=h;}
+        private int artBottom;
+        void setArt(android.graphics.drawable.Drawable next){art=next;artBottom=0;invalidateSelf();}
+        void setArtBottom(int end){
+            if(end==artBottom)return;
+            artBottom=end;
+            invalidateSelf();
+        }
+        public void draw(android.graphics.Canvas c){
+            if(art==null||artBottom>0)c.drawColor(base);
+            if(art!=null){
+                art.setBounds(getBounds());
+                int save=c.save();
+                if(artBottom>0)c.clipRect(0,0,getBounds().right,artBottom);
+                art.draw(c);
+                c.restoreToCount(save);
+                if(bottom>0&&artBottom==0){
+                    paint.setColor(base);
+                    c.drawRect(getBounds().left,getBounds().bottom-bottom,getBounds().right,getBounds().bottom,paint);
+                }
+            }
+            paint.setColor(top);
+            c.drawRect(getBounds().left,getBounds().top,getBounds().right,getBounds().top+height,paint);
+        }
         public void setAlpha(int alpha){}public void setColorFilter(android.graphics.ColorFilter filter){}public int getOpacity(){return android.graphics.PixelFormat.OPAQUE;}
     }
 

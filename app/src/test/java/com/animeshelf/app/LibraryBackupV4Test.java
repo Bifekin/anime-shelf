@@ -350,6 +350,36 @@ public class LibraryBackupV4Test {
         }finally{LibraryBackup.discardStage(f.c,stage);}
     }
 
+    @Test public void portableThemePreservesColorsButCannotBindLocalPictures() throws Exception {
+        var display=f.c.getSharedPreferences("display",0);
+        String local=java.util.UUID.randomUUID().toString();
+        display.edit().putString("themeBackgroundId",local).putBoolean("themeLocalEnabled",true)
+                .putString("themeHeaderId",local).putInt("themeLocalHeaderMode",2)
+                .putInt("themeMask",76).putLong("themeLocalRevision",12)
+                .putString(GalleryTone.PREF,"#162144").apply();
+        Uri archive=Uri.fromFile(new File(f.dir,"appearance.zip"));
+        LibraryBackup.export(f.c,archive);
+        JSONObject stage=LibraryBackup.inspect(f.c,archive);
+        try{
+            String json=stage.getString("display");
+            assertFalse(json.contains(local));
+            assertFalse(json.contains("themeLocal"));
+            // A foreign manifest can never name an image on the receiving device.
+            stage.put("display",new JSONObject(json).put("themeBackgroundId",local)
+                    .put("themeLocalEnabled",true).put("themeHeaderId",local)
+                    .put("themeLocalHeaderMode",2).put("themeLocalRevision",12).toString());
+            BackupMedia.resolve(f.c,stage,null);
+            LibraryBackup.restore(f.c,stage);
+            ThemeSpec restored=ThemeSpec.load(f.c);
+            assertEquals(76,restored.mask);
+            assertEquals("#162144",restored.tone);
+            assertFalse(ThemeSpec.hasArt(f.c,true));
+            assertEquals("",restored.background);
+            assertEquals("",restored.header);
+            assertEquals(13,ThemeSpec.revision(f.c));
+        }finally{LibraryBackup.discardStage(f.c,stage);}
+    }
+
     @Test public void displayPreferencesIgnoreRetiredLanguageOnExportAndRestore() throws Exception {
         var display=f.c.getSharedPreferences("display",0);
         display.edit().putString("language","en").putString("theme","light").apply();

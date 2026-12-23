@@ -26,7 +26,7 @@ public class SettingsLayoutTest {
         try(ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()){
             ToolsActivity a=host.get();
             assertNotNull(text(a.body,a.getString(R.string.origin_title)));
-            int expectedActions=28;
+            int expectedActions=26;
             assertNotNull(text(a.body,a.getString(R.string.performance_mode)));
             assertNotNull(text(a.body,a.getString(R.string.performance_balanced)));
             assertTrue(text(a.body,"Haruka Base 448 翻译词典")!=null);
@@ -46,7 +46,9 @@ public class SettingsLayoutTest {
             assertNotNull(text(a.body,a.getString(R.string.settings_screen_protection)));
             assertNotNull("模型管理",text(a.body,"模型管理"));
             for(String removed:new String[]{"应用语言","仅授权上级文件夹（包含全部子目录）","已授权目录","扫描图库并读取 XMP 元数据","暂停扫描","保存全部未保存改动","辅助标注","从同名 XMP 文件刷新图库数据","标签、别名与合并","标签组管理","相册管理","清理未使用标签","书签","回收站","永久清空回收站","显示与排序"})assertNull(removed,text(a.body,removed));
-            for(String retained:new String[]{"统一文件授权","任务通知","排除、包含文件夹","查找完全相同的文件","大文件（20MB 以上）","备份和还原","启动画面","显示媒体分组标题","记住位置","评级后继续","快速打标自动切下一张","辅助震动","主题","主题色","背景色调","清理缩略图缓存","APP 指南","诊断与崩溃日志"})assertNotNull(retained,text(a.body,retained));
+            for(String removed:new String[]{"主题","主题色","背景色调"})assertNull(removed,text(a.body,removed));
+            for(String retained:new String[]{"统一文件授权","任务通知","排除、包含文件夹","查找完全相同的文件","大文件（20MB 以上）","备份和还原","启动画面","显示媒体分组标题","记住位置","评级后继续","快速打标自动切下一张","辅助震动","外观与主题","清理缩略图缓存","APP 指南","诊断与崩溃日志"})assertNotNull(retained,text(a.body,retained));
+            assertNotNull(text(a.body,ThemeSpec.load(a).summary(a)));
             Switch shortcuts=(Switch)text(a.body,"隐藏首页底部快捷栏");
             assertFalse(shortcuts.isChecked());
             shortcuts.performClick();
