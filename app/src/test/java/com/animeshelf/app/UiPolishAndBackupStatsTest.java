@@ -55,6 +55,7 @@ public class UiPolishAndBackupStatsTest {
         try (ActivityController<ToolsActivity> host = Robolectric.buildActivity(ToolsActivity.class).setup()) {
             ToolsActivity tools = host.get();
             assertNull(SettingsLayoutTest.text(tools.body, "应用语言"));
+            SettingsLayoutTest.enter(tools,"图库与存储",ToolsActivity.Page.STORAGE);
             assertNotNull(SettingsLayoutTest.text(tools.body, "统一文件授权"));
             assertTrue(Ui.isLight(tools));
         }
@@ -194,7 +195,8 @@ public class UiPolishAndBackupStatsTest {
         try (ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()) {
             ToolsActivity tools=host.get();
             SettingsLayoutTest.settle();
-            tools.showDiagnostics();
+            SettingsLayoutTest.enter(tools,"帮助与诊断",ToolsActivity.Page.HELP);
+            SettingsLayoutTest.action(tools,tools.getString(R.string.settings_diagnostics)).performClick();
             SettingsLayoutTest.settle();
             AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
             View root=dialog.getWindow().getDecorView();
@@ -265,7 +267,8 @@ public class UiPolishAndBackupStatsTest {
                     stats.imageSearchMmapBytes >= 4096);
 
             // 2. Verify diagnostics dialog layout (wrap_content ScrollView, no fixed blank height, clean buttons)
-            tools.showDiagnostics();
+            SettingsLayoutTest.enter(tools,"帮助与诊断",ToolsActivity.Page.HELP);
+            SettingsLayoutTest.action(tools,tools.getString(R.string.settings_diagnostics)).performClick();
             SettingsLayoutTest.settle();
             AlertDialog diagDialog = ShadowAlertDialog.getLatestAlertDialog();
             assertNotNull(diagDialog);
@@ -285,7 +288,8 @@ public class UiPolishAndBackupStatsTest {
             diagDialog.dismiss();
 
             // 3. Verify backup home shows cache size reference card
-            tools.backupHome();
+            tools.onBackPressed();
+            SettingsLayoutTest.enter(tools,"备份与还原",ToolsActivity.Page.BACKUP);
             SettingsLayoutTest.settle();
             assertNotNull(SettingsLayoutTest.text(tools.body, "缓存数据占用参考（辅助决定备份勾选项）"));
 
@@ -313,6 +317,49 @@ public class UiPolishAndBackupStatsTest {
             int n = scans.incrementAndGet();
             if (fail) throw new IllegalStateException("stats unavailable");
             return new CacheStats(1024, n, 2048, n, 4096, n, 0);
+        }
+    }
+
+    @Test public void unfinishedExportDraftSurvivesRotationWithoutStartingThePicker() throws Exception {
+        try(var host=Robolectric.buildActivity(ToolsActivity.class).setup()){
+            ToolsActivity a=host.get();
+            SettingsLayoutTest.enter(a,"备份与还原",ToolsActivity.Page.BACKUP);
+            SettingsLayoutTest.action(a,"备份").performClick();
+            SettingsLayoutTest.settle();
+            AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
+            View root=dialog.getWindow().getDecorView();
+            findFirst(root,android.widget.EditText.class).setText("自定义备份");
+            List<CheckBox> choices=findAll(root,CheckBox.class);
+            assertEquals(3,choices.size());
+            choices.get(0).setChecked(true);
+            choices.get(1).setChecked(false);
+            choices.get(2).setChecked(true);
+            host.recreate();
+            a=host.get();
+            SettingsLayoutTest.settle();
+            assertEquals(ToolsActivity.Page.BACKUP,a.page);
+            AlertDialog restored=ShadowAlertDialog.getLatestAlertDialog();
+            assertNotSame(dialog,restored);
+            assertTrue(restored.isShowing());
+            root=restored.getWindow().getDecorView();
+            assertEquals("自定义备份",findFirst(root,android.widget.EditText.class).getText().toString());
+            choices=findAll(root,CheckBox.class);
+            assertEquals(3,choices.size());
+            assertTrue(choices.get(0).isChecked());
+            assertFalse(choices.get(1).isChecked());
+            assertTrue(choices.get(2).isChecked());
+            assertNull(org.robolectric.Shadows.shadowOf(a).getNextStartedActivityForResult());
+            assertTrue(restored.getButton(AlertDialog.BUTTON_POSITIVE).performClick());
+            // AlertDialog dispatches the positive action through its UI handler.
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            var launch=org.robolectric.Shadows.shadowOf(a).getNextStartedActivityForResult();
+            assertNotNull(launch);
+            assertEquals(Intent.ACTION_CREATE_DOCUMENT,launch.intent.getAction());
+            assertEquals("自定义备份.zip",launch.intent.getStringExtra(Intent.EXTRA_TITLE));
+            a.onActivityResult(launch.requestCode,android.app.Activity.RESULT_CANCELED,null);
+            SettingsLayoutTest.settle();
+            assertEquals(ToolsActivity.Page.BACKUP,a.page);
+            assertNull(org.robolectric.Shadows.shadowOf(a).getNextStartedActivityForResult());
         }
     }
 

@@ -21,10 +21,24 @@ public class SettingsRenderTest {
         SettingsLayoutTest.settle();View root=((ViewGroup)a.findViewById(android.R.id.content)).getChildAt(0);root.measure(View.MeasureSpec.makeMeasureSpec(360,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(800,View.MeasureSpec.EXACTLY));root.layout(0,0,360,800);SettingsLayoutTest.settle();
         Bitmap bitmap=Bitmap.createBitmap(360,800,Bitmap.Config.ARGB_8888);root.draw(new Canvas(bitmap));File dir=new File("build/reports/settings42-previews");dir.mkdirs();try(FileOutputStream out=new FileOutputStream(new File(dir,name+".png"))){bitmap.compress(Bitmap.CompressFormat.PNG,100,out);}bitmap.recycle();
     }
-    @Test public void settingsInDarkAndLightThemesHaveNoRowIcons()throws Exception{
-        for(String theme:new String[]{"dark","light"}){theme(theme);try(ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()){
-            ToolsActivity a=host.get();draw(a,"settings-"+theme);assertEquals(0,SettingsLayoutTest.images(a.body));ScrollView scroll=(ScrollView)a.body.getParent();scroll.fullScroll(View.FOCUS_DOWN);draw(a,"settings-"+theme+"-bottom");
-        }}
+    @Test public void settingsInDarkAndLightThemesHaveTenRowsAndSevenBrowseSwitches()throws Exception{
+        for(String theme:new String[]{"dark","light"}){
+            theme(theme);
+            try(ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()){
+                ToolsActivity a=host.get();
+                draw(a,"settings-"+theme);
+                assertEquals(20,SettingsLayoutTest.images(a.body));
+                assertEquals(10,SettingsLayoutTest.actions(a.body).size());
+                ScrollView scroll=(ScrollView)a.body.getParent();
+                scroll.fullScroll(View.FOCUS_DOWN);
+                draw(a,"settings-"+theme+"-bottom");
+                SettingsLayoutTest.enter(a,"浏览与操作",ToolsActivity.Page.BROWSE);
+                draw(a,"settings-"+theme+"-browse");
+                int count=0;
+                for(View row:SettingsLayoutTest.actions(a.body))if(row instanceof Switch)count++;
+                assertEquals(7,count);
+            }
+        }
     }
     @Test public void statusInBothThemesShowsReasonsAndCompactEmptyOrPausedState()throws Exception{
         for(int n=0;n<4;n++){Models.MediaItem m=f.media(n==0?"Screenshot_20261020_233333.jpg":new String[]{"","插画与角色设定.png","旅行照片 003.jpg","壁纸收藏.webp"}[n]);f.db.setRating(m.id,4);if(n<3)f.db.getWritableDatabase().execSQL("UPDATE sidecar_jobs SET status=?,error=? WHERE media_id=?",new Object[]{new String[]{"CONFLICT","FAILED","WAITING_FILE"}[n],new String[]{"外部 XMP 已改变，图库也有未保存修改","文件暂不可访问，请检查统一文件授权","文件整理尚未完成，请稍后重试"}[n],m.id});}

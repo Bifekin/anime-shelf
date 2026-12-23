@@ -62,16 +62,22 @@ public final class SettingsUi {
     }
 
     public static LinearLayout row(Context c,String title,String hint,Runnable action){
-        return textRow(c,title,hint,0,false,false,action);
+        return row(c,title,hint,action,null);
+    }
+
+    static LinearLayout row(Context c,String title,String hint,Runnable action,
+                            java.util.function.Consumer<TextView> onDetail){
+        return textRow(c,title,hint,0,false,false,action,onDetail);
     }
 
     public static LinearLayout compactRow(Context c,String title,String subtitle,int subtitleColor,boolean boldSubtitle,Runnable action){
-        return textRow(c,title,subtitle,subtitleColor,boldSubtitle,true,action);
+        return textRow(c,title,subtitle,subtitleColor,boldSubtitle,true,action,null);
     }
 
-    // Keep name and detail as direct children. Backup and model summaries update in place.
+    // Retain the existing hierarchy for shared rows. Live summaries can bind explicitly.
     private static LinearLayout textRow(Context c,String title,String subtitle,int subtitleColor,
-                                        boolean boldSubtitle,boolean compact,Runnable action){
+                                        boolean boldSubtitle,boolean compact,Runnable action,
+                                        java.util.function.Consumer<TextView> onDetail){
         LinearLayout row=new LinearLayout(c);
         row.setOrientation(LinearLayout.VERTICAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -85,7 +91,7 @@ public final class SettingsUi {
         name.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         Ui.themeText(name,GalleryTone.of(c).settings);
         row.addView(name);
-        if(!TextUtils.isEmpty(subtitle)){
+        if(!TextUtils.isEmpty(subtitle)||onDetail!=null){
             TextView detail=Ui.muted(c,subtitle);
             detail.setTextSize(13);
             int color=subtitleColor!=0?subtitleColor:c.getColor(R.color.settings_secondary);
@@ -97,6 +103,7 @@ public final class SettingsUi {
             detail.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             Ui.themeText(detail,GalleryTone.of(c).settings);
             row.addView(detail);
+            if(onDetail!=null)onDetail.accept(detail);
         }
         if(compact)for(int i=0;i<row.getChildCount();i++){
             TextView line=(TextView)row.getChildAt(i);

@@ -46,6 +46,34 @@ final class DiagnosticLogs {
         return GENERATED.matcher(name).matches() ? name : "history-" + (index + 1) + ".log";
     }
 
+    /** Compact, content-free indicator for settings. Called on a worker with list() results. */
+    static String indicator(File[] logs) {
+        if(logs.length==0)return "";
+        int crashes=0,stalls=0;
+        long latestCrash=0,latestStall=0;
+        for(File log:logs){
+            String name=log.getName();
+            if(!GENERATED.matcher(name).matches())continue;
+            if(name.startsWith("crash-")){
+                crashes++;
+                latestCrash=Math.max(latestCrash,log.lastModified());
+            }else{
+                stalls++;
+                latestStall=Math.max(latestStall,log.lastModified());
+            }
+        }
+        if(crashes+stalls==0)return "诊断记录 "+logs.length;
+        long latest=crashes>0?latestCrash:latestStall;
+        String counts=crashes>0?"崩溃 "+crashes:"卡顿 "+stalls;
+        if(latest>0){
+            String pattern=android.text.format.DateUtils.isToday(latest)?"HH:mm":"MM/dd HH:mm";
+            counts+=" · "+new java.text.SimpleDateFormat(pattern,java.util.Locale.ROOT)
+                    .format(new java.util.Date(latest));
+        }
+        if(crashes>0&&stalls>0)counts+=" · 卡顿 "+stalls;
+        return counts;
+    }
+
     // Mask the entire rest of the line, including spaces, filenames and old <storage> paths.
     static String summary(String text) {
         if (text == null || text.isEmpty()) return "";

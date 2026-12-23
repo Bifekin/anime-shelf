@@ -22,35 +22,165 @@ public class SettingsLayoutTest {
     static View text(View root,String label){if(root instanceof TextView&&label.contentEquals(((TextView)root).getText()))return root;if(root instanceof ViewGroup)for(int n=0;n<((ViewGroup)root).getChildCount();n++){View found=text(((ViewGroup)root).getChildAt(n),label);if(found!=null)return found;}return null;}
     static int images(View root){int count=root instanceof ImageView?1:0;if(root instanceof ViewGroup)for(int n=0;n<((ViewGroup)root).getChildCount();n++)count+=images(((ViewGroup)root).getChildAt(n));return count;}
     static List<View> actions(View root){List<View> rows=new ArrayList<>();if(root.isClickable())rows.add(root);if(root instanceof ViewGroup)for(int n=0;n<((ViewGroup)root).getChildCount();n++)rows.addAll(actions(((ViewGroup)root).getChildAt(n)));return rows;}
-    @Test public void settingsRetainOnlyRequestedActionsAndUsePlainTextRows()throws Exception{
+    static View action(ToolsActivity a,String title){
+        for(View row:actions(a.body)){
+            if(text(row,title)!=null)return row;
+            if(row instanceof Switch control&&control.getText().toString().startsWith(title+"\n"))return row;
+        }
+        throw new AssertionError("Missing action "+title+" on "+a.page);
+    }
+
+    static void enter(ToolsActivity a,String title,ToolsActivity.Page destination){
+        assertEquals(ToolsActivity.Page.HOME,a.page);
+        assertTrue(title,action(a,title).performClick());
+        assertEquals(title,destination,a.page);
+    }
+
+    private static void checkHome(ToolsActivity a){
+        String[] titles={"外观与主题","浏览与操作","性能模式","图库与存储","文件整理","模型与词典",
+                "备份与还原","安全与隐私","任务通知","帮助与诊断"};
+        String[] icons={"appearance","browse","performance","storage","organize","model",
+                "backup","security","notifications","help"};
+        List<View> rows=actions(a.body);
+        assertEquals(10,rows.size());
+        assertEquals(20,images(a.body));
+        for(String section:new String[]{"个性化与体验","图库管理","数据与安全","应用"}){
+            View heading=text(a.body,section);
+            assertNotNull(section,heading);
+            assertTrue(section,heading.isAccessibilityHeading());
+        }
+        for(int i=0;i<rows.size();i++){
+            View row=rows.get(i);
+            assertTrue(titles[i],row instanceof SettingsRows.Nav);
+            assertSame(row,action(a,titles[i]));
+            assertTrue(row.isFocusable());
+            assertEquals(1,actions(row).size());
+            ViewGroup nav=(ViewGroup)row;
+            ImageView icon=(ImageView)nav.getChildAt(0);
+            assertEquals(icons[i],((ToolbarIcons.Icon)icon.getDrawable()).type);
+            ImageView tail=(ImageView)nav.getChildAt(nav.getChildCount()-1);
+            assertNotNull(tail.getDrawable());
+            assertFalse(icon.isFocusable());
+            assertFalse(tail.isFocusable());
+        }
+        assertNotNull(text(a.body,a.getString(R.string.performance_balanced)));
+        assertNotNull(text(a.body,ThemeSpec.load(a).summary(a)));
+        assertRemoved(a);
+    }
+
+    private static void assertRemoved(ToolsActivity a){
+        for(String removed:new String[]{"应用语言","仅授权上级文件夹（包含全部子目录）","已授权目录",
+                "扫描图库并读取 XMP 元数据","暂停扫描","保存全部未保存改动","辅助标注","从同名 XMP 文件刷新图库数据",
+                "标签、别名与合并","标签组管理","相册管理","清理未使用标签","书签","回收站","永久清空回收站",
+                "显示与排序","主题","主题色","背景色调","待保存与冲突处理","文件任务与未完成项目","元数据任务",
+                "文件任务","恢复未完成的文件操作","核对中断的文件操作"})assertNull(removed,text(a.body,removed));
+    }
+
+    private static int pageActions(ToolsActivity a,String entry,ToolsActivity.Page page,String... names){
+        enter(a,entry,page);
+        assertRemoved(a);
+        Set<View> distinct=new HashSet<>();
+        for(String name:names)assertTrue(name,distinct.add(action(a,name)));
+        assertEquals(entry,names.length,actions(a.body).size());
+        a.onBackPressed();
+        assertEquals(ToolsActivity.Page.HOME,a.page);
+        return distinct.size();
+    }
+
+    @Test public void tenStableDestinationsReachEveryOriginalOperation()throws Exception{
         try(ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()){
             ToolsActivity a=host.get();
-            assertNotNull(text(a.body,a.getString(R.string.origin_title)));
-            int expectedActions=26;
-            assertNotNull(text(a.body,a.getString(R.string.performance_mode)));
-            assertNotNull(text(a.body,a.getString(R.string.performance_balanced)));
-            assertTrue(text(a.body,"Haruka Base 448 翻译词典")!=null);
-            Switch outlines=(Switch)text(a.body,"原地展开堆叠高亮框");
-            assertNotNull(outlines);
-            assertTrue(outlines.isChecked());
+            checkHome(a);
+            // Four original actions remain direct destinations. Category rows are navigation only.
+            int total=4;
+            total+=pageActions(a,"浏览与操作",ToolsActivity.Page.BROWSE,"启动画面","显示首页底部快捷栏",
+                    "显示分组标题","原地展开堆叠高亮","记住浏览位置","评级后自动切换下一张","快速打标后自动切换下一张","触控震动");
+            total+=pageActions(a,"图库与存储",ToolsActivity.Page.STORAGE,"统一文件授权","排除、包含文件夹","清理缩略图缓存");
+            total+=pageActions(a,"文件整理",ToolsActivity.Page.ORGANIZE,a.getString(R.string.origin_title),
+                    "同名多格式自动堆叠","查找完全相同的文件","图片堆叠","大文件（20MB 以上）");
+            total+=pageActions(a,"模型与词典",ToolsActivity.Page.MODEL,"模型管理","Haruka Base 448 翻译词典");
+            total+=pageActions(a,"帮助与诊断",ToolsActivity.Page.HELP,"APP 指南","诊断与崩溃日志");
+            int privacy=pageActions(a,"安全与隐私",ToolsActivity.Page.PRIVACY,
+                    a.getString(R.string.settings_app_lock),a.getString(R.string.settings_screen_protection));
+            assertEquals(26,total+privacy);
+            enter(a,"备份与还原",ToolsActivity.Page.BACKUP);
+            assertNotNull(text(a.findViewById(android.R.id.content),"备份和还原"));
+            assertRemoved(a);
+            a.onBackPressed();
+            settle();
+            com.animeshelf.app.security.AppLockManager.enablePin(a,"2468");
+            a.home();
+            checkHome(a);
+            int locked=pageActions(a,"安全与隐私",ToolsActivity.Page.PRIVACY,
+                    a.getString(R.string.settings_app_lock),a.getString(R.string.settings_screen_protection),
+                    a.getString(R.string.settings_app_lock_change_pin),a.getString(R.string.settings_app_lock_biometric),
+                    a.getString(R.string.settings_app_lock_timeout));
+            assertEquals(29,total+locked);
+        }finally{com.animeshelf.app.security.AppLockManager.disable(f.context);}
+    }
+
+    @Test public void openingTheBrowserKeepsOldValuesAndShortcutsInvertExactlyOnce(){
+        SharedPreferences prefs=f.context.getSharedPreferences("display",0);
+        for(Boolean hidden:new Boolean[]{null,false,true}){
+            prefs.edit().clear().commit();
+            if(hidden!=null)prefs.edit().putBoolean("hideHomeShortcuts",hidden).commit();
+            Map<String,?> before=prefs.getAll();
+            try(var host=Robolectric.buildActivity(ToolsActivity.class).setup()){
+                ToolsActivity a=host.get();
+                enter(a,"浏览与操作",ToolsActivity.Page.BROWSE);
+                assertEquals(before,prefs.getAll());
+                Switch shortcuts=(Switch)action(a,"显示首页底部快捷栏");
+                boolean wasHidden=Boolean.TRUE.equals(hidden);
+                assertEquals(!wasHidden,shortcuts.isChecked());
+                shortcuts.performClick();
+                assertEquals(wasHidden,shortcuts.isChecked());
+                assertEquals(!wasHidden,prefs.getBoolean("hideHomeShortcuts",wasHidden));
+                shortcuts.performClick();
+                assertEquals(wasHidden,prefs.getBoolean("hideHomeShortcuts",!wasHidden));
+                host.recreate();
+                assertEquals(ToolsActivity.Page.BROWSE,host.get().page);
+                assertEquals(!wasHidden,((Switch)action(host.get(),"显示首页底部快捷栏")).isChecked());
+            }
+        }
+    }
+
+    @Test public void browseTogglesChangeOnlyTheirOwnExistingPreferences(){
+        SharedPreferences prefs=f.context.getSharedPreferences("display",0);
+        prefs.edit().clear().commit();
+        try(var host=Robolectric.buildActivity(ToolsActivity.class).setup()){
+            ToolsActivity a=host.get();
+            enter(a,"浏览与操作",ToolsActivity.Page.BROWSE);
+            String[] titles={"显示分组标题","原地展开堆叠高亮","记住浏览位置","评级后自动切换下一张","快速打标后自动切换下一张","触控震动"};
+            String[] keys={"showMediaGroupHeaders",DisplayOptions.PREF_INLINE_STACK_OUTLINE,"rememberFolderPosition",
+                    "advanceRating","autoAdvanceQuickTag",Haptics.PREF_ENABLED};
+            boolean[] defaults={true,true,false,false,false,true};
+            for(int i=0;i<keys.length;i++){
+                View body=a.body;
+                Switch toggle=(Switch)action(a,titles[i]);
+                assertEquals(titles[i],defaults[i],toggle.isChecked());
+                Map<String,Object> expected=new HashMap<>(prefs.getAll());
+                toggle.performClick();
+                expected.put(keys[i],!defaults[i]);
+                assertEquals(expected,prefs.getAll());
+                assertSame(body,a.body);
+                assertEquals(ToolsActivity.Page.BROWSE,a.page);
+                if(i==0)assertFalse(DisplayOptions.showGroupHeaders(a));
+                if(i==1)assertFalse(DisplayOptions.showInlineStackOutline(a));
+                toggle.performClick();
+                assertEquals(defaults[i],toggle.isChecked());
+                assertEquals(defaults[i],prefs.getBoolean(keys[i],!defaults[i]));
+            }
             assertTrue(DisplayOptions.showInlineStackOutline(a));
-            outlines.performClick();
-            assertFalse(DisplayOptions.showInlineStackOutline(a));
-            outlines.performClick();
-            assertTrue(DisplayOptions.showInlineStackOutline(a));
-            assertNotNull(text(a.body,"同名多格式自动堆叠"));
-            assertTrue(text(a.body,a.getString(R.string.settings_similar))!=null);
-            assertEquals(expectedActions,actions(a.body).size());assertEquals(0,images(a.body));
-            assertNotNull(text(a.body,a.getString(R.string.settings_section_privacy)));
-            assertNotNull(text(a.body,a.getString(R.string.settings_app_lock)));
-            assertNotNull(text(a.body,a.getString(R.string.settings_screen_protection)));
-            assertNotNull("模型管理",text(a.body,"模型管理"));
-            for(String removed:new String[]{"应用语言","仅授权上级文件夹（包含全部子目录）","已授权目录","扫描图库并读取 XMP 元数据","暂停扫描","保存全部未保存改动","辅助标注","从同名 XMP 文件刷新图库数据","标签、别名与合并","标签组管理","相册管理","清理未使用标签","书签","回收站","永久清空回收站","显示与排序"})assertNull(removed,text(a.body,removed));
-            for(String removed:new String[]{"主题","主题色","背景色调"})assertNull(removed,text(a.body,removed));
-            for(String retained:new String[]{"统一文件授权","任务通知","排除、包含文件夹","查找完全相同的文件","大文件（20MB 以上）","备份和还原","启动画面","显示媒体分组标题","记住位置","评级后继续","快速打标自动切下一张","辅助震动","外观与主题","清理缩略图缓存","APP 指南","诊断与崩溃日志"})assertNotNull(retained,text(a.body,retained));
-            assertNotNull(text(a.body,ThemeSpec.load(a).summary(a)));
-            Switch shortcuts=(Switch)text(a.body,"隐藏首页底部快捷栏");
-            assertFalse(shortcuts.isChecked());
+            assertTrue(DisplayOptions.showGroupHeaders(a));
+        }
+    }
+
+    @Test public void shortcutVisibilityControlsTheActualHomeAndPendingBadge()throws Exception{
+        try(ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()){
+            ToolsActivity a=host.get();
+            enter(a,"浏览与操作",ToolsActivity.Page.BROWSE);
+            Switch shortcuts=(Switch)action(a,"显示首页底部快捷栏");
+            assertTrue(shortcuts.isChecked());
             shortcuts.performClick();
             try(var home=Robolectric.buildActivity(MainActivity.class).setup()){
                 assertEquals(View.GONE,home.get().findViewById(R.id.bottomNav).getVisibility());
@@ -81,14 +211,45 @@ public class SettingsLayoutTest {
                 Shadows.shadowOf(Looper.getMainLooper()).idle();
                 assertEquals(View.GONE,badge.getVisibility());
             }
-            for(String moved:new String[]{"待保存与冲突处理","文件任务与未完成项目","元数据任务","文件任务","恢复未完成的文件操作","核对中断的文件操作"})assertNull(moved,text(a.body,moved));
-            ((View)text(a.body,"排除、包含文件夹").getParent()).performClick();
+        }
+    }
+
+    @Test public void storageAndNotificationsStillOpenTheOriginalDestinations()throws Exception{
+        try(var host=Robolectric.buildActivity(ToolsActivity.class).setup()){
+            ToolsActivity a=host.get();
+            enter(a,"图库与存储",ToolsActivity.Page.STORAGE);
+            action(a,"排除、包含文件夹").performClick();
             assertEquals(ExcludedFoldersActivity.class.getName(),Shadows.shadowOf(a).getNextStartedActivity().getComponent().getClassName());
-            ((View)text(a.body,"任务通知").getParent()).performClick();
+            host.pause().resume();
+            assertEquals(ToolsActivity.Page.STORAGE,a.page);
+            action(a,"统一文件授权").performClick();
+            AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals(View.GONE,dialog.getButton(AlertDialog.BUTTON_NEUTRAL).getVisibility());
+            dialog.dismiss();
+            a.onActivityResult(FilePermissionUi.REQUEST,Activity.RESULT_CANCELED,null);
+            assertEquals(ToolsActivity.Page.STORAGE,a.page);
+            a.onBackPressed();
+            action(a,"任务通知").performClick();
             Intent notifications=Shadows.shadowOf(a).getNextStartedActivity();
             assertEquals(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS,notifications.getAction());
             assertEquals(a.getPackageName(),notifications.getStringExtra(android.provider.Settings.EXTRA_APP_PACKAGE));
-            ((View)text(a.body,"统一文件授权").getParent()).performClick();AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertEquals(View.GONE,dialog.getButton(AlertDialog.BUTTON_NEUTRAL).getVisibility());
+        }
+    }
+
+    public static class ConflictProbe extends ToolsActivity {
+        final List<Long> opened=new ArrayList<>();
+        @Override void resolve(long id,String name){opened.add(id);}
+    }
+
+    @Test public void metadataConflictEntryIsConsumedOnlyOnceAcrossRecreation() throws Exception {
+        long id=f.media("review-once.jpg").id;
+        Intent intent=new Intent(f.context,ConflictProbe.class).putExtra("resolveMetadata",id);
+        try(var host=Robolectric.buildActivity(ConflictProbe.class,intent).setup()){
+            settle();
+            assertEquals(List.of(id),host.get().opened);
+            host.recreate();
+            settle();
+            assertTrue(host.get().opened.isEmpty());
         }
     }
 

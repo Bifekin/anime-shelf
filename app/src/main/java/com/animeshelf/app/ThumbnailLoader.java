@@ -499,12 +499,14 @@ public final class ThumbnailLoader {
 
     void clearDiskFilesLocked(boolean failOnError)throws IOException{
         File[] top=disk.listFiles();
+        if(top==null&&failOnError&&disk.exists())throw new IOException("无法访问缩略图缓存");
         if(top!=null){
             for(File entry:top){
                 if(entry.isFile()){
                     if(!entry.delete()&&failOnError)throw new IOException("无法清理旧缩略图");
                 }else if(entry.isDirectory()&&isShardDirName(entry.getName())){
                     File[] sub=entry.listFiles();
+                    if(sub==null&&failOnError&&entry.exists())throw new IOException("无法访问缩略图子目录");
                     if(sub!=null){
                         for(File child:sub){
                             if(child.isFile()&&!child.delete()&&failOnError)throw new IOException("无法清理旧缩略图");
@@ -1050,6 +1052,26 @@ public final class ThumbnailLoader {
                 diskEpoch++;
                 try{clearDiskFilesLocked(false);}catch(IOException ignored){}
             }
+        });
+    }
+
+    /** Report the result only once the serialized disk clear has finished. */
+    void clearCache(java.util.function.Consumer<Boolean> completion){
+        clearMemory();
+        TaskUi.worker.execute(()->{
+            boolean success;
+            synchronized(diskLock){
+                diskEpoch++;
+                try{
+                    clearDiskFilesLocked(true);
+                    success=true;
+                }catch(IOException|SecurityException failure){
+                    diskIndexed=false;
+                    success=false;
+                }
+            }
+            boolean cleared=success;
+            main.post(()->completion.accept(cleared));
         });
     }
 

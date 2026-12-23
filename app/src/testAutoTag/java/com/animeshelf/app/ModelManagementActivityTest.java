@@ -312,8 +312,12 @@ public class ModelManagementActivityTest {
         try (ActivityController<ToolsActivity> host = Robolectric.buildActivity(ToolsActivity.class).setup()) {
             ToolsActivity tools = host.get();
             settle();
+            assertNotNull(SettingsLayoutTest.text(tools.body,"模型与词典"));
+            assertFalse(allText(tools.body).contains(expectedSummary));
+            SettingsLayoutTest.enter(tools,"模型与词典",ToolsActivity.Page.MODEL);
+            settle();
             String bodyText = allText(tools.body);
-            assertTrue(bodyText.contains("AI 与模型"));
+            assertNotNull(SettingsLayoutTest.text(tools.findViewById(android.R.id.content),"模型与词典"));
             assertTrue(bodyText.contains("模型管理"));
             assertTrue(bodyText.contains(expectedSummary));
 

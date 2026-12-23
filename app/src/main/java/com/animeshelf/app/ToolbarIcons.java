@@ -58,7 +58,73 @@ public final class ToolbarIcons {
             else if("check".equals(type)){canvas.drawLine(4,12,10,18,p);canvas.drawLine(10,18,21,5,p);}
             else if("close".equals(type)){canvas.drawLine(5,5,19,19,p);canvas.drawLine(19,5,5,19,p);}
             else if("down".equals(type)){Path path=new Path();path.moveTo(5,9);path.lineTo(19,9);path.lineTo(12,16);path.close();p.setStyle(Paint.Style.FILL);canvas.drawPath(path,p);}
-            else if("submenu".equals(type)){canvas.drawLine(9,6,15,12,p);canvas.drawLine(15,12,9,18,p);}
+            else if("submenu".equals(type)||"next".equals(type)){canvas.drawLine(9,6,15,12,p);canvas.drawLine(15,12,9,18,p);}
+            else if("external".equals(type)){
+                canvas.drawLine(5,19,19,5,p);
+                canvas.drawLine(7,5,19,5,p);
+                canvas.drawLine(19,5,19,17,p);
+            }
+            else if("appearance".equals(type)){
+                canvas.drawArc(2.5f,2.5f,21.5f,21.5f,90,270,false,p);
+                canvas.drawArc(16,9,21.5f,15,0,90,false,p);
+                canvas.drawLine(18.75f,15,13.5f,15,p);
+                canvas.drawArc(10.5f,15,16.5f,21.5f,90,180,false,p);
+                canvas.drawLine(13.5f,21.5f,12,21.5f,p);
+                p.setStyle(Paint.Style.FILL);
+                canvas.drawCircle(7,12.5f,1.2f,p);
+                canvas.drawCircle(9.5f,8,1.2f,p);
+                canvas.drawCircle(15,8,1.2f,p);
+            }
+            else if("browse".equals(type)){
+                canvas.drawRoundRect(3,3,10,10,1,1,p);
+                canvas.drawRoundRect(14,3,21,10,1,1,p);
+                canvas.drawRoundRect(3,14,10,21,1,1,p);
+                canvas.drawRoundRect(14,14,21,21,1,1,p);
+            }
+            else if("performance".equals(type)){
+                canvas.drawArc(2,4,22,24,150,240,false,p);
+                canvas.drawLine(12,14,16,9,p);
+                canvas.drawCircle(12,14,1,p);
+                canvas.drawLine(3.4f,19,20.6f,19,p);
+            }
+            else if("storage".equals(type)){
+                canvas.drawRoundRect(3,3,21,10,2,2,p);
+                canvas.drawRoundRect(3,14,21,21,2,2,p);
+                canvas.drawPoint(17,6.5f,p);
+                canvas.drawPoint(17,17.5f,p);
+            }
+            else if("organize".equals(type)){
+                canvas.drawRoundRect(2,7,22,20,2,2,p);
+                canvas.drawLine(3,8,3,5,p);
+                canvas.drawLine(3,5,9,5,p);
+                canvas.drawLine(9,5,11,7,p);
+                canvas.drawLine(9,12,15,12,p);
+            }
+            else if("model".equals(type)){
+                canvas.drawRoundRect(5,5,19,19,2,2,p);
+                canvas.drawRoundRect(9,9,15,15,1,1,p);
+                for(int t=9;t<=15;t+=6){
+                    canvas.drawLine(t,2,t,5,p);canvas.drawLine(t,19,t,22,p);
+                    canvas.drawLine(2,t,5,t,p);canvas.drawLine(19,t,22,t,p);
+                }
+            }
+            else if("backup".equals(type)){
+                canvas.drawRoundRect(2,3,22,8,1,1,p);
+                canvas.drawLine(4,8,4,20,p);canvas.drawLine(4,20,20,20,p);
+                canvas.drawLine(20,20,20,8,p);canvas.drawLine(10,12,14,12,p);
+            }
+            else if("notifications".equals(type)){
+                canvas.drawArc(5.5f,4,18.5f,17,180,180,false,p);
+                canvas.drawLine(5.5f,10.5f,5.5f,14,p);canvas.drawLine(5.5f,14,3,17,p);
+                canvas.drawLine(3,17,21,17,p);canvas.drawLine(21,17,18.5f,14,p);
+                canvas.drawLine(18.5f,14,18.5f,10.5f,p);
+                canvas.drawLine(12,2,12,4,p);canvas.drawArc(10,17,14,21,15,150,false,p);
+            }
+            else if("help".equals(type)){
+                canvas.drawCircle(12,12,9.5f,p);
+                canvas.drawArc(9,6.5f,15,12.5f,190,260,false,p);
+                canvas.drawLine(12,12.5f,12,14,p);canvas.drawPoint(12,17.5f,p);
+            }
             else if("singleImage".equals(type))canvas.drawRoundRect(3,4,21,20,2,2,p);
             else if("copy".equals(type)){canvas.drawRoundRect(8,7,21,21,2,2,p);Path back=new Path();back.moveTo(16,4);back.lineTo(16,2);back.lineTo(3,2);back.lineTo(3,16);back.lineTo(5,16);canvas.drawPath(back,p);}
             else if("edit".equals(type)){Path path=new Path();path.moveTo(4,16);path.lineTo(16,4);path.lineTo(20,8);path.lineTo(8,20);path.lineTo(3,21);path.close();canvas.drawPath(path,p);canvas.drawLine(13,7,17,11,p);}
@@ -107,7 +173,7 @@ public final class ToolbarIcons {
             }
             else if("offline".equals(type)){canvas.drawCircle(12,12,9,p);canvas.drawLine(8,8,16,16,p);canvas.drawLine(16,8,8,16,p);}
             else if("sync".equals(type)){canvas.drawArc(4,4,20,20,30,270,false,p);canvas.drawLine(20,5,20,11,p);canvas.drawLine(20,11,14,11,p);}
-            else if("lock".equals(type)){canvas.drawRoundRect(5,10,19,21,2,2,p);canvas.drawArc(8,3,16,13,180,180,false,p);canvas.drawLine(8,8,8,10,p);canvas.drawLine(16,8,16,10,p);canvas.drawLine(12,14,12,17,p);}
+            else if("lock".equals(type)||"security".equals(type)){canvas.drawRoundRect(5,10,19,21,2,2,p);canvas.drawArc(8,3,16,13,180,180,false,p);canvas.drawLine(8,8,8,10,p);canvas.drawLine(16,8,16,10,p);canvas.drawLine(12,14,12,17,p);}
             else if("settings".equals(type)){canvas.drawCircle(12,12,6,p);canvas.drawCircle(12,12,2,p);for(int i=0;i<8;i++){double a=i*Math.PI/4;canvas.drawLine(12+(float)Math.cos(a)*7,12+(float)Math.sin(a)*7,12+(float)Math.cos(a)*10,12+(float)Math.sin(a)*10,p);}}
             else{p.setStyle(Paint.Style.FILL);for(int y=5;y<21;y+=7)canvas.drawCircle(12,y,1.7f,p);}canvas.restoreToCount(save);
         }

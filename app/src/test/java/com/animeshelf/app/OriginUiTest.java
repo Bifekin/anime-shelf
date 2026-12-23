@@ -140,7 +140,8 @@ public class OriginUiTest {
     @Test public void settingsAreCollapsedAndNoUpgradeBackfill() throws Exception {
         try(var host=Robolectric.buildActivity(ToolsActivity.class).setup().visible()){
             ToolsActivity a=host.get();
-            press((View)ActivitySmokeTest.text(a.body,a.getString(R.string.origin_title)).getParent());
+            SettingsLayoutTest.enter(a,"文件整理",ToolsActivity.Page.ORGANIZE);
+            press(SettingsLayoutTest.action(a,a.getString(R.string.origin_title)));
             settle();
             View body=dialog().getWindow().getDecorView();
             assertNull(ActivitySmokeTest.text(body,a.getString(R.string.origin_new)));

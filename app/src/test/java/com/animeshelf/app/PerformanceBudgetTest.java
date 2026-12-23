@@ -109,9 +109,11 @@ public class PerformanceBudgetTest {
         new ActivitySmokeTest().setup();
         try (var host=Robolectric.buildActivity(ToolsActivity.class).setup()) {
             ToolsActivity a=host.get();
-            var label=SettingsLayoutTest.text(a.body,"性能模式");
-            ((View)label.getParent()).performClick();
+            var row=SettingsLayoutTest.action(a,"性能模式");
+            row.performClick();
             AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
+            row.performClick();
+            assertSame(dialog,ShadowAlertDialog.getLatestAlertDialog());
             RadioGroup group=find(dialog.getWindow().getDecorView());
             assertNotNull(group);
             assertEquals(group.getChildAt(0).getId(),group.getCheckedRadioButtonId());
@@ -120,13 +122,17 @@ public class PerformanceBudgetTest {
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
             SettingsLayoutTest.settle();
             assertEquals(BALANCED,PerformanceBudget.bind(a));
-            ((View)label.getParent()).performClick();
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(300));
+            row.performClick();
+            AlertDialog previous=dialog;
             dialog=ShadowAlertDialog.getLatestAlertDialog();
+            assertNotSame(previous,dialog);
             group=find(dialog.getWindow().getDecorView());
             group.getChildAt(1).performClick();
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
             SettingsLayoutTest.settle();
             assertEquals(BROWSE,PerformanceBudget.bind(app));
+            assertEquals(ToolsActivity.Page.HOME,a.page);
             assertNotNull(SettingsLayoutTest.text(a.body,"浏览优先"));
         }
     }

@@ -91,6 +91,7 @@ final class ThemeLayers {
     private static final class Binding implements View.OnAttachStateChangeListener {
         final View view;
         ThemeLayers owner;
+        SettingsScroll list;
         Drawable original;
         int type,color,surface;
         boolean label,icon;
@@ -98,10 +99,16 @@ final class ThemeLayers {
         void join(){
             if(owner!=null)return;
             owner=find(view);
+            if(view.getContext() instanceof ToolsActivity){
+                for(View node=view;node!=null;node=node.getParent() instanceof View p?p:null){
+                    if(node instanceof SettingsScroll scroll){list=scroll;break;}
+                }
+            }
             if(owner!=null)owner.attached.add(this);
         }
         @Override public void onViewAttachedToWindow(View v){join();apply();}
         @Override public void onViewDetachedFromWindow(View v){
+            list=null;
             if(owner!=null){
                 owner.attached.remove(this);
                 boolean restore=owner.host!=null;
@@ -112,6 +119,7 @@ final class ThemeLayers {
         void apply(){
             ThemeSurface host=owner==null?null:owner.host;
             ThemeSpec spec=host==null?null:host.displayed();
+            if(list!=null)spec=list.readable(spec);
             if(type!=0){
                 if(label)ThemeInk.restore(view);
                 if(type==OVERLAY&&spec==null){

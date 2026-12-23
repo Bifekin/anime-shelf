@@ -44,7 +44,8 @@ public class DuplicateFilesTest {
         Intent launched;
         try(ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()){
             ToolsActivity activity=host.get();
-            ((android.view.View)SettingsLayoutTest.text(activity.body,"查找完全相同的文件").getParent()).performClick();
+            SettingsLayoutTest.enter(activity,"文件整理",ToolsActivity.Page.ORGANIZE);
+            SettingsLayoutTest.action(activity,"查找完全相同的文件").performClick();
             launched=Shadows.shadowOf(activity).getNextStartedActivity();
             assertEquals(GalleryActivity.class.getName(),launched.getComponent().getClassName());
             query=LibraryQuery.parse(launched.getStringExtra("query"));

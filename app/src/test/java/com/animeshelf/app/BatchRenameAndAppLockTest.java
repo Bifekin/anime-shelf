@@ -203,9 +203,11 @@ public class BatchRenameAndAppLockTest {
         AppLockManager.setSecureScreenEnabled(context,true);
         try(ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()){
             ToolsActivity settings=host.get();
-            assertNotNull(SettingsLayoutTest.text(settings.body,settings.getString(R.string.settings_section_privacy)));
+            SettingsLayoutTest.enter(settings,"安全与隐私",ToolsActivity.Page.PRIVACY);
+            assertTrue(settings.themeArtRestricted());
+            assertNotNull(SettingsLayoutTest.text(settings.findViewById(android.R.id.content),"安全与隐私"));
             assertTrue((settings.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)!=0);
-            ((android.view.View)SettingsLayoutTest.text(settings.body,settings.getString(R.string.settings_app_lock)).getParent()).performClick();
+            SettingsLayoutTest.action(settings,settings.getString(R.string.settings_app_lock)).performClick();
             android.app.AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
             assertEquals("关闭应用锁",org.robolectric.Shadows.shadowOf(dialog).getTitle());
             android.widget.EditText pin=findPinField(dialog.getWindow().getDecorView());
@@ -217,7 +219,10 @@ public class BatchRenameAndAppLockTest {
             AppLockManager.resetProcessStateForTest();
             assertFalse(AppLockManager.needsUnlock(context));
             assertTrue((settings.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)!=0);
-            ((android.view.View)SettingsLayoutTest.text(settings.body,settings.getString(R.string.settings_screen_protection)).getParent()).performClick();
+            assertEquals(ToolsActivity.Page.PRIVACY,settings.page);
+            assertTrue(settings.themeArtRestricted());
+            SettingsLayoutTest.action(settings,settings.getString(R.string.settings_screen_protection)).performClick();
+            assertEquals(ToolsActivity.Page.PRIVACY,settings.page);
             assertFalse(AppLockManager.isSecureScreenEnabled(context));
             assertEquals(0,settings.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE);
         }
@@ -227,8 +232,8 @@ public class BatchRenameAndAppLockTest {
         AppLockManager.enablePin(context,"2468");
         try(ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()){
             ToolsActivity settings=host.get();
-            ((android.view.View)SettingsLayoutTest.text(settings.body,settings.getString(R.string.settings_app_lock))
-                    .getParent()).performClick();
+            SettingsLayoutTest.enter(settings,"安全与隐私",ToolsActivity.Page.PRIVACY);
+            SettingsLayoutTest.action(settings,settings.getString(R.string.settings_app_lock)).performClick();
             android.app.AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
             assertTrue(dialog.isShowing());
 

@@ -495,9 +495,10 @@ public class SimilarImageClustersTest {
         scan();
         Intent launched;
         try(var tools=Robolectric.buildActivity(ToolsActivity.class).setup()){
-            View label=ActivitySmokeTest.text(tools.get().findViewById(android.R.id.content),"查找相似图像");
-            assertTrue(((View)label.getParent()).performClick());
+            SettingsLayoutTest.enter(tools.get(),"文件整理",ToolsActivity.Page.ORGANIZE);
+            assertTrue(SettingsLayoutTest.action(tools.get(),"图片堆叠").performClick());
             launched=Shadows.shadowOf(tools.get()).getNextStartedActivity();
+            assertEquals(SimilarImagesActivity.class.getName(),launched.getComponent().getClassName());
         }
         try(var host=Robolectric.buildActivity(SimilarImagesActivity.class,launched).setup().visible()){
             SimilarImagesActivity activity=host.get();

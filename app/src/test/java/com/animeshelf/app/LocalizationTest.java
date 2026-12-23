@@ -88,9 +88,13 @@ public class LocalizationTest {
         try (ActivityController<ToolsActivity> toolsHost = Robolectric.buildActivity(ToolsActivity.class).setup()) {
             ToolsActivity tools = toolsHost.get();
             assertNotNull(findText(tools.findViewById(android.R.id.content), "设置"));
-            assertNotNull(findText(tools.body, "统一文件授权"));
+            assertNotNull(findText(tools.body, "图库与存储"));
             assertNull(findText(tools.body, "应用语言"));
-            assertNotNull(findText(tools.body, tools.getString(R.string.settings_section_privacy)));
+            assertNotNull(findText(tools.body, "安全与隐私"));
+            SettingsLayoutTest.enter(tools,"图库与存储",ToolsActivity.Page.STORAGE);
+            assertNotNull(findText(tools.body, "统一文件授权"));
+            tools.onBackPressed();
+            SettingsLayoutTest.enter(tools,"安全与隐私",ToolsActivity.Page.PRIVACY);
             String summary=tools.buildDiagnosticSummary(null);
             assertTrue(summary,summary.contains("媒体 "));
             assertTrue(summary.contains(tools.getString(R.string.diag_vault_off)));
@@ -98,7 +102,7 @@ public class LocalizationTest {
             assertTrue(summary.contains(tools.getString(R.string.diag_logs,"0")));
             View lock = findText(tools.body, tools.getString(R.string.settings_app_lock));
             assertNotNull(lock);
-            assertTrue(((View) lock.getParent()).isClickable());
+            assertTrue(SettingsLayoutTest.action(tools,tools.getString(R.string.settings_app_lock)).isClickable());
         }
 
         try (ActivityController<GalleryActivity> galleryHost = Robolectric.buildActivity(GalleryActivity.class).setup()) {

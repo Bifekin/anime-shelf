@@ -1,6 +1,8 @@
 package com.animeshelf.app;
 
 import android.content.Context;
+import android.graphics.Color;
+import androidx.core.graphics.ColorUtils;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.LinearLayout;
@@ -13,6 +15,35 @@ final class SettingsScroll extends ScrollView {
     final LinearLayout body;
     private final IdentityHashMap<View,String> keys=new IdentityHashMap<>();
     private Bundle pending;
+    private ThemeSpec lastTheme, reading;
+
+    // Share one contrast floor across the list instead of drawing one plate per caption.
+    // A private rendering copy leaves the actual slider and other windows unchanged.
+    ThemeSpec readable(ThemeSpec spec){
+        if(spec==null||!spec.enhance)return spec;
+        if(spec==lastTheme)return reading;
+        lastTheme=spec;
+        reading=spec;
+        GalleryTone tone=GalleryTone.of(getContext());
+        boolean light=Ui.isLight(getContext());
+        int opacity=spec.opacity;
+        while(opacity<100&&ColorUtils.calculateContrast(light?Color.BLACK:Color.WHITE,
+                ThemeSurface.limit(tone.page,spec.mask,tone.settings,opacity,light))<6){
+            opacity=Math.min(100,opacity+3);
+        }
+        if(opacity!=spec.opacity){
+            reading=spec.copy();
+            reading.opacity=opacity;
+        }
+        return reading;
+    }
+
+    @Override protected void onMeasure(int w,int h){
+        int extra=Math.max(0,(MeasureSpec.getSize(w)-Ui.dp(getContext(),640))/2);
+        if(body.getPaddingLeft()!=extra)
+            body.setPadding(extra,0,extra,body.getPaddingBottom());
+        super.onMeasure(w,h);
+    }
 
     public SettingsScroll(Context context){
         super(context);
@@ -42,6 +73,7 @@ final class SettingsScroll extends ScrollView {
             String key=keys.get(row);
             if(key==null)continue;
             result.putString("row",key);
+            result.putInt("index",i);
             result.putInt("offset",row.getTop()-y);
             break;
         }
@@ -62,13 +94,15 @@ final class SettingsScroll extends ScrollView {
         int y=anchor.getInt("scroll");
         String key=anchor.getString("row");
         if(key!=null){
+            int nearest=-1;
+            int was=anchor.getInt("index",-1);
             for(int i=0;i<body.getChildCount();i++){
                 View row=body.getChildAt(i);
-                if(key.equals(keys.get(row))&&row.getVisibility()==VISIBLE){
-                    y=row.getTop()-anchor.getInt("offset");
-                    break;
-                }
+                if(row.getVisibility()!=VISIBLE||!keys.containsKey(row))continue;
+                if(key.equals(keys.get(row))){nearest=i;break;}
+                if(was>=0&&(nearest<0||Math.abs(i-was)<Math.abs(nearest-was)))nearest=i;
             }
+            if(nearest>=0)y=body.getChildAt(nearest).getTop()-anchor.getInt("offset");
         }
         scrollTo(0,y);
         // A temporary tall window or a pending summary can clamp the requested scroll.

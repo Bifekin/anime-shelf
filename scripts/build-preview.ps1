@@ -35,7 +35,8 @@ if ($TestTempDirectory) {
 }
 if ($Verify) {
     $gradleArguments += ":app:testDebugUnitTest"
-    foreach ($test in @("HomeBackTest", "AssistFlowTest", "AssistReviewTest", "AssistSessionTest", "AssistNavigationTest", "AutoTagFlowTest", "ModelRecommendationsTest", "ModelTasksTest", "AccelerationTest", "TagDraftTest", "TagEditorUiTest", "TagSectionUiTest", "TagChipStyleTest", "ActionBarsTest", "ViewerTabletTest", "Feedback48Test.viewerActionsPopupRatingAndFullPathAreConsistent", "Feedback52Test.selectionMenuHasEditThirdSaveOnBarAndRatingPopupAnchored", "ActivitySmokeTest.backCancelsSelectionAndReloadDoesNotLeaveAnEmptyActionBar")) {
+    foreach ($test in @("HomeBackTest", "AssistFlowTest", "AssistReviewTest", "AssistSessionTest", "AssistNavigationTest", "AutoTagFlowTest", "ModelRecommendationsTest", "ModelTasksTest", "AccelerationTest", "TagDraftTest", "TagEditorUiTest", "TagSectionUiTest", "TagChipStyleTest", "ActionBarsTest", "ViewerTabletTest", "Feedback48Test.viewerActionsPopupRatingAndFullPathAreConsistent", "Feedback52Test.selectionRatingSubmenuUsesTheOriginalSelection", "ActivitySmokeTest.backCancelsSelectionAndReloadDoesNotLeaveAnEmptyActionBar",
+            "SettingsLayoutTest", "SettingsRowsTest", "SettingsTransferTest", "SettingsDiagnosticsTest")) {
         $gradleArguments += @("--tests", "*$test")
     }
 }

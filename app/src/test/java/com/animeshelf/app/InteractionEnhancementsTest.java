@@ -708,7 +708,8 @@ public class InteractionEnhancementsTest {
         assertTrue("Haptic feedback should default to enabled", Haptics.enabled(context));
         try (ActivityController<ToolsActivity> host = Robolectric.buildActivity(ToolsActivity.class).setup()) {
             ToolsActivity a = host.get();
-            Switch hapticSwitch = (Switch) SettingsLayoutTest.text(a.body, a.getString(R.string.settings_haptic_feedback));
+            SettingsLayoutTest.enter(a,"浏览与操作",ToolsActivity.Page.BROWSE);
+            Switch hapticSwitch = (Switch) SettingsLayoutTest.action(a,"触控震动");
             assertNotNull(hapticSwitch);
             assertTrue(hapticSwitch.isChecked());
 

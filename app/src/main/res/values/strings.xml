@@ -33,7 +33,6 @@
     <string name="nav_tab_tags_desc">标签组</string>
     <string name="home_update_metadata">更新元数据</string>
     <string name="home_pending_metadata">待保存 %1$d</string>
-    <string name="settings_hide_home_shortcuts">隐藏首页底部快捷栏</string>
     <string name="settings_hide_home_shortcuts_hint">隐藏后仍可从左上角导航打开各分类和元数据任务。</string>
     <string name="image_crop_hint">拖动框内移动，拖边或四角调整大小。在框外拖动可重新框选。</string>
     <string name="image_crop_redraw">重新框选</string>
@@ -104,9 +103,6 @@
     <string name="viewer_favorite">收藏</string>
 
     <!-- Settings / Tools -->
-    <string name="settings_title">设置</string>
-    <string name="settings_section_library">图库与文件</string>
-    <string name="settings_section_privacy">安全与隐私</string>
     <string name="settings_app_lock">应用锁</string>
     <string name="settings_app_lock_enabled">已开启 · 点击关闭</string>
     <string name="settings_app_lock_disabled">已关闭 · 点击设置 PIN 码</string>
@@ -122,7 +118,6 @@
     <string name="settings_screen_protection">防截屏与后台缩略图遮罩</string>
     <string name="settings_privacy_enabled">已开启</string>
     <string name="settings_privacy_disabled">已关闭</string>
-    <string name="settings_section_organize">文件整理</string>
     <string name="auto_stack_title">同名多格式自动堆叠</string>
     <string name="auto_stack_hint">将同目录的同名图片版本收在一起</string>
     <string name="auto_stack_find">查找同名多格式图片</string>
@@ -131,33 +126,20 @@
     <string name="auto_stack_all">全部堆叠</string>
     <string name="auto_stack_progress">建立版本堆叠</string>
     <string name="auto_stack_done">已处理 %1$d 组</string>
-    <string name="settings_section_ai">AI 与模型</string>
     <string name="settings_model_management">模型管理</string>
     <string name="settings_model_management_hint">管理本地 AI 模型的下载、导入、默认项与清理</string>
-    <string name="settings_section_backup">图库备份</string>
-    <string name="settings_section_display">显示与存储</string>
-    <string name="settings_section_help">帮助与诊断</string>
     <string name="settings_all_files">统一文件授权</string>
     <string name="settings_all_files_on">已开启，可管理本机图片和 XMP</string>
     <string name="settings_all_files_off">允许管理本机图片和 XMP</string>
-    <string name="settings_notifications">任务通知</string>
-    <string name="settings_notifications_hint">在系统设置中管理进度和结果通知</string>
     <string name="settings_excluded_folders">排除、包含文件夹</string>
     <string name="settings_excluded_folders_hint">设置图库显示的文件夹范围和点号排除规则</string>
     <string name="settings_duplicates">查找完全相同的文件</string>
     <string name="settings_duplicates_hint">校验文件内容并查看重复图片</string>
-    <string name="settings_similar">查找相似图像</string>
     <string name="settings_similar_hint">按组查看图库中的相似图片</string>
     <string name="settings_large_files">大文件（20MB 以上）</string>
     <string name="settings_large_files_hint">浏览占用空间较大的媒体文件</string>
     <string name="settings_large_files_title">大文件</string>
-    <string name="settings_backup">备份和还原</string>
-    <string name="settings_backup_hint">保存图库设置、缩略图与识别数据</string>
     <string name="settings_startup_view">启动画面</string>
-    <string name="settings_remember_position">记住位置</string>
-    <string name="settings_remember_position_hint">返回各文件夹时继续上次的浏览位置</string>
-    <string name="settings_advance_rating">评级后继续</string>
-    <string name="settings_advance_rating_hint">在大图模式对图像评级后自动切换到下一张图像</string>
     <string name="settings_theme">主题预设</string>
     <string name="theme_adjustment">%1$d%2$s</string>
     <string name="settings_theme_dark">深色</string>
@@ -295,12 +277,6 @@
     <string name="undo_updated">已更新 %1$d 项</string>
 
     <string name="diagnostic_log_count">已记录 %1$d 份离线崩溃/卡顿诊断日志</string>
-    <string name="settings_show_media_group_headers">显示媒体分组标题</string>
-    <string name="settings_show_media_group_headers_hint">关闭后隐藏分组标题栏，所有媒体按当前排序方式连续排列</string>
-    <string name="settings_auto_advance_quick_tag">快速打标自动切下一张</string>
-    <string name="settings_auto_advance_quick_tag_hint">大图上滑打标时，点击添加标签后自动切换到下一张</string>
-    <string name="settings_haptic_feedback">辅助震动</string>
-    <string name="settings_haptic_feedback_hint">关闭后应用内任何操作都不会触发震动反馈</string>
     <string name="viewer_tag_auto_advance">自动切下一张</string>
     <string name="viewer_tag_full_editor">完整编辑</string>
     <string name="viewer_tag_all_tags">全部标签</string>

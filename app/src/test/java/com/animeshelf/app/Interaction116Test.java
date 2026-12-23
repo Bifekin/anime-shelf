@@ -201,67 +201,77 @@ public class Interaction116Test {
         return s;
     }
 
-    private LinearLayout row(ToolsActivity a,int name){
-        return (LinearLayout)ActivitySmokeTest.text(a.body,a.getString(name)).getParent();
+    private static View row(ToolsActivity a,String name){
+        return SettingsLayoutTest.action(a,name);
     }
 
-    private void assertAnchor(ToolsActivity a,int offset){
-        SettingsScroll s=scroll(a,380);
-        assertEquals(offset,row(a,R.string.settings_startup_view).getTop()-s.getScrollY());
+    private void assertAnchor(ToolsActivity a,String key,int offset){
+        SettingsScroll s=scroll(a,300);
+        assertEquals(offset,row(a,key).getTop()-s.getScrollY());
     }
 
     @Test public void userScrollOverridesPendingRestoration(){
         try(var host=Robolectric.buildActivity(ToolsActivity.class).setup()){
             ToolsActivity a=host.get();
-            SettingsScroll s=scroll(a,300);
-            s.scrollTo(0,s.body.getHeight()-305);
-            s=scroll(a,650);
+            SettingsScroll s=scroll(a,250);
+            s.scrollTo(0,s.body.getHeight()-255);
+            s=scroll(a,420);
             assertTrue(s.getScrollY()>0);
             s.scrollTo(0,30);
-            assertEquals(30,scroll(a,300).getScrollY());
+            assertEquals(30,scroll(a,250).getScrollY());
         }
     }
 
     @Test public void mainAndBackupScrollIndependentlyUntilClosingSettings() throws Exception {
         try(var host=Robolectric.buildActivity(ToolsActivity.class).setup()){
             ToolsActivity a=host.get();
-            SettingsScroll s=scroll(a,380);
-            s.scrollTo(0,row(a,R.string.settings_startup_view).getTop()+11);
-            assertAnchor(a,-11);
-            row(a,R.string.settings_startup_view).performClick();
+            String homeKey="性能模式",startup=a.getString(R.string.settings_startup_view);
+            SettingsScroll s=scroll(a,300);
+            s.scrollTo(0,row(a,homeKey).getTop()+11);
+            assertAnchor(a,homeKey,-11);
+            // A late value above the viewport may wrap to another line.
+            ((SettingsRows.Nav)row(a,"外观与主题")).value("深色 · 石墨橙 / 自定义背景色调 · 更新后的长摘要");
+            assertAnchor(a,homeKey,-11);
+            SettingsLayoutTest.enter(a,"浏览与操作",ToolsActivity.Page.BROWSE);
+            s=scroll(a,300);
+            s.scrollTo(0,row(a,startup).getTop()+7);
+            assertAnchor(a,startup,-7);
+            row(a,startup).performClick();
             AlertDialog choice=ShadowAlertDialog.getLatestAlertDialog();
             int next=(StartupView.choice(a)+1)%StartupView.LABELS.length;
             choice.getListView().performItemClick(null,next,next);
             choice.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertEquals(next,StartupView.choice(a));
-            assertAnchor(a,-11);
-            s=scroll(a,380);
-            render(s,"19-settings");
-            TextView summary=(TextView)row(a,R.string.settings_backup).getChildAt(1);
-            summary.setText("缓存大小\n缩略图和模型\n图库索引\n统计完成");
-            assertAnchor(a,-11);
-            a.backupHome();
+            assertEquals(ToolsActivity.Page.BROWSE,a.page);
+            assertAnchor(a,startup,-7);
+            render(scroll(a,300),"19-settings");
+            a.onBackPressed();
+            assertAnchor(a,homeKey,-11);
+            SettingsLayoutTest.enter(a,"备份与还原",ToolsActivity.Page.BACKUP);
             SettingsScroll backup=scroll(a,180);
             assertEquals(0,backup.getScrollY());
             backup.scrollTo(0,64);
             a.onBackPressed();
-            assertAnchor(a,-11);
+            assertAnchor(a,homeKey,-11);
             a.backupHome();
             assertEquals(64,scroll(a,180).getScrollY());
             host.recreate();
             a=host.get();
-            assertTrue(a.backupPage);
+            assertEquals(ToolsActivity.Page.BACKUP,a.page);
             assertEquals(0,scroll(a,800).getScrollY());
             assertEquals(64,scroll(a,180).getScrollY());
             a.onBackPressed();
-            assertAnchor(a,-11);
+            assertAnchor(a,homeKey,-11);
+            SettingsLayoutTest.enter(a,"浏览与操作",ToolsActivity.Page.BROWSE);
+            assertAnchor(a,startup,-7);
+            a.onBackPressed();
             host.recreate();
-            assertAnchor(host.get(),-11);
-            render(scroll(host.get(),380),"20-restored");
+            assertAnchor(host.get(),homeKey,-11);
+            render(scroll(host.get(),300),"20-restored");
         }
         try(var fresh=Robolectric.buildActivity(ToolsActivity.class).setup()){
-            assertEquals(0,scroll(fresh.get(),380).getScrollY());
+            assertEquals(0,scroll(fresh.get(),300).getScrollY());
         }
     }
 }

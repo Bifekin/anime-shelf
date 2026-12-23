@@ -242,26 +242,64 @@ public class ThemeSurfaceTest {
         }
     }
 
+    // Keep the actual window short as well, including traversals after wallpaper callbacks.
+    @Config(qualifiers="zh-rCN-w360dp-h390dp-mdpi")
     @Test public void settingsAndBackupSwitchPurposeWithoutLosingTheViewport() throws Exception {
         try(var host=Robolectric.buildActivity(ToolsActivity.class).setup()){
             ToolsActivity a=host.get();
             SettingsLayoutTest.settle();
-            GalleryInteractionTest.layout(a.getWindow().getDecorView(),360,800);
+            GalleryInteractionTest.layout(a.getWindow().getDecorView(),360,390);
             drain();
             SettingsScroll first=(SettingsScroll)a.body.getParent();
-            first.scrollTo(0,480);
+            first.scrollTo(0,140);
+            assertEquals(140,first.getScrollY());
             assertTrue(a.pageArt.hasWall());
             long decodes=ThemeImages.decodeCount;
-            a.backupHome();
-            GalleryInteractionTest.layout(a.getWindow().getDecorView(),360,800);
+            SettingsLayoutTest.enter(a,"备份与还原",ToolsActivity.Page.BACKUP);
+            GalleryInteractionTest.layout(a.getWindow().getDecorView(),360,390);
             drain();
             assertNull(a.pageArt);
+            a.onBackPressed();
+            GalleryInteractionTest.layout(a.getWindow().getDecorView(),360,390);
+            drain();
+            assertTrue(a.pageArt.hasWall());
+            assertEquals(140,((SettingsScroll)a.body.getParent()).getScrollY());
+            assertEquals(decodes,ThemeImages.decodeCount);
+        }
+    }
+
+    @Test public void scopeAllowsSettingsButNeverRepaintsPrivacyAfterPinCancel() throws Exception {
+        spec.allPages=true;
+        spec.save(app);
+        try(var host=Robolectric.buildActivity(ToolsActivity.class).setup()){
+            ToolsActivity a=host.get();
+            GalleryInteractionTest.layout(a.getWindow().getDecorView(),360,800);
+            drain();
+            assertTrue(a.pageArt.hasWall());
+            SettingsLayoutTest.enter(a,"文件整理",ToolsActivity.Page.ORGANIZE);
+            GalleryInteractionTest.layout(a.getWindow().getDecorView(),360,800);
+            drain();
+            assertTrue(a.pageArt.hasWall());
+            a.onBackPressed();
+            SettingsLayoutTest.enter(a,"安全与隐私",ToolsActivity.Page.PRIVACY);
+            assertTrue(a.themeArtRestricted());
+            assertFalse(a.allowsWallpaper(false));
+            assertFalse(a.allowsWallpaper(true));
+            SettingsLayoutTest.action(a,a.getString(R.string.settings_app_lock)).performClick();
+            Dialog pin=ShadowDialog.getLatestDialog();
+            assertTrue(pin.isShowing());
+            pin.cancel();
+            GalleryInteractionTest.layout(a.getWindow().getDecorView(),360,800);
+            drain();
+            assertEquals(ToolsActivity.Page.PRIVACY,a.page);
+            assertTrue(a.themeArtRestricted());
+            assertFalse(a.allowsWallpaper(false));
+            assertTrue(a.pageArt==null||!a.pageArt.hasWall());
+            assertFalse(AppLockManager.isEnabled(a));
             a.onBackPressed();
             GalleryInteractionTest.layout(a.getWindow().getDecorView(),360,800);
             drain();
             assertTrue(a.pageArt.hasWall());
-            assertEquals(480,((SettingsScroll)a.body.getParent()).getScrollY());
-            assertEquals(decodes,ThemeImages.decodeCount);
         }
     }
 
@@ -367,17 +405,45 @@ public class ThemeSurfaceTest {
         }
     }
 
+    @Test public void settingsContrastFloorDoesNotRewriteTransparentWallpaperPreferences() throws Exception {
+        spec.opacity=0;
+        spec.mask=0;
+        spec.enhance=true;
+        spec.save(app);
+        try(var host=Robolectric.buildActivity(ToolsActivity.class).setup()){
+            ToolsActivity a=host.get();
+            GalleryInteractionTest.layout(a.getWindow().getDecorView(),360,800);
+            drain();
+            assertTrue(a.pageArt.hasWall());
+            View list=(View)a.body.getParent();
+            assertTrue(alpha(list)>0);
+            int panel=((ColorDrawable)list.getBackground()).getColor();
+            int extreme=Ui.isLight(a)?Color.BLACK:Color.WHITE;
+            int bound=ColorUtils.compositeColors(panel,extreme);
+            for(String title:new String[]{"外观与主题","图库与存储","帮助与诊断"}){
+                TextView label=(TextView)SettingsLayoutTest.text(a.body,title);
+                assertTrue(title,ColorUtils.calculateContrast(label.getCurrentTextColor(),bound)>=4.5);
+            }
+            assertEquals(0,a.appearance().opacity);
+            assertEquals(0,ThemeSpec.load(a).opacity);
+        }
+    }
+
+    // Keep the actual window short as well, including traversals after wallpaper callbacks.
+    @Config(qualifiers="zh-rCN-w360dp-h390dp-mdpi")
     @Test public void settingsKeepsViewportWhenOnlyOpacityChanges() throws Exception {
+        spec.enhance=false;
+        spec.save(app);
         try(var host=Robolectric.buildActivity(ToolsActivity.class).setup()){
             ToolsActivity a=host.get();
             SettingsLayoutTest.settle();
-            GalleryInteractionTest.layout(a.getWindow().getDecorView(),360,800);
+            GalleryInteractionTest.layout(a.getWindow().getDecorView(),360,390);
             drain();
             SettingsScroll scroll=(SettingsScroll)a.body.getParent();
-            scroll.scrollTo(0,480);
-            assertEquals(480,scroll.getScrollY());
+            scroll.scrollTo(0,40);
+            assertEquals(40,scroll.getScrollY());
             assertEquals(Math.round(255*.7f),alpha(scroll));
-            ViewGroup row=(ViewGroup)SettingsLayoutTest.text(a.body,"外观与主题").getParent();
+            View row=SettingsLayoutTest.action(a,"外观与主题");
             assertTrue(row.performClick());
             assertEquals(ThemeStudioActivity.class.getName(),
                     Shadows.shadowOf(a).getNextStartedActivity().getComponent().getClassName());
@@ -390,7 +456,7 @@ public class ThemeSurfaceTest {
             drain();
             assertSame(a,host.get());
             assertEquals(Math.round(255*.92f),alpha(scroll));
-            assertEquals(480,scroll.getScrollY());
+            assertEquals(40,scroll.getScrollY());
         }
     }
 }
