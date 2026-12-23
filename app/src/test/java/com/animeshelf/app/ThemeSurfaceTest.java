@@ -81,6 +81,37 @@ public class ThemeSurfaceTest {
     }
     private Intent home(){return new Intent(app,MainActivity.class).putExtra("section",0);}
 
+    @Test public void motionClipsOnlyCoveredPixelsWithoutRescalingTheWallpaper(){
+        Bitmap target=Bitmap.createBitmap(10,30,Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas canvas=new android.graphics.Canvas(target);
+        var clips=new java.util.ArrayList<android.graphics.Rect>();
+        Ui.SystemBarBackground frame=new Ui.SystemBarBackground(Color.BLACK,Color.RED,3);
+        frame.setBounds(0,0,10,30);
+        frame.bottom=4;
+        frame.setArt(new ColorDrawable(Color.BLUE){
+            @Override public void draw(android.graphics.Canvas c){
+                assertEquals(frame.getBounds(),getBounds());
+                clips.add(c.getClipBounds());
+                super.draw(c);
+            }
+        });
+        frame.draw(canvas);
+        assertEquals(new android.graphics.Rect(0,3,10,26),clips.get(0));
+        assertEquals(Color.RED,target.getPixel(5,2));
+        assertEquals(Color.BLUE,target.getPixel(5,25));
+        assertEquals(Color.BLACK,target.getPixel(5,26));
+        frame.setArtBottom(9);
+        frame.draw(canvas);
+        assertEquals(new android.graphics.Rect(0,3,10,9),clips.get(1));
+        assertEquals(Color.BLUE,target.getPixel(5,8));
+        assertEquals(Color.BLACK,target.getPixel(5,9));
+        frame.setArtBottom(0);
+        frame.draw(canvas);
+        assertEquals(clips.get(0),clips.get(2));
+        assertEquals(Color.BLUE,target.getPixel(5,9));
+        assertEquals(frame.getBounds(),canvas.getClipBounds());
+    }
+
     @Test public void switchingPageAndHiddenModeCloseBothLayersBeforeTheNextFrame() throws Exception {
         try(var host=Robolectric.buildActivity(MainActivity.class,home()).setup()){
             MainActivity a=host.get();

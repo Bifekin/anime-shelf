@@ -243,8 +243,12 @@ public final class Ui {
             if(art!=null){
                 art.setBounds(getBounds());
                 int save=c.save();
-                if(artBottom>0)c.clipRect(0,0,getBounds().right,artBottom);
-                art.draw(c);
+                // Keep the original crop, but don't sample pixels hidden under opaque bars.
+                android.graphics.Rect bounds=getBounds();
+                int from=Color.alpha(top)==255?bounds.top+height:bounds.top;
+                int to=bounds.bottom-(Color.alpha(base)==255?bottom:0);
+                if(artBottom>0)to=Math.min(to,artBottom);
+                if(c.clipRect(bounds.left,from,bounds.right,to))art.draw(c);
                 c.restoreToCount(save);
                 if(bottom>0&&artBottom==0){
                     paint.setColor(base);

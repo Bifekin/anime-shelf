@@ -88,6 +88,7 @@ public class MainActivity extends BaseGalleryActivity {
     private View bottomNavContainer;
     private StudioNavigation shortcuts;
     private boolean bottomNavAutoHidden;
+    private float bottomNavAnimationTarget = Float.NaN;
     private boolean bottomNavDragging;
     private int bottomNavLastDy;
     private int bottomNavRunDy;
@@ -572,23 +573,35 @@ public class MainActivity extends BaseGalleryActivity {
         }
     }
 
+    private void cancelBottomNavAnimation(){
+        bottomNavContainer.animate().cancel();
+        bottomNavAnimationTarget=Float.NaN;
+    }
+
     void setBottomNavAutoHidden(boolean hidden,boolean animate){
         if(shortcuts!=null&&shortcuts.rail)return;
         bottomNavAutoHidden=hidden;
         if(bottomNavContainer==null)return;
-        bottomNavContainer.animate().cancel();
         float targetY=hidden?bottomNavHideDistance():0f;
         float targetAlpha=hidden?0f:1f;
-        if(!animate||!bottomNavContainer.isAttachedToWindow()||!android.animation.ValueAnimator.areAnimatorsEnabled()){
+        boolean canAnimate=animate&&bottomNavContainer.isAttachedToWindow()
+                &&android.animation.ValueAnimator.areAnimatorsEnabled();
+        // A fling repeats the same request every frame. Preserve its original end time.
+        if(canAnimate&&bottomNavAnimationTarget==targetY)return;
+        if(!Float.isNaN(bottomNavAnimationTarget))cancelBottomNavAnimation();
+        if(bottomNavContainer.getTranslationY()==targetY&&bottomNavContainer.getAlpha()==targetAlpha)return;
+        if(!canAnimate){
             bottomNavContainer.setTranslationY(targetY);
             bottomNavContainer.setAlpha(targetAlpha);
             return;
         }
+        bottomNavAnimationTarget=targetY;
         bottomNavContainer.animate()
                 .translationY(targetY)
                 .alpha(targetAlpha)
                 .setDuration(140)
                 .setInterpolator(new android.view.animation.DecelerateInterpolator(1.5f))
+                .withEndAction(()->bottomNavAnimationTarget=Float.NaN)
                 .start();
     }
 
@@ -640,7 +653,7 @@ public class MainActivity extends BaseGalleryActivity {
                     bottomNavDragging=true;
                     bottomNavRunDy=0;
                     bottomNavLastDy=0;
-                    bottomNavContainer.animate().cancel();
+                    cancelBottomNavAnimation();
                 }else if(newState==androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE){
                     bottomNavDragging=false;
                     if(!rv.canScrollVertically(-1)){

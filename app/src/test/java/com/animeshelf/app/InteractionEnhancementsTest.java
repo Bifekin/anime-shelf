@@ -119,6 +119,42 @@ public class InteractionEnhancementsTest {
     }
 
     @Test
+    public void repeatedFlingRequestsFinishOnceAndReverseOrSnapImmediately() throws Exception {
+        try (ActivityController<MainActivity> host = Robolectric.buildActivity(
+                MainActivity.class, new Intent(context, MainActivity.class).putExtra("section", 0)).setup()) {
+            MainActivity a = host.get();
+            View bar = a.findViewById(R.id.bottomNavContainer);
+            bar.layout(0, 0, 360, 60);
+            int[] starts = {0};
+            bar.animate().setListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationStart(android.animation.Animator animation) { starts[0]++; }
+            });
+            for (int step = 0; step < 12; step++) {
+                a.setBottomNavAutoHidden(true, true);
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20));
+            }
+            assertEquals(1, starts[0]);
+            assertEquals(60f, bar.getTranslationY(), 0.01f);
+            assertEquals(0f, bar.getAlpha(), 0.01f);
+            a.setBottomNavAutoHidden(false, true);
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50));
+            a.setBottomNavAutoHidden(true, true);
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200));
+            assertEquals(3, starts[0]);
+            assertEquals(60f, bar.getTranslationY(), 0.01f);
+            bar.layout(0, 0, 360, 75);
+            a.setBottomNavAutoHidden(true, true);
+            a.setBottomNavAutoHidden(true, false);
+            assertEquals(75f, bar.getTranslationY(), 0.01f);
+            a.setBottomNavAutoHidden(false, false);
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200));
+            assertEquals(0f, bar.getTranslationY(), 0.01f);
+            assertEquals(1f, bar.getAlpha(), 0.01f);
+            bar.animate().setListener(null);
+        }
+    }
+
+    @Test
     public void floatingCapsuleAndResponsiveBottomNavScrollAndSelectionSwap() throws Exception {
         // Seed enough items so photosGrid is scrollable
         for (int i = 0; i < 40; i++) {
