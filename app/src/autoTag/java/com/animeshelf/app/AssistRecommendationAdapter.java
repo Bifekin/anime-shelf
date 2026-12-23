@@ -3,6 +3,7 @@ package com.animeshelf.app;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.text.SpannableString;
 import android.text.Spanned;
@@ -76,7 +77,8 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
         view.setMinHeight(Ui.dp(context,44));
         view.setGravity(Gravity.CENTER_VERTICAL);
         view.setPadding(Ui.dp(context,16),Ui.dp(context,6),Ui.dp(context,16),Ui.dp(context,6));
-        view.setBackgroundColor(context.getColor(R.color.surface2));
+        // Keep the pinned title opaque so scrolling rows cannot show through it.
+        view.setBackgroundColor(GalleryTone.of(context).raised);
         view.setAccessibilityHeading(true);
         return view;
     }
@@ -193,10 +195,10 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
             setPaddingRelative(0,0,Ui.dp(c,12),0);
             if(main){
                 title=createGroupView(c);
-                setBackgroundColor(c.getColor(R.color.surface2));
+                setBackgroundColor(GalleryTone.of(c).raised);
             }else{
                 title=Ui.muted(c,"");
-                Ui.themeText(title,GalleryTone.of(c).page);
+                Ui.themeText(title,Color.TRANSPARENT);
                 title.setPaddingRelative(Ui.dp(c,16),Ui.dp(c,6),Ui.dp(c,6),Ui.dp(c,6));
                 title.setGravity(Gravity.CENTER_VERTICAL);
                 title.setAccessibilityHeading(true);
@@ -236,7 +238,7 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
     private static TextView plainRow(Context context,ViewGroup parent) {
         TextView view=(TextView)LayoutInflater.from(context).inflate(android.R.layout.simple_list_item_1,parent,false);
         view.setTextColor(context.getColor(R.color.text));
-        Ui.themeText(view,GalleryTone.of(context).page);
+        Ui.themeText(view,Color.TRANSPARENT);
         view.setSingleLine(false);
         view.setEllipsize(null);
         return view;
@@ -282,19 +284,20 @@ final class AssistRecommendationAdapter extends RecyclerView.Adapter<AssistRecom
             title.setPaddingRelative(inset,vertical,gap,vertical);
             addView(title,new LinearLayout.LayoutParams(0,-2,2));
             reference=Ui.muted(context,"");
-            Ui.themeText(reference,GalleryTone.of(context).page);
+            Ui.themeText(reference,Color.TRANSPARENT);
             reference.setGravity(Gravity.END);
             addView(reference,new LinearLayout.LayoutParams(0,-2,1));
             confidence=Ui.muted(context,"");
             confidence.setTextSize(11);
             confidence.setSingleLine(true);
             confidence.setTextColor(context.getColor(R.color.recommendation_confidence));
-            Ui.themeText(confidence,GalleryTone.of(context).page);
+            Ui.themeText(confidence,Color.TRANSPARENT);
             confidence.setPaddingRelative(gap,vertical,hasShortcut?0:inset,vertical);
             addView(confidence,new LinearLayout.LayoutParams(-2,-2));
             shortcut=hasShortcut?new TextView(context):null;
             if(shortcut!=null){
                 ActionStyle.secondary(shortcut);
+                Ui.themeText(shortcut,Color.TRANSPARENT);
                 ActionStyle.compactSize(shortcut,36,36);
                 shortcut.setTextSize(19);
                 shortcut.setPaddingRelative(gap,0,inset,0);

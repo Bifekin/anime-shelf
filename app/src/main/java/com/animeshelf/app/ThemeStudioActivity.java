@@ -78,7 +78,7 @@ public final class ThemeStudioActivity extends BaseGalleryActivity {
         stage.addView(tabBar, -1, -2);
         SearchWrap tabs = new SearchWrap(this);
         tabBar.addView(tabs, Ui.lp(0, -2, 1));
-        String[] names = {"图库", "主菜单", "设置"};
+        String[] names = {"图库", "主菜单", "设置", "整理"};
         for (int i = 0; i < names.length; i++) {
             int index = i;
             Button tab = choice(tabs, names[i], () -> !visit.collapsed && visit.page == index,
@@ -285,6 +285,13 @@ public final class ThemeStudioActivity extends BaseGalleryActivity {
         Button remove = action(controls, "移除", () -> remove(false));
         ActionStyle.danger(remove, false);
         ActionStyle.compactSize(remove, 0, 32);
+        SearchWrap scope = flow(parameters);
+        TextView scopeTitle = s.text("壁纸显示范围", 13, s.ink, false);
+        scopeTitle.setAccessibilityHeading(true);
+        scope.addView(scopeTitle, -2, -2);
+        choice(scope, "仅浏览界面", () -> !draft().allPages, () -> chooseScope(false));
+        choice(scope, "全部常规界面", () -> draft().allPages, () -> chooseScope(true));
+        boolean upgrading = visit.original.hasBackground() && !ThemeSpec.hasScope(this);
         TextView reason = hint("");
         samples = flow(parameters);
         LinearLayout sliders = vertical();
@@ -336,10 +343,20 @@ public final class ThemeStudioActivity extends BaseGalleryActivity {
             if (allowed) replace.setTextColor(editorPalette.accent);
             if (adjust.isEnabled()) adjust.setTextColor(editorPalette.accent);
             remove.setVisibility(has ? View.VISIBLE : View.GONE);
-            sliders.setVisibility(allowed && draft().hasBackground() ? View.VISIBLE : View.GONE);
-            reason.setText(allowed ? "普通页面共用，查看原图及隐私页面除外。"
-                    : "隐私保护已开启，仅显示纯色，暂时无法选图。");
+            boolean enabled = allowed && draft().hasBackground();
+            sliders.setVisibility(enabled ? View.VISIBLE : View.GONE);
+            scope.setVisibility(enabled ? View.VISIBLE : View.GONE);
+            reason.setVisibility(enabled || !allowed ? View.VISIBLE : View.GONE);
+            if (!allowed) reason.setText("隐私保护已开启，仅显示纯色，暂时无法选图。");
+            else if (draft().allPages) reason.setText("整理和编辑页也显示壁纸。原图画布及隐私页面除外。");
+            else if (upgrading) reason.setText("升级后整理页默认使用纯色。选「全部常规界面」可恢复旧版范围。");
+            else reason.setText("图库和搜索等页面显示壁纸，整理和编辑页使用纯色。");
         });
+    }
+
+    private void chooseScope(boolean allPages) {
+        draft().allPages = allPages;
+        selectPreview(ThemePreview.ORGANIZE);
     }
 
     private LinearLayout settingRow(LinearLayout host, String title) {

@@ -56,6 +56,16 @@ public class GalleryActivity extends BaseGalleryActivity {
     private boolean lastShowGroupHeaders=true;
     private boolean showHidden = com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp();
 
+    @Override boolean browsingPage(){
+        // A search result opened by long press stays a browser, including filtered results.
+        if(managing()||"globalSearch".equals(mode))return true;
+        return switch(mode){
+            case "modelRecommendations","similarImages","similarClusters","duplicate","duplicates" -> false;
+            case "filter" -> !managementFilter(filter);
+            default -> true;
+        };
+    }
+
     // The dedicated hidden query works even while normal gallery pages hide private media.
     @Override protected boolean themeArtRestricted(){
         return super.themeArtRestricted() || "hidden".equals(filter)

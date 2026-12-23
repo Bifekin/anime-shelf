@@ -15,6 +15,7 @@ import java.util.concurrent.*;
 import java.util.function.Consumer;
 
 public final class GlobalSearchActivity extends BaseGalleryActivity {
+    @Override boolean browsingPage(){return true;}
     private final ThreadPoolExecutor hints=new ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(2),new ThreadPoolExecutor.DiscardOldestPolicy());
     private final Handler handler=new Handler(Looper.getMainLooper());

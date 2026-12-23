@@ -232,10 +232,15 @@ final class AssistBatchPresenter {
         return bar;
     }
 
+    private static void styleChip(TextView item,boolean selected){
+        ActionStyle.choice(item,selected);
+        Ui.themeText(item,android.graphics.Color.TRANSPARENT);
+    }
+
     private TextView chip(SearchWrap bar,String label,View.OnClickListener action){
         TextView item=new TextView(activity);
         item.setText(label);
-        ActionStyle.choice(item,false);
+        styleChip(item,false);
         item.setOnClickListener(action);
         bar.addView(item,new android.widget.LinearLayout.LayoutParams(-2,-2));
         return item;
@@ -244,7 +249,7 @@ final class AssistBatchPresenter {
     private void updateFilters(){
         if(modes==null)return;
         for(int i=0;i<modes.length;i++)if(modes[i].isSelected()!=(i==home.mode))
-            ActionStyle.choice(modes[i],i==home.mode);
+            styleChip(modes[i],i==home.mode);
         existingButton.setVisibility(home.existingOnly?View.VISIBLE:View.GONE);
         existingButton.setText(home.includeNewInSearch?"全部特征 ×":"仅已有 ×");
         minimumButton.setVisibility(home.minimum>0?View.VISIBLE:View.GONE);
@@ -255,7 +260,7 @@ final class AssistBatchPresenter {
         if(available){
             sourceButton.setText(activity.getString(R.string.assist_source_select,limited?SOURCES[home.source]:"来源"));
             sourceButton.setContentDescription("推荐来源，"+SOURCES[home.source]);
-            if(sourceButton.isSelected()!=limited)ActionStyle.choice(sourceButton,limited);
+            if(sourceButton.isSelected()!=limited)styleChip(sourceButton,limited);
         }
     }
 

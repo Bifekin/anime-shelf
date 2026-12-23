@@ -113,7 +113,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
     private void build(){
         var root=TagUi.column(this);
         root.setFitsSystemWindows(true);
-        root.setBackgroundColor(ui.bg);setContentView(root);Ui.blueChrome(this,root);
+        setContentView(root);Ui.blueChrome(this,root);
         toolbar=Ui.toolbar(this,"标签映射",null,null);
         toolbar.getChildAt(0).setOnClickListener(v->back());
         title=(TextView)toolbar.getChildAt(1);
@@ -139,6 +139,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         tabs.addView(new View(this),new LinearLayout.LayoutParams(0,0,1));
         foldAll=textButton("全部折叠",this::toggleAllGroups);
         ActionStyle.similarFilter(foldAll,false);
+        Ui.themeText(foldAll,Color.TRANSPARENT);
         foldAll.setEnabled(false);
         foldAll.setVisibility(page()==session.library?View.VISIBLE:View.GONE);
         tabs.addView(foldAll);
@@ -204,7 +205,6 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         root.addView(summary);
         ui.line(root,0);
         var body=new FrameLayout(this);
-        Ui.themeOverlay(body,ui.bg);
         list=new SafeFastScrollListView(this);
         list.setFastScrollEnabled(true);
         list.setDivider(new android.graphics.drawable.ColorDrawable(ui.rule));list.setDividerHeight(Math.max(1,dp(1)));
@@ -227,7 +227,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         });
         body.addView(list);
         empty=ui.text("",14,ui.muted,false);
-        Ui.themeText(empty,ui.bg);
+        Ui.themeText(empty,Color.TRANSPARENT);
         empty.setGravity(Gravity.CENTER);empty.setPadding(ui.side,0,ui.side,0);
         body.addView(empty,new FrameLayout.LayoutParams(-1,-1));
         root.addView(body,new LinearLayout.LayoutParams(-1,0,1));
@@ -334,6 +334,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         for(int i=0;i<2;i++){
             var t=(TextView)tabs.getChildAt(i);
             ActionStyle.sortChoice(t,(i==0)==p.groups);t.setTextSize(15);
+            Ui.themeText(t,Color.TRANSPARENT);
         }
         search.setHint(p.groups?"搜索图库标签、模型原文或译名":"搜索模型原文、译名或目标标签");
         styleFilters();
@@ -347,11 +348,13 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         scope.setEnabled(p.batch||batch.available());
         scope.setTooltipText(scope.isEnabled()?"仅看本次推荐选区的模型特征":"请从有效的推荐选区进入");
         ActionStyle.similarFilter(scope,p.batch);
+        Ui.themeText(scope,Color.TRANSPARENT);
         for(int i=0;i<4;i++){
             TextView t=(TextView)categories.getChildAt(i);
             if(i==p.type){ActionStyle.primary(t);t.setTextSize(13);ActionStyle.compactSize(t,0,30);}
             else ActionStyle.similarFilter(t,false);
             t.setSelected(i==p.type);
+            Ui.themeText(t,Color.TRANSPARENT);
         }
         String label=p.source==(p.groups?1:0)?"筛选":SOURCES[p.source];
         if(p.multi)label+=" · 多特征";
@@ -360,6 +363,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         if(p.batch&&panelMode())label+=" · 本批出现";
         filter.setText(label);
         ActionStyle.choice(filter,!label.equals("筛选"));
+        Ui.themeText(filter,Color.TRANSPARENT);
     }
 
     private void toggleAllGroups(){

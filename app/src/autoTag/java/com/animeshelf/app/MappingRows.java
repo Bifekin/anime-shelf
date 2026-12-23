@@ -1,5 +1,6 @@
 package com.animeshelf.app;
 
+import android.graphics.Color;
 import android.graphics.Typeface;
 import android.text.*;
 import android.text.style.ForegroundColorSpan;
@@ -123,7 +124,7 @@ final class MappingRows extends BaseAdapter {
     }
     private TextView secondary(String label){
         TextView t=ui.text(label,12,ui.muted,false);
-        Ui.themeText(t,ui.bg);
+        Ui.themeText(t,Color.TRANSPARENT);
         truncate(t);return t;
     }
 
@@ -137,7 +138,7 @@ final class MappingRows extends BaseAdapter {
         int position;
         Section(){
             super(a);setOrientation(VERTICAL);
-            Ui.themeText(title,ui.bg);
+            Ui.themeText(title,Color.TRANSPARENT);
             caret.setImageDrawable(new ToolbarIcons.Icon("down",ui.muted));
             header.addView(caret,new LayoutParams(dp(16),dp(16)));
             truncate(title);title.setPadding(dp(6),0,dp(6),0);title.setAccessibilityHeading(true);
@@ -208,9 +209,9 @@ final class MappingRows extends BaseAdapter {
             sub.setPadding(0,dp(3),0,0);
             addView(left,new LayoutParams(0,WRAP_CONTENT,1.65f));
             ActionStyle.icon(count);
-            Ui.themeText(label,ui.bg);
-            Ui.themeText(count,ui.bg);
-            Ui.themeText(target,ui.bg);
+            Ui.themeText(label,Color.TRANSPARENT);
+            Ui.themeText(count,Color.TRANSPARENT);
+            Ui.themeText(target,Color.TRANSPARENT);
             count.setMinimumHeight(dp(36));
             count.setMinimumWidth(dp(56));
             count.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
@@ -257,7 +258,7 @@ final class MappingRows extends BaseAdapter {
             setSelected(selected);
             target.setContentDescription(a.selectionMode()?(selected?"取消选择":"选择")+word.label():
                     linked==null?"关联"+word.label():a.page().detail!=null?"查看"+word.label():"查看"+linked.name()+"的特征");
-            setBackgroundColor(selected?selectedBackground:android.graphics.Color.TRANSPARENT);
+            setBackgroundColor(selected?selectedBackground:Color.TRANSPARENT);
             label.setTextColor(selected?ui.accent:ui.ink);
             if(selected){
                 target.setText("已选");
@@ -281,6 +282,7 @@ final class MappingRows extends BaseAdapter {
             super(a);
             more=new TextView(a);
             ActionStyle.secondary(more);
+            Ui.themeText(more,Color.TRANSPARENT);
             ActionStyle.compactSize(more,0,30);
             more.setTextSize(12);
             more.setOnClickListener(v->{if(a.ready())a.details(group.tag());});
@@ -301,13 +303,15 @@ final class MappingRows extends BaseAdapter {
                 addViewInLayout(b,-1,new LayoutParams(WRAP_CONTENT,WRAP_CONTENT),true);
             }else b=(TextView)getChildAt(index);
             if(index>used||b.getTag()!=w){
+                boolean firstUse=b.getTag()==null;
                 b.setTag(w);
                 var link=a.session.snapshot.link(w.key());
                 String prefix=w.type()==4?"旧键 · ":link.explicit()==null?"同名 · ":"";
                 b.setText(caption(w,prefix,group.tag().name(),true));
                 b.setContentDescription(description(w));
                 b.setTooltipText(b.getContentDescription());
-                mark(b,w);
+                // Recycling changes the caption much more often than the selection style.
+                if(firstUse||b.isSelected()!=a.page().selected.contains(w.key()))mark(b,w);
             }
             return b;
         }
@@ -321,7 +325,7 @@ final class MappingRows extends BaseAdapter {
         void mark(TextView b,Word w){
             boolean selected=a.page().selected.contains(w.key());
             ActionStyle.choice(b,selected);
-            b.setSelected(selected);
+            Ui.themeText(b,Color.TRANSPARENT);
             b.setPadding(dp(8),dp(3),dp(8),dp(3));
         }
         @Override protected void onMeasure(int w,int h){

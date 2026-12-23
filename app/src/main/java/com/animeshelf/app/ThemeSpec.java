@@ -24,11 +24,12 @@ final class ThemeSpec {
     private static final String REV = "themeLocalRevision";
     private static final String BG = "themeBackgroundId", HEAD = "themeHeaderId";
     private static final String ENABLED = "themeLocalEnabled", HEADER_MODE = "themeLocalHeaderMode";
+    private static final String SCOPE = "themeWallpaperScope";
     private static final Object WRITER = new Object();
 
     String mode = "dark", accent = GalleryPalette.DEFAULT, tone = GalleryTone.DEFAULT;
     String background = "", header = "";
-    boolean enabled, enhance = true;
+    boolean enabled, allPages, enhance = true;
     int headerMode, mask = 20, blur, opacity = 35;
     float bgX = .5f, bgY = .5f, headX = .5f, headY = .5f;
     private int recipe = -1;
@@ -39,6 +40,7 @@ final class ThemeSpec {
         ThemeSpec s = defaults();
         s.mode = mode; s.accent = accent; s.tone = tone; s.recipe = recipe;
         s.background = background; s.header = header; s.headerMode = headerMode;
+        s.allPages = allPages;
         s.enabled = enabled; s.enhance = enhance; s.mask = mask; s.blur = blur; s.opacity = opacity;
         s.bgX = bgX; s.bgY = bgY; s.headX = headX; s.headY = headY;
         return s;
@@ -48,7 +50,8 @@ final class ThemeSpec {
         return other != null && mode.equals(other.mode) && accent.equals(other.accent)
                 && tone.equals(other.tone) && background.equals(other.background)
                 && header.equals(other.header) && headerMode == other.headerMode
-                && enabled == other.enabled && enhance == other.enhance && mask == other.mask && blur == other.blur
+                && enabled == other.enabled && allPages == other.allPages && enhance == other.enhance
+                && mask == other.mask && blur == other.blur
                 && opacity == other.opacity && bgX == other.bgX && bgY == other.bgY
                 && headX == other.headX && headY == other.headY && selectedPreset() == other.selectedPreset();
     }
@@ -111,6 +114,8 @@ final class ThemeSpec {
 
     static long revision(Context c) { return prefs(c).getLong(REV, 0L); }
 
+    static boolean hasScope(Context c) { return prefs(c).contains(SCOPE); }
+
     static boolean hasArt(Context c, boolean drawer) {
         SharedPreferences p = prefs(c);
         return p.getBoolean(ENABLED, false) || (drawer && p.getInt(HEADER_MODE, 0) == 2);
@@ -158,6 +163,7 @@ final class ThemeSpec {
         if (m.get(GalleryTone.PREF) instanceof String v) s.tone = v;
         s.background = asset(m, BG); s.header = asset(m, HEAD);
         s.enabled = Boolean.TRUE.equals(m.get(ENABLED)) && !s.background.isEmpty();
+        s.allPages = "all".equals(m.get(SCOPE));
         s.headerMode = number(m, HEADER_MODE, 0, 0, 2);
         s.bgX = focus(m, "themeLocalX"); s.bgY = focus(m, "themeLocalY");
         s.headX = focus(m, "themeLocalHeadX"); s.headY = focus(m, "themeLocalHeadY");
@@ -181,6 +187,7 @@ final class ThemeSpec {
                 .putString(GalleryTone.PREF, tone).putInt("themeRecipe", selectedPreset())
                 .putString(BG, background).putString(HEAD, header)
                 .putBoolean(ENABLED, enabled).putInt(HEADER_MODE, headerMode)
+                .putString(SCOPE, allPages ? "all" : "browse")
                 .putFloat("themeLocalX", bgX).putFloat("themeLocalY", bgY)
                 .putFloat("themeLocalHeadX", headX).putFloat("themeLocalHeadY", headY)
                 .putInt("themeMask", mask).putInt("themeBlur", blur).putInt("themeOpacity", opacity)

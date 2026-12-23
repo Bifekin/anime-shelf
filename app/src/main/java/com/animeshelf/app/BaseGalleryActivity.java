@@ -44,9 +44,19 @@ public abstract class BaseGalleryActivity extends Activity {
     }
     /** Query-dependent privacy checks run after onCreate, and again before a worker can paint. */
     protected boolean themeArtRestricted(){return false;}
-    final boolean allowsWallpaper(){
+    // Editing and task windows are solid by default. Only browsing destinations
+    // opt in, and a shared window can change purpose without a configuration change.
+    boolean browsingPage(){return false;}
+    static boolean managementFilter(String filter){
+        return "trash".equals(filter)||"pending".equals(filter);
+    }
+    private boolean themeImagesAllowed(){
         return themeActive()&&supportsThemeArt()&&!(this instanceof ThemeStudioActivity)
                 &&!privacyPrompt&&!themeArtRestricted()&&ThemeSpec.allowed(this);
+    }
+    final boolean allowsWallpaper(boolean drawer){
+        return themeImagesAllowed()&&ThemeSpec.hasArt(this,drawer)
+                &&(drawer||browsingPage()||appearance().allPages);
     }
     protected final void recheckThemeArt(){
         if(appearanceActive)onThemePrivacyChanged();
@@ -74,7 +84,7 @@ public abstract class BaseGalleryActivity extends Activity {
             pageArt.clear();
             pageArt=null;
         }
-        if(pageArt==null&&allowsWallpaper()&&ThemeSpec.hasArt(this,false))
+        if(pageArt==null&&allowsWallpaper(false))
             pageArt=ThemeSurface.page(this,root);
         if(pageArt!=null)pageArt.refresh();
     }
@@ -166,7 +176,7 @@ public abstract class BaseGalleryActivity extends Activity {
     @Override protected void onPause(){
         // A paused window can still be visible during a transition or in split screen.
         // Keep observing privacy until stop. Never leave a locked or private snapshot.
-        if(appearanceActive&&(this instanceof ThemeStudioActivity||!allowsWallpaper()
+        if(appearanceActive&&(!themeImagesAllowed()
                 ||AppLockManager.isEnabled(this)&&!isInMultiWindowMode()))stopAppearance();
         AutoScan.pause(this);
         super.onPause();

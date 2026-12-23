@@ -93,7 +93,7 @@ final class ThemeSurface implements View.OnLayoutChangeListener {
     }
 
     void refresh(){
-        if(!owner.allowsWallpaper()||!ThemeSpec.hasArt(owner,drawer)){
+        if(!owner.allowsWallpaper(drawer)){
             clear();
             return;
         }
@@ -168,7 +168,7 @@ final class ThemeSurface implements View.OnLayoutChangeListener {
     private void accept(int token,Bitmap background,Bitmap banner){
         if(token!=generation||spec==null)return;
         pending=null;
-        if(!root.isAttachedToWindow()||!owner.allowsWallpaper()||ThemeSpec.revision(owner)!=revision){
+        if(!root.isAttachedToWindow()||!owner.allowsWallpaper(drawer)||ThemeSpec.revision(owner)!=revision){
             clear();
             return;
         }

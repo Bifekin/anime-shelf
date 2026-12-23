@@ -102,7 +102,7 @@ final class AssistReviewPane {
             // The alert's custom panel wraps its content. Attach the single weighted layout
             // directly to the window so filtering never moves the confirmation row.
             if(sheet.body.getParent() instanceof ViewGroup parent)parent.removeView(sheet.body);
-            int surface=a.getColor(R.color.surface);
+            int surface=GalleryTone.of(a).page;
             w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(surface));
             // The full-screen review borrows the page image, never the content below it.
             Ui.themeSheet(sheet.body,surface);

@@ -70,7 +70,6 @@ public final class PersonalActivity extends BaseGalleryActivity {
         ui=new SearchStyle(this);
         var root=TagUi.column(this);
         root.setFitsSystemWindows(true);
-        root.setBackgroundColor(ui.bg);
         setContentView(root);Ui.blueChrome(this,root);
         var bar=Ui.toolbar(this,"个性化推荐",null,null);
         bar.getChildAt(0).setOnClickListener(v->onBackPressed());
@@ -102,7 +101,6 @@ public final class PersonalActivity extends BaseGalleryActivity {
         var line=new BrowseProgress(this);
         home.addView(line,MATCH_PARENT,BrowseProgress.height(this));
         var frame=new FrameLayout(this);
-        Ui.themeOverlay(frame,ui.bg);
         home.addView(frame,new LinearLayout.LayoutParams(MATCH_PARENT,0,1));
         list=new SafeFastScrollListView(this);
         list.setFastScrollEnabled(true);
@@ -131,7 +129,7 @@ public final class PersonalActivity extends BaseGalleryActivity {
         });
         frame.addView(list);
         empty=ui.text("",14,ui.muted,false);
-        Ui.themeText(empty,ui.bg);
+        Ui.themeText(empty,Color.TRANSPARENT);
         empty.setGravity(Gravity.CENTER);empty.setPadding(ui.side,0,ui.side,0);
         frame.addView(empty);
         actions();
@@ -174,17 +172,18 @@ public final class PersonalActivity extends BaseGalleryActivity {
 
     TextView button(String text,Runnable action){
         var b=ui.text(text,13,ui.ink,false);
-        ActionStyle.similarFilter(b,false);b.setOnClickListener(v->action.run());
+        choice(b,false);b.setOnClickListener(v->action.run());
         return b;
     }
 
-    private void choice(TextView button,boolean selected){
+    void choice(TextView button,boolean selected){
         ActionStyle.similarFilter(button,selected);
         // A recycled button can already be selected when its new ripple is attached.
         // Push the actual enabled state into the content drawable before its first frame.
         if(button.getBackground() instanceof android.graphics.drawable.RippleDrawable ripple){
             ripple.getDrawable(0).setState(button.getDrawableState());
         }
+        Ui.themeText(button,Color.TRANSPARENT);
     }
 
     private void actions(){
@@ -214,7 +213,7 @@ public final class PersonalActivity extends BaseGalleryActivity {
         }));
         controls.addView(button("关闭",()->save(visit.selected,false,null)));
         var enable=button("开启",()->save(visit.selected,true,null));
-        ActionStyle.similarFilter(enable,true);controls.addView(enable);
+        choice(enable,true);controls.addView(enable);
         footer.addView(controls);footer.setVisibility(View.GONE);home.addView(footer);
     }
 
@@ -317,8 +316,8 @@ public final class PersonalActivity extends BaseGalleryActivity {
         private final TextView toggle=button("",()->{});
         Card(){
             super(PersonalActivity.this);
-            Ui.themeText(name,ui.bg);
-            Ui.themeText(info,ui.bg);
+            Ui.themeText(name,Color.TRANSPARENT);
+            Ui.themeText(info,Color.TRANSPARENT);
             setGravity(Gravity.CENTER_VERTICAL);
             setPadding(ui.side,ui.dp(9),ui.side,ui.dp(9));
             var text=TagUi.column(PersonalActivity.this);
@@ -357,7 +356,7 @@ public final class PersonalActivity extends BaseGalleryActivity {
         b.setOnClickListener(v->{
             boolean requested=!visit.switches.getOrDefault(id,on);
             b.setText(requested?"开启中…":"关闭中…");
-            ActionStyle.similarFilter(b,requested);
+            choice(b,requested);
             save(Set.of(id),requested,null);
         });
     }

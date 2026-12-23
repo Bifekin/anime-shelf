@@ -35,6 +35,7 @@ public class ThemeSpecTest {
         assertEquals(0,original.blur);
         assertEquals(35,original.opacity);
         assertTrue(original.enhance);
+        assertFalse(original.allPages);
         assertFalse(ThemeSpec.hasArt(app,true));
         assertEquals(-1,original.selectedPreset());
         assertTrue(display.getAll().isEmpty());
@@ -49,6 +50,35 @@ public class ThemeSpecTest {
         draft.preset(4);
         assertEquals("system",draft.mode);
         assertTrue(ThemeSpec.load(app).same(existing));
+    }
+
+    @Test public void wallpaperScopeIsOptInAndIndependentOfImagesAndPresets() throws Exception {
+        String key="themeWallpaperScope";
+        display.edit().putString(key,"unknown").apply();
+        assertFalse(ThemeSpec.load(app).allPages);
+        display.edit().putInt(key,1).apply();
+        ThemeSpec old=ThemeSpec.load(app);
+        assertFalse(old.allPages);
+        ThemeSpec next=old.copy();
+        next.allPages=true;
+        assertFalse(next.same(old));
+        assertTrue(next.copy().allPages);
+        next.save(app);
+        assertEquals("all",display.getString(key,""));
+        assertFalse(ThemeSpec.deviceOnly(key));
+        long rev=ThemeSpec.revision(app);
+        next.copy().save(app);
+        assertEquals(rev,ThemeSpec.revision(app));
+        for(int i=0;i<ThemeSpec.NAMES.length;i++){
+            next.preset(i);
+            assertTrue(next.allPages);
+        }
+        next.save(app);
+        ThemeSpec.detachImages(app);
+        assertTrue(ThemeSpec.load(app).allPages);
+        ThemeSpec.defaults().save(app);
+        assertEquals("browse",display.getString(key,""));
+        assertFalse(ThemeSpec.load(app).allPages);
     }
 
     @Test public void recipesPreserveDayNightAndCustomEditsRoundTrip() throws Exception {
@@ -83,6 +113,8 @@ public class ThemeSpecTest {
                 .putFloat("themeLocalX",.76f).putFloat("themeLocalHeadX",.34f).apply();
         ThemeSpec old=ThemeSpec.load(app);
         assertEquals(id,old.background);
+        assertFalse(old.allPages);
+        assertFalse(ThemeSpec.hasScope(app));
         assertEquals(68,old.mask);
         assertEquals(12,old.blur);
         assertEquals(85,old.opacity);

@@ -103,6 +103,42 @@ public class ThemeBrowseTest {
         return Color.red(pixel)>245 && Color.green(pixel)<10 && Color.blue(pixel)<10;
     }
 
+    private void allowAll() throws Exception {
+        var spec=ThemeSpec.load(app);
+        spec.allPages=true;
+        spec.save(app);
+    }
+
+    @Test public void smartAlbumViewingAndRuleEditingHaveDifferentDefaults() throws Exception {
+        LibraryQuery query=new LibraryQuery();
+        query.mode="smart";
+        Intent intent=new Intent(app,GalleryActivity.class).putExtra("query",query.json());
+        try(var host=Robolectric.buildActivity(GalleryActivity.class,intent).setup()){
+            assertTrue(redWallpaper(page(host.get())));
+        }
+        ThemeImages.trim();
+        long decodes=ThemeImages.decodeCount;
+        try(var host=Robolectric.buildActivity(SmartAlbumActivity.class).setup()){
+            assertFalse(redWallpaper(page(host.get())));
+            assertNull(host.get().pageArt);
+            assertEquals(decodes,ThemeImages.decodeCount);
+        }
+    }
+
+    @Test public void galleryUsesTheActualOperationAndKeepsSearchResultsBrowsable() throws Exception {
+        for(String mode:new String[]{"modelRecommendations","similarImages","duplicates","filter","globalSearch","stack"}){
+            LibraryQuery query=new LibraryQuery();
+            query.mode=mode;
+            boolean search=mode.equals("globalSearch");
+            if(mode.equals("filter")||search)query.filter="pending";
+            Intent intent=new Intent(app,GalleryActivity.class).putExtra("query",query.json())
+                    .putExtra("searchManage",search);
+            try(var host=Robolectric.buildActivity(GalleryActivity.class,intent).setup()){
+                assertEquals(mode,search||mode.equals("stack"),redWallpaper(page(host.get())));
+            }
+        }
+    }
+
     @Test public void keyboardInsetsPreserveTheSearchWallpaperAndStatusStrip() throws Exception {
         try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
             ViewGroup page=page(host.get());
@@ -155,6 +191,7 @@ public class ThemeBrowseTest {
     }
 
     @Test public void smartEditorOnlyTintsThePanelAndRestoresItForHiddenMode() throws Exception {
+        allowAll();
         try(var host=Robolectric.buildActivity(SmartAlbumActivity.class).setup()){
             SmartAlbumActivity editor=host.get();
             ViewGroup page=page(editor);
@@ -170,6 +207,7 @@ public class ThemeBrowseTest {
     @Test public void tagEditorRetainsSelectionColorsWhenReusingAWallpaperRow() throws Exception {
         TagDraftTest fixture=new TagDraftTest();
         fixture.setup();
+        allowAll();
         try(var host=Robolectric.buildActivity(TagEditorActivity.class,fixture.intent()).setup()){
             TagDraftTest.drain();
             TagEditorActivity editor=host.get();

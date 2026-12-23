@@ -103,8 +103,7 @@ public class ThemeStudioTest {
                 AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.getId(), value));
     }
 
-    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    public void transparencyIsInvertedOnlyAtTheSliderAndControlsSurviveRotation() throws Exception {
+    private ThemeSpec legacyPaper() throws Exception {
         new ActivitySmokeTest().setup();
         File file = new File(app.getCacheDir(), "test-paper.png");
         Bitmap illustration = Bitmap.createBitmap(360, 640, Bitmap.Config.ARGB_8888);
@@ -120,6 +119,58 @@ public class ThemeStudioTest {
         old.opacity = 85;
         old.blur = 12;
         old.save(app);
+        app.getSharedPreferences("display",0).edit().remove("themeWallpaperScope").commit();
+        return old;
+    }
+
+    private static void drainPreview() throws Exception {
+        ThemeStudioSession.IO.submit(() -> {}).get(15, TimeUnit.SECONDS);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    @Test @Config(sdk=34, qualifiers="zh-rCN-w360dp-h800dp-mdpi") @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void scopeShowsTheSameOrganizeSceneWithoutPublishingOrLosingSwatches() throws Exception {
+        ThemeSpec previous = legacyPaper();
+        try (var host = Robolectric.buildActivity(ThemeStudioActivity.class).setup()) {
+            ThemeStudioActivity a = host.get();
+            GalleryInteractionTest.layout(a.getWindow().getDecorView(), 360, 800);
+            drainPreview();
+            ThemePreview preview = find(a.getWindow().getDecorView(), ThemePreview.class, null);
+            assertTrue(button(a, "仅浏览界面").isSelected());
+            assertTrue(preview.colors.length > 0);
+            int[] colors = preview.colors;
+            long generated = ThemeImages.renderCount;
+            button(a, "仅浏览界面").performClick();
+            assertTrue(button(a, "预览整理").isSelected());
+            assertNotEquals(View.VISIBLE, preview.getChildAt(0).getVisibility());
+            assertSame(colors, preview.colors);
+            assertFalse(preview.loading);
+            button(a, "全部常规界面").performClick();
+            drainPreview();
+            assertTrue(button(a, "预览整理").isSelected());
+            assertEquals(View.VISIBLE, preview.getChildAt(0).getVisibility());
+            assertEquals(generated, ThemeImages.renderCount);
+            assertTrue(previous.same(ThemeSpec.load(app)));
+            assertFalse(ThemeSpec.hasScope(app));
+            host.recreate();
+            a = host.get();
+            GalleryInteractionTest.layout(a.getWindow().getDecorView(), 360, 800);
+            drainPreview();
+            assertTrue(button(a, "全部常规界面").isSelected());
+            assertTrue(button(a, "预览整理").isSelected());
+            button(a, "应用").performClick();
+            drainPreview();
+            previous.allPages = true;
+            assertTrue(previous.same(ThemeSpec.load(app)));
+        } finally {
+            ThemeSpec.defaults().save(app);
+            ThemeImages.trim();
+        }
+    }
+
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void transparencyIsInvertedOnlyAtTheSliderAndControlsSurviveRotation() throws Exception {
+        ThemeSpec old = legacyPaper();
         try (var host = Robolectric.buildActivity(ThemeStudioActivity.class).setup()) {
             ThemeStudioActivity a = host.get();
             SeekBar transparency = find(a.editor, SeekBar.class, "面板透明度");

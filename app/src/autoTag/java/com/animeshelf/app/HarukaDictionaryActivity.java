@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.util.List;
 
 public final class HarukaDictionaryActivity extends BaseGalleryActivity {
+    @Override boolean browsingPage(){return true;}
     private static final String[] LABELS={"智能双语","中查英","英查中"};
     private static final String[] HINTS={"输入中文或英文标签","输入中文翻译查英文标签","输入英文标签查中文翻译"};
     private QueryMode mode=QueryMode.AUTO;

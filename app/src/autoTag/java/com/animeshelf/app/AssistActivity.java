@@ -139,15 +139,14 @@ public final class AssistActivity extends BaseGalleryActivity {
         workflow = new AssistWorkflow(this, state, review);
         LinearLayout root = TagUi.column(this);
         root.setFitsSystemWindows(true);
-        root.setBackgroundColor(getColor(R.color.ink));
         setContentView(root);
         Ui.blueChrome(this, root);
 
         LinearLayout toolbar = Ui.toolbar(this, "推荐标签", null, null);
         root.addView(toolbar);
         refreshBar = TagUi.column(this);
-        Ui.themePanel(refreshBar, getColor(R.color.surface));
         refreshStatus = SettingsUi.note(this, "");
+        Ui.themeText(refreshStatus, Color.TRANSPARENT);
         refreshStatus.setPadding(Ui.dp(this, 16), Ui.dp(this, 4), Ui.dp(this, 16), Ui.dp(this, 4));
         refreshStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         refreshBar.addView(refreshStatus);
@@ -178,7 +177,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         statusRow.setGravity(Gravity.CENTER_VERTICAL);
         statusRow.setPadding(Ui.dp(this, 16), Ui.dp(this, 4), Ui.dp(this, 16), Ui.dp(this, 8));
         status = Ui.muted(this, "");
-        Ui.themeText(status, GalleryTone.of(this).page);
+        Ui.themeText(status, Color.TRANSPARENT);
         statusRow.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
         retry = Ui.button(this, "重试");
         retry.setVisibility(View.GONE);
@@ -199,7 +198,6 @@ public final class AssistActivity extends BaseGalleryActivity {
         scan.setOnClickListener(v -> scan());
 
         FrameLayout listBody = new FrameLayout(this);
-        Ui.themeOverlay(listBody, GalleryTone.of(this).page);
         rows = new RecyclerView(this);
         rows.setLayoutManager(new LinearLayoutManager(this));
         rows.setItemAnimator(null);
@@ -227,7 +225,7 @@ public final class AssistActivity extends BaseGalleryActivity {
         confirmed.setGravity(Gravity.CENTER);
         confirmed.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
         LinearLayout footer = new LinearLayout(this);
-        Ui.themeOverlay(footer, GalleryTone.of(this).card);
+        Ui.themePanel(footer, GalleryTone.of(this).card);
         Ui.themeText(confirmed, GalleryTone.of(this).card);
         footer.setId(R.id.selectionBar);
         footer.setGravity(Gravity.CENTER_VERTICAL);

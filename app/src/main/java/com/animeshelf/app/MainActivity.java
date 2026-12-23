@@ -259,6 +259,10 @@ public class MainActivity extends BaseGalleryActivity {
     }
 
     @Override protected boolean allowsAutoScan(){return !recoveringStartup;}
+    // The last media filter survives a trip to another tab. It only belongs to tab 0.
+    @Override boolean browsingPage(){
+        return !recoveringStartup&&tab!=6&&(tab!=0||!managementFilter(filter));
+    }
 
     @Override
     protected void onResume() {
@@ -505,6 +509,8 @@ public class MainActivity extends BaseGalleryActivity {
         if(modelRecommendations!=null&&modelRecommendations.selection.active())modelRecommendations.selection.cancel();
         searchHandler.removeCallbacks(refreshSearch);
         tab=index;ratingBrowser=null;modelRecommendations=null;sectionGeneration++;if(photosPager!=null){photosPager.close();photosPager=null;}content.removeAllViews();filterChips.clear();photosAdapter=null;photosGrid=null;photoTotal=0;search=null;selectionBar=null;selectionCount=null;tagBrowser=null;folderBrowser=null;albumBrowser=null;
+        // Revoke any outgoing image before attaching the next section's controls.
+        recheckThemeArt();
         lastPhotoSelectionMode=false;bottomNavDragging=false;bottomNavLastDy=0;bottomNavRunDy=0;
         if(index!=0)setBottomNavAutoHidden(false,false);
         applyBottomChromePadding();

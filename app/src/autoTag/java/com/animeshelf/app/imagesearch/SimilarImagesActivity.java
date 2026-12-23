@@ -161,12 +161,10 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
 
         status = Ui.muted(this, "正在载入分组…");
         status.setTextSize(12);
-        status.setPadding(dp(10), dp(4), dp(10), dp(4));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         LinearLayout summary=new LinearLayout(this);
-        int surface=getColor(R.color.surface);
-        Ui.themeOverlay(summary,surface);
-        Ui.themeText(status,surface);
+        // Summary and grid share the window background, including the empty state.
+        Ui.themeText(status,Color.TRANSPARENT);
         summary.setOrientation(LinearLayout.VERTICAL);
         summary.setBaselineAligned(false);
         summary.setPaddingRelative(dp(10),dp(2),dp(10),dp(6));
@@ -176,6 +174,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         summary.addView(actions,new LinearLayout.LayoutParams(-1,-2));
         panel=new StackScopePanel(this,new ImageSearchIndex(AppDatabase.get(this)),this::changeScope);
         range=Ui.button(this,"图片范围 ▾");
+        styleFilter(range,false);
         range.setSingleLine(true);
         range.setEllipsize(android.text.TextUtils.TruncateAt.END);
         range.setMaxWidth(dp(148));
@@ -185,6 +184,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
             else Ui.toast(this,"请等待当前任务结束再切换范围");
         });
         quick=Ui.button(this,"快速整理");
+        styleFilter(quick,similarReviewMode);
         quick.setOnClickListener(v->setReviewMode(!similarReviewMode));
         crossFilter=Ui.button(this,getString(R.string.group_filter));
         crossFilter.setOnClickListener(v->showFilters());
@@ -213,7 +213,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         actions.addView(crossFilter,new LinearLayout.LayoutParams(-2,-2));
         actions.addView(quick,new LinearLayout.LayoutParams(-2,-2));
         actions.addView(batch,new LinearLayout.LayoutParams(-2,-2));
-        ActionStyle.similarFilter(batch,false);
+        styleFilter(batch,false);
         root.addView(summary,1,new LinearLayout.LayoutParams(-1,-2));
 
         grid = findViewById(R.id.grid);
@@ -539,7 +539,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
                     needsRefresh=stale;
                     range.setEnabled(!running);
                     range.setText(StackScopePanel.label(target)+" ▾");
-                    ActionStyle.similarFilter(range,!target.stackScope.isEmpty());
+                    styleFilter(range,!target.stackScope.isEmpty());
                     if(changed){
                         if(adapter.isSelectionMode())adapter.setSelectionMode(false);
                         resultsLoaded=false;
@@ -617,6 +617,11 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         emptyHint.setVisibility(!scopeLoaded||running||(!refresh&&!build&&(needsRefresh||groupFilters==0&&reviewState==0))?View.GONE:View.VISIBLE);
     }
 
+    private static void styleFilter(TextView button,boolean selected){
+        ActionStyle.similarFilter(button,selected);
+        Ui.themeText(button,Color.TRANSPARENT);
+    }
+
     private int boundFilters=-1;
     private void bindFilters(){
         int key=groupFilters|(reviewState<<6);
@@ -626,7 +631,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         String badge=new String[]{""," ①"," ②"," ③"," ④"," ⑤"}[count];
         String text=getString(R.string.group_filter)+badge;
         if(!text.contentEquals(crossFilter.getText()))crossFilter.setText(text);
-        ActionStyle.similarFilter(crossFilter,count>0);
+        styleFilter(crossFilter,count>0);
         StringBuilder label=new StringBuilder(text).append(" · ").append(SimilarFilterSheet.state(this,reviewState));
         if((groupFilters&LibraryQuery.NEW_STACK)!=0)label.append(" · ").append(getString(R.string.group_new_stack));
         if((groupFilters&LibraryQuery.APPEND_STACK)!=0)label.append(" · ").append(getString(R.string.group_append_stack));
@@ -739,7 +744,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         for(int count:counts.values())if(count>=2)stackable++;
         batch.setText(mode?"堆叠所选":"批量堆叠");
         quick.setText(similarReviewMode?"退出整理":"快速整理");
-        ActionStyle.similarFilter(quick,similarReviewMode);
+        if(quick.isSelected()!=similarReviewMode)styleFilter(quick,similarReviewMode);
         quick.setVisibility(mode?View.GONE:View.VISIBLE);
         batch.setVisibility(mode&&similarReviewMode?View.GONE:View.VISIBLE);
         stackSelected.setText(counts.size()>1?"按组堆叠":"堆叠");

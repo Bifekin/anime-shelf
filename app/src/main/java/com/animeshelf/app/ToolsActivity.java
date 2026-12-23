@@ -25,6 +25,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         else homePosition=scroll.position();
     }
 
+    @Override boolean browsingPage(){return !backupPage;}
     private void startPage(LinearLayout page,boolean backup){
         rememberPage();
         if(backupStats!=null)backupStats.invalidate();

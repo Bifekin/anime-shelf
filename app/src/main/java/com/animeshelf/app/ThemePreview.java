@@ -14,9 +14,10 @@ import java.util.concurrent.Future;
 import static com.animeshelf.app.ThemeStudioSession.IO;
 import static com.animeshelf.app.ThemeStudioSession.MAIN;
 
-/** Three small native samples. No gallery query, image-loader requests or real user thumbnails. */
+/** Small native samples. No gallery query, image-loader requests or real user thumbnails. */
 @android.annotation.SuppressLint("ViewConstructor") // Programmatic sample with a mandatory session callback.
 final class ThemePreview extends FrameLayout {
+    static final int ORGANIZE = 3;
     private record Layer(String id, int w, int h, float x, float y, int blur) {}
     private record Picture(Layer key, Bitmap bitmap) {}
     private record Panel(GradientDrawable background, int color) {}
@@ -36,7 +37,7 @@ final class ThemePreview extends FrameLayout {
     private Layer requestedBg, requestedHead;
     private Future<?> task;
     private int generation;
-    private String sampled = "";
+    private String sampled = "", requestedSample = "";
     int[] colors = {};
     boolean failed, loading;
 
@@ -85,14 +86,20 @@ final class ThemePreview extends FrameLayout {
         scene.removeAllViews();
         if (page == 1) menu();
         else if (page == 2) settings();
+        else if (page == ORGANIZE) organize();
         else gallery();
         adjust();
         request();
     }
 
+    private boolean drawsWallpaper() {
+        return visible && spec.hasBackground() && (page != ORGANIZE || spec.allPages);
+    }
+
     /** Opacity and mask are cheap compositing changes. Blur is rendered on release. */
     void adjust() {
-        boolean behind = visible && spec.hasBackground();
+        boolean behind = drawsWallpaper();
+        wallpaper.setVisibility(behind ? VISIBLE : INVISIBLE);
         mask.setBackgroundColor(behind ? ThemeSurface.layer(p.tone.page, spec.mask) : Color.TRANSPARENT);
         for (Panel panel : panels) {
             int color = behind ? ThemeSurface.panelColor(spec, panel.color, light) : panel.color;
@@ -125,7 +132,7 @@ final class ThemePreview extends FrameLayout {
         wallpaper.setImageDrawable(null);
         banner.setImageDrawable(null);
         mask.setBackgroundColor(Color.TRANSPARENT);
-        sampled = "";
+        sampled = requestedSample = "";
         colors = new int[0];
     }
 
@@ -143,9 +150,12 @@ final class ThemePreview extends FrameLayout {
         }
         int w = Math.max(1, Math.min(960, getWidth()));
         int h = Math.max(1, Math.round(getHeight() * (float) w / Math.max(1, getWidth())));
-        Layer back = spec.hasBackground() ? new Layer(spec.background, w, h,
+        Layer back = drawsWallpaper() ? new Layer(spec.background, w, h,
                 spec.bgX, spec.bgY, spec.blur) : null;
-        String header = spec.headerId();
+        // Swatches belong to the draft. A solid preview still needs them after rotation,
+        // but never requests a blurred background or an unrelated drawer image.
+        String source = spec.hasBackground() ? spec.background : "";
+        String header = page == 1 ? spec.headerId() : "";
         Layer top = header.isEmpty() ? null : new Layer(header, w,
                 Math.max(1, Math.round(w / bannerAspect(getContext()))), spec.headX, spec.headY, 0);
         if ((getWidth() == 0 || getHeight() == 0) && (back != null || top != null)) {
@@ -156,14 +166,15 @@ final class ThemePreview extends FrameLayout {
             return;
         }
         if (java.util.Objects.equals(back, requestedBg) && java.util.Objects.equals(top, requestedHead)
-                && !failed && (task != null || !loading)) return;
+                && source.equals(requestedSample) && !failed && (task != null || !loading)) return;
         requestedBg = back;
         requestedHead = top;
+        requestedSample = source;
         int ticket = ++generation;
         if (task != null) task.cancel(false);
         task = null;
         failed = false;
-        if (back == null || !back.id.equals(sampled)) {
+        if (!source.equals(sampled)) {
             sampled = "";
             colors = new int[0];
         }
@@ -178,20 +189,20 @@ final class ThemePreview extends FrameLayout {
         boolean newBg = back != null && (bg == null || !bg.key.equals(back));
         boolean newHead = top != null && (head == null || !head.key.equals(top));
         loading = newBg || newHead;
-        if (!loading) return;
-        boolean extract = back != null && !back.id.equals(sampled);
+        boolean extract = !source.isEmpty() && !source.equals(sampled);
+        if (!loading && !extract) return;
         task = IO.submit(() -> {
             try {
                 Picture next = newBg ? render(back) : null;
                 Picture nextHead = newHead ? render(top) : null;
-                int[] samples = extract ? ThemeImages.colors(app, back.id) : null;
+                int[] samples = extract ? ThemeImages.colors(app, source) : null;
                 MAIN.post(() -> {
                     if (!accept(ticket)) return;
                     if (next != null) wallpaper.setImageBitmap((bg = next).bitmap);
                     if (nextHead != null) banner.setImageBitmap((head = nextHead).bitmap);
                     if (samples != null) {
                         colors = samples;
-                        sampled = back.id;
+                        sampled = source;
                     }
                     onState.run();
                 });
@@ -302,6 +313,46 @@ final class ThemePreview extends FrameLayout {
         icon(actions, "folder", muted, p.tone.card);
         icon(actions, "album", muted, p.tone.card);
         scene.addView(actions, -1, dp(32));
+    }
+
+    private void organize() {
+        toolbar("图片堆叠");
+        LinearLayout filters = row();
+        filters.setPadding(dp(8), 0, dp(8), 0);
+        chip(filters, "图片范围", false);
+        chip(filters, "筛选", false);
+        chip(filters, "快速整理", true);
+        scene.addView(filters, -1, dp(34));
+
+        LinearLayout group = row();
+        panel(group, p.tone.card, 0);
+        group.setPadding(dp(9), 0, dp(8), 0);
+        group.addView(caption("分组 01 · 4 张", 11, ink, true, p.tone.card), Ui.lp(0, -2, 1));
+        chip(group, "堆叠", true);
+        chip(group, "忽略", false);
+        scene.addView(group, -1, dp(28));
+
+        LinearLayout tiles = row();
+        tiles.setPadding(dp(8), dp(5), dp(8), dp(5));
+        tiles.setWeightSum(5);
+        for (int i = 0; i < 4; i++) {
+            var lp = Ui.lp(0, -1, 1);
+            if (i > 0) lp.leftMargin = dp(3);
+            tiles.addView(new Sample(getContext(), i), lp);
+        }
+        scene.addView(tiles, Ui.lp(-1, 0, 1));
+    }
+
+    private void chip(LinearLayout parent, String text, boolean active) {
+        TextView item = label(text, 11, active ? p.onFill : ink, active);
+        item.setPadding(dp(6), 0, dp(6), 0);
+        GradientDrawable shape = Ui.roundRect(active ? p.fill : p.tone.raised, dp(3));
+        if (!active) shape.setStroke(dp(1), p.outline);
+        item.setBackground(shape);
+        var lp = Ui.lp(-2, -2);
+        if (parent.getChildCount() > 0) lp.setMarginStart(dp(5));
+        item.setMinHeight(dp(21));
+        parent.addView(item, lp);
     }
 
     private void menu() {

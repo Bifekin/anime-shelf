@@ -357,6 +357,7 @@ public class LibraryBackupV4Test {
                 .putString("themeHeaderId",local).putInt("themeLocalHeaderMode",2)
                 .putInt("themeMask",76).putLong("themeLocalRevision",12)
                 .putInt("themeOpacity",0).putInt("themeBlur",0).putBoolean("themeEnhance",false)
+                .putString("themeWallpaperScope","all")
                 .putString(GalleryTone.PREF,"#162144").apply();
         Uri archive=Uri.fromFile(new File(f.dir,"appearance.zip"));
         LibraryBackup.export(f.c,archive);
@@ -365,6 +366,8 @@ public class LibraryBackupV4Test {
             String json=stage.getString("display");
             assertFalse(json.contains(local));
             assertFalse(json.contains("themeLocal"));
+            assertEquals("all",new JSONObject(json).getString("themeWallpaperScope"));
+            display.edit().putString("themeWallpaperScope","browse").apply();
             // A foreign manifest can never name an image on the receiving device.
             stage.put("display",new JSONObject(json).put("themeBackgroundId",local)
                     .put("themeLocalEnabled",true).put("themeHeaderId",local)
@@ -376,6 +379,7 @@ public class LibraryBackupV4Test {
             assertEquals(0,restored.opacity);
             assertEquals(0,restored.blur);
             assertFalse(restored.enhance);
+            assertTrue(restored.allPages);
             assertEquals("#162144",restored.tone);
             assertFalse(ThemeSpec.hasArt(f.c,true));
             assertEquals("",restored.background);

@@ -164,6 +164,107 @@ public class ThemeSurfaceTest {
         }
     }
 
+    @Test public void sameWindowSeparatesManagementFromBrowsingAndKeepsTheDrawer() throws Exception {
+        try(var host=Robolectric.buildActivity(MainActivity.class,home()).setup()){
+            MainActivity a=host.get();
+            SettingsLayoutTest.settle();
+            GalleryInteractionTest.layout(a.getWindow().getDecorView(),360,800);
+            drain();
+            ThemeSurface original=a.pageArt;
+            View nav=a.findViewById(R.id.bottomNav);
+            long decodes=ThemeImages.decodeCount;
+            for(int action:new int[]{NavigationMenu.TRASH,NavigationMenu.PENDING,
+                    NavigationMenu.MODEL_RECOMMENDATIONS}){
+                a.navigate(action);
+                assertFalse(original.hasWall());
+                assertEquals(255,alpha(nav));
+                assertTrue(a.allowsWallpaper(true));
+                assertFalse(a.allowsWallpaper(false));
+                a.showSection(3);
+                assertSame(original,a.pageArt);
+                assertTrue(original.hasWall());
+                assertEquals(Math.round(255*.7f),alpha(nav));
+            }
+            a.navigate(NavigationMenu.MODEL_RECOMMENDATIONS);
+            drain();
+            assertEquals(decodes,ThemeImages.decodeCount);
+            NavigationMenu.show(a,NavigationMenu.MODEL_RECOMMENDATIONS,x->{});
+            Dialog menu=ShadowDialog.getLatestDialog();
+            View drawer=menu.getWindow().getDecorView();
+            GalleryInteractionTest.layout(drawer,316,800);
+            drain();
+            View header=SettingsLayoutTest.text(drawer,"次元相册");
+            assertNotNull(header.getBackground());
+            assertFalse(original.hasWall());
+            HiddenRepository.toggleInAppVisibility();
+            assertNull(header.getBackground());
+            assertFalse(a.allowsWallpaper(true));
+            HiddenRepository.toggleInAppVisibility();
+            drain();
+            assertNotNull(header.getBackground());
+            assertFalse(original.hasWall());
+            menu.dismiss();
+            drain();
+            host.pause();
+            spec.allPages=true;
+            spec.save(app);
+            host.resume();
+            drain();
+            assertSame(a,host.get());
+            assertTrue(original.hasWall());
+            a.navigate(NavigationMenu.PENDING);
+            assertTrue(original.hasWall());
+            a.themePrivacyPrompt(true);
+            assertFalse(original.hasWall());
+            assertFalse(a.allowsWallpaper(true));
+        }
+    }
+
+    @Test public void lateWallpaperCannotPaintAProfessionalSectionAtTheSameRevision() throws Exception {
+        try(var host=Robolectric.buildActivity(MainActivity.class,home()).setup()){
+            MainActivity a=host.get();
+            SettingsLayoutTest.settle();
+            GalleryInteractionTest.layout(a.getWindow().getDecorView(),360,800);
+            drain();
+            a.showSection(6);
+            long revision=ThemeSpec.revision(app);
+            ThemeImages.trim();
+            a.showSection(1);
+            // Finish the worker decode but leave its callback on the main queue.
+            ThemeSurface.worker.submit(()->{}).get(20,TimeUnit.SECONDS);
+            a.showSection(6);
+            drain();
+            assertEquals(revision,ThemeSpec.revision(app));
+            assertFalse(a.pageArt.hasWall());
+            assertEquals(255,alpha(a.findViewById(R.id.bottomNav)));
+            a.showSection(2);
+            assertTrue(a.pageArt.hasWall());
+        }
+    }
+
+    @Test public void settingsAndBackupSwitchPurposeWithoutLosingTheViewport() throws Exception {
+        try(var host=Robolectric.buildActivity(ToolsActivity.class).setup()){
+            ToolsActivity a=host.get();
+            SettingsLayoutTest.settle();
+            GalleryInteractionTest.layout(a.getWindow().getDecorView(),360,800);
+            drain();
+            SettingsScroll first=(SettingsScroll)a.body.getParent();
+            first.scrollTo(0,480);
+            assertTrue(a.pageArt.hasWall());
+            long decodes=ThemeImages.decodeCount;
+            a.backupHome();
+            GalleryInteractionTest.layout(a.getWindow().getDecorView(),360,800);
+            drain();
+            assertNull(a.pageArt);
+            a.onBackPressed();
+            GalleryInteractionTest.layout(a.getWindow().getDecorView(),360,800);
+            drain();
+            assertTrue(a.pageArt.hasWall());
+            assertEquals(480,((SettingsScroll)a.body.getParent()).getScrollY());
+            assertEquals(decodes,ThemeImages.decodeCount);
+        }
+    }
+
     @Test public void dismissedFullScreenReviewIsNotReboundWhenWallpaperReturns() throws Exception {
         try(var host=Robolectric.buildActivity(MainActivity.class,home()).setup()){
             MainActivity a=host.get();
