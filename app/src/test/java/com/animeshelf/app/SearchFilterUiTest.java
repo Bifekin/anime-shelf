@@ -411,4 +411,103 @@ public class SearchFilterUiTest {
             find(p,"cancel").performClick();assertEquals("3",a.badge.getText().toString());
         }
     }
+
+    private static androidx.core.view.accessibility.AccessibilityNodeInfoCompat a11yInfo(View view){
+        var raw=new android.view.accessibility.AccessibilityNodeInfo();
+        view.onInitializeAccessibilityNodeInfo(raw);
+        return androidx.core.view.accessibility.AccessibilityNodeInfoCompat.wrap(raw);
+    }
+
+    private static void assertRadioGroupAccessibility(ViewGroup group,int expectedVisible,int selectedIndex){
+        var groupInfo=a11yInfo(group);
+        var collection=groupInfo.getCollectionInfo();
+        assertNotNull("CollectionInfo missing",collection);
+        assertEquals(1,collection.getRowCount());
+        assertEquals(expectedVisible,collection.getColumnCount());
+        assertEquals(androidx.core.view.accessibility.AccessibilityNodeInfoCompat.CollectionInfoCompat.SELECTION_MODE_SINGLE,
+                collection.getSelectionMode());
+        assertNotNull(groupInfo.getContentDescription());
+        assertFalse(groupInfo.getContentDescription().toString().isEmpty());
+        int visiblePos=0;
+        for(int i=0;i<group.getChildCount();i++){
+            View child=group.getChildAt(i);
+            if(!(child instanceof RadioButton rb)||child.getVisibility()!=View.VISIBLE)continue;
+            assertTrue("RadioButton must be focusable",rb.isFocusable());
+            var itemInfo=a11yInfo(rb);
+            var item=itemInfo.getCollectionItemInfo();
+            assertNotNull("CollectionItemInfo missing",item);
+            assertEquals(visiblePos,item.getColumnIndex());
+            assertEquals(visiblePos==selectedIndex,rb.isChecked());
+            assertEquals(visiblePos==selectedIndex,item.isSelected());
+            visiblePos++;
+        }
+        assertEquals(expectedVisible,visiblePos);
+    }
+
+    @Test public void radioAccessibilitySemanticsAndKeyboardFocus(){
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var a=host.get();
+            int initial=ReflectionHelpers.getField(a,"generation");
+            SearchFilters p=show(a,SearchDraft.COMMON);
+            var main=Shadows.shadowOf(android.os.Looper.getMainLooper());
+            main.idle();
+            RadioButton stackAll=(RadioButton)find(p,"stack:");
+            RadioButton stackCover=(RadioButton)find(p,"stack:cover");
+            ViewGroup stackGroup=(ViewGroup)stackAll.getParent();
+            assertRadioGroupAccessibility(stackGroup,4,0);
+
+            CheckBox ratingThree=(CheckBox)find(p,"rating:3");
+            var beforeBg=ratingThree.getBackground();
+            int beforeColor=ratingThree.getCurrentTextColor();
+            assertTrue(ratingThree.isChecked());
+
+            View decor=Objects.requireNonNull(p.sheet.getWindow()).getDecorView();
+            decor.dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN,android.view.KeyEvent.KEYCODE_TAB));
+            decor.dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP,android.view.KeyEvent.KEYCODE_TAB));
+            main.idle();
+            if(stackCover.isInTouchMode()){
+                var rootParent=stackCover.getRootView().getParent();
+                if(rootParent!=null)ReflectionHelpers.callInstanceMethod(rootParent,"ensureTouchMode",
+                        ReflectionHelpers.ClassParameter.from(boolean.class,false));
+                main.idle();
+            }
+            assertTrue("inTouchMode="+stackCover.isInTouchMode()+" focusable="+stackCover.isFocusable()+" attached="+stackCover.isAttachedToWindow(),
+                    stackCover.requestFocus());
+            assertTrue(stackCover.isFocused());
+            android.graphics.drawable.Drawable bg=stackCover.getBackground();
+            assertTrue(bg instanceof android.graphics.drawable.RippleDrawable);
+            android.graphics.drawable.Drawable face=((android.graphics.drawable.RippleDrawable)bg).getDrawable(0);
+            assertTrue(face instanceof android.graphics.drawable.GradientDrawable);
+            assertTrue(face.isStateful());
+            var down=new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN,android.view.KeyEvent.KEYCODE_SPACE);
+            var up=new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP,android.view.KeyEvent.KEYCODE_SPACE);
+            stackCover.dispatchKeyEvent(down);
+            stackCover.dispatchKeyEvent(up);
+            main.idle();
+            assertTrue(stackCover.isChecked());
+            assertFalse(stackAll.isChecked());
+            assertRadioGroupAccessibility(stackGroup,4,3);
+            assertSame(beforeBg,ratingThree.getBackground());
+            assertEquals(beforeColor,ratingThree.getCurrentTextColor());
+            assertTrue(ratingThree.isChecked());
+            assertEquals(initial,(int)ReflectionHelpers.getField(a,"generation"));
+            p.dismiss();
+
+            p=show(a,SearchDraft.DISPLAY);
+            ViewGroup sortGroup=(ViewGroup)find(p,"sort:modified").getParent();
+            ViewGroup dirGroup=(ViewGroup)find(p,"desc").getParent();
+            ViewGroup foldGroup=(ViewGroup)find(p,"fold").getParent();
+            ViewGroup groupBy=(ViewGroup)find(p,"group:none").getParent();
+            int initialGroup=checked(p,"group:none")?0:1;
+            assertRadioGroupAccessibility(sortGroup,7,0);
+            assertRadioGroupAccessibility(dirGroup,2,0);
+            assertRadioGroupAccessibility(foldGroup,2,0);
+            assertRadioGroupAccessibility(groupBy,5,initialGroup);
+
+            find(p,"sort:name").performClick();
+            assertRadioGroupAccessibility(sortGroup,7,3);
+            assertRadioGroupAccessibility(groupBy,2,initialGroup);
+            p.dismiss();
+        }
+    }
 }

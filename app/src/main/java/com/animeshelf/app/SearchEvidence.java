@@ -19,6 +19,7 @@ final class SearchEvidence {
     private final AppDatabase db;
     private volatile boolean expired;
     private volatile long[] ids;
+    private volatile SmartRule.Sql itemBounds;
     private final int count;
     private final java.time.LocalDate today=java.time.LocalDate.now();
     private final String zone=TimeZone.getDefault().getID();
@@ -217,24 +218,102 @@ final class SearchEvidence {
         }catch(RuntimeException e){GlobalSearch.discardSnapshot(db,q.rule);throw e;}
     }
 
-    private boolean inResult(long id,CancellationSignal stop){
-        if(features!=null)return features.hasMember(id);
-        long[] ready=ids;
-        if(ready!=null)return Arrays.binarySearch(ready,id)>=0;
-        var scope=scope(stop);
-        var args=new ArrayList<String>(scope.args.size()+1);
-        args.add(Long.toString(id));args.addAll(scope.args);
+    SmartRule.Sql boundsSql(CancellationSignal stop){
+        SmartRule.Sql ready=itemBounds;
+        if(ready!=null)return ready;
+        if(spec.filters.isEmpty()&&spec.advanced.isEmpty()&&spec.parent<=0){
+            String vis=spec.legacy?GlobalSearch.live()
+                    :LibraryQuery.visibleMedia("all")
+                    +com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")
+                    +com.animeshelf.app.hidden.HiddenSql.notPending("m");
+            return itemBounds=new SmartRule.Sql(vis,List.of());
+        }
+        var bounds=SearchSpec.parse(spec.json());
+        bounds.term="";
+        SmartRule.Sql compiled;
+        if(bounds.legacy){
+            var q=bounds.query();q.searchSignal=stop;
+            compiled=q.where(db);
+        }else{
+            Long parentId=bounds.parent>0?bounds.parent:null;
+            SmartRule resolved=AlbumRules.draft(db,bounds.rule(db,true),parentId,0,stop);
+            markPointLookups(resolved.conditions,resolved.groups);
+            SmartRule.Sql part=QueryDefinition.compile(resolved,QueryDefinition.now());
+            String vis=com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")
+                    +com.animeshelf.app.hidden.HiddenSql.notPending("m");
+            compiled=new SmartRule.Sql("1=1"+vis+" AND ("+part.where+")",part.args);
+        }
+        return itemBounds=compiled;
+    }
+
+    private static void markPointLookups(List<SmartRule.Condition> cs,List<SmartRule.Group> gs){
+        for(var c:cs)if("tagId".equals(c.field)||SmartTagRules.matches(c))c.anchorTag=TagQueryPlan.POINT_LOOKUP;
+        for(var g:gs)markPointLookups(g.conditions,g.groups);
+    }
+
+    private boolean matchesBounds(long id,CancellationSignal stop){
+        var bounds=boundsSql(stop);
+        var args=new ArrayList<String>(bounds.args.size()+1);
+        args.add(Long.toString(id));args.addAll(bounds.args);
         try(Cursor c=db.getReadableDatabase().rawQuery(
-                "SELECT 1 FROM media m WHERE m.id=? AND ("+scope.where+") LIMIT 1",
+                "SELECT 1 FROM media m WHERE m.id=? AND ("+bounds.where+") LIMIT 1",
                 args.toArray(new String[0]),stop)){
             return c.moveToFirst();
         }
     }
 
+    SmartRule.Sql itemTextPredicate(CancellationSignal stop){
+        String word=spec.term.trim();
+        if(word.isEmpty())return new SmartRule.Sql("1",List.of());
+        String p=GlobalSearch.pattern(word);
+        var branches=new ArrayList<String>();
+        var args=new ArrayList<String>();
+        for(Category field:fields()){
+            stop.throwIfCanceled();
+            if(field==MODEL_FEATURES)continue;
+            if(field==TAGS){
+                branches.add("EXISTS(SELECT 1"+TAG+" WHERE mt.media_id=m.id AND "+TAG_MATCH+")");
+                args.add(p);args.add(p);
+            }else if(!Category.entity(field)){
+                SmartRule.Sql condition=GlobalSearch.predicateForItem(db,field,word,stop);
+                if(condition!=null){branches.add("("+condition.where+")");args.addAll(condition.args);}
+            }else if(spec.legacy){
+                if(field==GROUPS){
+                    branches.add("EXISTS(SELECT 1 FROM media_tags mt JOIN tag_group_items gi ON gi.tag_id=mt.tag_id"
+                            +" JOIN tag_groups g ON g.id=gi.group_id WHERE mt.media_id=m.id AND g.name"+LIKE+")");
+                    args.add(p);
+                }else if(field==ALBUMS||field==SMART_ALBUMS){
+                    try(Cursor rows=db.getReadableDatabase().rawQuery(
+                            SearchSpec.ALBUM_TREE+"SELECT id,smart FROM tree WHERE title"+LIKE,
+                            new String[]{p},stop)){
+                        var ordinary=new ArrayList<String>();
+                        while(rows.moveToNext()){
+                            stop.throwIfCanceled();
+                            if(rows.getInt(1)==0){if(field==ALBUMS)ordinary.add(Long.toString(rows.getLong(0)));}
+                            else if(field==SMART_ALBUMS){
+                                SmartRule.Sql smartSql=AlbumRules.sql(db,rows.getLong(0));
+                                branches.add("("+smartSql.where+")");args.addAll(smartSql.args);
+                            }
+                        }
+                        if(!ordinary.isEmpty()){
+                            branches.add("EXISTS(SELECT 1 FROM album_items ai WHERE ai.media_id=m.id AND ai.album_id IN ("
+                                    +String.join(",",ordinary)+"))");
+                        }
+                    }
+                }
+            }
+        }
+        if(branches.isEmpty())return new SmartRule.Sql("0",List.of());
+        return new SmartRule.Sql(String.join(" OR ",branches),args);
+    }
+
     private boolean isMatchedStackSibling(long id,CancellationSignal stop){
         long stackId=0;
+        String liveItem="m.deleted=0 AND m.excluded=0 AND m.offline=0"
+                +com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")
+                +com.animeshelf.app.hidden.HiddenSql.notPending("m");
         try(Cursor c=db.getReadableDatabase().rawQuery(
-                "SELECT m.stack_id FROM media m WHERE m.id=? AND m.stack_id>0 AND m.offline=0"
+                "SELECT m.stack_id FROM media m WHERE m.id=? AND m.stack_id>0 AND "+liveItem
                         +" AND EXISTS(SELECT 1 FROM media_stacks s WHERE s.id=m.stack_id)"
                         +" AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=m.stack_id)",
                 new String[]{Long.toString(id)},stop)){
@@ -244,7 +323,7 @@ final class SearchEvidence {
         long[] ready=ids;
         if(features!=null||ready!=null){
             try(Cursor c=db.getReadableDatabase().rawQuery(
-                    "SELECT m.id FROM media m WHERE m.stack_id=? AND m.id<>?",
+                    "SELECT m.id FROM media m WHERE m.stack_id=? AND m.stack_id>0 AND m.id<>?",
                     new String[]{Long.toString(stackId),Long.toString(id)},stop)){
                 while(c.moveToNext()){
                     stop.throwIfCanceled();
@@ -254,24 +333,21 @@ final class SearchEvidence {
             }
             return false;
         }
-        var scope=scope(stop);
-        var args=new ArrayList<String>(scope.args.size()+2);
-        args.add(Long.toString(stackId));args.add(Long.toString(id));args.addAll(scope.args);
+        var bounds=boundsSql(stop);
+        var text=itemTextPredicate(stop);
+        var args=new ArrayList<String>(bounds.args.size()+text.args.size()+2);
+        args.add(Long.toString(stackId));args.add(Long.toString(id));
+        args.addAll(bounds.args);args.addAll(text.args);
         try(Cursor c=db.getReadableDatabase().rawQuery(
-                "SELECT 1 FROM media m WHERE m.stack_id=? AND m.id<>? AND ("+scope.where+") LIMIT 1",
+                "SELECT 1 FROM media m WHERE m.stack_id=? AND m.stack_id>0 AND m.id<>? AND ("+bounds.where+") AND ("+text.where+") LIMIT 1",
                 args.toArray(new String[0]),stop)){
             return c.moveToFirst();
         }
     }
 
-    String explain(long id,CancellationSignal stop){
-        check();
-        if(!inResult(id,stop)){
-            boolean sibling=isMatchedStackSibling(id,stop);
-            check();
-            return sibling?STACK_SIBLING:null;
-        }
+    private List<String> collectReasons(long id,CancellationSignal stop){
         var reasons=new ArrayList<String>();
+        String idArg=Long.toString(id);
         if(!spec.term.trim().isEmpty())for(Category field:fields()){
             stop.throwIfCanceled();
             if(field==MODEL_FEATURES){
@@ -282,16 +358,18 @@ final class SearchEvidence {
                 String sql="SELECT t.name,CASE WHEN t.name"+LIKE+" THEN NULL ELSE"
                         +" (SELECT min(alias) FROM tag_aliases WHERE tag_id=t.id AND alias"+LIKE+") END"
                         +TAG+" WHERE mt.media_id=? AND "+TAG_MATCH+" ORDER BY t.id";
-                try(Cursor c=db.getReadableDatabase().rawQuery(sql,new String[]{p,p,""+id,p,p},stop)){
+                try(Cursor c=db.getReadableDatabase().rawQuery(sql,new String[]{p,p,idArg,p,p},stop)){
                     while(c.moveToNext())reasons.add("标签和别名　"+(c.isNull(1)?"":"别名 "+c.getString(1)+" → ")+c.getString(0));
                 }
             }else if(field==PATHS){
                 String word=spec.term.trim();
                 SmartRule.Sql condition=GlobalSearch.predicateForItem(db,field,word,stop);
                 if(condition==null)continue;
+                var params=new ArrayList<String>(condition.args.size()+1);
+                params.add(idArg);params.addAll(condition.args);
                 try(Cursor c=db.getReadableDatabase().rawQuery(
-                        "SELECT "+PATH+",coalesce(m.path,'') FROM media m WHERE m.id="+id+" AND ("+condition.where+")",
-                        condition.args.toArray(new String[0]),stop)){
+                        "SELECT "+PATH+",coalesce(m.path,'') FROM media m WHERE m.id=? AND ("+condition.where+")",
+                        params.toArray(new String[0]),stop)){
                     if(c.moveToFirst()){
                         String display=c.getString(0)==null?"":c.getString(0);
                         String full=c.getString(1)==null?"":c.getString(1);
@@ -304,19 +382,80 @@ final class SearchEvidence {
                 SmartRule.Sql condition=GlobalSearch.predicateForItem(db,field,word,stop);
                 if(condition==null)continue;
                 String label=field==FILES?"m.name":field==STATUS||field==METADATA?"?":"''";
-                var params=new ArrayList<>(condition.args);
-                if(label.equals("?"))params.add(0,word);
-                try(Cursor c=db.getReadableDatabase().rawQuery("SELECT "+label+" FROM media m WHERE m.id="+id+
-                        " AND ("+condition.where+")",params.toArray(new String[0]),stop)){
+                var params=new ArrayList<String>(condition.args.size()+2);
+                if(label.equals("?"))params.add(word);
+                params.add(idArg);
+                params.addAll(condition.args);
+                try(Cursor c=db.getReadableDatabase().rawQuery("SELECT "+label+" FROM media m WHERE m.id=? AND ("
+                        +condition.where+")",params.toArray(new String[0]),stop)){
                     if(c.moveToFirst())reasons.add(field.label+(c.getString(0)==null||c.getString(0).isEmpty()?"":"　"+c.getString(0)));
                 }
             }else if(spec.legacy){
-                SmartRule.Sql condition=predicate(field,stop);
-                try(Cursor c=db.getReadableDatabase().rawQuery("SELECT 1 FROM media m WHERE m.id="+id+
-                        " AND ("+condition.where+")",condition.args.toArray(new String[0]),stop)){
-                    if(c.moveToFirst())reasons.add(field.label);
+                String p=GlobalSearch.pattern(spec.term);
+                if(field==GROUPS){
+                    try(Cursor c=db.getReadableDatabase().rawQuery(
+                            "SELECT 1 FROM media_tags mt JOIN tag_group_items gi ON gi.tag_id=mt.tag_id"
+                                    +" JOIN tag_groups g ON g.id=gi.group_id WHERE mt.media_id=? AND g.name"+LIKE+" LIMIT 1",
+                            new String[]{idArg,p},stop)){
+                        if(c.moveToFirst())reasons.add(field.label);
+                    }
+                }else if(field==ALBUMS){
+                    try(Cursor c=db.getReadableDatabase().rawQuery(
+                            SearchSpec.ALBUM_TREE+"SELECT 1 FROM album_items ai JOIN tree ON tree.id=ai.album_id"
+                                    +" WHERE ai.media_id=? AND tree.smart=0 AND tree.title"+LIKE+" LIMIT 1",
+                            new String[]{idArg,p},stop)){
+                        if(c.moveToFirst())reasons.add(field.label);
+                    }
+                }else if(field==SMART_ALBUMS){
+                    try(Cursor rows=db.getReadableDatabase().rawQuery(
+                            SearchSpec.ALBUM_TREE+"SELECT id FROM tree WHERE smart=1 AND title"+LIKE,
+                            new String[]{p},stop)){
+                        while(rows.moveToNext()){
+                            stop.throwIfCanceled();
+                            SmartRule.Sql smartSql=AlbumRules.sql(db,rows.getLong(0));
+                            var params=new ArrayList<String>(smartSql.args.size()+1);
+                            params.add(idArg);params.addAll(smartSql.args);
+                            try(Cursor hit=db.getReadableDatabase().rawQuery(
+                                    "SELECT 1 FROM media m WHERE m.id=? AND ("+smartSql.where+") LIMIT 1",
+                                    params.toArray(new String[0]),stop)){
+                                if(hit.moveToFirst()){reasons.add(field.label);break;}
+                            }
+                        }
+                    }
                 }
             }
+        }
+        return reasons;
+    }
+
+    String explain(long id,CancellationSignal stop){
+        check();
+        long[] ready=ids;
+        if(features!=null||ready!=null){
+            boolean direct=features!=null?features.hasMember(id):Arrays.binarySearch(ready,id)>=0;
+            if(!direct){
+                boolean sibling=isMatchedStackSibling(id,stop);
+                check();
+                return sibling?STACK_SIBLING:null;
+            }
+            var reasons=collectReasons(id,stop);
+            check();
+            return String.join("\n",reasons);
+        }
+        if(!matchesBounds(id,stop)){
+            boolean sibling=isMatchedStackSibling(id,stop);
+            check();
+            return sibling?STACK_SIBLING:null;
+        }
+        if(spec.term.trim().isEmpty()){
+            check();
+            return "";
+        }
+        var reasons=collectReasons(id,stop);
+        if(reasons.isEmpty()){
+            boolean sibling=isMatchedStackSibling(id,stop);
+            check();
+            return sibling?STACK_SIBLING:null;
         }
         check();
         return String.join("\n",reasons);

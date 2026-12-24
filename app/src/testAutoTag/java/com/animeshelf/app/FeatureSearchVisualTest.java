@@ -144,4 +144,75 @@ public class FeatureSearchVisualTest {
             }finally{metrics.scaledDensity=old;}
         }
     }
+
+    @Test public void scrollingAllResultsDoesNotStallCategoryTabs()throws Exception{
+        long albumId=f.fixture.db.createAlbum("蓝发精选",null,false,null);
+        f.fixture.db.addToAlbum(albumId,java.util.List.of(1L));
+        f.sql.execSQL("UPDATE media SET volume='primary',relative_path='Pictures/蓝发',folder_key='Pictures/蓝发',path='/storage/emulated/0/Pictures/蓝发/1.jpg' WHERE id=1");
+        LibrarySchema.bumpLibraryRevision(f.sql);
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var a=host.get();
+            PagedGrid pager=ReflectionHelpers.getField(a,"pager");
+            java.util.concurrent.ExecutorService hints=ReflectionHelpers.getField(a,"hints");
+            TextView status=ReflectionHelpers.getField(a,"status");
+            LinearLayout tabs=ReflectionHelpers.getField(a,"tabs");
+            LinearLayout list=ReflectionHelpers.getField(a,"list");
+            LinearLayout suggestions=ReflectionHelpers.getField(a,"suggestions");
+            androidx.recyclerview.widget.RecyclerView grid=ReflectionHelpers.getField(a,"grid");
+
+            var q=f.request("蓝发",TAGS,MODEL_FEATURES);
+            a.apply(q);
+            pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
+            hints.submit(()->{}).get(15,TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            tabs.findViewWithTag("page:tags").performClick();
+            hints.submit(()->{}).get(15,TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals("候选 1",status.getText().toString());
+            assertEquals(1,list.getChildCount());
+
+            tabs.findViewWithTag("page:all").performClick();
+            hints.submit(()->{}).get(15,TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            ReflectionHelpers.callInstanceMethod(grid,"dispatchOnScrollStateChanged",
+                    ReflectionHelpers.ClassParameter.from(int.class,androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_DRAGGING));
+            assertEquals(Boolean.TRUE,ReflectionHelpers.getField(a,"scrolled"));
+
+            tabs.findViewWithTag("page:tags").performClick();
+            hints.submit(()->{}).get(15,TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals("候选 1",status.getText().toString());
+            assertEquals(1,list.getChildCount());
+
+            var allFields=f.request("蓝发",GlobalSearch.Category.regular().toArray(new GlobalSearch.Category[0]));
+            allFields.fields.add(MODEL_FEATURES);
+            a.apply(allFields);
+            pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
+            hints.submit(()->{}).get(15,TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            ReflectionHelpers.callInstanceMethod(grid,"dispatchOnScrollStateChanged",
+                    ReflectionHelpers.ClassParameter.from(int.class,androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_DRAGGING));
+            assertEquals(Boolean.TRUE,ReflectionHelpers.getField(a,"scrolled"));
+
+            tabs.findViewWithTag("page:albums").performClick();
+            hints.submit(()->{}).get(15,TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals("候选 1",status.getText().toString());
+            assertEquals(1,list.getChildCount());
+
+            tabs.findViewWithTag("page:folders").performClick();
+            hints.submit(()->{}).get(15,TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals("候选 1",status.getText().toString());
+            assertEquals(1,list.getChildCount());
+
+            tabs.findViewWithTag("page:all").performClick();
+            hints.submit(()->{}).get(15,TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(0,suggestions.getChildCount());
+        }
+    }
 }

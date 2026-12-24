@@ -455,7 +455,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         if(tab==0||tab==MATCH){pager.load(spec.query(),anchor,inlineStacks&&spec.fold);anchor=null;}
     }
     private void suggest(){
-        if(suggested||tab==MATCH||tab==0&&spec.term.trim().isEmpty())return;
+        if(suggested||tab==MATCH||tab==0&&(scrolled||spec.term.trim().isEmpty()))return;
         suggested=true;
         int n=generation,category=tab;
         CancellationSignal token=signal;
@@ -467,7 +467,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
                 var hits=category==0?lookup.initialHints(request.fields):lookup.get(category,request.fields);
                 if(!revision.equals(BrowseIndexCache.revision(db)))return;
                 runOnUiThread(()->{
-                    if(!valid(n)||scrolled)return;
+                    if(!valid(n)||category==0&&scrolled)return;
                     if(category>1)status.setText(hits.isEmpty()?(category==5?"没有匹配的标签组或来源":
                             getString(R.string.live_search_no_hits)):"候选 "+hits.size());
                     for(var hit:hits)showHit(hit);
@@ -478,14 +478,14 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     }
     private void deferSmartHints(SearchCandidates lookup,int request,String revision){
         handler.postDelayed(()->{
-            if(!valid(request)||scrolled||pendingPick>0||opening!=null)return;
+            if(!valid(request)||tab!=0||scrolled||pendingPick>0||opening!=null)return;
             hints.execute(()->{
                 try{
                     if(!revision.equals(BrowseIndexCache.revision(db)))return;
                     var hits=lookup.checkedSmartHints();
                     if(!revision.equals(BrowseIndexCache.revision(db)))return;
                     runOnUiThread(()->{
-                        if(valid(request)&&!scrolled)for(var hit:hits)showHit(hit);
+                        if(valid(request)&&tab==0&&!scrolled)for(var hit:hits)showHit(hit);
                     });
                 }catch(Exception ignored){/* Optional hints never block the image results. */}
             });
