@@ -10,6 +10,7 @@ import static com.animeshelf.app.GlobalSearch.Category.*;
 /** A search lifetime, independent of the visible tab. Only the opaque handle crosses windows. */
 final class SearchEvidence {
     static final String EXTRA="searchEvidence";
+    static final String STACK_SIBLING="同叠版本，未直接命中";
     private static final Map<String,java.lang.ref.WeakReference<SearchEvidence>> sessions=new HashMap<>();
     final String key=UUID.randomUUID().toString();
     final SearchSpec spec;
@@ -150,14 +151,14 @@ final class SearchEvidence {
         List<Row> rows=new ArrayList<>();
         if(f==null){
             var scope=scope(stop);
-            for(String expr:List.of(TYPE,EXT)){
-                String prefix=expr==TYPE?"type:":"ext::";
-                grouped(rows,null,prefix,"SELECT "+expr+" AS label,count(*) FROM media m NOT INDEXED WHERE "
-                        +scope.where+" GROUP BY label",scope.args,expr==TYPE?0:Math.max(0,offset),stop);
-                if(expr==TYPE&&offset>0){
-                    offset-=rows.size();
-                    rows.clear();
-                }
+            List<Row> types=new ArrayList<>();
+            grouped(types,null,"type:","SELECT "+TYPE+" AS label,count(*) FROM media m NOT INDEXED WHERE "
+                    +scope.where+" GROUP BY label",scope.args,0,stop);
+            int extOffset=Math.max(0,offset-types.size());
+            if(offset<types.size())rows.addAll(types.subList(offset,types.size()));
+            if(rows.size()<41){
+                grouped(rows,null,"ext::","SELECT "+EXT+" AS label,count(*) FROM media m NOT INDEXED WHERE "
+                        +scope.where+" GROUP BY label",scope.args,extOffset,stop);
             }
             if(rows.size()>41)rows.subList(41,rows.size()).clear();
         }else if(f==PATHS){
@@ -216,8 +217,60 @@ final class SearchEvidence {
         }catch(RuntimeException e){GlobalSearch.discardSnapshot(db,q.rule);throw e;}
     }
 
+    private boolean inResult(long id,CancellationSignal stop){
+        if(features!=null)return features.hasMember(id);
+        long[] ready=ids;
+        if(ready!=null)return Arrays.binarySearch(ready,id)>=0;
+        var scope=scope(stop);
+        var args=new ArrayList<String>(scope.args.size()+1);
+        args.add(Long.toString(id));args.addAll(scope.args);
+        try(Cursor c=db.getReadableDatabase().rawQuery(
+                "SELECT 1 FROM media m WHERE m.id=? AND ("+scope.where+") LIMIT 1",
+                args.toArray(new String[0]),stop)){
+            return c.moveToFirst();
+        }
+    }
+
+    private boolean isMatchedStackSibling(long id,CancellationSignal stop){
+        long stackId=0;
+        try(Cursor c=db.getReadableDatabase().rawQuery(
+                "SELECT m.stack_id FROM media m WHERE m.id=? AND m.stack_id>0 AND m.offline=0"
+                        +" AND EXISTS(SELECT 1 FROM media_stacks s WHERE s.id=m.stack_id)"
+                        +" AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=m.stack_id)",
+                new String[]{Long.toString(id)},stop)){
+            if(c.moveToFirst())stackId=c.getLong(0);
+        }
+        if(stackId<=0)return false;
+        long[] ready=ids;
+        if(features!=null||ready!=null){
+            try(Cursor c=db.getReadableDatabase().rawQuery(
+                    "SELECT m.id FROM media m WHERE m.stack_id=? AND m.id<>?",
+                    new String[]{Long.toString(stackId),Long.toString(id)},stop)){
+                while(c.moveToNext()){
+                    stop.throwIfCanceled();
+                    long other=c.getLong(0);
+                    if(features!=null?features.hasMember(other):Arrays.binarySearch(ready,other)>=0)return true;
+                }
+            }
+            return false;
+        }
+        var scope=scope(stop);
+        var args=new ArrayList<String>(scope.args.size()+2);
+        args.add(Long.toString(stackId));args.add(Long.toString(id));args.addAll(scope.args);
+        try(Cursor c=db.getReadableDatabase().rawQuery(
+                "SELECT 1 FROM media m WHERE m.stack_id=? AND m.id<>? AND ("+scope.where+") LIMIT 1",
+                args.toArray(new String[0]),stop)){
+            return c.moveToFirst();
+        }
+    }
+
     String explain(long id,CancellationSignal stop){
         check();
+        if(!inResult(id,stop)){
+            boolean sibling=isMatchedStackSibling(id,stop);
+            check();
+            return sibling?STACK_SIBLING:null;
+        }
         var reasons=new ArrayList<String>();
         if(!spec.term.trim().isEmpty())for(Category field:fields()){
             stop.throwIfCanceled();
@@ -232,16 +285,36 @@ final class SearchEvidence {
                 try(Cursor c=db.getReadableDatabase().rawQuery(sql,new String[]{p,p,""+id,p,p},stop)){
                     while(c.moveToNext())reasons.add("标签和别名　"+(c.isNull(1)?"":"别名 "+c.getString(1)+" → ")+c.getString(0));
                 }
+            }else if(field==PATHS){
+                String word=spec.term.trim();
+                SmartRule.Sql condition=GlobalSearch.predicateForItem(db,field,word,stop);
+                if(condition==null)continue;
+                try(Cursor c=db.getReadableDatabase().rawQuery(
+                        "SELECT "+PATH+",coalesce(m.path,'') FROM media m WHERE m.id="+id+" AND ("+condition.where+")",
+                        condition.args.toArray(new String[0]),stop)){
+                    if(c.moveToFirst()){
+                        String display=c.getString(0)==null?"":c.getString(0);
+                        String full=c.getString(1)==null?"":c.getString(1);
+                        String chosen=display.toLowerCase(Locale.ROOT).contains(word.toLowerCase(Locale.ROOT))||full.isEmpty()?display:full;
+                        reasons.add(field.label+(chosen.isEmpty()?"":"　"+chosen));
+                    }
+                }
             }else if(!Category.entity(field)){
                 String word=spec.term.trim();
                 SmartRule.Sql condition=GlobalSearch.predicateForItem(db,field,word,stop);
                 if(condition==null)continue;
-                String label=field==FILES?"m.name":field==PATHS?"coalesce(m.volume,'')||' '||coalesce(m.relative_path,'')||' '||coalesce(m.path,'')":field==STATUS||field==METADATA?"?":"''";
+                String label=field==FILES?"m.name":field==STATUS||field==METADATA?"?":"''";
                 var params=new ArrayList<>(condition.args);
                 if(label.equals("?"))params.add(0,word);
                 try(Cursor c=db.getReadableDatabase().rawQuery("SELECT "+label+" FROM media m WHERE m.id="+id+
                         " AND ("+condition.where+")",params.toArray(new String[0]),stop)){
                     if(c.moveToFirst())reasons.add(field.label+(c.getString(0)==null||c.getString(0).isEmpty()?"":"　"+c.getString(0)));
+                }
+            }else if(spec.legacy){
+                SmartRule.Sql condition=predicate(field,stop);
+                try(Cursor c=db.getReadableDatabase().rawQuery("SELECT 1 FROM media m WHERE m.id="+id+
+                        " AND ("+condition.where+")",condition.args.toArray(new String[0]),stop)){
+                    if(c.moveToFirst())reasons.add(field.label);
                 }
             }
         }

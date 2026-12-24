@@ -203,6 +203,7 @@ final class FeatureSearch {
 
     int modelCount(){return modelIds.length;}
     boolean hasModel(long id){return Arrays.binarySearch(modelIds,id)>=0;}
+    boolean hasMember(long id){return Arrays.binarySearch(allIds,id)>=0;}
     long[] members(){return allIds.clone();}
     void eachPost(CancellationSignal stop,java.util.function.BiConsumer<Long,Integer> accept){
         if(modelIds.length==0)return;

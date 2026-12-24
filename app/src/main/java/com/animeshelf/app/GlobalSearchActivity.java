@@ -238,6 +238,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             status.setText(resultStatus());
             open.setEnabled(count>0&&opening==null);
             grid.setVisibility(View.VISIBLE);
+            showModelHint();
             if(lastViewed>0){pager.returnToImage(lastViewed);lastViewed=0;}
             if(pendingPick>0){
                 long id=pendingPick;
@@ -507,6 +508,31 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         }
         if(tab==0)ui.pillIcon(row,"add",getString(R.string.live_search_add)+hit.label(),ui.accent,()->add(hit));
         else ThemeLayers.icon(ui.icon(row,"add",getString(R.string.live_search_add)+hit.label(),ui.accent,()->add(hit)),ui.bg);
+    }
+    private void showModelHint(){
+        if(tab!=0||!ready||scrolled||stopped||!spec.modelSearch()||spec.term.trim().isEmpty())return;
+        FeatureSearch f=pager.query.feature;
+        if(f==null||f.modelCount()<=0)return;
+        if(suggestions.findViewWithTag("hint:model")!=null)return;
+        LinearLayout row=ui.pill(suggestions,true,false);
+        row.setTag("hint:model");
+        if(suggestions.getChildCount()>1){
+            suggestions.removeView(row);
+            suggestions.addView(row,0);
+        }
+        String label="模型 · "+spec.term.trim()+" "+ui.number(f.modelCount());
+        Button b=ui.action(row,label,this::openModelMatches);
+        b.setTextSize(13);b.setMinWidth(0);b.setMinimumWidth(0);
+        b.setSingleLine();b.setEllipsize(TextUtils.TruncateAt.END);
+        b.setMaxWidth(ui.dp(190));b.setTextColor(ui.accent);
+        b.setPadding(ui.dp(10),0,ui.dp(10),0);
+        ActionStyle.compactSize(b,0,32);
+        showStrip(suggestions,true);
+    }
+    private void openModelMatches(){
+        matchY=0;
+        expanded.add(GlobalSearch.Category.MODEL_FEATURES);
+        switchPage(MATCH);
     }
     private void add(SearchCandidates.Hit hit){
         spec.filters.put(hit.key(),hit.label());spec.term="";apply(spec);MediaBrowseUi.focusSearch(input);
@@ -813,7 +839,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         if(!ready)resumeIndex();
         if(tab==0&&ready&&lastViewed>0){pager.returnToImage(lastViewed);lastViewed=0;}
         if(tab==MATCH)matches();
-        else{scroll.scrollTo(0,0);suggest();}
+        else{scroll.scrollTo(0,0);showModelHint();suggest();}
     }
 
     private SearchEvidence evidence(){

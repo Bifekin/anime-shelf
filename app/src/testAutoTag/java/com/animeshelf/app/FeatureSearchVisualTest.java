@@ -101,18 +101,23 @@ public class FeatureSearchVisualTest {
                 a.apply(q);pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
                 capture(theme+"-mixed",root,width,height);
                 assertEquals(status.getText().toString(),7,pager.rawSearchCount());
+                LinearLayout suggestions=ReflectionHelpers.getField(a,"suggestions");
+                View modelHint=suggestions.findViewWithTag("hint:model");
+                assertNotNull(modelHint);
+                assertEquals(1,((ViewGroup)modelHint).getChildCount());
                 SearchEvidence evidence=ReflectionHelpers.callInstanceMethod(a,"evidence");
                 String why=evidence.explain(1,f.stop);
                 assertTrue(why,why.contains("blue_hair")&&why.contains("标签和别名"));
                 LinearLayout tabs=ReflectionHelpers.getField(a,"tabs");
                 assertEquals(5,tabs.getChildCount());
-                tabs.findViewWithTag("page:matches").performClick();
+                ((ViewGroup)modelHint).getChildAt(0).performClick();
                 java.util.concurrent.ExecutorService reports=ReflectionHelpers.getField(a,"reportWorker");
                 reports.submit(()->{}).get(15,TimeUnit.SECONDS);AssistReviewTest.settle();
                 reports.submit(()->{}).get(15,TimeUnit.SECONDS);AssistReviewTest.settle();
                 capture(theme+"-matches",root,width,height);
                 assertNotNull(ReflectionHelpers.getField(a,"summary"));
                 tabs.findViewWithTag("page:all").performClick();
+                assertNotNull(suggestions.findViewWithTag("hint:model"));
                 var cached=ReflectionHelpers.getField(a,"summary");
                 for(int turn=0;turn<20;turn++){
                     tabs.findViewWithTag("page:matches").performClick();
@@ -130,6 +135,7 @@ public class FeatureSearchVisualTest {
                 a.panel.dismiss();
                 var none=f.request("没有这个特征的词",MODEL_FEATURES);a.apply(none);
                 pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
+                assertNull(suggestions.findViewWithTag("hint:model"));
                 capture(theme+"-empty",root,width,height);
                 tabs.findViewWithTag("page:matches").performClick();
                 reports.submit(()->{}).get(15,TimeUnit.SECONDS);

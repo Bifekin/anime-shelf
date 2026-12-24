@@ -69,7 +69,17 @@ final class QueryTagPicker {
         page.root.addView(header,1);
         search=new EditText(host);search.setHint("搜索标签或别名");ui.searchField(search);header.addView(search);
         SearchWrap modes=new SearchWrap(host);modes.setPadding(0,ui.dp(8),0,ui.dp(8));header.addView(modes);
-        Runnable mark=()->{for(int n=0;n<3;n++)ui.radio((RadioButton)modes.getChildAt(n),n==mode);};
+        Boolean[] last=new Boolean[3];
+        Runnable mark=()->{
+            for(int n=0;n<3;n++){
+                boolean activeMode=n==mode;
+                RadioButton rb=(RadioButton)modes.getChildAt(n);
+                if(last[n]==null||last[n]!=activeMode||rb.isChecked()!=activeMode){
+                    last[n]=activeMode;
+                    ui.radio(rb,activeMode);
+                }
+            }
+        };
         String[] titles={"全部包含","至少一个","全部排除"};
         for(int n=0;n<3;n++){
             int index=n;
@@ -77,6 +87,7 @@ final class QueryTagPicker {
             b.setOnClickListener(v->{mode=index;mark.run();});
             b.setTextSize(13);b.setSingleLine(false);b.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
         }
+        SearchStyle.radioGroup(modes,"标签匹配方式");
         mark.run();
         LinearLayout filters=ui.row();header.addView(filters);
         List<String> groups=new ArrayList<>(List.of("全部标签","最近使用","仅看已选"));

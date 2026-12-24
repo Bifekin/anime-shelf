@@ -58,7 +58,11 @@ final class SearchStyle {
         b.setTextSize(13);b.setTypeface(TagChipStyle.TYPEFACE);
         b.setTextColor(active?accent:ink);
         b.setBackgroundTintList(null);
-        b.setBackground(ActionStyle.feedback(shape(0,4,0),0,accent,dp(4)));
+        GradientDrawable face=shape(0,4,0);
+        face.setStroke(Math.max(1,dp(1)),new android.content.res.ColorStateList(
+                new int[][]{{android.R.attr.state_focused},{}},new int[]{accent,0}));
+        b.setFocusable(true);
+        b.setBackground(ActionStyle.feedback(face,0,accent,dp(4)));
         b.setPadding(dp(3),0,dp(3),0);
         ActionStyle.compactSize(b,0,30);
         var ring=shape(0,7,0);
@@ -70,6 +74,39 @@ final class SearchStyle {
         mark.setLayerInset(1,dp(4),dp(4),dp(4),dp(4));
         mark.setBounds(0,0,dp(14),dp(14));
         b.setCompoundDrawablesRelative(mark,null,null,null);b.setCompoundDrawablePadding(dp(5));
+    }
+    static void radioGroup(ViewGroup group,String groupLabel){
+        androidx.core.view.ViewCompat.setAccessibilityDelegate(group,new androidx.core.view.AccessibilityDelegateCompat(){
+            @Override public void onInitializeAccessibilityNodeInfo(View host,androidx.core.view.accessibility.AccessibilityNodeInfoCompat info){
+                super.onInitializeAccessibilityNodeInfo(host,info);
+                int count=0;
+                for(int i=0;i<group.getChildCount();i++){
+                    View child=group.getChildAt(i);
+                    if(child instanceof android.widget.RadioButton&&child.getVisibility()==View.VISIBLE)count++;
+                }
+                info.setCollectionInfo(androidx.core.view.accessibility.AccessibilityNodeInfoCompat.CollectionInfoCompat.obtain(
+                        1,count,false,androidx.core.view.accessibility.AccessibilityNodeInfoCompat.CollectionInfoCompat.SELECTION_MODE_SINGLE));
+                if(groupLabel!=null&&!groupLabel.isEmpty())info.setContentDescription(groupLabel);
+            }
+        });
+        for(int i=0;i<group.getChildCount();i++){
+            View child=group.getChildAt(i);
+            if(!(child instanceof android.widget.RadioButton))continue;
+            androidx.core.view.ViewCompat.setAccessibilityDelegate(child,new androidx.core.view.AccessibilityDelegateCompat(){
+                @Override public void onInitializeAccessibilityNodeInfo(View host,androidx.core.view.accessibility.AccessibilityNodeInfoCompat info){
+                    super.onInitializeAccessibilityNodeInfo(host,info);
+                    int pos=0;
+                    for(int k=0;k<group.getChildCount();k++){
+                        View item=group.getChildAt(k);
+                        if(item==host)break;
+                        if(item instanceof android.widget.RadioButton&&item.getVisibility()==View.VISIBLE)pos++;
+                    }
+                    boolean checked=host instanceof android.widget.RadioButton rb&&rb.isChecked();
+                    info.setCollectionItemInfo(androidx.core.view.accessibility.AccessibilityNodeInfoCompat.CollectionItemInfoCompat.obtain(
+                            0,1,pos,1,false,checked));
+                }
+            });
+        }
     }
     void choice(TextView b,boolean active){
         ActionStyle.choice(b,active);

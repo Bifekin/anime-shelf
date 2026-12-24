@@ -84,6 +84,10 @@ final class SearchEditors {
                 TextView hint=ui.text(title.equals(ui.title("stack"))?"单选":"可多选",11,ui.muted,false);
                 hint.setGravity(Gravity.END);
                 header.addView(hint,new LinearLayout.LayoutParams(0,-2,1));
+            }else if(title.equals(str(R.string.sf_sort))){
+                TextView hint=ui.text("单选",11,ui.muted,false);
+                hint.setGravity(Gravity.END);
+                header.addView(hint,new LinearLayout.LayoutParams(0,-2,1));
             }
         }
         SearchWrap wrap=new SearchWrap(host);box.addView(wrap);
@@ -111,13 +115,20 @@ final class SearchEditors {
     private void flag(LinearLayout box,String key){
         CheckBox check=new CheckBox(host);check.setText(ui.title(key));
         check.setOnClickListener(v->{d.edit(key,check.isChecked()?"1":"");refresh();});
-        bindings.add(()->{
-            boolean active=spec.filters.containsKey(key);
-            if(key.equals("any")||key.equals("children")){
-                String prefix=key.equals("any")?"tag:":"folder:";
-                check.setEnabled(spec.filters.keySet().stream().anyMatch(k->k.startsWith(prefix)));
+        bindings.add(new Runnable(){
+            Boolean last,lastEnabled;
+            public void run(){
+                boolean active=spec.filters.containsKey(key);
+                boolean enabled=true;
+                if(key.equals("any")||key.equals("children")){
+                    String prefix=key.equals("any")?"tag:":"folder:";
+                    enabled=spec.filters.keySet().stream().anyMatch(k->k.startsWith(prefix));
+                }
+                if(lastEnabled==null||lastEnabled!=enabled){lastEnabled=enabled;check.setEnabled(enabled);}
+                if(last!=null&&last==active&&check.isChecked()==active)return;
+                last=active;
+                ui.choice(check,active);
             }
-            ui.choice(check,active);
         });
         box.addView(check,new LinearLayout.LayoutParams(-2,-2));
     }
@@ -173,6 +184,7 @@ final class SearchEditors {
         SearchWrap stacks=section(box,ui.title("stack"));
         for(String state:List.of("","stacked","none","cover"))
             option(stacks,"stack:"+state,ui.title(state),false,()->state.equals(d.input("stack")),()->d.edit("stack",state));
+        SearchStyle.radioGroup(stacks,ui.title("stack"));
     }
     String fieldSummary(){
         if(spec.fields.contains(GlobalSearch.Category.MODEL_FEATURES)||spec.fields.contains(GlobalSearch.Category.MODELS))
@@ -207,10 +219,14 @@ final class SearchEditors {
                 if(chip.isChecked())spec.fields.add(value);else spec.fields.remove(value);
                 refresh();
             });
-            bindings.add(()->{
-                boolean checked=spec.fields.contains(value);
-                chip.setChecked(checked);
-                ui.choice(chip,checked);
+            bindings.add(new Runnable(){
+                Boolean last;
+                public void run(){
+                    boolean checked=spec.fields.contains(value);
+                    if(last!=null&&last==checked&&chip.isChecked()==checked)return;
+                    last=checked;
+                    ui.choice(chip,checked);
+                }
             });
             wrap.addView(chip,new LinearLayout.LayoutParams(-2,-2));
         }
@@ -229,9 +245,11 @@ final class SearchEditors {
             String key=sorts[i];
             option(order,"sort:"+key,labels[i],false,()->key.equals(spec.sort),()->spec.sort=key);
         }
+        SearchStyle.radioGroup(order,str(R.string.sf_sort));
         SearchWrap direction=section(box,str(R.string.sf_direction));
         option(direction,"desc",str(R.string.sf_desc),false,()->!spec.ascending,()->spec.ascending=false);
         option(direction,"asc",str(R.string.sf_asc),false,()->spec.ascending,()->spec.ascending=true);
+        SearchStyle.radioGroup(direction,str(R.string.sf_direction));
         SearchWrap grouping=section(box,str(R.string.sf_group));
         String[] units=str(R.string.sf_groups).split(",");
         for(int i=0;i<groups.length;i++){
@@ -254,9 +272,11 @@ final class SearchEditors {
             bySort.setVisibility(label==0?View.GONE:View.VISIBLE);
             if(label!=0)bySort.setText(label);
         });
+        SearchStyle.radioGroup(grouping,str(R.string.sf_group));
         SearchWrap stacks=section(box,str(R.string.sf_stack_mode));
         option(stacks,"fold",str(R.string.live_search_fold),false,()->spec.fold,()->spec.fold=true);
         option(stacks,"plain",str(R.string.live_search_plain),false,()->!spec.fold,()->spec.fold=false);
+        SearchStyle.radioGroup(stacks,str(R.string.sf_stack_mode));
     }
     private LinearLayout presets;
     private void preset(LinearLayout box,String title,String group,String min,String max){

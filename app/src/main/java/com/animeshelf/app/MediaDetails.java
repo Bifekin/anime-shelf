@@ -392,11 +392,13 @@ final class MediaDetails {
             try{result=evidence.explain(mediaId,stop);}
             catch(RuntimeException expired){return;}
             viewer.runOnUiThread(()->{
-                if(stop.isCanceled()||!anchor.isAttachedToWindow()||!viewer.showingSearchItem(mediaId)||!evidence.active())return;
+                if(result==null||stop.isCanceled()||!anchor.isAttachedToWindow()||!viewer.showingSearchItem(mediaId)||!evidence.active())return;
                 var spec=evidence.spec;var ui=new SearchStyle(viewer);
                 var section=card(viewer);
                 section.addView(cardHeading(viewer,"本次搜索命中"+(spec.term.isBlank()?"":" · "+spec.term.trim())));
-                if(!result.isEmpty()){
+                if(SearchEvidence.STACK_SIBLING.equals(result)){
+                    section.addView(ui.text(result,14,ui.muted,false));
+                }else if(!result.isEmpty()){
                     TextView reasons=ui.text(result,14,ui.ink,false);
                     String word=spec.term.trim();
                     if(!word.isEmpty()){

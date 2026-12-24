@@ -82,10 +82,46 @@ public class SearchEvidenceTest {
         var e=session(q,4);
         assertEquals(4,e.summary(stop,x->{}).rows().get(0).size());
         assertTrue(e.explain(2,stop).contains("评分"));
+        assertNull(e.explain(9,stop));
         q.term="";q.filters.put("rating","5");
         var pure=session(q,4);
         assertTrue(pure.summary(stop,x->{}).rows().isEmpty());
         assertEquals(4,pure.details(null,0,stop).get(0).size());
+        assertEquals("",pure.explain(2,stop));
+        assertNull(pure.explain(9,stop));
         pure.release();assertThrows(IllegalStateException.class,pure::check);
+    }
+    @Test public void stackSiblingAndPathAndCrossTypeOffset()throws Exception{
+        f.media(6);
+        f.sql.execSQL("INSERT INTO media_stacks(id,cover_media_id,created_at,updated_at) VALUES(1,1,1,1)");
+        f.sql.execSQL("INSERT INTO media_stack_items(media_id,stack_id,sort_order) VALUES(1,1,0),(2,1,1)");
+        f.sql.execSQL("UPDATE media SET volume='primary',relative_path='Pictures/Cosplay',path='/storage/emulated/0/Pictures/Cosplay/1.jpg',extension='jpg',is_video=0 WHERE id=1");
+        f.sql.execSQL("UPDATE media SET extension='gif',is_video=0 WHERE id=2");
+        f.sql.execSQL("UPDATE media SET extension='mp4',is_video=1 WHERE id=3");
+        f.recognize(1,1,61);
+        var modelSearch=session(f.request("蓝发",MODEL_FEATURES),1);
+        assertTrue(modelSearch.explain(1,stop).contains("blue_hair"));
+        assertEquals(SearchEvidence.STACK_SIBLING,modelSearch.explain(2,stop));
+        assertNull(modelSearch.explain(3,stop));
+
+        var pathSearch=session(f.request("Cosplay",PATHS),1);
+        String pathReason=pathSearch.explain(1,stop);
+        assertEquals("文件夹和路径　primary/Pictures/Cosplay",pathReason);
+        assertEquals(SearchEvidence.STACK_SIBLING,pathSearch.explain(2,stop));
+        assertNull(pathSearch.explain(3,stop));
+
+        var pure=f.request("",FILES);pure.filters.put("extension","jpg");
+        var pureEvidence=session(pure,4);
+        assertEquals("",pureEvidence.explain(1,stop));
+        assertEquals(SearchEvidence.STACK_SIBLING,pureEvidence.explain(2,stop));
+        assertNull(pureEvidence.explain(3,stop));
+
+        var allSpec=f.request("",FILES);allSpec.filters.put("minSize","0");
+        var all=session(allSpec,6);
+        var full=all.details(null,0,stop);
+        assertTrue(full.size()>=6);
+        assertEquals(full.subList(1,full.size()),all.details(null,1,stop));
+        assertEquals(full.subList(2,full.size()),all.details(null,2,stop));
+        assertEquals(full.subList(3,full.size()),all.details(null,3,stop));
     }
 }
