@@ -352,7 +352,7 @@ final class SearchEvidence {
             }
         }
         if(branches.isEmpty())return new SmartRule.Sql("0",List.of());
-        return new SmartRule.Sql(String.join(" OR ",branches),args);
+        return new SmartRule.Sql("COALESCE("+String.join(" OR ",branches)+",0)",args);
     }
 
     private boolean isMatchedStackSibling(long id,CancellationSignal stop){

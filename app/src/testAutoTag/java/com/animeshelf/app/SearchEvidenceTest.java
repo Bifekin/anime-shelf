@@ -275,4 +275,30 @@ public class SearchEvidenceTest {
         assertNull(uncachedAdv.explain(3,stop));
         uncachedAdv.release();
     }
+
+    @Test public void negatedMetadataMediaTextHandlesNullAndEmptyColumns(){
+        f.media(4);
+        f.sql.execSQL("UPDATE media SET camera_make='佳能',camera_model=NULL,lens=NULL,stack_id=1 WHERE id=1");
+        f.sql.execSQL("UPDATE media SET camera_make='索尼',camera_model=NULL,lens=NULL,stack_id=1 WHERE id=2");
+        f.sql.execSQL("UPDATE media SET camera_make='索尼',camera_model='',lens='',stack_id=1 WHERE id=3");
+        f.sql.execSQL("UPDATE media SET camera_make=NULL,camera_model=NULL,lens=NULL,relative_path=NULL WHERE id=4");
+        f.sql.execSQL("INSERT INTO media_stacks(id,cover_media_id,created_at,updated_at) VALUES(1,1,1,1)");
+        f.sql.execSQL("INSERT INTO media_stack_items(media_id,stack_id,sort_order) VALUES(1,1,0),(2,1,1),(3,1,2)");
+
+        var excludeCanon=new SmartRule();
+        excludeCanon.not=true;
+        excludeCanon.conditions.add(new SmartRule.Condition("mediaText","eq",
+                QueryDefinition.text("佳能",EnumSet.of(METADATA))));
+        var query=new SearchSpec();
+        query.replaceTree(excludeCanon);
+
+        assertEquals(List.of(2L,3L,4L),query.raw(f.fixture.db,stop));
+        assertParityAndPlan(query,3,new long[]{1,2,3,4},"negatedNonAsciiMeta");
+        var uncached=session(query,3);
+        assertEquals(SearchEvidence.STACK_SIBLING,uncached.explain(1,stop));
+        assertEquals("",uncached.explain(2,stop));
+        assertEquals("",uncached.explain(3,stop));
+        assertEquals("",uncached.explain(4,stop));
+        uncached.release();
+    }
 }

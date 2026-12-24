@@ -666,7 +666,7 @@ final class GlobalSearch {
         String pattern=pattern(word);
         if(field==Category.MODELS)return predicate(db.getReadableDatabase(),field,word,pattern,null,null,stop);
         if(field==Category.METADATA&&hasNonAsciiOtherThanTimes(word)){
-            return new SmartRule.Sql(NON_ASCII_META_ITEM_SCOPE+" AND "+NON_ASCII_META_ITEM_MATCH,
+            return new SmartRule.Sql("COALESCE("+NON_ASCII_META_ITEM_SCOPE+" AND "+NON_ASCII_META_ITEM_MATCH+",0)",
                     Arrays.asList(pattern,pattern,pattern,pattern,pattern));
         }
         if(field!=Category.STATUS)return new SmartRule.Sql(field.predicate,Arrays.asList(field.args(pattern)));
