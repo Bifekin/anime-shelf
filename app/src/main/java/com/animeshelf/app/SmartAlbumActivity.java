@@ -453,8 +453,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
                     SearchSpec s=value.length()==0?new SearchSpec():QueryDefinition.textSpec(value.getText().toString());
                     LinearLayout box=TagUi.column(SmartAlbumActivity.this);box.setPadding(style.side,0,style.side,0);
                     EditText word=new EditText(SmartAlbumActivity.this);word.setHint("输入关键词");word.setSingleLine();word.setText(s.term);box.addView(word);
-                    for(var f:new SearchSpec().fields){
-                        if(Set.of(GlobalSearch.Category.ALBUMS,GlobalSearch.Category.SMART_ALBUMS,GlobalSearch.Category.GROUPS).contains(f))continue;
+                    for(var f:s.choices(true)){
                         CheckBox b=new CheckBox(SmartAlbumActivity.this);
                         b.setText(f.label);
                         ActionStyle.toggle(b);

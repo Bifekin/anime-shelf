@@ -1,0 +1,123 @@
+package com.animeshelf.app;
+
+import android.graphics.*;
+import android.net.Uri;
+import android.os.Looper;
+import android.view.*;
+import android.widget.*;
+import java.io.*;
+import java.util.concurrent.TimeUnit;
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.*;
+import org.robolectric.annotation.*;
+import org.robolectric.util.ReflectionHelpers;
+import static com.animeshelf.app.GlobalSearch.Category.*;
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk=34,qualifiers="zh-rCN-w360dp-h800dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+public class FeatureSearchVisualTest {
+    final FeatureSearchTest f=new FeatureSearchTest();
+    @Before public void start()throws Exception{
+        f.start();f.media(9);
+        for(int i=1;i<=9;i++){
+            var image=Bitmap.createBitmap(180,220,Bitmap.Config.ARGB_8888);
+            var canvas=new Canvas(image);
+            canvas.drawColor(Color.HSVToColor(new float[]{170+i*12,.35f,.80f}));
+            var paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+            paint.setColor(0x60ffffff);canvas.drawCircle(20*i,98,62,paint);
+            var file=new File(f.fixture.context.getCacheDir(),"swatch"+i+".png");
+            try(var out=new FileOutputStream(file)){image.compress(Bitmap.CompressFormat.PNG,100,out);}
+            image.recycle();
+            f.sql.execSQL("UPDATE media SET uri=?,width=180,height=220 WHERE id="+i,new Object[]{Uri.fromFile(file).toString()});
+        }
+        f.recognize(1,5,61);
+        long tag=f.fixture.db.createTag("蓝发");
+        for(long id:new long[]{1,6,7})f.fixture.db.addTagToMedia(id,tag,"MANUAL",1);
+    }
+    @After public void close()throws IOException{ThemeSpec.defaults().save(f.fixture.context);ThemeImages.trim();f.close();}
+    void capture(String key,View root,int w,int h)throws Exception{
+        for(int i=0;i<2;i++){
+            AssistReviewTest.settle();
+            GalleryInteractionTest.layout(root,w,h);
+            root.getViewTreeObserver().dispatchOnPreDraw();
+        }
+        draw(key,root,w,h);
+    }
+    private void draw(String key,View root,int w,int h)throws IOException{
+        // Do not drain the looper here. That would replace the in-progress state with the final grid.
+        root.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));
+        root.layout(0,0,w,h);
+        var bitmap=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+        root.draw(new Canvas(bitmap));
+        var file=new File("build/feature-search/"+key+".png");
+        file.getParentFile().mkdirs();
+        try(var out=new FileOutputStream(file)){assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,out));}
+        finally{bitmap.recycle();}
+    }
+    @Test public void darkNarrow()throws Exception{exercise("dark",360,800);}
+    @Test @Config(qualifiers="zh-rCN-w740dp-h360dp-land-mdpi")
+    public void lightLandscape()throws Exception{exercise("light",740,360);}
+    void exercise(String theme,int width,int height)throws Exception{
+        boolean light=theme.equals("light");
+        var context=f.fixture.context;
+        context.getSharedPreferences("display",0).edit().putString("theme",theme).commit();
+        if(!light){
+            var style=ThemeSpec.defaults();style.enabled=true;style.opacity=65;
+            style.background=ThemeImages.importImage(context,Uri.fromFile(new File(context.getCacheDir(),"swatch1.png")));
+            style.save(context);
+        }
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var a=host.get();
+            View root=a.findViewById(android.R.id.content);
+            var metrics=root.getResources().getDisplayMetrics();
+            float old=metrics.scaledDensity;
+            if(light)metrics.scaledDensity=1.3f*metrics.density;
+            try{
+                PagedGrid pager=ReflectionHelpers.getField(a,"pager");
+                var q=f.request("蓝发",MODEL_FEATURES);
+                var update=pager.searchProgress;
+                pager.searchProgress=value->{
+                    update.accept(value);
+                    if(value.startsWith("正在准备模型特征索引")){
+                        try{draw(theme+"-building",root,width,height);}
+                        catch(IOException e){throw new AssertionError(e);}
+                    }
+                };
+                a.apply(q);
+                TextView status=ReflectionHelpers.getField(a,"status");
+                pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                capture(theme+"-model",root,width,height);
+                assertEquals(status.getText().toString(),5,pager.rawSearchCount());
+                a.showFilters(SearchDraft.FIELDS);
+                capture(theme+"-fields",a.panel.sheet.findViewById(android.R.id.content),width,height);
+                a.panel.dismiss();
+                q.fields.add(TAGS);
+                q.ascending=true;
+                a.apply(q);pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
+                capture(theme+"-mixed",root,width,height);
+                assertEquals(status.getText().toString(),7,pager.rawSearchCount());
+                ReflectionHelpers.callInstanceMethod(a,"explain");
+                pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
+                AssistReviewTest.settle();
+                var dialog=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+                assertNotNull(dialog);assertTrue(dialog.isShowing());
+                TextView why=dialog.findViewById(android.R.id.message);
+                assertTrue(why.getText().toString(),why.getText().toString().contains("blue_hair"));
+                assertTrue(why.getText().toString().contains("标签和别名"));
+                capture(theme+"-reason",dialog.getWindow().getDecorView(),Math.min(340,width),Math.min(254,height));
+                dialog.dismiss();
+                var none=f.request("没有这个特征的词",MODEL_FEATURES);a.apply(none);
+                capture(theme+"-empty",root,width,height);
+                LinearLayout tabs=ReflectionHelpers.getField(a,"tabs");
+                tabs.getChildAt(5).performClick();
+                capture(theme+"-more",root,width,height);
+                assertNull(ActivitySmokeTest.text(root,"按媒体属性查看图片"));
+            }finally{metrics.scaledDensity=old;}
+        }
+    }
+}

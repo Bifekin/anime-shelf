@@ -150,6 +150,37 @@ final class MappingStore {
         }
     }
 
+    /** Resolve just the requested keys. No TagDraft, model vocabulary UI or per-image query. */
+    static Map<String,Long> searchTargets(SQLiteDatabase db,Set<String> keys,android.os.CancellationSignal stop){
+        Map<String,Long> result=new HashMap<>();
+        if(keys.isEmpty())return result;
+        try(Cursor c=db.rawQuery("SELECT EXISTS(SELECT 1 FROM assist_ignore_tags) OR EXISTS(SELECT 1 FROM autotag_excluded)",
+                null,stop)){
+            if(!c.moveToFirst()||c.getInt(0)==0)return result;
+        }
+        try(Cursor c=db.rawQuery("SELECT feature,tag_id FROM assist_mapping WHERE feature IN("
+                +BulkMetadataEdit.marks(keys.size())+")",keys.toArray(new String[0]),stop)){
+            while(c.moveToNext())result.put(c.getString(0),c.getLong(1));
+        }
+        if(result.size()<keys.size()){
+            // Use the same name-before-alias and lowest-ID rules as AssistRank.normalizedNames.
+            var wanted=AssistRank.lookupNames(keys);
+            Map<String,Long> names=new HashMap<>(),aliases=new HashMap<>();
+            for(boolean alias:new boolean[]{false,true}){
+                try(Cursor c=db.rawQuery(alias?"SELECT tag_id,alias FROM tag_aliases":"SELECT id,name FROM tags",null,stop)){
+                    while(c.moveToNext()){
+                        stop.throwIfCanceled();
+                        String name=c.getString(1).toLowerCase(Locale.ROOT);
+                        if(wanted.contains(name))(alias?aliases:names).merge(name,c.getLong(0),Math::min);
+                    }
+                }
+            }
+            aliases.putAll(names);
+            for(String key:keys)result.computeIfAbsent(key,k->AssistRank.inferredTag(aliases,k));
+        }
+        return result;
+    }
+
     private final AssistStore store;
 
     MappingStore(AssistStore store) { this.store = store; }

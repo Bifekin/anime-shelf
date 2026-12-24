@@ -139,7 +139,7 @@ final class MappingHits {
         }
     }
 
-    private static String visible() { return AutoTagStore.visible() + " AND m.hidden=0"; }
+    static String visible() { return AutoTagStore.visible() + " AND m.hidden=0"; }
 
     private Page page(int from, int end, boolean reuse, long[] stackIds, BooleanSupplier cancelled) throws IOException {
         String[] args = new String[end - from];

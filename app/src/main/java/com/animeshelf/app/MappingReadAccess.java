@@ -39,12 +39,27 @@ final class MappingReadAccess {
     // A new subset can have identical flags. On resume discard old results and recheck each page.
     boolean current(){return initial!=null&&initial.equals(grants());}
 
+    // Canonical MediaStore rows under a complete grant need neither a parsed Uri nor a provider query.
+    // Other volumes, partial grants and non-canonical IDs go through readable() unchanged.
+    private static final String PRIMARY="content://media/external_primary/images/media/";
+    private static final String EXTERNAL="content://media/external/images/media/";
+    boolean fullyGranted(String value){
+        if(initial==null||!(initial.allFiles||initial.images)||value==null)return false;
+        int start=value.startsWith(PRIMARY)?PRIMARY.length():value.startsWith(EXTERNAL)?EXTERNAL.length():-1;
+        if(start<0||value.length()<=start||value.length()-start>18||value.charAt(start)=='0')return false;
+        for(int i=start;i<value.length();i++)if(value.charAt(i)<'0'||value.charAt(i)>'9')return false;
+        return true;
+    }
+
     /** Worker thread only. Keys are local library IDs, not provider IDs. */
-    Set<Long> readable(Map<Long,String> uris){
+    Set<Long> readable(Map<Long,String> uris){return readable(uris,null);}
+
+    Set<Long> readable(Map<Long,String> uris,android.os.CancellationSignal signal){
         if(uris.isEmpty()||!current())return Set.of();
         Set<Long> result=new HashSet<>();
         Map<Uri,Map<String,List<Long>>> limited=new HashMap<>();
         for(var entry:uris.entrySet()){
+            if(signal!=null)signal.throwIfCanceled();
             String value=entry.getValue();
             if(value==null||value.isEmpty())continue;
             long id=entry.getKey();
@@ -75,7 +90,7 @@ final class MappingReadAccess {
                 // One malformed or revoked URI must not suppress unrelated images.
             }
         }
-        limited.forEach((collection,ids)->readSelected(collection,ids,result));
+        limited.forEach((collection,ids)->readSelected(collection,ids,result,signal));
         return result;
     }
 
@@ -91,16 +106,20 @@ final class MappingReadAccess {
                 &&uri.equals(DocumentsContract.buildDocumentUriUsingTree(tree,document));
     }
 
-    private void readSelected(Uri collection,Map<String,List<Long>> requested,Set<Long> result){
+    private void readSelected(Uri collection,Map<String,List<Long>> requested,Set<Long> result,
+                              android.os.CancellationSignal signal){
         String[] args=requested.keySet().toArray(new String[0]);
         String where="_id IN ("+BulkMetadataEdit.marks(args.length)+")";
         Set<Long> accepted=new HashSet<>();
-        try(var rows=context.getContentResolver().query(collection,new String[]{"_id"},where,args,null)){
+        try(var rows=context.getContentResolver().query(collection,new String[]{"_id"},where,args,null,signal)){
             if(rows==null)return;
             while(rows.moveToNext()){
+                if(signal!=null)signal.throwIfCanceled();
                 List<Long> ids=requested.get(rows.getString(0));
                 if(ids!=null)accepted.addAll(ids);
             }
+        }catch(android.os.OperationCanceledException cancelled){
+            throw cancelled;
         }catch(RuntimeException unavailable){
             // No partial or cached results from a provider that failed during the read.
             return;

@@ -542,6 +542,21 @@ final class AssistRank {
         return inferredTag(normalized,key,artist,character);
     }
 
+    /** Keep a lookup bounded by the requested model terms, even in a very large tag catalog. */
+    static Set<String> lookupNames(Set<String> sources){
+        Set<String> names=new HashSet<>();
+        for(String source:sources){
+            boolean artist=source.startsWith("artist:"),role=source.startsWith("character:");
+            String raw=(artist||role?source.substring(source.indexOf(':')+1):source).toLowerCase(Locale.ROOT);
+            String label=raw.replace('_',' ');
+            names.add(raw);names.add(label);
+            if(artist||role)for(String prefix:artist?ARTIST_PREFIXES:ROLE_PREFIXES){
+                names.add(prefix+raw);names.add(prefix+label);
+            }
+        }
+        return names;
+    }
+
     static Long inferredTag(Map<String,Long> normalized,String key,boolean isArtist,boolean isRole){
         String rawKey=key.toLowerCase(Locale.ROOT);
         String spacedLabel=rawKey.replace('_',' ');
@@ -589,6 +604,8 @@ final class AssistRank {
             .thenComparingInt(prediction->prediction.feature().id);
     private static final int ROLE_LIMIT=3;
     static final int LINKABLE_LIMIT=LIMIT_PER_IMAGE+ROLE_LIMIT+1;
+    // Bump for any change to mapping cutoffs, ranking or tie breaking.
+    static final String MAPPING_VERSION="1/"+LIMIT_PER_IMAGE+"/"+ROLE_LIMIT+"/"+ARTIST_MIN;
 
     private static List<Prediction> ranked(List<Prediction> general,List<Prediction> roles){
         general.sort(PREDICTION_ORDER);roles.sort(PREDICTION_ORDER);

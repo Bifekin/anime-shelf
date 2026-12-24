@@ -117,7 +117,11 @@ public class LibraryBackupV4Test {
         search.id=album;
         ImageScope.saveSearch(f.db,search);
         ImageScope.saveStack(f.db,ImageScope.stack(true,List.of("primary|DCIM/Camera","primary|Pictures/Old")));
+        var signal=new android.os.CancellationSignal();
+        FeatureIndex.ensure(new AssistStore(f.db),FeatureLexicon.get(f.c,signal),signal,null);
+        assertTrue(FeatureIndex.installed(f.db.getReadableDatabase()));
         SearchSpec spec=new SearchSpec();spec.filters.put("stack","cover");
+        spec.fields.add(GlobalSearch.Category.MODELS);
         new SearchHistory(f.c).save(null,"保留主图",spec);
         File archive=new File(f.dir,"v4-full.zip");
         LibraryBackup.export(f.c,Uri.fromFile(archive),new LibraryBackup.Options(true,true,true),null);
@@ -154,6 +158,8 @@ public class LibraryBackupV4Test {
             assertTrue(history.recent.isEmpty());
             assertEquals("保留主图",history.saved.get(0).name());
             assertEquals("cover",SearchSpec.parse(history.saved.get(0).query()).filters.get("stack"));
+            assertTrue(SearchSpec.parse(history.saved.get(0).query()).fields.contains(GlobalSearch.Category.MODELS));
+            assertFalse(FeatureIndex.installed(f.db.getReadableDatabase()));
             // The trashed ID is absent in this snapshot. A future image must never inherit it.
             assertEquals(0,new SimilarReview(f.c).ignoredCount());
             assertEquals(0,f.db.getReadableDatabase().compileStatement(

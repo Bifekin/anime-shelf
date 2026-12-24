@@ -8,6 +8,8 @@ import java.util.*;
 /** One query contract for browsing, counts, bulk selection and viewer navigation. */
 public final class LibraryQuery {
     transient android.os.CancellationSignal searchSignal;
+    transient FeatureSearch feature;
+    transient java.util.function.Consumer<String> featureProgress;
     public int ratingBucket=-1;
     public String mode="filter",filter="all",text="",folder="",rule="",sort="date",volume="",grouping="day";
     public String filename="";
@@ -269,13 +271,26 @@ public final class LibraryQuery {
             case "globalSearch":
                 if(rule.startsWith("live:")){
                     if(db==null)throw new IllegalArgumentException("实时搜索需要图库");
-                    SmartRule.Sql search=SearchSpec.parse(rule.substring(5)).compile(db,searchSignal,preview);
+                    SearchSpec spec=SearchSpec.parse(rule.substring(5));
+                    SmartRule.Sql search;
+                    if(spec.modelSearch()){
+                        if(feature==null)feature=FeatureSearch.prepare(db,spec,
+                                searchSignal==null?new android.os.CancellationSignal():searchSignal,featureProgress);
+                        else feature.check();
+                        search=feature.sql;
+                    }else search=spec.compile(db,searchSignal,preview);
                     a.addAll(search.args);
                     if(search instanceof SearchPrefix prefix)return prefix.withVisibility(w,a);
                     w+=" AND ("+search.where+")";
                     return search instanceof GlobalSearch.IdFilter?new GlobalSearch.IdFilter(w,a):new SmartRule.Sql(w,a);
                 }
                 w+=" AND m.offline=0";
+                if(rule.startsWith("features:"))w+=" AND m.hidden=0 AND m.is_video=0";
+                else if(rule.startsWith("mixed:")){
+                    w+=" AND (m.hidden=0 AND m.is_video=0 OR NOT EXISTS(SELECT 1 FROM global_search_media f"
+                            +" WHERE f.token=? AND f.media_id=m.id))";
+                    a.add(rule+"#model");
+                }
                 w+=byId?" AND EXISTS(SELECT 1 FROM global_search_media g WHERE g.token=? AND g.media_id=m.id)"
                         :" AND m.id IN(SELECT media_id FROM global_search_media WHERE token=?)";
                 a.add(rule);

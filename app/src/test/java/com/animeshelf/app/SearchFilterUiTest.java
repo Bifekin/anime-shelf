@@ -93,15 +93,21 @@ public class SearchFilterUiTest {
             }
             find(p,"row:fields").performClick();
             SearchWrap fields=(SearchWrap)find(p,"fieldChoices");
-            for(int i=0;i<fields.getChildCount();i++)if(fields.getChildAt(i) instanceof CheckBox c)c.performClick();
+            CheckBox model=fields.findViewWithTag("field:MODEL_FEATURES");
+            assertNotNull(model);assertFalse(model.isChecked());
+            assertTrue(model.performLongClick());
+            assertEquals("仅模型特征",p.draft.spec.fieldLabel());
+            assertTrue(model.performLongClick());
+            assertEquals(GlobalSearch.Category.regular(),p.draft.spec.fields);
+            for(int i=0;i<fields.getChildCount();i++)if(fields.getChildAt(i) instanceof CheckBox c&&c.isChecked())c.performClick();
             assertFalse(find(p,"apply").isEnabled());
             assertNull(p.sheet.findViewById(android.R.id.content).findViewWithTag("allFields"));
-            for(int i=0;i<fields.getChildCount();i++)if(fields.getChildAt(i) instanceof CheckBox c)c.performClick();
+            for(int i=0;i<fields.getChildCount();i++)if(fields.getChildAt(i) instanceof CheckBox c&&c!=model)c.performClick();
             assertTrue(find(p,"apply").isEnabled());
             assertEquals(new SearchSpec().fields,p.draft.spec.fields);
             for(int i=0;i<fields.getChildCount();i++)if(fields.getChildAt(i) instanceof CheckBox c){
-                assertTrue(c.isChecked());
-                assertTrue(c.createAccessibilityNodeInfo().isChecked());
+                assertEquals(c!=model,c.isChecked());
+                assertEquals(c!=model,c.createAccessibilityNodeInfo().isChecked());
             }
             find(p,"reset").performClick();find(p,"cancel").performClick();
             assertEquals(initial,(int)ReflectionHelpers.getField(a,"generation"));

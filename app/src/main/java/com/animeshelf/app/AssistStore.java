@@ -12,7 +12,7 @@ import java.util.zip.*;
 /** Local model scores and review history. Only an explicit confirmation reaches media_tags. */
 public final class AssistStore {
     static final int READ_PAGE=512;
-    private static final int CANDIDATE_FORMAT=2;
+    static final int CANDIDATE_FORMAT=2;
     static final String MISSING_CANDIDATE_SCORE="CASE WHEN c.media_id IS NULL THEN w.scores END";
     final AppDatabase library;
     final AutoTagStore index;

@@ -55,6 +55,7 @@ final class QueryDefinition {
     }
 
     static String text(String term,Set<Category> fields){
+        if(fields.contains(Category.MODEL_FEATURES))throw new IllegalArgumentException(SearchSpec.LIVE_ONLY);
         JSONArray names=new JSONArray();
         for(Category field:fields)if(field!=Category.ALBUMS&&field!=Category.SMART_ALBUMS&&field!=Category.GROUPS)names.put(field.name());
         return new JSONObject(Map.of("word",term,"fields",names)).toString();
@@ -67,7 +68,8 @@ final class QueryDefinition {
             JSONArray names=obj.getJSONArray("fields");
             for(int i=0;i<names.length();i++){
                 Category field=Category.valueOf(names.getString(i));
-                if(field==Category.ALBUMS||field==Category.SMART_ALBUMS||field==Category.GROUPS)
+                if(field==Category.MODEL_FEATURES)throw new IllegalArgumentException(SearchSpec.LIVE_ONLY);
+                if(Category.entity(field))
                     throw new IllegalArgumentException("请选择相册或标签组候选作为范围");
                 s.fields.add(field);
             }

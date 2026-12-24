@@ -347,6 +347,7 @@ public final class PagedGrid implements AutoCloseable {
     private boolean forceExpanded,albumFlat;
     void albumView(boolean flat){albumFlat=flat;}
     private static final int INLINE_GROUP_LIMIT=480;
+    java.util.function.Consumer<String> searchProgress;
     java.util.function.Consumer<List<Models.MediaItem>> firstSearchPage;
     java.util.function.Consumer<Runnable> deferSearchIndex;
     String firstSearchRevision;
@@ -938,14 +939,10 @@ public final class PagedGrid implements AutoCloseable {
     }
 
     private void reload(LibraryQuery source,Position position){
-        reload(source,position,true);
+        reload(source,position,2,true);
     }
 
-    private void reload(LibraryQuery source,Position position,boolean retryInterrupt){
-        reload(source,position,retryInterrupt,true);
-    }
-
-    private void reload(LibraryQuery source,Position position,boolean retryInterrupt,boolean allowPreview){
+    private void reload(LibraryQuery source,Position position,int interruptRetries,boolean allowPreview){
         final boolean measuring="benchmark".equals(BuildConfig.BUILD_TYPE);
         final long started=measuring?android.os.SystemClock.elapsedRealtimeNanos():0L;
         int token=++generation;
@@ -953,6 +950,9 @@ public final class PagedGrid implements AutoCloseable {
         LibraryQuery spec=LibraryQuery.parse(source.json());
         boolean live="globalSearch".equals(spec.mode)&&spec.rule.startsWith("live:");
         if(searchSignal!=null)searchSignal.cancel();
+        boolean protectedSelection=FeatureSearch.fixed(spec);
+        final android.os.CancellationSignal grants=protectedSelection
+                ?(searchSignal=new android.os.CancellationSignal()):null;
         if(live||"smart".equals(spec.mode)){
             searchSignal=spec.searchSignal=new android.os.CancellationSignal();
         }
@@ -981,7 +981,7 @@ public final class PagedGrid implements AutoCloseable {
         int previewSize=live?Math.max(48,Math.min(96,grid.mediaColumns()*18)):PAGE;
         boolean lead=allowPreview&&live&&position==null&&firstSearchPage!=null;
         Runnable resume=lead&&deferSearchIndex!=null?()->{
-            if(current(token))reload(spec,null,retryInterrupt,false);
+                    if(current(token))reload(spec,null,interruptRetries,false);
         }:null;
         int previousStart=windowStart;
         String previousRun=similarRun.isEmpty()?restoringRun:similarRun;
@@ -1004,6 +1004,7 @@ public final class PagedGrid implements AutoCloseable {
                         activity.runOnUiThread(()->{if(current(token))Ui.toast(activity,"选择记录已失效，请重新选择");});
                     }
                 }
+                if(protectedSelection)FeatureSearch.prune(db,spec.rule,grants);
                 for(int attempt=0;attempt<2;attempt++){
                     if(!"globalSearch".equals(spec.mode)&&spec.foldStacks)new StackRepository(db).reconcile();
                     String run=spec.similarClusters()?android.database.DatabaseUtils.stringForQuery(
@@ -1045,6 +1046,7 @@ public final class PagedGrid implements AutoCloseable {
                     if(loaded.sectionCounts!=null)sectionTotals=loaded.sectionCounts;
                     else sectionTotals=loaded.isEmpty()?Map.of():MediaSections.counts(db,spec);
                     if(token!=generation)return;
+                    if(spec.feature!=null)spec.feature.check();
                     if(spec.searchSignal!=null&&!java.util.Objects.equals(loaded.browseRevision,BrowseIndexCache.revision(db)))continue;
                     long beforeSave=measuring?android.os.SystemClock.elapsedRealtimeNanos():0L;
                     String saved=live?null:(prevToken!=null&&count==prevCount&&loaded.idsHash==prevHash)
@@ -1120,11 +1122,14 @@ public final class PagedGrid implements AutoCloseable {
                 // During recreation SQLite can interrupt a new read while the previous
                 // window is closing. Never revive a cancelled or superseded request.
                 boolean interrupted=error instanceof android.os.OperationCanceledException
-                        ||error instanceof android.database.sqlite.SQLiteException
-                        &&String.valueOf(error.getMessage()).contains("SQLITE_INTERRUPT");
-                if(retryInterrupt&&interrupted&&spec.searchSignal!=null&&!spec.searchSignal.isCanceled()){
+                        ||String.valueOf(error.getMessage()).contains("SQLITE_INTERRUPT");
+                if(interruptRetries>0&&interrupted&&spec.searchSignal!=null&&!spec.searchSignal.isCanceled()){
+                    // The recreated window can race the previous cursor's final interrupt. Yield
+                    // on this read worker, and check the request again before resubmitting it.
+                    android.os.SystemClock.sleep(interruptRetries==2?12:32);
                     activity.runOnUiThread(()->{
-                        if(current(token)&&!spec.searchSignal.isCanceled())reload(spec,position,false,allowPreview);
+                        if(current(token)&&!spec.searchSignal.isCanceled())
+                            reload(spec,position,interruptRetries-1,allowPreview);
                     });
                 }else failed(token,error);
             }finally{
@@ -1180,6 +1185,10 @@ public final class PagedGrid implements AutoCloseable {
         String revision=indexedStacks||spec.searchSignal!=null||"globalSearch".equals(spec.mode)?BrowseIndexCache.revision(db):null;
         ScrollIndex cached=BrowseIndexCache.get(db,spec,revision);
         if(cached!=null)return cached;
+        if(searchProgress!=null&&spec.searchSignal!=null)
+            spec.featureProgress=message->activity.runOnUiThread(()->{
+                if(current(token)&&!initialized&&searchProgress!=null)searchProgress.accept(message);
+            });
         SmartRule.Sql scope=spec.indexScope(db,firstPage>0);
         if(token!=generation)return null;
         if(scope instanceof SearchPrefix plan) {
@@ -1426,6 +1435,7 @@ public final class PagedGrid implements AutoCloseable {
     }
 
     private List<Models.MediaItem> readPageByIds(LibraryQuery spec,ScrollIndex source,int start,int end){
+        if(spec.feature!=null)spec.feature.check();
         List<Models.MediaItem> ordered=new ArrayList<>(end-start);
         if(start==end)return ordered;
         boolean folded=source.browseRevision!=null;

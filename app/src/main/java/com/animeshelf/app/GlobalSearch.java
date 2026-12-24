@@ -66,7 +66,15 @@ final class GlobalSearch {
         SMART_ALBUMS("智能相册","匹配相册名称并计算当前规则的结果",null),
         METADATA("媒体属性","匹配格式、分辨率、修改或拍摄日期、相机和镜头", "("+GlobalSearch.METADATA+")"+LIKE),
         STATUS("评分和状态","匹配星级、收藏、离线、类型和待保存状态", "("+GlobalSearch.STATUS+")"+LIKE),
-        MODELS("模型推荐标签","匹配模型名称并查找已有识别结果的图片",null);
+        MODELS("模型名称（旧）","按旧版模型名称及识别记录匹配",null),
+        MODEL_FEATURES("模型特征","搜索已识别图片的特征原文和中文译名，无需先打标",null);
+
+        static EnumSet<Category> regular(){
+            return EnumSet.range(FILES,STATUS);
+        }
+        static boolean entity(Category field){
+            return field==ALBUMS||field==SMART_ALBUMS||field==GROUPS;
+        }
 
         final String label,description,predicate;
         Category(String label,String description,String predicate){
@@ -344,7 +352,8 @@ final class GlobalSearch {
         String bigramCandidate=ftsTerm==null?cjkBigramQuery(trimmed):null;
         String bigramTerm=bigramCandidate!=null&&isBigramIndexUpToDate(db.getReadableDatabase())?bigramCandidate:null;
 
-        Category[] cats=Category.values();
+        // This compatibility API never requests content recognition or the new search index.
+        Category[] cats=EnumSet.complementOf(EnumSet.of(Category.MODEL_FEATURES)).toArray(new Category[0]);
         List<CancellationSignal> childSignals=new ArrayList<>(cats.length);
         for(int i=0;i<cats.length;i++)childSignals.add(new CancellationSignal());
         List<Future<Integer>> futures=new ArrayList<>(cats.length);
@@ -452,8 +461,12 @@ final class GlobalSearch {
     }
 
     static LibraryQuery snapshotIds(AppDatabase db,Collection<Long> ids,CancellationSignal signal){
+        return snapshotIds(db,ids,signal,null);
+    }
+
+    static LibraryQuery snapshotIds(AppDatabase db,Collection<Long> ids,CancellationSignal signal,FeatureSearch features){
         SQLiteDatabase sql=db.getWritableDatabase();
-        String token=UUID.randomUUID().toString();
+        String token=(features==null?"":features.snapshotPrefix())+UUID.randomUUID();
         long now=System.currentTimeMillis();
         Set<Long> unique=new LinkedHashSet<>();
         if(ids!=null){
@@ -465,6 +478,8 @@ final class GlobalSearch {
         try{
             sql.delete("global_search_media","created<?",new String[]{Long.toString(now-SelectionStore.MAX_AGE)});
             if(!unique.isEmpty())saveMatches(sql,token,now,unique,signal);
+            if(features!=null&&token.startsWith("mixed:"))
+                saveMatches(sql,token+"#model",now,features.modelSelection(),signal);
             signal.throwIfCanceled();
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
@@ -476,12 +491,13 @@ final class GlobalSearch {
     }
 
     static void discardSnapshot(AppDatabase db,String token){
-        db.getWritableDatabase().delete("global_search_media","token=?",new String[]{token});
+        db.getWritableDatabase().delete("global_search_media","token IN (?,?)",new String[]{token,token+"#model"});
     }
 
     static SmartRule.Sql predicate(SQLiteDatabase sql,Category category,String term,String pattern,
                                            String ftsTerm,String bigramTerm,CancellationSignal cancellation){
         checkCanceled(cancellation);
+        if(category==Category.MODEL_FEATURES)throw new IllegalArgumentException("模型特征仅适用于全局实时搜索");
         if(category==Category.MODELS){
             String filter=models(term);
             return filter==null?null:new SmartRule.Sql(filter,Collections.emptyList());

@@ -339,6 +339,27 @@ public class ToolsActivity extends BaseGalleryActivity {
         detail(R.string.settings_all_files,permissionHint(),()->FilePermissionUi.explain(this),v->permissionDetail=v);
         button(R.string.settings_excluded_folders,getString(R.string.settings_excluded_folders_hint),()->startActivity(new Intent(this,ExcludedFoldersActivity.class)));
         button(R.string.settings_clear_thumb_cache,getString(R.string.settings_clear_thumb_cache_hint),this::clearCache);
+        int request=generation;
+        TaskUi.interactionWorker.execute(()->{
+            String hint;
+            try{hint=FeatureIndex.usage(db);}
+            catch(RuntimeException unavailable){return;}
+            if(hint.isEmpty())return;
+            runOnUiThread(()->{
+                if(request==generation&&!isFinishing()&&!isDestroyed())
+                    button("清理模型特征索引",hint+" · 搜索时按需重建",this::clearFeatureIndex);
+            });
+        });
+    }
+    private void clearFeatureIndex(){
+        TagUi.confirm(this,"清理模型特征索引？","保留识别结果、映射、标签和原图。数据库空间可供后续复用。",
+                ()->TaskUi.load(this,"清理模型特征索引",()->{
+                    FeatureIndex.clear(db.getWritableDatabase());
+                    return "模型特征索引已清理";
+                },message->{
+                    Ui.toast(this,message);
+                    if(page==Page.STORAGE)open(page);
+                }));
     }
     private void clearCache(){
         DisplayOptions.plain(new GalleryDialogBuilder(this).setTitle("清理缩略图缓存")

@@ -1212,6 +1212,8 @@ public final class LibraryBackup {
                 try{
                     db.execSQL("PRAGMA defer_foreign_keys=ON");
                     db.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
+                    // Derived postings must not follow reused media IDs through a restore.
+                    FeatureIndex.discard(db);
                     db.delete("model_tasks",null,null);
                     db.delete("autotag_batch",null,null);
                     db.delete("assist_batch",null,null);

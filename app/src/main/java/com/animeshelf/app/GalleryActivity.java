@@ -314,6 +314,11 @@ public class GalleryActivity extends BaseGalleryActivity {
         super.onStart();
     }
     @Override protected void onStop(){
+        if(managing()&&sessionView!=null&&FeatureSearch.fixed(sessionView)&&grid!=null){
+            grid.setVisibility(View.INVISIBLE);
+            if(selectionBar!=null)selectionBar.setVisibility(View.GONE);
+            if(selectionTop!=null)selectionTop.setVisibility(View.GONE);
+        }
         childrenStopped=true;
         childrenGeneration++;
         nextChildRead.set(null);
@@ -770,7 +775,8 @@ public class GalleryActivity extends BaseGalleryActivity {
             }
         }
         LinearLayout actions=(LinearLayout)selectionBar.getChildAt(0);
-        boolean active=mode&&!adapter.getSelected().isEmpty();
+        boolean active=mode&&!adapter.getSelected().isEmpty()
+                &&(!managing()||!FeatureSearch.fixed(sessionView)||pager!=null&&pager.ready());
         SelectionUi.updateScope(selectionTop,adapter.selected,actions);
         selectionTop.setVisibility(mode?View.VISIBLE:View.GONE);
         SelectionUi.buttonsEnabled(selectionTop,active);

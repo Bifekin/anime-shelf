@@ -157,10 +157,12 @@ final class SearchEditors {
         for(String state:List.of("","stacked","none","cover"))
             option(stacks,"stack:"+state,ui.title(state),false,()->state.equals(d.input("stack")),()->d.edit("stack",state));
     }
-    private String field(GlobalSearch.Category field){return str(R.string.sf_fields).split(",")[field.ordinal()];}
     String fieldSummary(){
+        if(spec.fields.contains(GlobalSearch.Category.MODEL_FEATURES)||spec.fields.contains(GlobalSearch.Category.MODELS))
+            return spec.fieldLabel();
         StringJoiner join=new StringJoiner(" · ");
-        for(var value:spec.fields)join.add(field(value));return join.toString();
+        for(var value:spec.fields)join.add(value.label);
+        return join.toString();
     }
     private SearchWrap choices(LinearLayout box){
         SearchWrap wrap=new SearchWrap(host);box.addView(wrap);
@@ -169,10 +171,20 @@ final class SearchEditors {
 
     private void fields(LinearLayout box){
         SearchWrap wrap=choices(box);wrap.setTag("fieldChoices");
-        for(var value:new SearchSpec().fields){
+        for(var value:spec.choices(false)){
             CheckBox chip=new CheckBox(host);
             chip.setButtonDrawable(null);chip.setStateListAnimator(null);
-            chip.setText(field(value));chip.setTextSize(13);chip.setGravity(Gravity.CENTER);
+            chip.setText(value.label);chip.setTextSize(13);chip.setGravity(Gravity.CENTER);
+            chip.setTag("field:"+value.name());
+            chip.setIncludeFontPadding(false);
+            chip.setOnLongClickListener(v->{
+                boolean reset=spec.fields.size()==1&&spec.fields.contains(value);
+                spec.fields.clear();
+                if(reset)spec.fields.addAll(GlobalSearch.Category.regular());
+                else spec.fields.add(value);
+                refresh();
+                return true;
+            });
 
             chip.setOnClickListener(v->{
                 if(chip.isChecked())spec.fields.add(value);else spec.fields.remove(value);
@@ -186,6 +198,11 @@ final class SearchEditors {
             wrap.addView(chip,new LinearLayout.LayoutParams(-2,-2));
         }
 
+        TextView tip=ui.text(spec.legacy?"长按只选该字段，再次长按恢复常规字段。切换新版后可查模型特征。"
+                :"长按只选一项，再长按恢复常规字段。\n模型特征查原文和中文译名，无需先打标。",
+                12,ui.muted,false);
+        tip.setPadding(0,ui.dp(6),0,ui.dp(2));
+        box.addView(tip);
     }
     void resetDisplay(){lastUnit="day";refresh();}
     private void display(LinearLayout box){

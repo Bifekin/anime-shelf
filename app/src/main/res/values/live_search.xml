@@ -47,7 +47,6 @@
     <string name="sf_error">请检查数值、格式和上下限</string>
     <string name="sf_conflict">请检查包含、排除和无标签条件</string>
     <string name="sf_required">请至少选择一个匹配字段</string>
-    <string name="sf_custom">指定字段</string>
     <string name="sf_low">最低</string>
     <string name="sf_high">最高</string>
     <string name="sf_start">起始日</string>
@@ -93,12 +92,10 @@
     <string name="sf_desc">降序</string>
     <string name="sf_sorts">修改时间,拍摄时间,拍摄或修改时间,名称,评分,大小,路径</string>
     <string name="sf_groups">不分组,日,周,月,年</string>
-    <string name="sf_fields">文件名,文件夹和路径,标签和别名,标签组,普通相册,智能相册,媒体属性,评分和状态,模型推荐</string>
     <string name="sf_lookup">查找</string>
     <string name="sf_reset_hint">长按清空筛选</string>
     <string name="sf_edit">编辑</string>
     <string name="sf_nothing">没有可用项，请调整范围</string>
-    <string name="sf_all">全部</string>
     <string name="sv_library">全部可见图库</string>
     <string name="sv_min">最小</string>
     <string name="sv_max">最大</string>

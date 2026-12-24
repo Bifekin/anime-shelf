@@ -252,7 +252,7 @@ final class SearchFilters {
             String label;
             if(key.equals("advanced"))label=advancedCount==0?"":host.getString(R.string.sf_set,ui.number(advancedCount));
             else if(ADVANCED.contains(key))label=ui.label(draft,key);
-            else if(key.equals(FIELDS))label=items.contains(FIELDS)?editors.fieldSummary():ui.str(R.string.sf_all);
+            else if(key.equals(FIELDS))label=items.contains(FIELDS)?editors.fieldSummary():draft.spec.fieldLabel();
             else{
                 StringJoiner join=new StringJoiner(" · ");
                 if(key.equals(COMMON)){

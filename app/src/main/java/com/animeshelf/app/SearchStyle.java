@@ -253,7 +253,7 @@ final class SearchStyle {
         String value=d.spec.filters.get(item);
         if(item.contains(":"))return (item.startsWith("exclude:")?title("exclude")+" · ":"")+value;
         return switch(item){
-            case "fields"->str(R.string.sf_custom);
+            case "fields"->d.spec.fieldLabel();
             case "type","stack","orientation"->title(value);
             case "rating"->rating(value);
             default->title(item);
