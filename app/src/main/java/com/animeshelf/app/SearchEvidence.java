@@ -134,7 +134,9 @@ final class SearchEvidence {
         check();
         return new Summary(rows,sum>count,hits);
     }
-    private List<Category> fields(){
+    boolean hasCachedMembers(){return ids!=null;}
+    private List<Category> fields(){return fields(spec);}
+    private static List<Category> fields(SearchSpec spec){
         List<Category> fields=new ArrayList<>();
         for(Category f:List.of(MODEL_FEATURES,TAGS,FILES,PATHS,METADATA,STATUS,MODELS,GROUPS,ALBUMS,SMART_ALBUMS))
             if(spec.fields.contains(f)&&(spec.legacy||!Category.entity(f)))fields.add(f);
@@ -232,12 +234,11 @@ final class SearchEvidence {
         bounds.term="";
         SmartRule.Sql compiled;
         if(bounds.legacy){
-            var q=bounds.query();q.searchSignal=stop;
-            compiled=q.where(db);
+            compiled=legacyBoundsSql(bounds,stop);
         }else{
             Long parentId=bounds.parent>0?bounds.parent:null;
             SmartRule resolved=AlbumRules.draft(db,bounds.rule(db,true),parentId,0,stop);
-            markPointLookups(resolved.conditions,resolved.groups);
+            markPointLookups(resolved.conditions,resolved.groups,stop);
             SmartRule.Sql part=QueryDefinition.compile(resolved,QueryDefinition.now());
             String vis=com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")
                     +com.animeshelf.app.hidden.HiddenSql.notPending("m");
@@ -246,9 +247,41 @@ final class SearchEvidence {
         return itemBounds=compiled;
     }
 
-    private static void markPointLookups(List<SmartRule.Condition> cs,List<SmartRule.Group> gs){
-        for(var c:cs)if("tagId".equals(c.field)||SmartTagRules.matches(c))c.anchorTag=TagQueryPlan.POINT_LOOKUP;
-        for(var g:gs)markPointLookups(g.conditions,g.groups);
+    private SmartRule.Sql legacyBoundsSql(SearchSpec bounds,CancellationSignal stop){
+        var restrictions=new ArrayList<String>();
+        var args=new ArrayList<String>();
+        restrictions.add(GlobalSearch.live());
+        SmartRule rule=bounds.rule(db,false);
+        if(!rule.conditions.isEmpty()||!rule.groups.isEmpty()){
+            SmartRule resolved=AlbumRules.draft(db,rule,null,0,stop);
+            markPointLookups(resolved.conditions,resolved.groups,stop);
+            SmartRule.Sql filter=QueryDefinition.compile(resolved,QueryDefinition.now());
+            restrictions.add("("+filter.where+")");
+            args.addAll(filter.args);
+        }
+        for(var entry:bounds.filters.entrySet()){
+            String key=entry.getKey();
+            if(key.startsWith("tagGroup:")||key.equals("stack")||key.equals("pending")){
+                SmartRule.Condition c=key.startsWith("tagGroup:")?new SmartRule.Condition("tagGroup","eq",key.substring(9))
+                        :new SmartRule.Condition(key,"eq",entry.getValue());
+                QueryDefinition.validate(c);
+                c.anchorTag=TagQueryPlan.POINT_LOOKUP;
+                restrictions.add(QueryDefinition.predicate(c,args));
+            }
+        }
+        return new SmartRule.Sql(String.join(" AND ",restrictions),args);
+    }
+
+    private void markPointLookups(List<SmartRule.Condition> cs,List<SmartRule.Group> gs,CancellationSignal stop){
+        for(var c:cs){
+            if("tagId".equals(c.field)||SmartTagRules.matches(c)||"tagGroup".equals(c.field)
+                    ||"albumId".equals(c.field)||"origin".equals(c.field)){
+                c.anchorTag=TagQueryPlan.POINT_LOOKUP;
+            }else if("mediaText".equals(c.field)){
+                c.resolvedText=itemTextPredicate(db,QueryDefinition.textSpec(c.value),stop);
+            }
+        }
+        for(var g:gs)markPointLookups(g.conditions,g.groups,stop);
     }
 
     private boolean matchesBounds(long id,CancellationSignal stop){
@@ -262,18 +295,33 @@ final class SearchEvidence {
         }
     }
 
-    SmartRule.Sql itemTextPredicate(CancellationSignal stop){
+    SmartRule.Sql itemTextPredicate(CancellationSignal stop){return itemTextPredicate(db,spec,stop);}
+
+    private static SmartRule.Sql itemTextPredicate(AppDatabase db,SearchSpec spec,CancellationSignal stop){
         String word=spec.term.trim();
         if(word.isEmpty())return new SmartRule.Sql("1",List.of());
         String p=GlobalSearch.pattern(word);
         var branches=new ArrayList<String>();
         var args=new ArrayList<String>();
-        for(Category field:fields()){
+        for(Category field:fields(spec)){
             stop.throwIfCanceled();
             if(field==MODEL_FEATURES)continue;
             if(field==TAGS){
-                branches.add("EXISTS(SELECT 1"+TAG+" WHERE mt.media_id=m.id AND "+TAG_MATCH+")");
-                args.add(p);args.add(p);
+                long[] matchedTags=TagSearchIndex.matchingTagIds(db.getReadableDatabase(),word);
+                if(matchedTags.length>0){
+                    if(matchedTags.length<=200){
+                        var in=new StringBuilder("EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id IN(");
+                        for(int i=0;i<matchedTags.length;i++){
+                            if(i>0)in.append(',');
+                            in.append(matchedTags[i]);
+                        }
+                        in.append("))");
+                        branches.add(in.toString());
+                    }else{
+                        branches.add("EXISTS(SELECT 1"+TAG+" WHERE mt.media_id=m.id AND "+TAG_MATCH+")");
+                        args.add(p);args.add(p);
+                    }
+                }
             }else if(!Category.entity(field)){
                 SmartRule.Sql condition=GlobalSearch.predicateForItem(db,field,word,stop);
                 if(condition!=null){branches.add("("+condition.where+")");args.addAll(condition.args);}
@@ -345,6 +393,18 @@ final class SearchEvidence {
         }
     }
 
+    private String matchingAlias(long tagId,String lower,CancellationSignal stop){
+        try(Cursor c=db.getReadableDatabase().rawQuery(
+                "SELECT alias FROM tag_aliases WHERE tag_id=? ORDER BY alias",
+                new String[]{Long.toString(tagId)},stop)){
+            while(c.moveToNext()){
+                String alias=c.getString(0);
+                if(alias!=null&&alias.toLowerCase(Locale.ROOT).contains(lower))return alias;
+            }
+        }
+        return null;
+    }
+
     private List<String> collectReasons(long id,CancellationSignal stop){
         var reasons=new ArrayList<String>();
         String idArg=Long.toString(id);
@@ -354,12 +414,32 @@ final class SearchEvidence {
                 String why=features.explain(id,stop);
                 if(!why.isEmpty())reasons.add(why);
             }else if(field==TAGS){
-                String p=GlobalSearch.pattern(spec.term);
-                String sql="SELECT t.name,CASE WHEN t.name"+LIKE+" THEN NULL ELSE"
-                        +" (SELECT min(alias) FROM tag_aliases WHERE tag_id=t.id AND alias"+LIKE+") END"
-                        +TAG+" WHERE mt.media_id=? AND "+TAG_MATCH+" ORDER BY t.id";
-                try(Cursor c=db.getReadableDatabase().rawQuery(sql,new String[]{p,p,idArg,p,p},stop)){
-                    while(c.moveToNext())reasons.add("标签和别名　"+(c.isNull(1)?"":"别名 "+c.getString(1)+" → ")+c.getString(0));
+                String word=spec.term.trim(),lower=word.toLowerCase(Locale.ROOT);
+                long[] matchedTags=TagSearchIndex.matchingTagIds(db.getReadableDatabase(),word);
+                if(matchedTags.length==0)continue;
+                if(matchedTags.length<=200){
+                    var in=new StringBuilder();
+                    for(int i=0;i<matchedTags.length;i++){
+                        if(i>0)in.append(',');
+                        in.append(matchedTags[i]);
+                    }
+                    String sql="SELECT t.id,t.name FROM media_tags mt JOIN tags t ON t.id=mt.tag_id"
+                            +" WHERE mt.media_id=? AND mt.tag_id IN("+in+") ORDER BY t.id";
+                    try(Cursor c=db.getReadableDatabase().rawQuery(sql,new String[]{idArg},stop)){
+                        while(c.moveToNext()){
+                            String name=c.getString(1)==null?"":c.getString(1);
+                            String alias=name.toLowerCase(Locale.ROOT).contains(lower)?null:matchingAlias(c.getLong(0),lower,stop);
+                            reasons.add("标签和别名　"+(alias==null?"":"别名 "+alias+" → ")+name);
+                        }
+                    }
+                }else{
+                    String p=GlobalSearch.pattern(spec.term);
+                    String sql="SELECT t.name,CASE WHEN t.name"+LIKE+" THEN NULL ELSE"
+                            +" (SELECT min(alias) FROM tag_aliases WHERE tag_id=t.id AND alias"+LIKE+") END"
+                            +TAG+" WHERE mt.media_id=? AND "+TAG_MATCH+" ORDER BY t.id";
+                    try(Cursor c=db.getReadableDatabase().rawQuery(sql,new String[]{p,p,idArg,p,p},stop)){
+                        while(c.moveToNext())reasons.add("标签和别名　"+(c.isNull(1)?"":"别名 "+c.getString(1)+" → ")+c.getString(0));
+                    }
                 }
             }else if(field==PATHS){
                 String word=spec.term.trim();

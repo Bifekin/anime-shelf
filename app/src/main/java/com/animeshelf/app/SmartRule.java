@@ -289,7 +289,7 @@ public class SmartRule {
     private static String condition(Condition c,List<String>a){
         String f=c.field,op=c.op,v=c.value==null?"":c.value.trim(),expr;
         if(QueryDefinition.fields.contains(f))return QueryDefinition.predicate(c,a);
-        if("origin".equals(f))return OriginStore.filter(v,a);
+        if("origin".equals(f))return OriginStore.filter(v,a,c.anchorTag==TagQueryPlan.POINT_LOOKUP);
         if("albumRef".equals(f))throw new IllegalArgumentException("需要从图库解析相册范围");
         if("unavailable".equals(f))throw new IllegalArgumentException("条件暂不可用："+v);
         if("queryScope".equals(f)){Sql source=SmartSource.where(c.value);a.addAll(source.args);return "("+source.where+")";}
@@ -306,7 +306,13 @@ public class SmartRule {
             a.add(v);a.add(v);
             return (neg?"NOT ":"")+"EXISTS(SELECT 1 FROM media_tags mt WHERE mt.media_id=m.id AND mt.tag_id IN (SELECT id FROM tags WHERE name=? UNION SELECT tag_id FROM tag_aliases WHERE alias=?))";
         }
-        if("albumId".equals(f)){a.add(v);return "neq".equals(op)?"NOT EXISTS(SELECT 1 FROM album_items ai WHERE ai.media_id=m.id AND ai.album_id=?)":"m.id IN(SELECT ai.media_id FROM album_items ai WHERE ai.album_id=?)";}
+        if("albumId".equals(f)){
+            a.add(v);
+            if("neq".equals(op))return "NOT EXISTS(SELECT 1 FROM album_items ai WHERE ai.media_id=m.id AND ai.album_id=?)";
+            return c.anchorTag==TagQueryPlan.POINT_LOOKUP
+                    ?"EXISTS(SELECT 1 FROM album_items ai WHERE ai.album_id=? AND ai.media_id=m.id)"
+                    :"m.id IN(SELECT ai.media_id FROM album_items ai WHERE ai.album_id=?)";
+        }
         if("orientation".equals(f)){
             List<String> comparisons=new ArrayList<>();for(String direction:orientationValues(c))comparisons.add("m.width"+("portrait".equals(direction)?"<":"landscape".equals(direction)?">":"=")+"m.height");
             return (Arrays.asList("neq","notIn").contains(op)?"NOT ":"")+"(m.width>0 AND m.height>0 AND ("+String.join(" OR ",comparisons)+"))";

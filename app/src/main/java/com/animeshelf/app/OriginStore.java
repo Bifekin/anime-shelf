@@ -113,16 +113,20 @@ final class OriginStore {
             return new ArrayList<>(keys);
         }catch(JSONException e){throw new IllegalArgumentException(e);}
     }
-    static String filter(String value,List<String> args){
+    static String filter(String value,List<String> args){return filter(value,args,false);}
+    static String filter(String value,List<String> args,boolean pointLookup){
         List<String> keys=keys(value);
         boolean unknown=keys.remove(UNKNOWN);
         List<String> clauses=new ArrayList<>();
         if(!keys.isEmpty()){
-            clauses.add("m.id IN(SELECT media_id FROM media_origin WHERE platform_key IN("
+            clauses.add((pointLookup?"EXISTS(SELECT 1 FROM media_origin o WHERE o.media_id=m.id AND o.platform_key IN("
+                    :"m.id IN(SELECT media_id FROM media_origin WHERE platform_key IN(")
                     +BulkMetadataEdit.marks(keys.size())+"))");
             args.addAll(keys);
         }
-        if(unknown)clauses.add("m.id NOT IN(SELECT media_id FROM media_origin WHERE platform_key IS NOT NULL)");
+        if(unknown)clauses.add(pointLookup
+                ?"NOT EXISTS(SELECT 1 FROM media_origin o WHERE o.media_id=m.id AND o.platform_key IS NOT NULL)"
+                :"m.id NOT IN(SELECT media_id FROM media_origin WHERE platform_key IS NOT NULL)");
         return "(m.is_video=0 AND ("+String.join(" OR ",clauses)+"))";
     }
 

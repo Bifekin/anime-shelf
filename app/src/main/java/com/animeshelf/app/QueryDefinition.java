@@ -92,7 +92,9 @@ final class QueryDefinition {
         return switch(c.field){
             case "tagGroup" -> {
                 args.add(c.value);
-                yield "m.id IN(SELECT mt.media_id FROM media_tags mt JOIN tag_group_items gi ON gi.tag_id=mt.tag_id WHERE gi.group_id=?)";
+                yield c.anchorTag==TagQueryPlan.POINT_LOOKUP
+                        ?"EXISTS(SELECT 1 FROM media_tags mt CROSS JOIN tag_group_items gi ON gi.group_id=? AND gi.tag_id=mt.tag_id WHERE mt.media_id=m.id)"
+                        :"m.id IN(SELECT mt.media_id FROM media_tags mt JOIN tag_group_items gi ON gi.tag_id=mt.tag_id WHERE gi.group_id=?)";
             }
             case "stack" -> ("none".equals(c.value)?"NOT ":"")+"(m.stack_id>0 AND m.offline=0 AND EXISTS(SELECT 1 FROM media_stacks s WHERE s.id=m.stack_id"
                     +("cover".equals(c.value)?" AND s.cover_media_id=m.id":"")+") AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=m.stack_id))";

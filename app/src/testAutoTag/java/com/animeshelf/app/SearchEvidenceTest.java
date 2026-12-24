@@ -133,6 +133,38 @@ public class SearchEvidenceTest {
         return String.join("\n",lines);
     }
 
+    static void assertPointLookupPlan(String plan,String requiredMediaAccess){
+        assertFalse("Unexpected table scan:\n"+plan,
+                java.util.regex.Pattern.compile("(?i)\\bSCAN\\s+(TABLE\\s+)?(media|m|media_tags|mt|tag_group_items|gi|album_items|ai|media_origin|o)\\b")
+                        .matcher(plan).find());
+        assertFalse("Unexpected table-backed LIST SUBQUERY:\n"+plan,
+                java.util.regex.Pattern.compile("(?i)LIST\\s+SUBQUERY[^\\n]*\\n\\s*(SEARCH|SCAN)\\b")
+                        .matcher(plan).find());
+        assertFalse("Unexpected tag-wide index lookup:\n"+plan,
+                plan.contains("idx_media_tags_tag_media"));
+        assertTrue("Expected "+requiredMediaAccess+" access on media:\n"+plan,
+                java.util.regex.Pattern.compile("(?i)SEARCH\\s+(TABLE\\s+)?media\\b.*"+java.util.regex.Pattern.quote(requiredMediaAccess))
+                        .matcher(plan).find());
+    }
+
+    private void assertParityAndPlan(SearchSpec query,int count,long[] ids,String label){
+        var uncached=session(query,count);
+        assertFalse(label+" uncached must not have cached ids",uncached.hasCachedMembers());
+        var bounds=uncached.boundsSql(stop);
+        var boundsArgs=new ArrayList<String>();boundsArgs.add("1");boundsArgs.addAll(bounds.args);
+        assertPointLookupPlan(
+                queryPlan("SELECT 1 FROM media m WHERE m.id=? AND ("+bounds.where+") LIMIT 1",boundsArgs),
+                "INTEGER PRIMARY KEY");
+        var cached=session(query,count);
+        cached.details(null,0,stop);
+        assertTrue(label+" cached must populate ids",cached.hasCachedMembers());
+        for(long id:ids){
+            assertEquals(label+" id="+id,cached.explain(id,stop),uncached.explain(id,stop));
+        }
+        uncached.release();
+        cached.release();
+    }
+
     @Test public void uncachedExplainAvoidsFullScanAndMatchesCached(){
         f.media(8);
         f.sql.execSQL("UPDATE media SET name=CASE WHEN id=1 THEN 'cover.jpg' WHEN id=2 THEN 'alt.png'"
@@ -143,66 +175,74 @@ public class SearchEvidenceTest {
         f.sql.execSQL("INSERT INTO media_stacks(id,cover_media_id,created_at,updated_at) VALUES(1,1,1,1)");
         f.sql.execSQL("INSERT INTO media_stack_items(media_id,stack_id,sort_order) VALUES(1,1,0),(2,1,1),(3,1,2),(4,1,3)");
         long tag=f.fixture.db.createTag("蓝发");
+        long tag2=f.fixture.db.createTag("双马尾");
+        long accented=f.fixture.db.createTag("Éclair");
         f.fixture.db.addTagToMedia(1,tag,"MANUAL",1);
+        f.fixture.db.addTagToMedia(1,tag2,"MANUAL",1);
+        f.fixture.db.addTagToMedia(5,tag2,"MANUAL",1);
+        f.fixture.db.addTagToMedia(1,accented,"MANUAL",1);
         f.sql.execSQL("INSERT INTO tag_groups(id,name) VALUES(1,'蓝发组')");
         f.sql.execSQL("INSERT INTO tag_group_items(group_id,tag_id) VALUES(1,"+tag+")");
+        long album=f.fixture.db.createAlbum("测试相册",null,false,null);
+        f.fixture.db.addToAlbum(album,List.of(1L));
 
+        long[] probeIds={1,2,3,4,5};
         var fileQuery=f.request(".j",FILES);
+        assertParityAndPlan(fileQuery,1,probeIds,"files");
         var uncached=session(fileQuery,1);
         var bounds=uncached.boundsSql(stop);
-        var boundsArgs=new ArrayList<String>();boundsArgs.add("1");boundsArgs.addAll(bounds.args);
-        String boundsPlan=queryPlan("SELECT 1 FROM media m WHERE m.id=? AND ("+bounds.where+") LIMIT 1",boundsArgs);
-        assertFalse(boundsPlan,boundsPlan.contains("SCAN media")||boundsPlan.contains("SCAN m"));
-        assertTrue(boundsPlan,boundsPlan.contains("INTEGER PRIMARY KEY"));
-
         var text=uncached.itemTextPredicate(stop);
         var sibArgs=new ArrayList<String>();sibArgs.add("1");sibArgs.add("2");sibArgs.addAll(bounds.args);sibArgs.addAll(text.args);
-        String siblingPlan=queryPlan("SELECT 1 FROM media m WHERE m.stack_id=? AND m.stack_id>0 AND m.id<>? AND ("
-                +bounds.where+") AND ("+text.where+") LIMIT 1",sibArgs);
-        assertFalse(siblingPlan,siblingPlan.contains("SCAN media")||siblingPlan.contains("SCAN m"));
-        assertTrue(siblingPlan,siblingPlan.contains("idx_media_stack"));
-
-        String cachedSiblingPlan=queryPlan("SELECT m.id FROM media m WHERE m.stack_id=? AND m.stack_id>0 AND m.id<>?",
-                List.of("1","2"));
-        assertFalse(cachedSiblingPlan,cachedSiblingPlan.contains("SCAN media")||cachedSiblingPlan.contains("SCAN m"));
-        assertTrue(cachedSiblingPlan,cachedSiblingPlan.contains("idx_media_stack"));
-
-        var cached=session(fileQuery,1);
-        cached.summary(stop,x->{});
-        for(long id:new long[]{1,2,3,4,5}){
-            assertEquals("id="+id,cached.explain(id,stop),uncached.explain(id,stop));
-        }
+        assertPointLookupPlan(
+                queryPlan("SELECT 1 FROM media m WHERE m.stack_id=? AND m.stack_id>0 AND m.id<>? AND ("
+                        +bounds.where+") AND ("+text.where+") LIMIT 1",sibArgs),
+                "idx_media_stack");
+        assertPointLookupPlan(
+                queryPlan("SELECT m.id FROM media m WHERE m.stack_id=? AND m.stack_id>0 AND m.id<>?",List.of("1","2")),
+                "idx_media_stack");
         assertEquals("文件名　cover.jpg",uncached.explain(1,stop));
         assertEquals(SearchEvidence.STACK_SIBLING,uncached.explain(2,stop));
         assertNull(uncached.explain(3,stop));
         assertNull(uncached.explain(4,stop));
         assertNull(uncached.explain(5,stop));
+        uncached.release();
 
-        var taggedQuery=f.request(".j",FILES);
-        taggedQuery.filters.put("tag:"+tag,"蓝发");
-        taggedQuery.filters.put("rating","5");
-        var uncachedFiltered=session(taggedQuery,1);
-        var fBounds=uncachedFiltered.boundsSql(stop);
-        var fArgs=new ArrayList<String>();fArgs.add("1");fArgs.addAll(fBounds.args);
-        String filteredPlan=queryPlan("SELECT 1 FROM media m WHERE m.id=? AND ("+fBounds.where+") LIMIT 1",fArgs);
-        assertFalse(filteredPlan,filteredPlan.contains("SCAN media")||filteredPlan.contains("SCAN m"));
-        assertFalse(filteredPlan,filteredPlan.contains("LIST SUBQUERY"));
-        assertTrue(filteredPlan,filteredPlan.contains("INTEGER PRIMARY KEY"));
+        var allTagsQuery=f.request(".j",FILES);
+        allTagsQuery.filters.put("tag:"+tag,"蓝发");
+        allTagsQuery.filters.put("tag:"+tag2,"双马尾");
+        allTagsQuery.filters.put("rating","5");
+        assertParityAndPlan(allTagsQuery,1,probeIds,"allTags");
 
-        var cachedFiltered=session(taggedQuery,1);
-        cachedFiltered.summary(stop,x->{});
-        for(long id:new long[]{1,2,3,4,5}){
-            assertEquals("filtered id="+id,cachedFiltered.explain(id,stop),uncachedFiltered.explain(id,stop));
-        }
+        var anyTagsQuery=f.request("",FILES);
+        anyTagsQuery.filters.put("tag:"+tag,"蓝发");
+        anyTagsQuery.filters.put("tag:"+tag2,"双马尾");
+        anyTagsQuery.filters.put("any","1");
+        assertParityAndPlan(anyTagsQuery,2,probeIds,"anyTags");
+
+        var tagGroupQuery=f.request("",FILES);
+        tagGroupQuery.filters.put("tagGroup:1","蓝发组");
+        assertParityAndPlan(tagGroupQuery,1,probeIds,"tagGroup");
+
+        var albumQuery=f.request("",FILES);
+        albumQuery.filters.put("album:"+album,"测试相册");
+        assertParityAndPlan(albumQuery,1,probeIds,"album");
+
+        var advancedText=new SmartRule();
+        advancedText.conditions.add(new SmartRule.Condition("mediaText","eq",
+                QueryDefinition.text(".j",EnumSet.of(FILES))));
+        var mediaTextQuery=new SearchSpec();
+        mediaTextQuery.replaceTree(advancedText);
+        assertParityAndPlan(mediaTextQuery,1,probeIds,"mediaText");
+
+        var accentedQuery=f.request("éclair",TAGS);
+        assertParityAndPlan(accentedQuery,1,probeIds,"accented");
 
         var legacyQuery=f.request("蓝发",GROUPS,TAGS);
         legacyQuery.legacy=true;
+        legacyQuery.filters.put("tagGroup:1","蓝发组");
+        assertParityAndPlan(legacyQuery,1,probeIds,"legacy");
         var uncachedLegacy=session(legacyQuery,1);
-        var cachedLegacy=session(legacyQuery,1);
-        cachedLegacy.summary(stop,x->{});
-        for(long id:new long[]{1,2,3,4,5}){
-            assertEquals("legacy id="+id,cachedLegacy.explain(id,stop),uncachedLegacy.explain(id,stop));
-        }
         assertTrue(uncachedLegacy.explain(1,stop).contains("标签组"));
+        uncachedLegacy.release();
     }
 }
