@@ -98,7 +98,7 @@ public class FeatureScaleTest {
             double[] light=new double[35],subset=new double[35],dict=new double[35];
             for(int i=0;i<35;i++){
                 long start=System.nanoTime();
-                assertEquals(1,f.lex.findNormalized("blue hair",256,f.stop).ids().length);
+                assertEquals(1,f.lex.findNormalized("blue hair",f.stop).ids().length);
                 dict[i]=ms(start);
                 start=System.nanoTime();var ids=rare.raw(f.fixture.db,f.stop);light[i]=ms(start);
                 assertEquals(100,ids.size());assertTrue(ids.stream().allMatch(id->id>n-100));

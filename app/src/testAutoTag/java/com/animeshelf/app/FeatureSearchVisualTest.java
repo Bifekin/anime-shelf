@@ -141,7 +141,79 @@ public class FeatureSearchVisualTest {
                 reports.submit(()->{}).get(15,TimeUnit.SECONDS);
                 capture(theme+"-more",root,width,height);
                 assertNull(ActivitySmokeTest.text(root,"按媒体属性查看图片"));
+
+                // Fallback notice visual check ("白" has exact role shiro, absent locally; add a white-contains feature on media 8)
+                int whiteContains=findFirstContains("白");
+                f.recognize(8,8,whiteContains);
+                LibrarySchema.bumpLibraryRevision(f.sql);
+                tabs.findViewWithTag("page:all").performClick();
+                var fbQuery=f.request("白",MODEL_FEATURES);
+                a.apply(fbQuery);
+                pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                assertEquals(1,pager.rawSearchCount());
+                assertTrue(status.getText().toString(),status.getText().toString().contains(FeatureSearch.FALLBACK_NOTICE));
+                capture(theme+"-fallback",root,width,height);
+
+                // Broad multi-page visual check ("蓝" across 45 local features -> Match page shows >40 features + "显示更多")
+                var blueIds=findContainsIds("蓝",45);
+                for(int i=10;i<55;i++){
+                    String uri="content://media/external_primary/images/media/"+i;
+                    f.sql.execSQL("INSERT INTO media(id,uri,name,size,date_modified,width,height) VALUES(?,?,?,1024,?,180,220)",
+                            new Object[]{i,uri,i+".jpg",i});
+                    f.recognize(i,i,blueIds.get(i-10));
+                }
+                LibrarySchema.bumpLibraryRevision(f.sql);
+                var broad=f.request("蓝",MODEL_FEATURES);
+                a.apply(broad);
+                pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                assertTrue(pager.rawSearchCount()>=45);
+                capture(theme+"-broad",root,width,height);
+                tabs.findViewWithTag("page:matches").performClick();
+                reports.submit(()->{}).get(15,TimeUnit.SECONDS);AssistReviewTest.settle();
+                reports.submit(()->{}).get(15,TimeUnit.SECONDS);AssistReviewTest.settle();
+                capture(theme+"-broad-matches",root,width,height);
             }finally{metrics.scaledDensity=old;}
+        }
+    }
+
+    private int findFirstContains(String term){
+        return f.lex.findContains(term,f.stop)[0];
+    }
+    private java.util.List<Integer> findContainsIds(String term,int count){
+        int[] ids=f.lex.find(term,f.stop).ids();
+        var out=new java.util.ArrayList<Integer>(count);
+        for(int i=0;i<Math.min(count,ids.length);i++)out.add(ids[i]);
+        return out;
+    }
+
+    @Test public void rapidTypingAndClearNeverBackfillsStaleResults()throws Exception{
+        var blueIds=findContainsIds("蓝",20);
+        for(int i=1;i<=9;i++)f.recognize(i,i,blueIds.get(i));
+        f.recognize(1,2,61); // exact 蓝发
+        LibrarySchema.bumpLibraryRevision(f.sql);
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var a=host.get();
+            PagedGrid pager=ReflectionHelpers.getField(a,"pager");
+            TextView status=ReflectionHelpers.getField(a,"status");
+            var q1=f.request("蓝",MODEL_FEATURES);
+            var q2=f.request("蓝发",MODEL_FEATURES);
+            var q3=f.request("",MODEL_FEATURES);
+            a.apply(q1);
+            a.apply(q2);
+            a.apply(q3);
+            pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals("",((SearchSpec)ReflectionHelpers.getField(a,"spec")).term);
+            // Final state after clearing term must not show stale results from "蓝" or "蓝发"
+            assertFalse(status.getText().toString().contains("2 张"));
+            // Now rapid switch: 蓝 -> 蓝发 (final valid query is 蓝发 -> exactly 2 images!)
+            a.apply(q1);
+            a.apply(q2);
+            pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(2,pager.rawSearchCount());
         }
     }
 

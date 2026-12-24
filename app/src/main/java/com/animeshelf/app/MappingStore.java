@@ -158,9 +158,15 @@ final class MappingStore {
                 null,stop)){
             if(!c.moveToFirst()||c.getInt(0)==0)return result;
         }
-        try(Cursor c=db.rawQuery("SELECT feature,tag_id FROM assist_mapping WHERE feature IN("
-                +BulkMetadataEdit.marks(keys.size())+")",keys.toArray(new String[0]),stop)){
-            while(c.moveToNext())result.put(c.getString(0),c.getLong(1));
+        List<String> keyList=new ArrayList<>(keys);
+        for(int start=0;start<keyList.size();start+=256){
+            if(stop!=null)stop.throwIfCanceled();
+            int end=Math.min(keyList.size(),start+256);
+            String[] slice=keyList.subList(start,end).toArray(new String[0]);
+            try(Cursor c=db.rawQuery("SELECT feature,tag_id FROM assist_mapping WHERE feature IN("
+                    +BulkMetadataEdit.marks(slice.length)+")",slice,stop)){
+                while(c.moveToNext())result.put(c.getString(0),c.getLong(1));
+            }
         }
         if(result.size()<keys.size()){
             // Use the same name-before-alias and lowest-ID rules as AssistRank.normalizedNames.

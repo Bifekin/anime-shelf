@@ -163,12 +163,13 @@ public class FeatureSearchTest {
         expect(request("我没有匹配的模型特征",MODEL_FEATURES));
         assertTrue(lex.find("女仆",stop).ids().length>=2);
         assertArrayEquals(new int[]{61},lex.find("blue hair",stop).ids());
-        assertThrows(IllegalArgumentException.class,()->lex.find("a",stop));
+        assertTrue(lex.find("a",stop).ids().length>FeatureLexicon.LIMIT);
+        assertFalse(lex.find("a",stop).exact());
+        assertTrue(lex.find("蓝",stop).ids().length>FeatureLexicon.LIMIT);
+        assertFalse(lex.find("蓝",stop).exact());
         assertTrue(lex.find("白",stop).exact());
-        for(int limit:new int[]{128,256,512}){
-            assertTrue(lex.findNormalized("blue hair",limit,stop).exact());
-            assertThrows(IllegalArgumentException.class,()->lex.findNormalized("a",limit,stop));
-        }
+        assertTrue(lex.findNormalized("blue hair",stop).exact());
+        assertTrue(lex.findNormalized("a",stop).ids().length>FeatureLexicon.LIMIT);
     }
     @Test public void fixedSnapshotAllowsEditsAndOnlyPrunesLostAccess()throws Exception{
         media(5);recognize(1,2,61);
@@ -263,8 +264,8 @@ public class FeatureSearchTest {
         assertEquals(words.length,expected.size());assertFalse(expected.contains(1L));
         assertTrue(expected.contains(words.length+1L));
         assertEquals(new HashSet<>(expected),new HashSet<>(q.query().ids(fixture.db)));
-        assertThrows(IllegalArgumentException.class,()->lex.findNormalized("蓝色",128,stop));
-        assertArrayEquals(lex.findNormalized("蓝色",512,stop).ids(),lex.find("蓝色",stop).ids());
+        assertArrayEquals(lex.findNormalized("蓝色",stop).ids(),lex.find("蓝色",stop).ids());
+        assertTrue(lex.find("蓝色",stop).ids().length>128);
         assertFalse(lex.find("蓝色",stop).exact());
         var artist=Arrays.stream(lex.words).filter(AssistRank::artist).findFirst().orElseThrow();
         assertTrue(Arrays.stream(lex.find(artist.key,stop).ids()).anyMatch(x->x==artist.id));

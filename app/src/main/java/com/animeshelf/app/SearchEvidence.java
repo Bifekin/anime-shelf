@@ -19,6 +19,7 @@ final class SearchEvidence {
     private final AppDatabase db;
     private volatile boolean expired;
     private volatile long[] ids;
+    private volatile List<Row> modelDetails;
     private volatile SmartRule.Sql itemBounds;
     private final int count;
     private final java.time.LocalDate today=java.time.LocalDate.now();
@@ -91,7 +92,7 @@ final class SearchEvidence {
                 for(int i=0;i<members.length;i++)if(features.hasModel(members[i]))bits.set(i);
             }else{
                 int word=Integer.parseInt(value);
-                features.eachPost(stop,(id,f)->{if(f==word)set(bits,id);});
+                features.eachPostForFeature(word,stop,id->set(bits,id));
             }
             return bits;
         }
@@ -145,11 +146,18 @@ final class SearchEvidence {
     List<Row> details(Category f,int offset,CancellationSignal stop){
         check();members(stop);
         if(f==MODEL_FEATURES){
-            Map<Integer,Integer> sizes=new HashMap<>();
-            features.eachPost(stop,(id,word)->sizes.merge(word,1,Integer::sum));
-            return sizes.entrySet().stream().map(e->new Row(f,""+e.getKey(),features.describe(e.getKey()),e.getValue()))
-                    .sorted(Comparator.comparingInt(Row::size).reversed().thenComparing(Row::title).thenComparing(Row::value))
-                    .skip(offset).limit(41).collect(java.util.stream.Collectors.toList());
+            List<Row> cached=modelDetails;
+            if(cached==null){
+                Map<Integer,Integer> sizes=new HashMap<>();
+                features.eachPost(stop,(id,word)->sizes.merge(word,1,Integer::sum));
+                cached=sizes.entrySet().stream().map(e->new Row(f,""+e.getKey(),features.describe(e.getKey()),e.getValue()))
+                        .sorted(Comparator.comparingInt(Row::size).reversed().thenComparing(Row::title).thenComparing(Row::value))
+                        .collect(java.util.stream.Collectors.toList());
+                check();
+                modelDetails=cached;
+            }
+            if(offset>=cached.size())return List.of();
+            return new ArrayList<>(cached.subList(offset,Math.min(cached.size(),offset+41)));
         }
         List<Row> rows=new ArrayList<>();
         if(f==null){
