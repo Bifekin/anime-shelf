@@ -735,6 +735,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         TagEditorActivity.open(this,java.util.Collections.singletonList(media.id),index>0?ids[index-1]:0,false);
     }
 
+    boolean showingSearchItem(long id){return media!=null&&media.id==id&&!searchPreview&&!stopped&&!isFinishing()&&!isDestroyed();}
     private void info(){
         if(media!=null&&!searchPreview)MediaDetails.show(this,media.id);
     }

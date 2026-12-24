@@ -149,22 +149,12 @@ final class SearchSpec {
                 }
             }
             if(fields.contains(Category.STATUS)){
-                switch(word){
-                    case "未评分" -> branches.add("SELECT id FROM media WHERE rating=0");
-                    case "五星" -> branches.add("SELECT id FROM media WHERE rating=5");
-                    case "横图" -> branches.add("SELECT id FROM media WHERE width>height AND height>0");
-                    case "竖图" -> branches.add("SELECT id FROM media WHERE height>width AND width>0");
-                    case "方图" -> branches.add("SELECT id FROM media WHERE height=width AND width>0");
-                }
-                var config=OriginStore.config(sql);
-                if(config.enabled){
-                    var keys=new ArrayList<String>();
-                    for(String key:config.keys(false))if(!config.disabled.contains(key)
-                            &&config.label(db.context(),key).toLowerCase(Locale.ROOT).contains(word.toLowerCase(Locale.ROOT)))keys.add(key);
-                    if(!keys.isEmpty()){
-                        branches.add("SELECT media_id FROM media_origin WHERE platform_key IN ("+BulkMetadataEdit.marks(keys.size())+")");
-                        args.addAll(keys);
-                    }
+                String extra=statusExtra(word);
+                if(extra!=null)branches.add("SELECT id FROM media WHERE "+extra);
+                var keys=originKeys(db,word);
+                if(!keys.isEmpty()){
+                    branches.add("SELECT media_id FROM media_origin WHERE platform_key IN ("+BulkMetadataEdit.marks(keys.size())+")");
+                    args.addAll(keys);
                 }
             }
             if(branches.size()>400)throw new IllegalArgumentException("命中相册过多，请缩小范围");
@@ -305,6 +295,26 @@ final class SearchSpec {
         }
         if(!rule.conditions.isEmpty()||!rule.groups.isEmpty()||converting)rule.validate();
         return rule;
+    }
+    static String statusExtra(String word){
+        return switch(word){
+            case "未评分" -> "rating=0";
+            case "五星" -> "rating=5";
+            case "横图" -> "width>height AND height>0";
+            case "竖图" -> "height>width AND width>0";
+            case "方图" -> "height=width AND width>0";
+            default -> null;
+        };
+    }
+    static List<String> originKeys(AppDatabase db,String word){
+        var config=OriginStore.config(db.getReadableDatabase());
+        if(config.enabled){
+            var keys=new ArrayList<String>();
+            for(String key:config.keys(false))if(!config.disabled.contains(key)
+                    &&config.label(db.context(),key).toLowerCase(Locale.ROOT).contains(word.toLowerCase(Locale.ROOT)))keys.add(key);
+            return keys;
+        }
+        return List.of();
     }
     List<Long> raw(AppDatabase db,CancellationSignal cancel){
         // A fresh feature request checks permissions while collecting the complete distinct set.

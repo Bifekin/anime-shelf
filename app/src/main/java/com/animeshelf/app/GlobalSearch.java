@@ -465,8 +465,12 @@ final class GlobalSearch {
     }
 
     static LibraryQuery snapshotIds(AppDatabase db,Collection<Long> ids,CancellationSignal signal,FeatureSearch features){
+        return snapshotSubset(db,ids,signal,features==null?Set.of():features.modelSelection());
+    }
+
+    static LibraryQuery snapshotSubset(AppDatabase db,Collection<Long> ids,CancellationSignal signal,Set<Long> protectedIds){
         SQLiteDatabase sql=db.getWritableDatabase();
-        String token=(features==null?"":features.snapshotPrefix())+UUID.randomUUID();
+        String token=(protectedIds.isEmpty()?"":protectedIds.size()==ids.size()?"features:":"mixed:")+UUID.randomUUID();
         long now=System.currentTimeMillis();
         Set<Long> unique=new LinkedHashSet<>();
         if(ids!=null){
@@ -478,8 +482,8 @@ final class GlobalSearch {
         try{
             sql.delete("global_search_media","created<?",new String[]{Long.toString(now-SelectionStore.MAX_AGE)});
             if(!unique.isEmpty())saveMatches(sql,token,now,unique,signal);
-            if(features!=null&&token.startsWith("mixed:"))
-                saveMatches(sql,token+"#model",now,features.modelSelection(),signal);
+            if(!unique.containsAll(protectedIds))throw new IllegalArgumentException("选区已变化");
+            if(token.startsWith("mixed:"))saveMatches(sql,token+"#model",now,protectedIds,signal);
             signal.throwIfCanceled();
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
@@ -656,6 +660,23 @@ final class GlobalSearch {
         if(cancellation!=null)cancellation.throwIfCanceled();
     }
 
+    static SmartRule.Sql predicateForItem(AppDatabase db,Category field,String word,CancellationSignal stop){
+        String pattern=pattern(word);
+        if(field==Category.MODELS)return predicate(db.getReadableDatabase(),field,word,pattern,null,null,stop);
+        if(field!=Category.STATUS)return new SmartRule.Sql(field.predicate,Arrays.asList(field.args(pattern)));
+        var parts=new ArrayList<String>();
+        var args=new ArrayList<String>();
+        if(canMatchStatus(word)){parts.add(field.predicate);args.add(pattern);}
+        String extra=SearchSpec.statusExtra(word);
+        if(extra!=null)parts.add(extra);
+        var keys=SearchSpec.originKeys(db,word);
+        if(!keys.isEmpty()){
+            parts.add("EXISTS(SELECT 1 FROM media_origin o WHERE o.media_id=m.id AND o.platform_key IN ("+
+                    BulkMetadataEdit.marks(keys.size())+"))");
+            args.addAll(keys);
+        }
+        return parts.isEmpty()?null:new SmartRule.Sql(String.join(" OR ",parts),args);
+    }
     private static String models(String term){
         String keyword=term.trim().toLowerCase(Locale.ROOT);
         StringJoiner matches=new StringJoiner(" OR ","(",")").setEmptyValue("");

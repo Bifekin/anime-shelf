@@ -77,7 +77,15 @@ final class SearchEditors {
         ActionStyle.compactSize(b,0,32);
     }
     private SearchWrap section(LinearLayout box,String title){
-        if(title!=null)caption(box,title);
+        if(title!=null){
+            var header=line(box);
+            caption(header,title);
+            if(!panel.display){
+                TextView hint=ui.text(title.equals(ui.title("stack"))?"单选":"可多选",11,ui.muted,false);
+                hint.setGravity(Gravity.END);
+                header.addView(hint,new LinearLayout.LayoutParams(0,-2,1));
+            }
+        }
         SearchWrap wrap=new SearchWrap(host);box.addView(wrap);
         return wrap;
     }
@@ -88,7 +96,16 @@ final class SearchEditors {
         b.setButtonDrawable(null);b.setStateListAnimator(null);b.setIncludeFontPadding(false);
         b.setOnClickListener(v->{change.run();refresh();});
         row.addView(b,new LinearLayout.LayoutParams(-2,-2));
-        bindings.add(()->ui.choice(b,selected.getAsBoolean()));
+        bindings.add(new Runnable(){
+            Boolean last;
+            public void run(){
+                boolean value=selected.getAsBoolean();
+                if(last!=null&&last==value&&b.isChecked()==value)return;
+                last=value;
+                if(multiple)ui.choice(b,value);
+                else ui.radio((RadioButton)b,value);
+            }
+        });
         return b;
     }
     private void flag(LinearLayout box,String key){
@@ -121,7 +138,7 @@ final class SearchEditors {
             }
             case "Extension" -> {
                 input(line(box),"extension",str(R.string.sv_format),"");
-                for(String ext:List.of("JPG","PNG","WEBP","GIF"))
+                for(String ext:List.of("JPG","PNG","WEBP","GIF","MP4"))
                     preset(box,ext,key,ext.toLowerCase(Locale.ROOT),"");
             }
         }
@@ -199,7 +216,7 @@ final class SearchEditors {
         }
 
         TextView tip=ui.text(spec.legacy?"长按只选该字段，再次长按恢复常规字段。切换新版后可查模型特征。"
-                :"长按只选一项，再长按恢复常规字段。\n模型特征查原文和中文译名，无需先打标。",
+                :"可多选。长按只选一项，再长按恢复常规字段。\n模型特征查原文和中文译名，无需先打标。",
                 12,ui.muted,false);
         tip.setPadding(0,ui.dp(6),0,ui.dp(2));
         box.addView(tip);

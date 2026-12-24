@@ -52,6 +52,25 @@ final class SearchStyle {
         input.setBackground(background);
         input.setPadding(dp(12),0,dp(12),0);input.setMinimumHeight(dp(48));
     }
+    void radio(android.widget.RadioButton b,boolean active){
+        b.setButtonDrawable(null);b.setStateListAnimator(null);
+        b.setChecked(active);b.setSelected(active);
+        b.setTextSize(13);b.setTypeface(TagChipStyle.TYPEFACE);
+        b.setTextColor(active?accent:ink);
+        b.setBackgroundTintList(null);
+        b.setBackground(ActionStyle.feedback(shape(0,4,0),0,accent,dp(4)));
+        b.setPadding(dp(3),0,dp(3),0);
+        ActionStyle.compactSize(b,0,30);
+        var ring=shape(0,7,0);
+        ring.setShape(GradientDrawable.OVAL);
+        ring.setStroke(dp(2),active?accent:muted);
+        var dot=shape(active?accent:0,4,0);
+        dot.setShape(GradientDrawable.OVAL);
+        var mark=new android.graphics.drawable.LayerDrawable(new Drawable[]{ring,dot});
+        mark.setLayerInset(1,dp(4),dp(4),dp(4),dp(4));
+        mark.setBounds(0,0,dp(14),dp(14));
+        b.setCompoundDrawablesRelative(mark,null,null,null);b.setCompoundDrawablePadding(dp(5));
+    }
     void choice(TextView b,boolean active){
         ActionStyle.choice(b,active);
     }

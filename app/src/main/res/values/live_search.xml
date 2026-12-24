@@ -4,8 +4,10 @@
     <string name="live_search_clear">清空文字</string>
     <string name="live_search_filter">筛选</string>
     <string name="live_search_manage">管理</string>
-    <string name="live_search_more">排序、匹配依据与保存搜索</string>
-    <string name="live_search_tabs">综合|图片|标签|相册|文件夹|更多</string>
+    <string name="live_search_more">排序与保存搜索</string>
+    <string name="live_search_counting">%1$s · 正在统计…</string>
+    <string name="live_search_retry">%1$s · 点此重试</string>
+    <string name="live_search_tabs">综合|标签|相册|文件夹|匹配</string>
     <string name="live_search_empty">没有匹配图片</string>
     <string name="live_search_loading">继续匹配中…</string>
     <string name="live_search_no_hits">没有匹配实体</string>
@@ -20,7 +22,6 @@
     <string name="live_search_plain">平铺所有命中</string>
     <string name="live_search_fold">折叠堆叠</string>
     <string name="live_search_all">全选当前结果项</string>
-    <string name="live_search_why">首个可见图片的匹配依据</string>
     <string name="sf_endpoint">%1$s · %2$s</string>
     <string name="live_search_remove">"删除 "</string>
     <string name="live_search_add">"加入条件 "</string>

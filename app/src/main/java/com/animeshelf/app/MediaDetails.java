@@ -101,13 +101,22 @@ final class MediaDetails {
     static void show(Activity activity,long id){show(activity,id,LibraryQuery.parse(activity.getIntent().getStringExtra("query")));}
 
     static void show(Activity activity,long id,LibraryQuery scope){
+        SearchEvidence request=SearchEvidence.get(activity.getIntent());
         TaskUi.load(activity,activity.getString(R.string.details_loading),()->{
             AppDatabase db=AppDatabase.get(activity);
             Models.MediaItem item=db.getMedia(id);
             if(item==null)throw new IOException(activity.getString(R.string.details_unreadable));
-            if(item.stackId>0&&scope.foldStacks)item.stackVisibleCount=scope.stackCounts(db,List.of(item.stackId)).getOrDefault(item.stackId,1);
+            if(item.stackId>0&&scope.foldStacks){
+                boolean model=scope.rule.startsWith("live:")&&SearchSpec.parse(scope.rule.substring(5)).modelSearch();
+                if(model&&request!=null)scope.feature=request.features;
+                if(!model||scope.feature!=null)try{
+                    item.stackVisibleCount=scope.stackCounts(db,List.of(item.stackId)).getOrDefault(item.stackId,1);
+                }catch(IllegalStateException stale){if(!model)throw stale;}
+            }
             return read(activity,db,item);
-        },details->details.show(activity));
+        },details->{
+            if(!(activity instanceof ViewerActivity v)||v.showingSearchItem(id))details.show(activity);
+        });
     }
 
     private static String formatRatingDisplay(Context context,int rating){
@@ -344,6 +353,10 @@ final class MediaDetails {
                 .setNeutralButton("复制",null).setPositiveButton(activity.getString(R.string.common_close),null).create();
         DisplayOptions.plain(dialog);
         dialog.show();
+        if(activity instanceof ViewerActivity viewer){
+            SearchEvidence evidence=SearchEvidence.get(activity.getIntent());
+            if(evidence!=null)searchBlock(viewer,basicPane,evidence);
+        }
         if(!video) {
             android.widget.LinearLayout card=basicPane.findViewWithTag("details_file_card");
             OriginUi.detail(activity,dialog,card,mediaId);
@@ -363,6 +376,55 @@ final class MediaDetails {
         if(copy!=null)copy.setOnClickListener(v->{
             copyText(activity,name,currentPage[0]==1?advanced:basic);
             Ui.toast(activity,"已复制详情");
+        });
+    }
+
+    private void searchBlock(ViewerActivity viewer,LinearLayout pane,SearchEvidence evidence){
+        var stop=new android.os.CancellationSignal();
+        var anchor=new View(viewer);
+        pane.addView(anchor,0,new LinearLayout.LayoutParams(0,0));
+        anchor.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+            public void onViewAttachedToWindow(View v){}
+            public void onViewDetachedFromWindow(View v){stop.cancel();}
+        });
+        TaskUi.interactionWorker.execute(()->{
+            String result;
+            try{result=evidence.explain(mediaId,stop);}
+            catch(RuntimeException expired){return;}
+            viewer.runOnUiThread(()->{
+                if(stop.isCanceled()||!anchor.isAttachedToWindow()||!viewer.showingSearchItem(mediaId)||!evidence.active())return;
+                var spec=evidence.spec;var ui=new SearchStyle(viewer);
+                var section=card(viewer);
+                section.addView(cardHeading(viewer,"本次搜索命中"+(spec.term.isBlank()?"":" · "+spec.term.trim())));
+                if(!result.isEmpty()){
+                    TextView reasons=ui.text(result,14,ui.ink,false);
+                    String word=spec.term.trim();
+                    if(!word.isEmpty()){
+                        var styled=new android.text.SpannableString(result);
+                        var hits=java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(word),
+                                java.util.regex.Pattern.CASE_INSENSITIVE|java.util.regex.Pattern.UNICODE_CASE).matcher(result);
+                        while(hits.find())styled.setSpan(new android.text.style.ForegroundColorSpan(ui.accent),
+                                hits.start(),hits.end(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        reasons.setText(styled);
+                    }
+                    reasons.setMaxLines(2);section.addView(reasons);
+                    reasons.post(()->{
+                        var layout=reasons.getLayout();
+                        boolean clipped=layout!=null&&layout.getLineCount()>0
+                                &&layout.getLineEnd(layout.getLineCount()-1)<result.length();
+                        if(clipped||reasons.getLineCount()>2||result.split("\\n").length>2){
+                            var more=ui.action(section,"展开全部",()->reasons.setMaxLines(Integer.MAX_VALUE));
+                            more.setOnClickListener(v->{reasons.setMaxLines(Integer.MAX_VALUE);more.setVisibility(View.GONE);});
+                        }
+                    });
+                }
+                var draft=new SearchDraft(spec);
+                StringJoiner filters=new StringJoiner(" · ");
+                for(String field:SearchDraft.items(spec))if(!field.equals(SearchDraft.FIELDS))filters.add(ui.label(draft,field));
+                if(!spec.advanced.isEmpty())filters.add("组合条件");
+                if(filters.length()>0)section.addView(ui.text("已限定　"+filters,13,ui.muted,false));
+                if(!result.isEmpty()||filters.length()>0)pane.addView(section,0);
+            });
         });
     }
 

@@ -18,6 +18,7 @@ final class FeatureSearch {
     private final String postings;
     private final List<String> keys;
     private final long[] modelIds, allIds;
+    private final SmartRule.Sql ordinary;
 
     static FeatureSearch prepare(AppDatabase library,SearchSpec spec,CancellationSignal stop,Consumer<String> notify){
         stop.throwIfCanceled();
@@ -42,7 +43,7 @@ final class FeatureSearch {
         text.fields.addAll(spec.fields);
         text.fields.remove(GlobalSearch.Category.MODEL_FEATURES);
         text.fields.removeIf(GlobalSearch.Category::entity);
-        SmartRule.Sql ordinary=text.fields.isEmpty()?null:text.compile(library,stop);
+        ordinary=text.fields.isEmpty()?null:text.compile(library,stop);
         generation=found.ids().length==0?null:FeatureIndex.ensure(store,lexicon,stop,notify);
         revision=AssistRecommendationCache.reviewRevision(store);
         access=new MappingReadAccess(library.appContext());
@@ -152,6 +153,30 @@ final class FeatureSearch {
         return ids;
     }
 
+    FeatureSearch recheck(SearchSpec spec,CancellationSignal stop){
+        check();
+        FeatureSearch latest=prepare(store.library,spec,stop,null);
+        if(!Arrays.equals(allIds,latest.allIds)||!Arrays.equals(modelIds,latest.modelIds))
+            throw SearchEvidence.changed();
+        check();
+        return latest;
+    }
+    // Only model-exclusive hits need extra read guards for a union or a distribution row.
+    Set<Long> exclusive(CancellationSignal stop){
+        var protectedIds=modelSelection();
+        if(ordinary!=null&&!protectedIds.isEmpty()){
+            try(var scan=IndexWindow.open(store.library,"SELECT m.id FROM "+GlobalSearch.mediaSource(ordinary)
+                    +" WHERE "+ordinary.where,ordinary.args.toArray(new String[0]),stop)){
+                while(scan.rows.moveToNext()){
+                    stop.throwIfCanceled();
+                    protectedIds.remove(scan.rows.getLong(0));
+                }
+            }
+        }
+        check();
+        return protectedIds;
+    }
+
     void requireSame(List<Long> ids){
         check();
         if(ids.size()!=allIds.length||!Arrays.equals(allIds,ids.stream().mapToLong(Long::longValue).sorted().toArray()))
@@ -176,6 +201,23 @@ final class FeatureSearch {
         return result.length()==0?"":"模型特征\n"+result;
     }
 
+    int modelCount(){return modelIds.length;}
+    boolean hasModel(long id){return Arrays.binarySearch(modelIds,id)>=0;}
+    long[] members(){return allIds.clone();}
+    void eachPost(CancellationSignal stop,java.util.function.BiConsumer<Long,Integer> accept){
+        if(modelIds.length==0)return;
+        check();
+        try(IndexWindow window=IndexWindow.open(store.library,postings.replace("%s","p.media_id,p.feature_id"),
+                keys.toArray(new String[0]),stop)){
+            while(window.rows.moveToNext()){
+                stop.throwIfCanceled();
+                long id=window.rows.getLong(0);
+                if(hasModel(id))accept.accept(id,window.rows.getInt(1));
+            }
+        }
+        check();
+    }
+    String describe(int id){return lexicon.describe(id);}
     String snapshotPrefix(){
         return modelIds.length==0?"":modelIds.length==allIds.length?"features:":"mixed:";
     }

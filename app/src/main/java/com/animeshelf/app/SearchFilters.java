@@ -17,7 +17,7 @@ final class SearchFilters {
     private final ScrollView scroll;
     private final LinearLayout body,advanced;
     private final Button apply;
-    private final boolean display;
+    final boolean display;
     private final Map<String,Header> rows=new LinkedHashMap<>();
     private final SearchEditors editors;
     private String expanded;

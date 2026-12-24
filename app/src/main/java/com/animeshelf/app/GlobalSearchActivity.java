@@ -45,7 +45,30 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     private MediaAdapter adapter;
     private PagedGrid pager;
     private CancellationSignal signal,opening;
-    private int tab,generation;
+    private int tab,generation,matchY,reportGeneration=-1;
+    private Bundle restoredGroups;
+    private final Set<GlobalSearch.Category> loadingGroups=new HashSet<>();
+    private Bundle groupState(){
+        var state=new Bundle();
+        for(var f:expanded)state.putInt(f==null?"distribution":f.name(),full.contains(f)?offsets.getOrDefault(f,0):-1);
+        return state;
+    }
+    private static final int MATCH=5;
+    private static final int[] PAGE_CODES={0,2,3,4,MATCH};
+    private static final String[] PAGE_KEYS={"all","tags","albums","folders","matches"};
+    private final ExecutorService reportWorker=Executors.newSingleThreadExecutor();
+    private SearchEvidence evidence;
+    private SearchEvidence.Summary summary;
+    private final Set<GlobalSearch.Category> expanded=new HashSet<>(),full=new HashSet<>();
+    private final Map<GlobalSearch.Category,List<SearchEvidence.Row>> pages=new HashMap<>();
+    private final Map<GlobalSearch.Category,Integer> offsets=new HashMap<>();
+    private static int restoredPage(Bundle state){
+        if(state.containsKey("page")){
+            for(int i=0;i<PAGE_KEYS.length;i++)if(PAGE_KEYS[i].equals(state.getString("page")))return PAGE_CODES[i];
+            return 0;
+        }
+        int old=state.getInt("tab");return old>=2&&old<=MATCH?old:0;
+    }
     private boolean binding,focus,dispatched,ready,stopped,scrolled,suggested;
     private PagedGrid.Position anchor;
     private long lastViewed;
@@ -90,7 +113,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         originalRule=getIntent().getStringExtra("tree");
         returnDraft=getIntent().getBooleanExtra("returnDraft",false);
         if(state!=null){
-            spec=SearchSpec.parse(state.getString("spec"));tab=state.getInt("tab");
+            spec=SearchSpec.parse(state.getString("spec"));tab=restoredPage(state);matchY=state.getInt("matchY");restoredGroups=state.getBundle("matchGroups");
             if(state.containsKey("ids"))anchor=new PagedGrid.Position(state.getLongArray("ids"),state.getInt("at"),-1,state.getInt("y"));
         }else{
             // Search inherits display defaults but must not migrate the gallery preferences.
@@ -210,6 +233,8 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             ready=true;
             inlineStacks=pager.isInlineExpandAll();
             spec.fold=pager.query.foldStacks;
+            if(tab==MATCH){matches();return;}
+            if(tab!=0)return;
             status.setText(resultStatus());
             open.setEnabled(count>0&&opening==null);
             grid.setVisibility(View.VISIBLE);
@@ -222,7 +247,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
                 else Ui.toast(this,"匹配范围已变化，请重新选择");
             }
         });
-        pager.searchProgress=status::setText;
+        pager.searchProgress=text->{if(tab==0||tab==MATCH)status.setText(text);};
         pager.deferSearchIndex=resume->{
             if(stopped)return;
             if(ready||pendingPick>0){resume.run();return;}
@@ -240,7 +265,8 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             }
             status.setText((spec.modelSearch()?"":error instanceof IllegalArgumentException?"条件失效 · ":"查询失败 · ")+SidecarManager.message(error));});
         status.setOnClickListener(v->{
-            if(!ready&&pager.firstSearchRevision!=null)resumeIndex();
+            if(tab==MATCH&&ready&&summary==null){changed();dispatch();}
+            else if(!ready&&pager.firstSearchRevision!=null)resumeIndex();
             else if(!ready){changed();dispatch();}
         });
         grid.setOnMediaClickListener(pos->openResult(pos,false));
@@ -314,6 +340,10 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     private void changed(){changed(false);}
     private void changed(boolean textOnly){
         PerformanceBudget.interaction();
+        if(evidence!=null)evidence.release();
+        evidence=null;summary=null;pages.clear();offsets.clear();expanded.clear();full.clear();
+        loadingGroups.clear();
+        if(textOnly){matchY=0;restoredGroups=null;}
         cancel();signal=new CancellationSignal();viewerToken=null;
         ready=false;dispatched=false;scrolled=false;suggested=false;
         SearchDraft.normalize(spec);
@@ -397,21 +427,17 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         if(!spec.active())return;
         String[] names=getString(R.string.live_search_tabs).split("[|]");
         for(int i=0;i<names.length;i++){
-            int target=i;
-            Button b=button(tabs,names[i],()->{
-                if(tab==target)return;
-                if(tab<=1&&ready)anchor=pager.position();
-                tab=target;changed();dispatch();
-            });
+            int target=PAGE_CODES[i];
+            Button b=button(tabs,names[i],()->switchPage(target));b.setTag("page:"+PAGE_KEYS[i]);
             ActionStyle.icon(b);
             b.setPadding(ui.dp(2),0,ui.dp(2),0);b.setTextSize(ui.narrow?13:14);
             b.setMinHeight(ui.dp(45));b.setMinimumHeight(ui.dp(45));b.setMinWidth(ui.dp(48));
             b.setSingleLine();
             // At larger text scales keep each label intact and let the tab strip scroll.
             b.setLayoutParams(new LinearLayout.LayoutParams(ui.large?-2:0,-2,1));
-            b.setSelected(tab==i);b.setTextColor(tab==i?ui.accent:ui.muted);
-            b.setTypeface(tab==i?android.graphics.Typeface.DEFAULT_BOLD:android.graphics.Typeface.DEFAULT);
-            if(tab==i){
+            b.setSelected(tab==target);b.setTextColor(tab==target?ui.accent:ui.muted);
+            b.setTypeface(tab==target?android.graphics.Typeface.DEFAULT_BOLD:android.graphics.Typeface.DEFAULT);
+            if(tab==target){
                 var underline=new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{
                         ui.shape(ui.accent,2,0)});
                 underline.setLayerSize(0,ui.dp(25),ui.dp(3));underline.setLayerGravity(0,Gravity.CENTER_HORIZONTAL|Gravity.BOTTOM);
@@ -425,10 +451,10 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         if(composing()){handler.removeCallbacks(dispatch);handler.postDelayed(dispatch,90);return;}
         dispatched=true;
         suggest();
-        if(tab<=1){pager.load(spec.query(),anchor,inlineStacks&&spec.fold);anchor=null;}
+        if(tab==0||tab==MATCH){pager.load(spec.query(),anchor,inlineStacks&&spec.fold);anchor=null;}
     }
     private void suggest(){
-        if(suggested||tab==1||tab==0&&spec.term.trim().isEmpty())return;
+        if(suggested||tab==MATCH||tab==0&&spec.term.trim().isEmpty())return;
         suggested=true;
         int n=generation,category=tab;
         CancellationSignal token=signal;
@@ -756,7 +782,6 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         }else{
             items.add(4,94,5,ready?"无可展开的堆叠":"等待图片结果").setEnabled(false);
         }
-        items.add(2,2,10,R.string.live_search_why).setOnMenuItemClickListener(item->{explain();return true;});
         items.add(2,3,11,"组合条件").setOnMenuItemClickListener(item->{advanced();return true;});
         items.add(3,4,20,returnDraft?"应用到相册草稿":"保存为智能相册")
                 .setOnMenuItemClickListener(item->{saveQuery();return true;});
@@ -768,35 +793,208 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         });
         popup.show();
     }
-    private void explain(){
-        int at=grid.firstMediaPosition();
-        if(!ready||at<0||at>=adapter.getCount()){Ui.toast(this,"请先打开图片结果");return;}
-        long id=adapter.getItem(at).id;
-        FeatureSearch features=pager.query.feature;
-        String json=spec.json();
-        runAction(cancel->{
-            SearchSpec one=SearchSpec.parse(json);
-            StringJoiner labels=new StringJoiner(features==null?"、":"\n");
-            if(!one.term.trim().isEmpty())for(var field:EnumSet.copyOf(one.fields)){
-                if(field==GlobalSearch.Category.MODEL_FEATURES){
-                    if(features!=null){
-                        String reason=features.explain(id,cancel);
-                        if(!reason.isEmpty())labels.add(reason);
+    private void switchPage(int target){
+        if(tab==target||opening!=null)return;
+        if(tab==MATCH)matchY=scroll.getScrollY();
+        boolean reuse=dispatched&&(tab==0||tab==MATCH)&&(target==0||target==MATCH);
+        tab=target;
+        clearPick();loadingGroups.clear();
+        if(!reuse&&(!ready||!dispatched)){changed();dispatch();return;}
+        ++generation;
+        if(signal!=null)signal.cancel();
+        signal=new CancellationSignal();suggested=false;
+        suggestions.removeAllViews();showStrip(suggestions,false);list.removeAllViews();
+        controls();
+        scroll.setVisibility(tab==0?View.GONE:View.VISIBLE);
+        grid.setVisibility(tab==0&&ready?View.VISIBLE:View.GONE);
+        open.setVisibility(tab==0?View.VISIBLE:View.GONE);
+        status.setText(tab==0&&ready?resultStatus():"正在查找…");
+        open.setEnabled(ready&&pager.total>0);
+        if(!ready)resumeIndex();
+        if(tab==0&&ready&&lastViewed>0){pager.returnToImage(lastViewed);lastViewed=0;}
+        if(tab==MATCH)matches();
+        else{scroll.scrollTo(0,0);suggest();}
+    }
+
+    private SearchEvidence evidence(){
+        if(evidence==null)evidence=new SearchEvidence(db,spec,pager.searchRevision(),pager.query.feature,pager.rawSearchCount());
+        return evidence;
+    }
+
+    private void matches(){
+        if(!ready||tab!=MATCH||stopped)return;
+        if(summary!=null){renderMatches();return;}
+        if(reportGeneration==generation)return;
+        reportGeneration=generation;
+        var request=evidence();
+        int n=generation;
+        var stop=signal;
+        status.setText(getString(R.string.live_search_counting,resultStatus()));
+        list.removeAllViews();
+        reportWorker.execute(()->{
+            try{
+                var data=request.summary(stop,row->runOnUiThread(()->{
+                    if(!valid(n)||tab!=MATCH)return;
+                    if(list.getChildCount()==0)section("命中依据");
+                    resultRow(row,false,false);
+                }));
+                runOnUiThread(()->{
+                    if(!valid(n)||tab!=MATCH)return;
+                    summary=data;
+                    for(var row:data.rows()){
+                        var f=row.field();
+                        if(restoredGroups==null?(f==GlobalSearch.Category.TAGS||f==GlobalSearch.Category.MODEL_FEATURES):
+                                restoredGroups.containsKey(f.name()))expanded.add(f);
                     }
-                    continue;
-                }
-                if(!one.legacy&&GlobalSearch.Category.entity(field))continue;
-                one.fields.clear();one.fields.add(field);
-                SmartRule.Sql part=one.compile(db,cancel);
-                try(var c=db.getReadableDatabase().rawQuery("SELECT 1 FROM media m WHERE m.id="+id+" AND "+
-                        GlobalSearch.live()+" AND ("+part.where+")",part.args.toArray(new String[0]),cancel)){
-                    if(c.moveToFirst())labels.add(field.label);
-                }
+                    if(restoredGroups!=null&&restoredGroups.containsKey("distribution")&&pager.rawSearchCount()>0)expanded.add(null);
+                    for(var f:expanded){
+                        int saved=restoredGroups==null?-1:restoredGroups.getInt(f==null?"distribution":f.name(),-1);
+                        if(saved>=0){full.add(f);offsets.put(f,saved);}
+                    }
+                    restoredGroups=null;
+                    renderMatches();
+                });
+            }catch(Exception ex){reportError(n,ex);}
+        });
+    }
+
+    private void reportError(int n,Exception ex){
+        runOnUiThread(()->{
+            if(!valid(n)||tab!=MATCH)return;
+            list.removeAllViews();summary=null;
+            status.setText(getString(R.string.live_search_retry,SidecarManager.message(ex)));
+            stopReport();
+        });
+    }
+    private void stopReport(){
+        if(opening!=null){opening.cancel();opening=null;}
+        if(signal!=null)signal.cancel();
+        ++generation;
+        loadingGroups.clear();
+    }
+    private void section(String title){
+        var t=panelText(title,13,ui.muted,true);
+        t.setPadding(ui.side,ui.dp(13),ui.side,ui.dp(5));list.addView(t);
+    }
+    private void renderMatches(){
+        list.removeAllViews();
+        status.setText(resultStatus());
+        if(spec.term.trim().isEmpty())section("按筛选条件得到结果");
+        else if(!summary.rows().isEmpty())section(summary.overlap()?"命中依据 · 同一媒体可命中多项":"命中依据");
+        for(var row:summary.rows()){
+            var f=row.field();
+            boolean expand=f==GlobalSearch.Category.TAGS||f==GlobalSearch.Category.MODEL_FEATURES||f==GlobalSearch.Category.PATHS;
+            var children=pages.get(f);
+            // Each child is a proven subset of its parent, so one exhaustive child is identical.
+            if(children!=null&&children.size()==1&&children.get(0).size()==row.size()&&offsets.getOrDefault(f,0)==0){
+                resultRow(new SearchEvidence.Row(f,null,row.title()+"　"+children.get(0).title(),row.size()),false,false);
+            }else{
+                resultRow(row,false,expand);
+                if(expanded.contains(f))children(f);
             }
-            if(!one.advanced.isEmpty())labels.add("组合条件");
-            SearchDraft details=new SearchDraft(one);
-            for(String item:SearchDraft.items(one))if(!item.equals(SearchDraft.FIELDS))labels.add(ui.label(details,item));
-            return ()->new GalleryDialogBuilder(this).setTitle("匹配依据").setMessage(labels.toString()).setPositiveButton("关闭",null).show();
+        }
+        if(pager.rawSearchCount()>0){
+            section("结果分布");
+            link("媒体类型与扩展名",expanded.contains(null)?"⌃":"⌄",()->toggleDetails(null));
+            if(expanded.contains(null))children(null);
+        }
+        if(!summary.candidates().isEmpty()){
+            section("可追加条件");
+            for(var hit:summary.candidates())showHit(hit);
+        }else if(summary.rows().isEmpty()&&pager.rawSearchCount()==0)section("没有匹配的标签组或来源");
+        int y=matchY;
+        scroll.post(()->{if(tab==MATCH&&!stopped)scroll.scrollTo(0,y);});
+    }
+    private void link(String title,String end,Runnable action){
+        var row=ui.row();list.addView(row);row.setMinimumHeight(ui.dp(44));
+        row.setPadding(ui.side,0,ui.side,0);
+        row.addView(panelText(title,14,ui.ink,false),new LinearLayout.LayoutParams(0,-2,1));
+        row.addView(panelText(end,16,ui.accent,false));
+        row.setOnClickListener(v->action.run());ActionStyle.icon(row);
+    }
+    private void resultRow(SearchEvidence.Row item,boolean child,boolean expandable){
+        var row=ui.row();list.addView(row);
+        row.setPadding(child?ui.dp(30):ui.side,0,0,0);
+        var action=ui.row();action.setMinimumHeight(ui.dp(46));
+        var name=panelText(item.title(),child?14:15,ui.ink,!child);
+        if(item.field()==GlobalSearch.Category.MODEL_FEATURES){
+            String title=item.title();
+            int translation=title.lastIndexOf('（');
+            if(translation>0&&title.endsWith("）")){
+                var styled=new SpannableString(title);
+                styled.setSpan(new android.text.style.ForegroundColorSpan(ui.muted),translation,title.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                styled.setSpan(new android.text.style.RelativeSizeSpan(.88f),translation,title.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                name.setText(styled);
+            }
+        }
+        name.setMaxLines(2);name.setEllipsize(TextUtils.TruncateAt.END);
+        name.setPadding(0,ui.dp(6),ui.dp(6),ui.dp(6));
+        action.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+        var number=panelText(ui.number(item.size())+"  ›",14,ui.accent,false);
+        number.setTypeface(android.graphics.Typeface.MONOSPACE);
+        number.setPadding(0,0,ui.side,0);action.addView(number);
+        row.addView(action,new LinearLayout.LayoutParams(0,-2,1));
+        action.setOnClickListener(v->openMatch(item));
+        action.setOnLongClickListener(v->{Ui.toast(this,item.title());return true;});
+        ActionStyle.icon(action);
+        if(expandable){
+            var b=button(row,expanded.contains(item.field())?"⌃":"⌄",()->toggleDetails(item.field()));
+            ActionStyle.icon(b);b.setContentDescription(item.title()+(expanded.contains(item.field())?" 收起":" 展开"));
+        }
+        ui.line(list,ui.side);
+    }
+    private void toggleDetails(GlobalSearch.Category f){
+        matchY=scroll.getScrollY();
+        if(!expanded.remove(f)){
+            expanded.add(f);
+            if(!pages.containsKey(f))loadDetails(f,offsets.getOrDefault(f,0));
+        }
+        renderMatches();
+    }
+    private void children(GlobalSearch.Category f){
+        var rows=pages.get(f);
+        if(rows==null){section("正在统计明细…");loadDetails(f,offsets.getOrDefault(f,0));return;}
+        int offset=offsets.getOrDefault(f,0);
+        if(offset>0)link("上一页","‹",()->loadDetails(f,Math.max(0,offset-40)));
+        int limit=full.contains(f)?40:3;
+        for(int i=0;i<Math.min(rows.size(),limit);i++)resultRow(rows.get(i),true,false);
+        if(rows.size()>limit)link(limit==3?"查看全部":"下一页","›",()->{
+            matchY=scroll.getScrollY();
+            if(full.add(f))renderMatches();else loadDetails(f,offset+40);
+        });
+    }
+    private void loadDetails(GlobalSearch.Category f,int offset){
+        if(!loadingGroups.add(f))return;
+        int n=generation;
+        var request=evidence();var stop=signal;
+        reportWorker.execute(()->{
+            try{
+                var rows=request.details(f,offset,stop);
+                runOnUiThread(()->{
+                    if(!valid(n)||tab!=MATCH)return;
+                    loadingGroups.remove(f);
+                    if(offset>0&&rows.isEmpty()){loadDetails(f,0);return;}
+                    if(pages.containsKey(f))matchY=0;
+                    else matchY=Math.max(matchY,scroll.getScrollY());
+                    pages.put(f,rows);offsets.put(f,offset);renderMatches();
+                });
+            }catch(Exception ex){reportError(n,ex);}
+        });
+    }
+    private void openMatch(SearchEvidence.Row row){
+        if(opening!=null||!ready)return;
+        var request=evidence();
+        matchY=scroll.getScrollY();
+        runAction(reportWorker,stop->{
+            var q=request.open(row,stop);
+            stop.setOnCancelListener(()->TaskUi.worker.execute(()->GlobalSearch.discardSnapshot(db,q.rule)));
+            return ()->{
+                stop.setOnCancelListener(null);
+                var it=new Intent(this,GalleryActivity.class).putExtra("query",q.json())
+                        .putExtra("title",row.title()).putExtra("searchManage",true)
+                        .putExtra("searchInline",inlineStacks&&q.foldStacks);
+                request.attach(it);startActivityForResult(it,54);
+            };
         });
     }
     private interface Action { Runnable prepare(CancellationSignal cancel); }
@@ -829,6 +1027,8 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     }
     private String resultStatus(){
         String count=pager.total==0?getString(R.string.live_search_empty):ui.count(pager.rawSearchCount(),pager.displayedTotal());
+        if(tab==MATCH&&pager.total>0)count=ui.number(pager.rawSearchCount())+" 个媒体"+
+                (pager.rawSearchCount()==pager.displayedTotal()?"":" · 折叠后 "+ui.number(pager.displayedTotal())+" 项");
         FeatureSearch features=pager.query.feature;
         if(features==null||features.notice.isEmpty())return count;
         return pager.total==0&&(features.notice.startsWith("暂无")||features.notice.endsWith("不可读"))
@@ -895,7 +1095,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             if(cached==null)cancel.setOnCancelListener(()->TaskUi.worker.execute(()->SelectionStore.discardPreview(getApplicationContext(),key)));
             checkRevision(revision,cancel);
             if(features!=null)features.check();
-            return ()->{cancel.setOnCancelListener(null);viewerToken=key;record();startActivityForResult(it.putExtra("selection",key),53);};
+            return ()->{cancel.setOnCancelListener(null);viewerToken=key;record();evidence().attach(it);startActivityForResult(it.putExtra("selection",key),53);};
         });
     }
     private void manage(long pick){
@@ -909,27 +1109,28 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         runAction(cancel->{
             checkRevision(revision,cancel);
             if(features!=null)features.check();
-            List<Long> raw=request.raw(db,cancel);
-            if(features!=null)features.requireSame(raw);
+            FeatureSearch current=features==null?null:features.recheck(request,cancel);
+            List<Long> raw=current==null?request.raw(db,cancel):current.raw(cancel);
             if(raw.size()!=count||pick>0&&!raw.contains(pick))throw new IllegalStateException("匹配范围已变化，请重新核对");
             checkRevision(revision,cancel);
-            LibraryQuery q=GlobalSearch.snapshotIds(db,raw,cancel,features);
+            LibraryQuery q=GlobalSearch.snapshotSubset(db,raw,cancel,current==null?Collections.emptySet():current.exclusive(cancel));
             q.foldStacks=request.fold;q.sort=request.sort;q.grouping=request.grouping;q.ascending=request.ascending;
             try{checkRevision(revision,cancel);if(features!=null)features.check();}
             catch(RuntimeException e){GlobalSearch.discardSnapshot(db,q.rule);throw e;}
             cancel.setOnCancelListener(()->TaskUi.worker.execute(()->GlobalSearch.discardSnapshot(db,q.rule)));
             return ()->{
                 cancel.setOnCancelListener(null);record();
-                startActivityForResult(new Intent(this,GalleryActivity.class).putExtra("query",q.json()).putExtra("title","搜索结果")
+                var intent=new Intent(this,GalleryActivity.class).putExtra("query",q.json()).putExtra("title","搜索结果")
                         .putExtra("searchManage",true).putExtra("searchPick",pick)
-                        .putExtra("searchInline",inlineStacks&&q.foldStacks).putExtra("searchAnchor",at),54);
+                        .putExtra("searchInline",inlineStacks&&q.foldStacks).putExtra("searchAnchor",at);
+                evidence().attach(intent);startActivityForResult(intent,54);
             };
         });
     }
     @Override public void onBackPressed(){
         if(pendingPick>0){clearPick();status.setText("正在统计…");return;}
         if(opening!=null){opening.cancel();finishAction();return;}
-        if(tab!=0){tab=0;changed();return;}
+        if(tab!=0){switchPage(0);return;}
         if((owner>0||returnDraft)&&baseline!=null&&!baseline.equals(spec.json())){
             TagUi.confirm(this,"放弃搜索调整？","尚未保存的更改将被丢弃。",this::finish);return;
         }
@@ -952,7 +1153,10 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     @Override protected void onSaveInstanceState(Bundle out){
         if(albumForm!=null)albumForm.saveState(out);
         out.putBoolean("inline",inlineStacks);
-        super.onSaveInstanceState(out);out.putString("baseline",baseline);out.putString("spec",spec.json());out.putInt("tab",tab);
+        super.onSaveInstanceState(out);out.putString("baseline",baseline);out.putString("spec",spec.json());
+        for(int i=0;i<PAGE_CODES.length;i++)if(tab==PAGE_CODES[i])out.putString("page",PAGE_KEYS[i]);
+        out.putBundle("matchGroups",groupState());
+        out.putInt("matchY",tab==MATCH?scroll.getScrollY():matchY);
         if(panel!=null&&panel.sheet.isShowing()){
             Bundle state=new Bundle();panel.save(state);out.putBundle("sheet",state);
         }
@@ -960,6 +1164,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         if(pos!=null){out.putLongArray("ids",pos.ids());out.putInt("at",pos.index());out.putInt("y",pos.offset());}
     }
     @Override protected void onStop(){
+        if(tab==MATCH){matchY=scroll.getScrollY();restoredGroups=groupState();}
         stopped=true;if(ready)anchor=pager.position();cancel();grid.setVisibility(View.GONE);
         suggestions.removeAllViews();list.removeAllViews();super.onStop();
     }
@@ -971,7 +1176,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         super.onStart();
         if(!stopped)return;
         stopped=false;
-        if(!ready||spec.modelSearch()){changed();loadHistory();return;}
+        if(!ready||spec.modelSearch()||tab!=0){changed();loadHistory();return;}
         if(history==null)loadHistory();
         int n=generation;
         open.setEnabled(false);
@@ -990,7 +1195,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         });
     }
     private final Runnable refreshFeatures=()->{
-        if(stopped||!spec.modelSearch()||tab>1||isFinishing())return;
+        if(stopped||!spec.modelSearch()||tab!=0&&tab!=MATCH||isFinishing())return;
         if(ready)anchor=pager.position();
         changed();
     };
@@ -999,7 +1204,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         handler.postDelayed(refreshFeatures,650);
     }
     @Override protected void onModelStateChanged(){
-        if(!stopped&&spec.modelSearch()&&tab<=1&&ready)scheduleFeatureRefresh();
+        if(!stopped&&spec.modelSearch()&&(tab==0||tab==MATCH)&&ready)scheduleFeatureRefresh();
     }
     @Override protected void onFilesChanged(){
         if(stopped||isFinishing())return;
@@ -1008,6 +1213,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         changed();loadHistory();
     }
     @Override protected void onDestroy(){
+        if(evidence!=null)evidence.release();reportWorker.shutdownNow();
         if(panel!=null)panel.dismiss();
         if(albumForm!=null)albumForm.dismiss();
         cancel();hints.shutdownNow();pager.close();super.onDestroy();
