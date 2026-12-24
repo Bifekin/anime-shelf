@@ -30,6 +30,8 @@ final class GlobalSearch {
             +"||m.width||'×'||m.height||' '||COALESCE(date(NULLIF(m.date_modified,0)/1000,'unixepoch','localtime'),'')||' '"
             +"||COALESCE(date(NULLIF(m.date_taken,0)/1000,'unixepoch','localtime'),'')";
     private static final String NON_ASCII_META_SCOPE="(camera_make IS NOT NULL OR camera_model IS NOT NULL OR lens IS NOT NULL OR mime>'~' OR extension>'~')";
+    private static final String NON_ASCII_META_ITEM_SCOPE="(m.camera_make IS NOT NULL OR m.camera_model IS NOT NULL OR m.lens IS NOT NULL OR m.mime>'~' OR m.extension>'~')";
+    private static final String NON_ASCII_META_ITEM_MATCH="(m.camera_make"+LIKE+" OR m.camera_model"+LIKE+" OR m.lens"+LIKE+" OR m.mime"+LIKE+" OR m.extension"+LIKE+")";
     private static final String STATUS="(CASE WHEN m.rating=0 THEN '未评级' ELSE m.rating||' 星 '||m.rating||'星' END)"
             +"||CASE WHEN m.favorite=1 THEN ' 收藏夹' ELSE '' END"
             +"||CASE WHEN m.offline=1 THEN ' 离线媒体' ELSE '' END"
@@ -663,6 +665,10 @@ final class GlobalSearch {
     static SmartRule.Sql predicateForItem(AppDatabase db,Category field,String word,CancellationSignal stop){
         String pattern=pattern(word);
         if(field==Category.MODELS)return predicate(db.getReadableDatabase(),field,word,pattern,null,null,stop);
+        if(field==Category.METADATA&&hasNonAsciiOtherThanTimes(word)){
+            return new SmartRule.Sql(NON_ASCII_META_ITEM_SCOPE+" AND "+NON_ASCII_META_ITEM_MATCH,
+                    Arrays.asList(pattern,pattern,pattern,pattern,pattern));
+        }
         if(field!=Category.STATUS)return new SmartRule.Sql(field.predicate,Arrays.asList(field.args(pattern)));
         var parts=new ArrayList<String>();
         var args=new ArrayList<String>();

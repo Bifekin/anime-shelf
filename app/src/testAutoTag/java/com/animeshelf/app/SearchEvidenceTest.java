@@ -245,4 +245,34 @@ public class SearchEvidenceTest {
         assertTrue(uncachedLegacy.explain(1,stop).contains("标签组"));
         uncachedLegacy.release();
     }
+
+    @Test public void nonAsciiMetadataExplainMatchesGlobalSearchPerFieldSemantics(){
+        f.media(3);
+        f.sql.execSQL("UPDATE media SET camera_make='佳能 EOS',camera_model='',stack_id=1 WHERE id=1");
+        f.sql.execSQL("UPDATE media SET camera_make='佳能',camera_model='EOS',stack_id=1 WHERE id=2");
+        f.sql.execSQL("INSERT INTO media_stacks(id,cover_media_id,created_at,updated_at) VALUES(1,1,1,1)");
+        f.sql.execSQL("INSERT INTO media_stack_items(media_id,stack_id,sort_order) VALUES(1,1,0),(2,1,1)");
+
+        var metaQuery=f.request("佳能 EOS",METADATA);
+        assertEquals(List.of(1L),metaQuery.raw(f.fixture.db,stop));
+        assertParityAndPlan(metaQuery,1,new long[]{1,2,3},"nonAsciiMeta");
+        var uncachedMeta=session(metaQuery,1);
+        assertEquals("媒体属性　佳能 EOS",uncachedMeta.explain(1,stop));
+        assertEquals(SearchEvidence.STACK_SIBLING,uncachedMeta.explain(2,stop));
+        assertNull(uncachedMeta.explain(3,stop));
+        uncachedMeta.release();
+
+        var advancedMeta=new SmartRule();
+        advancedMeta.conditions.add(new SmartRule.Condition("mediaText","eq",
+                QueryDefinition.text("佳能 EOS",EnumSet.of(METADATA))));
+        var mediaTextMeta=new SearchSpec();
+        mediaTextMeta.replaceTree(advancedMeta);
+        assertEquals(List.of(1L),mediaTextMeta.raw(f.fixture.db,stop));
+        assertParityAndPlan(mediaTextMeta,1,new long[]{1,2,3},"nonAsciiMediaText");
+        var uncachedAdv=session(mediaTextMeta,1);
+        assertEquals("",uncachedAdv.explain(1,stop));
+        assertEquals(SearchEvidence.STACK_SIBLING,uncachedAdv.explain(2,stop));
+        assertNull(uncachedAdv.explain(3,stop));
+        uncachedAdv.release();
+    }
 }
