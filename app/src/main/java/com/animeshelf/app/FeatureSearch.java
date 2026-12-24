@@ -12,7 +12,8 @@ import java.util.function.LongConsumer;
 final class FeatureSearch {
     static final int FEATURE_BATCH=FeatureLexicon.LIMIT;
     static final String FALLBACK_NOTICE="当前范围无精确命中，已显示包含该词的特征";
-    private static final int PROBE_THRESHOLD=16, LOOSE_SCAN_THRESHOLD=2048, ARG_LIMIT=900, IDS_MAX_ARGS=450;
+    static final String DEGRADED_NOTICE="部分模型数据异常，当前仅显示常规搜索结果";
+    private static final int PROBE_THRESHOLD=16, LOOSE_SCAN_THRESHOLD=2048, ARG_LIMIT=900, IDS_MAX_ARGS=450, SEGMENT_BUDGET=16;
     private static final int[] EMPTY_INT=new int[0];
     private static final long[] EMPTY_LONG=new long[0];
 
@@ -23,14 +24,16 @@ final class FeatureSearch {
     private final MappingReadAccess access;
     private final AssistRecommendationCache.ReviewRevision revision;
     private final String generation;
+    private final boolean degraded;
     private final int[] activeFeatures;
     private final BitSet activeBits;
     private final boolean filtered;
+    private final Map<String,Long> activeTargets;
     private final long[] modelIds, allIds;
     private final SmartRule.Sql ordinary;
 
     private record BatchQuery(String sql,List<String> keys){}
-    private record EvalResult(int[] present,Ids accepted,Ids denied,BatchQuery singleBatch){}
+    private record EvalResult(int[] present,Ids accepted,Ids denied,BatchQuery singleBatch,Map<String,Long> targets){}
 
     static FeatureSearch prepare(AppDatabase library,SearchSpec spec,CancellationSignal stop,Consumer<String> notify){
         stop.throwIfCanceled();
@@ -44,8 +47,6 @@ final class FeatureSearch {
     private FeatureSearch(AppDatabase library,SearchSpec spec,CancellationSignal stop,Consumer<String> notify){
         store=new AssistStore(library);
         SQLiteDatabase db=store.db();
-        lexicon=FeatureLexicon.get(library.appContext(),stop);
-        var found=lexicon.find(spec.term,stop);
         var bounds=SearchSpec.parse(spec.json());
         bounds.term="";
         var scope=bounds.active()?bounds.compile(library,stop):new SmartRule.Sql(LibraryQuery.visibleMedia("all"),List.of());
@@ -56,26 +57,51 @@ final class FeatureSearch {
         text.fields.remove(GlobalSearch.Category.MODEL_FEATURES);
         text.fields.removeIf(GlobalSearch.Category::entity);
         ordinary=text.fields.isEmpty()?null:text.compile(library,stop);
-        generation=found.ids().length==0?null:FeatureIndex.ensure(store,lexicon,stop,notify);
+        FeatureLexicon loadedLexicon=null;
+        FeatureLexicon.Matches found=null;
+        String readyGen=null;
+        boolean modelDegraded=false;
+        String message;
+        try{
+            loadedLexicon=FeatureLexicon.get(library.appContext(),stop);
+            found=loadedLexicon.find(spec.term,stop);
+            message=found.notice();
+            readyGen=found.ids().length==0?null:FeatureIndex.ensure(store,loadedLexicon,stop,notify);
+        }catch(FeatureIndex.Updating updating){
+            throw updating;
+        }catch(IllegalStateException|android.database.sqlite.SQLiteFullException error){
+            if(ordinary==null)throw error;
+            modelDegraded=true;
+            message=DEGRADED_NOTICE;
+        }
+        lexicon=loadedLexicon;
+        generation=readyGen;
         revision=AssistRecommendationCache.reviewRevision(store);
         access=new MappingReadAccess(library.appContext());
         String visible=MappingHits.visible()+" AND "+AssistStore.cached(store.engine);
-        String message=found.notice();
         boolean hasExclusions=false;
         EvalResult eval=null;
-        if(generation!=null){
+        if(!modelDegraded&&generation!=null){
+            guard(scope.args);
             String damaged="SELECT 1 FROM media m NOT INDEXED WHERE m.id IN"
                     +" (SELECT media_id FROM feature_state WHERE status=2) AND "+visible+" AND ("+scope.where+") LIMIT 1";
-            if(any(db,damaged,scope.args,stop))
-                throw new IllegalStateException("部分识别数据损坏，结果不完整。请重新识别或取消模型特征");
+            if(any(db,damaged,scope.args,stop)){
+                if(ordinary==null)
+                    throw new IllegalStateException("部分识别数据损坏，结果不完整。请重新识别或取消模型特征");
+                modelDegraded=true;
+                message=DEGRADED_NOTICE;
+            }
+        }
+        if(!modelDegraded&&generation!=null){
             hasExclusions=hasExclusions(db,stop);
-            eval=evaluate(library,db,scope,visible,found.ids(),hasExclusions,access,notify,stop);
+            MappingStore.SearchResolver resolver=hasExclusions?new MappingStore.SearchResolver(db,stop):null;
+            eval=evaluate(library,db,scope,visible,found.ids(),hasExclusions,resolver,found.exact(),access,notify,stop);
             if(eval.accepted.n==0&&eval.denied.n==0&&found.exact()){
                 // Only fall back after confirming permissions, review state and index are still valid.
                 check();
                 int[] contains=lexicon.findContains(spec.term,stop);
                 if(contains.length>0){
-                    EvalResult fallback=evaluate(library,db,scope,visible,contains,hasExclusions,access,notify,stop);
+                    EvalResult fallback=evaluate(library,db,scope,visible,contains,hasExclusions,resolver,false,access,notify,stop);
                     if(fallback.accepted.n>0){
                         eval=fallback;
                         String base=lexicon.baseNotice();
@@ -94,29 +120,58 @@ final class FeatureSearch {
                 else message=lexicon.baseNotice();
             }
         }
+        degraded=modelDegraded;
         filtered=hasExclusions;
         activeFeatures=eval==null||eval.accepted.n==0?EMPTY_INT:eval.present;
-        activeBits=new BitSet(activeFeatures.length==0?0:lexicon.words.length);
+        activeBits=new BitSet(activeFeatures.length==0||lexicon==null?0:lexicon.words.length);
         for(int fid:activeFeatures)activeBits.set(fid);
+        activeTargets=eval==null||eval.accepted.n==0||eval.targets==null?Collections.emptyMap():eval.targets;
         modelIds=eval==null||eval.accepted.n==0?EMPTY_LONG:eval.accepted.sorted();
         notice=message;
         if(ordinary==null){
             allIds=modelIds;
         }else{
+            long[] ordIds=evaluateOrdinary(library,scope,ordinary,stop);
+            allIds=unionSorted(modelIds,ordIds);
+        }
+        sql=buildSql(scope,visible,bounds.active(),eval);
+        check();
+    }
+
+    private static long[] evaluateOrdinary(AppDatabase library,SmartRule.Sql scope,SmartRule.Sql ordinary,CancellationSignal stop){
+        guard(scope.args);
+        guard(ordinary.args);
+        if(scope.args.size()+ordinary.args.size()<=ARG_LIMIT){
             List<String> ordArgs=new ArrayList<>(scope.args.size()+ordinary.args.size());
             ordArgs.addAll(scope.args);
             ordArgs.addAll(ordinary.args);
-            guard(ordArgs);
             Ids ordIds=new Ids();
             try(IndexWindow scan=IndexWindow.open(library,"SELECT m.id FROM "+GlobalSearch.mediaSource(ordinary)
                     +" WHERE "+GlobalSearch.live()+" AND ("+scope.where+") AND ("+ordinary.where+")",
                     ordArgs.toArray(new String[0]),stop)){
                 while(scan.rows.moveToNext()){stop.throwIfCanceled();ordIds.add(scan.rows.getLong(0));}
             }
-            allIds=unionSorted(modelIds,ordIds.sorted());
+            return ordIds.sorted();
         }
-        sql=buildSql(scope,visible,bounds.active(),eval);
-        check();
+        // Scope + ordinary combined args exceed SQLite's bind budget: evaluate independently and intersect.
+        Ids scoped=new Ids();
+        try(IndexWindow scan=IndexWindow.open(library,"SELECT m.id FROM media m NOT INDEXED WHERE "
+                +GlobalSearch.live()+" AND ("+scope.where+")",scope.args.toArray(new String[0]),stop)){
+            while(scan.rows.moveToNext()){stop.throwIfCanceled();scoped.add(scan.rows.getLong(0));}
+        }
+        long[] scopeIds=scoped.sorted();
+        if(scopeIds.length==0)return EMPTY_LONG;
+        Ids ordIds=new Ids();
+        try(IndexWindow scan=IndexWindow.open(library,"SELECT m.id FROM "+GlobalSearch.mediaSource(ordinary)
+                +" WHERE "+GlobalSearch.live()+" AND ("+ordinary.where+")",
+                ordinary.args.toArray(new String[0]),stop)){
+            while(scan.rows.moveToNext()){
+                stop.throwIfCanceled();
+                long id=scan.rows.getLong(0);
+                if(Arrays.binarySearch(scopeIds,id)>=0)ordIds.add(id);
+            }
+        }
+        return ordIds.sorted();
     }
 
     private SmartRule.Sql buildSql(SmartRule.Sql scope,String visible,boolean bounded,EvalResult eval){
@@ -154,28 +209,31 @@ final class FeatureSearch {
     }
 
     private EvalResult evaluate(AppDatabase library,SQLiteDatabase db,SmartRule.Sql scope,String visible,
-                                int[] candidates,boolean hasExclusions,MappingReadAccess access,
+                                int[] candidates,boolean hasExclusions,MappingStore.SearchResolver resolver,
+                                boolean retainCatalog,MappingReadAccess access,
                                 Consumer<String> notify,CancellationSignal stop){
         stop.throwIfCanceled();
         int[] present;
-        if(candidates.length>PROBE_THRESHOLD){
-            if(notify!=null)notify.accept("正在匹配本地模型特征…");
+        if(candidates.length>PROBE_THRESHOLD||hasExclusions){
+            if(notify!=null)notify.accept(candidates.length>PROBE_THRESHOLD?"正在匹配本地模型特征…":"正在核对匹配范围…");
             present=probePresent(db,candidates,stop);
         }else{
             if(notify!=null)notify.accept("正在核对匹配范围…");
             present=candidates;
         }
         Ids accepted=new Ids(), denied=new Ids();
-        if(present.length==0)return new EvalResult(EMPTY_INT,accepted,denied,null);
-        int batchSize;
-        if(!hasExclusions){
-            guard(scope.args);
-            batchSize=FEATURE_BATCH;
-        }else{
-            int available=ARG_LIMIT-scope.args.size();
-            if(available<=0)throw new IllegalArgumentException("条件过多，请缩小匹配范围");
-            batchSize=Math.min(FEATURE_BATCH,available);
+        if(present.length==0)return new EvalResult(EMPTY_INT,accepted,denied,null,Collections.emptyMap());
+        Map<String,Long> targets=Collections.emptyMap();
+        if(hasExclusions&&resolver!=null&&resolver.active()){
+            Set<String> presentKeys=new HashSet<>(present.length);
+            for(int fid:present)presentKeys.add(lexicon.words[fid].key());
+            targets=resolver.resolve(presentKeys,retainCatalog,stop);
         }
+        guard(scope.args);
+        if(hasExclusions&&ARG_LIMIT-scope.args.size()<SEGMENT_BUDGET){
+            return evaluateSegmented(library,scope,visible,present,targets,access,notify,stop);
+        }
+        int batchSize=hasExclusions?Math.min(FEATURE_BATCH,ARG_LIMIT-scope.args.size()):FEATURE_BATCH;
         boolean multiBatch=present.length>batchSize;
         if(multiBatch&&notify!=null)notify.accept("正在匹配本地模型特征…");
         Set<Long> seen=multiBatch?new HashSet<>():null;
@@ -183,7 +241,7 @@ final class FeatureSearch {
         for(int start=0;start<present.length;start+=batchSize){
             stop.throwIfCanceled();
             int end=Math.min(present.length,start+batchSize);
-            BatchQuery batch=matchingPosts(db,present,start,end,hasExclusions,stop);
+            BatchQuery batch=matchingPosts(present,start,end,hasExclusions,targets);
             List<String> params=new ArrayList<>(scope.args.size()+batch.keys.size());
             params.addAll(scope.args);
             params.addAll(batch.keys);
@@ -193,7 +251,47 @@ final class FeatureSearch {
                     params,access,accepted,denied,seen,stop);
             if(!multiBatch)single=batch;
         }
-        return new EvalResult(present,accepted,denied,single);
+        return new EvalResult(present,accepted,denied,single,targets);
+    }
+
+    /** Two-phase fallback when scope bind args leave too little budget for inline feature parameters. */
+    private EvalResult evaluateSegmented(AppDatabase library,SmartRule.Sql scope,String visible,
+                                         int[] present,Map<String,Long> targets,MappingReadAccess access,
+                                         Consumer<String> notify,CancellationSignal stop){
+        Ids accepted=new Ids(), denied=new Ids();
+        if(notify!=null)notify.accept("正在匹配本地模型特征…");
+        Ids scoped=new Ids();
+        try(IndexWindow scan=IndexWindow.open(library,
+                "SELECT m.id FROM media m NOT INDEXED WHERE ("+scope.where+") AND "+visible,
+                scope.args.toArray(new String[0]),stop)){
+            while(scan.rows.moveToNext()){stop.throwIfCanceled();scoped.add(scan.rows.getLong(0));}
+        }
+        long[] scopeIds=scoped.sorted();
+        if(scopeIds.length==0)return new EvalResult(present,accepted,denied,null,targets);
+        Ids matched=new Ids();
+        for(int start=0;start<present.length;start+=FEATURE_BATCH){
+            stop.throwIfCanceled();
+            int end=Math.min(present.length,start+FEATURE_BATCH);
+            BatchQuery batch=matchingPosts(present,start,end,true,targets);
+            try(IndexWindow scan=IndexWindow.open(library,batch.sql.replace("%s","p.media_id"),
+                    batch.keys.toArray(new String[0]),stop)){
+                while(scan.rows.moveToNext()){
+                    stop.throwIfCanceled();
+                    long id=scan.rows.getLong(0);
+                    if(Arrays.binarySearch(scopeIds,id)>=0)matched.add(id);
+                }
+            }
+        }
+        long[] unique=matched.sorted();
+        for(int start=0;start<unique.length;start+=FEATURE_BATCH){
+            stop.throwIfCanceled();
+            int end=Math.min(unique.length,start+FEATURE_BATCH);
+            StringJoiner in=new StringJoiner(",");
+            for(int i=start;i<end;i++)in.add(Long.toString(unique[i]));
+            readAccess(library,"SELECT m.id,m.uri FROM media m NOT INDEXED WHERE m.id IN ("+in+")",
+                    List.of(),access,accepted,denied,null,stop);
+        }
+        return new EvalResult(present,accepted,denied,null,targets);
     }
 
     /** Primary-key existence probe on feature_posting(feature_id, media_id) WITHOUT ROWID. */
@@ -259,7 +357,7 @@ final class FeatureSearch {
                 +" OR EXISTS(SELECT 1 FROM autotag_excluded)",List.of(),stop);
     }
 
-    private BatchQuery matchingPosts(SQLiteDatabase db,int[] ids,int start,int end,boolean hasExclusions,CancellationSignal stop){
+    private BatchQuery matchingPosts(int[] ids,int start,int end,boolean hasExclusions,Map<String,Long> targets){
         if(!hasExclusions){
             StringJoiner values=new StringJoiner(",");
             for(int i=start;i<end;i++)values.add(Integer.toString(ids[i]));
@@ -268,7 +366,6 @@ final class FeatureSearch {
         int count=end-start;
         List<String> batchKeys=new ArrayList<>(count);
         for(int i=start;i<end;i++)batchKeys.add(lexicon.words[ids[i]].key());
-        var targets=MappingStore.searchTargets(db,new HashSet<>(batchKeys),stop);
         StringJoiner values=new StringJoiner(",");
         for(int i=0;i<count;i++)values.add("("+ids[start+i]+",?,"+targets.get(batchKeys.get(i))+")");
         String query="WITH wanted(fid,word,target) AS (VALUES "+values+") SELECT %s FROM wanted f"
@@ -323,7 +420,7 @@ final class FeatureSearch {
     FeatureSearch recheck(SearchSpec spec,CancellationSignal stop){
         check();
         FeatureSearch latest=prepare(store.library,spec,stop,null);
-        if(!Arrays.equals(allIds,latest.allIds)||!Arrays.equals(modelIds,latest.modelIds))
+        if(degraded!=latest.degraded||!Arrays.equals(allIds,latest.allIds)||!Arrays.equals(modelIds,latest.modelIds))
             throw SearchEvidence.changed();
         check();
         return latest;
@@ -385,9 +482,8 @@ final class FeatureSearch {
                 int count=end-start;
                 List<String> itemKeys=new ArrayList<>(count);
                 for(int i=start;i<end;i++)itemKeys.add(lexicon.words[matched[i]].key());
-                var targets=MappingStore.searchTargets(db,new HashSet<>(itemKeys),stop);
                 StringJoiner values=new StringJoiner(",");
-                for(int i=0;i<count;i++)values.add("("+matched[start+i]+",?,"+targets.get(itemKeys.get(i))+")");
+                for(int i=0;i<count;i++)values.add("("+matched[start+i]+",?,"+activeTargets.get(itemKeys.get(i))+")");
                 List<String> args=new ArrayList<>(count+2);
                 args.addAll(itemKeys);
                 args.add(idText);
@@ -409,6 +505,7 @@ final class FeatureSearch {
 
     int modelCount(){return modelIds.length;}
     int activeFeatureCount(){return activeFeatures.length;}
+    boolean isDegraded(){return degraded;}
     boolean hasModel(long id){return Arrays.binarySearch(modelIds,id)>=0;}
     boolean hasMember(long id){return Arrays.binarySearch(allIds,id)>=0;}
     long[] members(){return allIds.clone();}
@@ -427,9 +524,9 @@ final class FeatureSearch {
     }
 
     void eachPostForFeature(int featureId,CancellationSignal stop,LongConsumer accept){
-        if(modelIds.length==0||featureId<0||featureId>=lexicon.words.length||!activeBits.get(featureId))return;
+        if(modelIds.length==0||featureId<0||lexicon==null||featureId>=lexicon.words.length||!activeBits.get(featureId))return;
         check();
-        BatchQuery batch=matchingPosts(store.db(),new int[]{featureId},0,1,filtered,stop);
+        BatchQuery batch=matchingPosts(new int[]{featureId},0,1,filtered,activeTargets);
         try(IndexWindow window=IndexWindow.open(store.library,batch.sql.replace("%s","p.media_id"),
                 batch.keys.toArray(new String[0]),stop)){
             while(window.rows.moveToNext()){
@@ -445,7 +542,7 @@ final class FeatureSearch {
         for(int start=0;start<activeFeatures.length;start+=FEATURE_BATCH){
             stop.throwIfCanceled();
             int end=Math.min(activeFeatures.length,start+FEATURE_BATCH);
-            BatchQuery batch=matchingPosts(db,activeFeatures,start,end,filtered,stop);
+            BatchQuery batch=matchingPosts(activeFeatures,start,end,filtered,activeTargets);
             try(IndexWindow window=IndexWindow.open(store.library,batch.sql.replace("%s","p.media_id,p.feature_id"),
                     batch.keys.toArray(new String[0]),stop)){
                 while(window.rows.moveToNext()){
@@ -502,10 +599,13 @@ final class FeatureSearch {
                 while(c.moveToNext())ignoredFeatures.add(c.getString(0));
             }
         }
-        Map<String,Long> targets=MappingStore.searchTargets(db,new HashSet<>(seenKeys),stop);
         Set<Long> ignoredTags=new HashSet<>();
-        List<Long> targetIds=new ArrayList<>(new HashSet<>(targets.values()));
-        targetIds.remove(null);
+        Set<Long> seenTargets=new HashSet<>();
+        for(String key:seenKeys){
+            Long tid=activeTargets.get(key);
+            if(tid!=null)seenTargets.add(tid);
+        }
+        List<Long> targetIds=new ArrayList<>(seenTargets);
         for(int start=0;start<targetIds.size();start+=FEATURE_BATCH){
             stop.throwIfCanceled();
             int end=Math.min(targetIds.size(),start+FEATURE_BATCH);
@@ -526,7 +626,7 @@ final class FeatureSearch {
             try(Cursor c=db.rawQuery("SELECT media_id,feature FROM assist_rejected WHERE media_id IN("+idList+")",null,stop)){
                 while(c.moveToNext())rejected.computeIfAbsent(c.getLong(0),k->new HashSet<>()).add(c.getString(1));
             }
-            if(!targets.isEmpty()){
+            if(!seenTargets.isEmpty()){
                 try(Cursor c=db.rawQuery("SELECT media_id,tag_id FROM autotag_excluded WHERE media_id IN("+idList+")",null,stop)){
                     while(c.moveToNext())excluded.computeIfAbsent(c.getLong(0),k->new HashSet<>()).add(c.getLong(1));
                 }
@@ -540,7 +640,7 @@ final class FeatureSearch {
             if(ignoredFeatures.contains(key))continue;
             Set<String> rej=rejected.get(mid);
             if(rej!=null&&rej.contains(key))continue;
-            Long target=targets.get(key);
+            Long target=activeTargets.get(key);
             if(target!=null){
                 if(ignoredTags.contains(target))continue;
                 Set<Long> exc=excluded.get(mid);

@@ -150,41 +150,80 @@ final class MappingStore {
         }
     }
 
-    /** Resolve just the requested keys. No TagDraft, model vocabulary UI or per-image query. */
-    static Map<String,Long> searchTargets(SQLiteDatabase db,Set<String> keys,android.os.CancellationSignal stop){
-        Map<String,Long> result=new HashMap<>();
-        if(keys.isEmpty())return result;
-        try(Cursor c=db.rawQuery("SELECT EXISTS(SELECT 1 FROM assist_ignore_tags) OR EXISTS(SELECT 1 FROM autotag_excluded)",
-                null,stop)){
-            if(!c.moveToFirst()||c.getInt(0)==0)return result;
-        }
-        List<String> keyList=new ArrayList<>(keys);
-        for(int start=0;start<keyList.size();start+=256){
-            if(stop!=null)stop.throwIfCanceled();
-            int end=Math.min(keyList.size(),start+256);
-            String[] slice=keyList.subList(start,end).toArray(new String[0]);
-            try(Cursor c=db.rawQuery("SELECT feature,tag_id FROM assist_mapping WHERE feature IN("
-                    +BulkMetadataEdit.marks(slice.length)+")",slice,stop)){
-                while(c.moveToNext())result.put(c.getString(0),c.getLong(1));
+    /** Request-scoped target resolver: reads tags and tag_aliases at most once per search request. */
+    static final class SearchResolver {
+        private final SQLiteDatabase db;
+        private final boolean active;
+        private final Map<String,Long> resolved=new HashMap<>();
+        private Map<String,Long> inferredCatalog;
+
+        SearchResolver(SQLiteDatabase db,android.os.CancellationSignal stop){
+            this.db=db;
+            try(Cursor c=db.rawQuery("SELECT EXISTS(SELECT 1 FROM assist_ignore_tags) OR EXISTS(SELECT 1 FROM autotag_excluded)",
+                    null,stop)){
+                this.active=c.moveToFirst()&&c.getInt(0)!=0;
             }
         }
-        if(result.size()<keys.size()){
-            // Use the same name-before-alias and lowest-ID rules as AssistRank.normalizedNames.
-            var wanted=AssistRank.lookupNames(keys);
-            Map<String,Long> names=new HashMap<>(),aliases=new HashMap<>();
-            for(boolean alias:new boolean[]{false,true}){
-                try(Cursor c=db.rawQuery(alias?"SELECT tag_id,alias FROM tag_aliases":"SELECT id,name FROM tags",null,stop)){
-                    while(c.moveToNext()){
-                        stop.throwIfCanceled();
-                        String name=c.getString(1).toLowerCase(Locale.ROOT);
-                        if(wanted.contains(name))(alias?aliases:names).merge(name,c.getLong(0),Math::min);
+
+        boolean active(){return active;}
+
+        Map<String,Long> resolve(Set<String> keys,boolean retainCatalog,android.os.CancellationSignal stop){
+            if(!active||keys.isEmpty())return Collections.emptyMap();
+            List<String> missing=new ArrayList<>();
+            for(String key:keys)if(!resolved.containsKey(key))missing.add(key);
+            if(!missing.isEmpty()){
+                Map<String,Long> explicit=new HashMap<>();
+                for(int start=0;start<missing.size();start+=256){
+                    if(stop!=null)stop.throwIfCanceled();
+                    int end=Math.min(missing.size(),start+256);
+                    String[] slice=missing.subList(start,end).toArray(new String[0]);
+                    try(Cursor c=db.rawQuery("SELECT feature,tag_id FROM assist_mapping WHERE feature IN("
+                            +BulkMetadataEdit.marks(slice.length)+")",slice,stop)){
+                        while(c.moveToNext())explicit.put(c.getString(0),c.getLong(1));
                     }
                 }
+                Set<String> unmapped=new HashSet<>();
+                for(String key:missing){
+                    Long id=explicit.get(key);
+                    if(id!=null)resolved.put(key,id);
+                    else unmapped.add(key);
+                }
+                if(!unmapped.isEmpty()){
+                    Map<String,Long> catalog=inferredCatalog;
+                    if(catalog==null){
+                        // Use the same name-before-alias and lowest-ID rules as AssistRank.normalizedNames.
+                        Set<String> wanted=retainCatalog?null:AssistRank.lookupNames(unmapped);
+                        Map<String,Long> names=new HashMap<>(),aliases=new HashMap<>();
+                        for(boolean alias:new boolean[]{false,true}){
+                            try(Cursor c=db.rawQuery(alias?"SELECT tag_id,alias FROM tag_aliases":"SELECT id,name FROM tags",null,stop)){
+                                while(c.moveToNext()){
+                                    if(stop!=null)stop.throwIfCanceled();
+                                    String name=c.getString(1).toLowerCase(Locale.ROOT);
+                                    if(wanted==null||wanted.contains(name))
+                                        (alias?aliases:names).merge(name,c.getLong(0),Math::min);
+                                }
+                            }
+                        }
+                        aliases.putAll(names);
+                        catalog=aliases;
+                        if(retainCatalog)inferredCatalog=catalog;
+                    }
+                    for(String key:unmapped)resolved.put(key,AssistRank.inferredTag(catalog,key));
+                }
             }
-            aliases.putAll(names);
-            for(String key:keys)result.computeIfAbsent(key,k->AssistRank.inferredTag(aliases,k));
+            Map<String,Long> result=new HashMap<>(keys.size());
+            for(String key:keys){
+                Long id=resolved.get(key);
+                if(id!=null)result.put(key,id);
+            }
+            return result;
         }
-        return result;
+    }
+
+    /** Resolve just the requested keys. No TagDraft, model vocabulary UI or per-image query. */
+    static Map<String,Long> searchTargets(SQLiteDatabase db,Set<String> keys,android.os.CancellationSignal stop){
+        if(keys.isEmpty())return new HashMap<>();
+        return new SearchResolver(db,stop).resolve(keys,false,stop);
     }
 
     private final AssistStore store;

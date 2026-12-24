@@ -208,19 +208,27 @@ public class FeatureSearchTest {
         assertEquals(List.of(2L),q.query().ids(fixture.db));
         q.filters.clear();q.fold=false;assertEquals(List.of(2L,1L),q.query().ids(fixture.db));
     }
-    @Test public void damagedSourceStopsMixedSearchAndRecoversAfterReplacement()throws Exception{
+    @Test public void damagedSourceDegradesMixedSearchAndStopsPureModelUntilReplaced()throws Exception{
         media(2);recognize(1,1,61);
+        long tag=fixture.db.createTag("蓝发");
+        sql.execSQL("INSERT INTO media_tags(media_id,tag_id,confirmed) VALUES(2,"+tag+",1)");
         sql.execSQL("UPDATE "+store.engine.table+" SET scores=x'ff' WHERE media_id=1");
-        var mixed=request("蓝发",MODEL_FEATURES,TAGS);
-        assertThrows(IllegalStateException.class,()->mixed.raw(fixture.db,stop));
+        var pureModel=request("蓝发",MODEL_FEATURES);
+        assertThrows(IllegalStateException.class,()->pureModel.raw(fixture.db,stop));
         assertEquals(1,count("feature_state WHERE status=2"));
-        recognize(1,1,61);expect(mixed,1L);
+        var mixed=request("蓝发",MODEL_FEATURES,TAGS);
+        var degraded=FeatureSearch.prepare(fixture.db,mixed,stop,null);
+        assertTrue(degraded.isDegraded());
+        assertEquals(FeatureSearch.DEGRADED_NOTICE,degraded.notice);
+        assertEquals(0,degraded.modelCount());
+        assertEquals(List.of(2L),degraded.raw(stop));
+        recognize(1,1,61);expect(mixed,1L,2L);
         assertEquals(0,count("feature_state WHERE status=2"));
         String stamp=AssistRecommendationCache.revision(sql);
         FeatureIndex.clear(sql);
-        expect(mixed,1L);
+        expect(mixed,1L,2L);
         assertEquals(stamp,AssistRecommendationCache.revision(sql));
-        assertEquals(0,count("media_tags"));
+        assertEquals(1,count("media_tags"));
     }
     @Test public void changedVocabularyAndInFlightReplacementCannotPublishStaleRows()throws Exception{
         media(200);recognize(1,199,61);

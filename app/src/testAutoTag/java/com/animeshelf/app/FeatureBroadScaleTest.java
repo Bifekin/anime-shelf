@@ -49,6 +49,11 @@ public class FeatureBroadScaleTest {
         TaskUi.interactionWorker.submit(()->{runLarge100kBroad();return null;}).get(5,TimeUnit.MINUTES);
     }
 
+    /** P2 (alpha.7): 30,000 formal tags + 1,001 local features with and without exclusions (single-pass mapping reuse). */
+    @Test public void largeTagCatalogMappingReuse()throws Exception{
+        TaskUi.interactionWorker.submit(()->{runLargeTagCatalog();return null;}).get(3,TimeUnit.MINUTES);
+    }
+
     private void runSparseAndSmall()throws Exception{
         int[] blueIds=f.lex.find("蓝",f.stop).ids();
         assertTrue(blueIds.length>=1001);
@@ -302,6 +307,60 @@ public class FeatureBroadScaleTest {
         System.out.printf(Locale.ROOT,"BROAD100K cancel p50=%.2f max=%.2f cacheEntries=%d cacheIds=%d%n",
                 cancelTimes[5],cancelTimes[9],f.lex.cachedEntryCount(),f.lex.cachedIdTotal());
         assertTrue("Cancel latency must be <200ms, was "+cancelTimes[9],cancelTimes[9]<200.0);
+    }
+
+    private void runLargeTagCatalog()throws Exception{
+        int[] blueIds=f.lex.find("蓝",f.stop).ids();
+        assertTrue(blueIds.length>=1001);
+        f.sql.beginTransaction();
+        try{
+            f.sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
+            f.media(1001);
+            for(int k=0;k<1001;k++)f.recognize(k+1,k+1,blueIds[k]);
+            // Insert 30,000 formal tags + 5,000 aliases
+            f.sql.execSQL("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<30000)"
+                    +" INSERT INTO tags(name,color) SELECT 'catalog_tag_'||n,0 FROM seq");
+            f.sql.execSQL("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<5000)"
+                    +" INSERT INTO tag_aliases(alias,tag_id) SELECT 'catalog_alias_'||n,n FROM seq");
+            f.sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");
+            LibrarySchema.bumpLibraryRevision(f.sql);
+            f.sql.setTransactionSuccessful();
+        }finally{f.sql.endTransaction();}
+        FeatureIndex.ensure(f.store,f.lex,f.stop,null);
+
+        var qBlue=f.request("蓝",MODEL_FEATURES);
+        double[] noEx=new double[35];
+        for(int i=0;i<35;i++){
+            long t=System.nanoTime();
+            var s=FeatureSearch.prepare(f.fixture.db,qBlue,f.stop,null);
+            noEx[i]=ms(t);
+            assertEquals(1001,s.modelCount());
+        }
+
+        // Add one autotag_excluded entry so SearchResolver must infer mappings across 30,000 tags
+        f.sql.execSQL("INSERT INTO autotag_excluded(media_id,tag_id) VALUES(1,1)");
+        LibrarySchema.bumpLibraryRevision(f.sql);
+        double[] withEx=new double[35], expEx=new double[35], detailEx=new double[35];
+        for(int i=0;i<35;i++){
+            long t=System.nanoTime();
+            var s=FeatureSearch.prepare(f.fixture.db,qBlue,f.stop,null);
+            withEx[i]=ms(t);
+            assertEquals(1001,s.modelCount());
+            t=System.nanoTime();
+            assertFalse(s.explain(500,f.stop).isEmpty());
+            expEx[i]=ms(t);
+            if(i==34){
+                var ev=new SearchEvidence(f.fixture.db,qBlue,BrowseIndexCache.revision(f.fixture.db),s,1001);
+                t=System.nanoTime();
+                assertEquals(41,ev.details(MODEL_FEATURES,0,f.stop).size());
+                detailEx[i]=ms(t);
+                ev.release();
+            }
+        }
+        System.out.printf(Locale.ROOT,
+                "TAGS30K_1001 noExcl[%s] withExcl[%s] explainExcl[%s] detailExcl=%.2fms%n",
+                stats(noEx),stats(withEx),stats(expEx),detailEx[34]);
+        assertTrue("30k-tag explain P95 must be <15ms",p95(expEx)<15.0);
     }
 
     private String plan(String sql,String... args){

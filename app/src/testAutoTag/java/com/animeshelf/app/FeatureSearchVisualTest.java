@@ -287,4 +287,28 @@ public class FeatureSearchVisualTest {
             assertEquals(0,suggestions.getChildCount());
         }
     }
+
+    @Test public void degradedMixedSearchShowsNoticeAndOrdinaryResultsWithoutModelChip()throws Exception{
+        f.sql.execSQL("UPDATE "+f.store.engine.table+" SET scores=x'ff' WHERE media_id=1");
+        LibrarySchema.bumpLibraryRevision(f.sql);
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var a=host.get();
+            PagedGrid pager=ReflectionHelpers.getField(a,"pager");
+            java.util.concurrent.ExecutorService hints=ReflectionHelpers.getField(a,"hints");
+            TextView status=ReflectionHelpers.getField(a,"status");
+            LinearLayout suggestions=ReflectionHelpers.getField(a,"suggestions");
+
+            // Images 1, 6, 7 have formal tag 蓝发; images 2..5 have valid model score (must NOT leak!)
+            var mixed=f.request("蓝发",TAGS,MODEL_FEATURES);
+            a.apply(mixed);
+            pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
+            hints.submit(()->{}).get(15,TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            assertEquals(3,pager.rawSearchCount());
+            assertTrue(status.getText().toString(),status.getText().toString().contains(FeatureSearch.DEGRADED_NOTICE));
+            assertNull("Degraded mode must not show model hint chip",suggestions.findViewWithTag("hint:model"));
+            capture("dark-degraded",a.findViewById(android.R.id.content),360,800);
+        }
+    }
 }

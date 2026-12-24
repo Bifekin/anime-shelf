@@ -608,6 +608,175 @@ public class FeatureBroadSearchTest {
         GlobalSearch.discardSnapshot(f.fixture.db,snap.rule);
     }
 
+    /** P1 (alpha.7): Damaged model data degrades mixed search to verified ordinary hits without partial model leaks. */
+    @Test public void p1DamagedModelDegradesMixedSearchAndPreservesOrdinaryResults()throws Exception{
+        f.media(4);
+        f.recognize(1,1,61); // model hit (will be corrupted)
+        f.recognize(4,4,61); // undamaged model hit (must NOT leak during degraded mode!)
+        f.sql.execSQL("UPDATE media SET name='蓝发_filename.jpg' WHERE id=2");
+        long tagId=f.fixture.db.createTag("蓝发");
+        f.sql.execSQL("INSERT INTO media_tags(media_id,tag_id,confirmed) VALUES(3,"+tagId+",1)");
+        LibrarySchema.bumpLibraryRevision(f.sql);
+
+        var mixed=f.request("蓝发",MODEL_FEATURES,FILES,TAGS);
+        var ordinaryOnly=f.request("蓝发",FILES,TAGS);
+        var pureModel=f.request("蓝发",MODEL_FEATURES);
+
+        // Healthy baseline: mixed hits all 4 images (1, 2, 3, 4)
+        var healthy=FeatureSearch.prepare(f.fixture.db,mixed,f.stop,null);
+        assertFalse(healthy.isDegraded());
+        assertEquals(List.of(1L,2L,3L,4L),healthy.raw(f.stop));
+        assertEquals(2,healthy.modelCount());
+
+        // Corrupt image 1's model score
+        f.sql.execSQL("UPDATE "+f.store.engine.table+" SET scores=x'ff' WHERE media_id=1");
+        LibrarySchema.bumpLibraryRevision(f.sql);
+
+        // Pure model search still throws corruption error
+        assertThrows(IllegalStateException.class,()->FeatureSearch.prepare(f.fixture.db,pureModel,f.stop,null));
+        assertEquals(1,f.count("feature_state WHERE status=2"));
+
+        // Ordinary search still returns [2, 3]
+        assertEquals(List.of(2L,3L),ordinaryOnly.raw(f.fixture.db,f.stop));
+
+        // Mixed search degrades gracefully: returns ONLY verified ordinary [2, 3], NO partial model hit (4)!
+        var degraded=FeatureSearch.prepare(f.fixture.db,mixed,f.stop,null);
+        assertTrue(degraded.isDegraded());
+        assertEquals(FeatureSearch.DEGRADED_NOTICE,degraded.notice);
+        assertEquals(0,degraded.modelCount());
+        assertEquals(0,degraded.activeFeatureCount());
+        assertEquals(List.of(2L,3L),degraded.raw(f.stop));
+        assertTrue(degraded.exclusive(f.stop).isEmpty());
+        assertEquals("",degraded.snapshotPrefix());
+        assertEquals("",degraded.explain(4,f.stop));
+
+        // Grid query, SearchEvidence summary/explain, and managed snapshot only include verified ordinary [2, 3]
+        LibraryQuery grid=mixed.query();grid.feature=degraded;grid.foldStacks=false;
+        assertEquals(Set.of(2L,3L),new HashSet<>(grid.ids(f.fixture.db)));
+        var ev=new SearchEvidence(f.fixture.db,mixed,BrowseIndexCache.revision(f.fixture.db),degraded,2);
+        var sum=ev.summary(f.stop,r->{});
+        for(var row:sum.rows())assertNotEquals("Degraded summary must not expose model row",MODEL_FEATURES,row.field());
+        assertEquals(2,sum.rows().size());
+        assertFalse(ev.explain(2,f.stop).contains("模型特征"));
+        assertFalse(ev.explain(3,f.stop).contains("模型特征"));
+        ev.release();
+
+        var snap=GlobalSearch.snapshotSubset(f.fixture.db,degraded.raw(f.stop),f.stop,degraded.exclusive(f.stop));
+        assertFalse(FeatureSearch.fixed(snap));
+        assertEquals(Set.of(2L,3L),new HashSet<>(snap.ids(f.fixture.db)));
+        GlobalSearch.discardSnapshot(f.fixture.db,snap.rule);
+
+        // Repair image 1: old degraded session invalidates on recheck; fresh search recovers all 4!
+        f.recognize(1,1,61);
+        LibrarySchema.bumpLibraryRevision(f.sql);
+        assertThrows(IllegalStateException.class,()->degraded.recheck(mixed,f.stop));
+        var recovered=FeatureSearch.prepare(f.fixture.db,mixed,f.stop,null);
+        assertFalse(recovered.isDegraded());
+        assertEquals(List.of(1L,2L,3L,4L),recovered.raw(f.stop));
+        assertEquals(2,recovered.modelCount());
+    }
+
+    /** P2 (alpha.7): Exactly 900 scope bind args with ignores/exclusions AND mixed ordinary search. */
+    @Test public void p2Exact900ScopeArgsWithIgnoresAndMixedOrdinary()throws Exception{
+        List<Integer> blueIds=refDict("蓝",false);
+        f.media(60);
+        for(int i=0;i<40;i++)f.recognize(i+1,i+1,blueIds.get(i));
+        f.sql.execSQL("UPDATE media SET name='蓝_extra_file.jpg' WHERE id=50");
+        LibrarySchema.bumpLibraryRevision(f.sql);
+
+        // Build a SmartRule with EXACTLY 900 scope bind parameters (180 mediaText conditions * 5 fields = 900 args)
+        var rule=new SmartRule();
+        rule.match="any";
+        var fiveFields=EnumSet.of(FILES,PATHS,TAGS,METADATA,STATUS);
+        for(int i=0;i<179;i++){
+            rule.conditions.add(new SmartRule.Condition("mediaText","eq",QueryDefinition.text("nomatch"+i,fiveFields)));
+        }
+        rule.conditions.add(new SmartRule.Condition("mediaText","eq",QueryDefinition.text(".jpg",fiveFields)));
+
+        var qModel=f.request("蓝",MODEL_FEATURES);
+        qModel.advanced=rule.toJson();
+        var scopeCheck=SearchSpec.parse(qModel.json());
+        scopeCheck.term="";
+        assertEquals(900,scopeCheck.compile(f.fixture.db,f.stop).args.size());
+
+        // Without ignores: works
+        var noIgn=FeatureSearch.prepare(f.fixture.db,qModel,f.stop,null);
+        assertEquals(40,noIgn.modelCount());
+        assertTrue(noIgn.sql.args.size()<=900);
+
+        // Add unrelated ignore AND tag exclusion -> previously threw "条件过多"!
+        f.store.ignore(new AssistStore.Ignore(0,"nonexistent_feature","dummy"),true);
+        long exTag=f.fixture.db.createTag("exclude_900");
+        f.store.map(f.lex.words[blueIds.get(0)].key(),exTag);
+        f.sql.execSQL("INSERT INTO autotag_excluded(media_id,tag_id) VALUES(1,"+exTag+")");
+        LibrarySchema.bumpLibraryRevision(f.sql);
+
+        var withIgn=FeatureSearch.prepare(f.fixture.db,qModel,f.stop,null);
+        assertEquals(39,withIgn.modelCount());
+        assertFalse(withIgn.hasModel(1));
+        assertTrue(withIgn.hasModel(40));
+        assertTrue(withIgn.sql.args.size()<=900);
+        LibraryQuery grid=qModel.query();grid.feature=withIgn;grid.foldStacks=false;
+        assertEquals(39,grid.ids(f.fixture.db).size());
+
+        // Also test mixed (MODEL_FEATURES + FILES) on 900-arg scope (900 + 1 > 900 combined!)
+        var qMixed=f.request("蓝",MODEL_FEATURES,FILES);
+        qMixed.advanced=rule.toJson();
+        var mixed900=FeatureSearch.prepare(f.fixture.db,qMixed,f.stop,null);
+        assertEquals(39,mixed900.modelCount());
+        assertEquals(40,mixed900.raw(f.stop).size());
+        assertTrue(mixed900.hasMember(50));
+        assertTrue(mixed900.sql.args.size()<=900);
+    }
+
+    /** P2 (alpha.7): Mapping precedence (explicit > name > alias, lowest ID wins) preserved across multi-batch reuse. */
+    @Test public void p2MappingPrecedencePreservedAcrossBatches()throws Exception{
+        List<Integer> blueIds=refDict("蓝",false);
+        assertTrue(blueIds.size()>=600);
+        f.media(600);
+        for(int i=0;i<600;i++)f.recognize(i+1,i+1,blueIds.get(i));
+
+        // Feature at index 5 (batch 1): name wins over alias, lowest ID wins
+        String keyBatch1=f.lex.words[blueIds.get(5)].key();
+        String rawName1=keyBatch1.contains(":")?keyBatch1.substring(keyBatch1.indexOf(':')+1):keyBatch1;
+        long tagName=f.fixture.db.createTag(rawName1);
+        long tagAlias=f.fixture.db.createTag("alias_holder_1");
+        f.sql.execSQL("INSERT INTO tag_aliases(alias,tag_id) VALUES(?,?)",new Object[]{rawName1,tagAlias});
+        // Exclude ONLY the alias tag on media 6 -> since name (tagName) wins over alias, media 6 MUST remain!
+        f.sql.execSQL("INSERT INTO autotag_excluded(media_id,tag_id) VALUES(6,"+tagAlias+")");
+
+        // Feature at index 400 (batch 2): explicit mapping overrides name match
+        String keyBatch2=f.lex.words[blueIds.get(400)].key();
+        String rawName2=keyBatch2.contains(":")?keyBatch2.substring(keyBatch2.indexOf(':')+1):keyBatch2;
+        long tagAuto2=f.fixture.db.createTag(rawName2);
+        long tagExplicit2=f.fixture.db.createTag("explicit_override_400");
+        f.store.map(keyBatch2,tagExplicit2);
+        f.sql.execSQL("INSERT INTO autotag_excluded(media_id,tag_id) VALUES(401,"+tagExplicit2+")");
+        // Exclude tagAuto2 on media 401 would NOT be needed since explicit wins; verify 401 IS excluded by tagExplicit2!
+        assertNotEquals(tagAuto2,tagExplicit2);
+
+        // Feature at index 550 (batch 3): alias match excludes when no name match exists
+        String keyBatch3=f.lex.words[blueIds.get(550)].key();
+        String rawName3=keyBatch3.contains(":")?keyBatch3.substring(keyBatch3.indexOf(':')+1):keyBatch3;
+        long tagAliasLow=f.fixture.db.createTag("alias_low_550");
+        long tagAliasHigh=f.fixture.db.createTag("alias_high_550");
+        f.sql.execSQL("INSERT INTO tag_aliases(alias,tag_id) VALUES(?,?)",new Object[]{rawName3.replace('_',' '),tagAliasLow});
+        // Exclude tagAliasLow on media 551 -> media 551 MUST be excluded!
+        f.sql.execSQL("INSERT INTO autotag_excluded(media_id,tag_id) VALUES(551,"+tagAliasLow+")");
+        assertTrue(tagAliasLow<tagAliasHigh);
+        LibrarySchema.bumpLibraryRevision(f.sql);
+
+        var q=f.request("蓝",MODEL_FEATURES);
+        var prepared=FeatureSearch.prepare(f.fixture.db,q,f.stop,null);
+        assertTrue("Name wins over alias -> media 6 must stay",prepared.hasModel(6));
+        assertFalse("Explicit wins over name -> media 401 must be excluded",prepared.hasModel(401));
+        assertFalse("Alias match -> media 551 must be excluded",prepared.hasModel(551));
+        assertEquals(598,prepared.modelCount());
+        assertFalse(prepared.explain(6,f.stop).isEmpty());
+        assertEquals("",prepared.explain(401,f.stop));
+        assertEquals("",prepared.explain(551,f.stop));
+    }
+
     private String queryGeneration(){
         try(Cursor c=f.sql.rawQuery("SELECT generation FROM feature_meta WHERE id=1",null)){
             assertTrue(c.moveToFirst());
