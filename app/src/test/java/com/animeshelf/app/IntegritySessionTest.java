@@ -1,0 +1,240 @@
+package com.animeshelf.app;
+
+import android.database.sqlite.SQLiteDatabase;
+import android.os.CancellationSignal;
+import android.os.Looper;
+import android.os.OperationCanceledException;
+
+import com.animeshelf.app.Integrity.*;
+
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+
+import java.io.File;
+import java.nio.file.Files;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
+
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk=34)
+public class IntegritySessionTest {
+    final LibraryDatabaseTest fixture=new LibraryDatabaseTest();
+    SQLiteDatabase db;
+    private final Control control=new Control() {
+        final CancellationSignal stop=new CancellationSignal();
+        public void check(){ stop.throwIfCanceled(); }
+        public CancellationSignal signal(){ return stop; }
+    };
+
+    @Before public void setup() throws Exception {
+        fixture.setup();
+        db=fixture.db.getWritableDatabase();
+    }
+
+    @After public void close() { fixture.close(); }
+
+    private long image(String name) throws Exception {
+        var m=fixture.media(name+".png");
+        db.execSQL("UPDATE media SET date_modified=? WHERE id=?",new Object[]{new File(m.path).lastModified(),m.id});
+        return m.id;
+    }
+
+    private List<String> snapshot() throws Exception {
+        List<String> contents=new ArrayList<>();
+        for(String table:new String[]{"media","media_tags","tags","albums","album_items","media_stacks",
+                "media_stack_items","sidecar_jobs","sidecar_receipts","metadata_save_runs","metadata_save_items",
+                "file_journal","library_settings","scope_roots","scope_definitions","stack_reconcile"}){
+            try(var c=db.rawQuery("SELECT * FROM "+table,null)){
+                while (c.moveToNext()){
+                    String[] values=new String[c.getColumnCount()];
+                    for (int i=0;i<values.length;i++) values[i]=c.getString(i);
+                    contents.add(table+Arrays.toString(values));
+                }
+            }
+        }
+        contents.add("total changes "+fixture.scalar("SELECT total_changes()"));
+        try(var paths=Files.newDirectoryStream(fixture.directory.toPath())) {
+            for (var p:paths) contents.add(p.getFileName()+" "+p.toFile().lastModified()+" "+StorageAccess.hash(Files.readAllBytes(p)));
+        }
+        Collections.sort(contents);
+        return contents;
+    }
+
+    @Test public void standardAndRecheckAreReadOnlyAndKeepIssueScopeFrozen() throws Exception {
+        long none=image("unmarked"), edited=image("pending"), missing=image("removed"), odd=image("external");
+        fixture.db.setFavorite(edited,true);
+        db.execSQL("INSERT OR REPLACE INTO sidecar_jobs(media_id,status,baseline_hash) VALUES(?,'SAVED',?)",
+                new Object[]{missing,StorageAccess.hash(new byte[]{1})});
+        Files.write(new File(fixture.directory,"external.xmp").toPath(),XmpCodec.write(null,Set.of("private marker"),5,true));
+        Files.write(new File(fixture.directory,"removed.xmp.part").toPath(),new byte[]{4,5,6});
+        var lib=new IntegrityLibrary(fixture.context,control);
+        var before=snapshot();
+        try(var quick=new IntegrityScan(fixture.context,control,Scope.all(),false,null,x->{})) {
+            quick.run();
+            assertEquals(0,quick.listings);
+            assertEquals(1,quick.progress(Phase.DONE,"").pending());
+            assertEquals(0,quick.files);
+        }
+        try (var check=new IntegrityScan(fixture.context,control,Scope.all(),true,null,x->{})) {
+            check.run();
+            var p=check.progress(Phase.DONE,"");
+            assertEquals(p.toString(),1,p.normal());
+            assertEquals(1,p.pending());
+            assertEquals(2,p.review());
+            assertEquals(3,p.issues());
+            assertEquals(1,check.reads);
+            assertEquals(1,check.listings);
+            Page issues=check.findings.page(lib,control,"","",0);
+            assertEquals(3,issues.items().size());
+            assertFalse(issues.more());
+            for (var issue:issues.items()) {
+                assertNotEquals(none,issue.id());
+                var live=check.detail(issue,lib,control);
+                assertNotNull(live);
+                assertFalse(live.detail().contains("private marker"));
+            }
+            assertEquals(before,snapshot());
+            long later=image("later");
+            fixture.db.setRating(later,4);
+            db.execSQL("UPDATE media SET hidden=1 WHERE id=?",new Object[]{odd});
+            Page stale=check.findings.page(lib,control,"REVIEW","",0);
+            assertFalse(stale.toString().contains("external.png"));
+            var second=snapshot();
+            try(var retry=new IntegrityScan(fixture.context,control,Scope.all(),true,check,x->{})) {
+                retry.run();
+                var after=retry.progress(Phase.DONE,"");
+                assertTrue(after.recheck());
+                assertEquals(3,after.total());
+                assertEquals(1,after.blocked());
+                assertEquals(1,after.pending());
+                assertEquals(second,snapshot());
+            }
+        }
+    }
+
+    @Test public void changeLibraryDuringScanInvalidatesTheOldSelection() throws Exception {
+        image("a");
+        AtomicBoolean replaced=new AtomicBoolean();
+        try(var check=new IntegrityScan(fixture.context,control,Scope.all(),false,null,p->{
+            if (replaced.compareAndSet(false,true)) fixture.db.publishFileEpoch(fixture.db.fileEpoch()+1);
+        })) {
+            assertThrows(IntegrityScan.Invalid.class,check::run);
+        }
+    }
+
+    @Test public void oneScanPausesAcrossObserversAndStopsWithoutFabricatedCompletion() throws Exception {
+        image("a");
+        var session=new IntegritySession(fixture.context);
+        AtomicBoolean once=new AtomicBoolean();
+        Runnable callback=()->{
+            if (session.progress().phase()==Phase.PREPARING && once.compareAndSet(false,true)) session.pause();
+        };
+        session.observe(callback,true);
+        session.start(Scope.all(),false);
+        session.start(Scope.all(),true);
+        waitUntil(()->session.progress().phase()==Phase.PAUSED);
+        assertFalse(session.progress().standard());
+        session.observe(callback,false);
+        session.stop();
+        session.start(Scope.all(),true);
+        waitUntil(()->session.progress().phase()==Phase.STOPPED);
+        assertEquals(0,session.progress().processed());
+        session.start(Scope.all(),true);
+        waitUntil(()->session.progress().phase()==Phase.DONE);
+        assertEquals(1,session.progress().normal());
+        session.invalidate();
+        assertEquals(Phase.IDLE,session.progress().phase());
+    }
+
+    private static void waitUntil(BooleanSupplier done) throws Exception {
+        for(int i=0;i<400;i++) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            if (done.getAsBoolean()) return;
+            Thread.sleep(10);
+        }
+        fail("check did not reach the expected phase");
+    }
+
+    @Test public void suspendedCheckReleasesReadWorkAndResumesAtLastCompletedPage() throws Exception {
+        db.execSQL("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<513)"
+                +" INSERT INTO media(name,uri) SELECT 'entry-'||i,'content://media/external/images/media/'||i FROM n");
+        db.execSQL("UPDATE media SET offline=1");
+        var suspend=new AtomicBoolean(true);
+        var current=new IntegrityScan[1];
+        Control intermittent=new Control() {
+            public void check() {
+                if (suspend.get() && current[0].progress(Phase.RUNNING,"").processed()>=256)
+                    throw new OperationCanceledException();
+            }
+            public CancellationSignal signal() { return control.signal(); }
+        };
+        try (var scan=new IntegrityScan(fixture.context,intermittent,Scope.all(),false,null,p->{})) {
+            current[0]=scan;
+            assertThrows(OperationCanceledException.class,scan::run);
+            assertEquals(256,scan.progress(Phase.PAUSED,"").processed());
+            long extra=image("too-late");
+            assertTrue(extra>0);
+            suspend.set(false);
+            scan.run();
+            var done=scan.progress(Phase.DONE,"");
+            assertEquals(513,done.total());
+            assertEquals(513,done.processed());
+            assertEquals(513,done.blocked());
+            assertEquals(513,done.issues());
+        }
+    }
+
+    @Test public void pagedResultsStayBoundedAndDiscardPrivateTemporaryData() throws Exception {
+        long active=image("selected");
+        IntegrityLibrary lib=new IntegrityLibrary(fixture.context,control);
+        Row row=lib.rows(new long[]{active}).get(active);
+        assertNotNull(row);
+        try(var findings=new IntegrityFindings(fixture.context)){
+            Result result=new Result(State.REVIEW,"待检查","sensitive content");
+            for(int i=0;i<10000;i++) findings.add(active,row,result,false);
+            assertEquals(10000,findings.count());
+            assertTrue(findings.page(lib,control,"REVIEW","",98).more());
+            var last=findings.page(lib,control,"","",99);
+            assertEquals(100,last.items().size());
+            assertFalse(last.more());
+            assertTrue(findings.page(lib,control,"","",100).items().isEmpty());
+            assertEquals(active,last.items().get(0).id());
+            assertFalse(last.toString().contains("sensitive content"));
+            control.signal().cancel();
+            assertThrows(OperationCanceledException.class,()->findings.page(lib,control,"","",0));
+        }
+        String[] scratch=fixture.context.getCacheDir().list((d,n)->n.startsWith("integrity-"));
+        assertNotNull(scratch);
+        assertEquals(0,scratch.length);
+    }
+
+    @Test public void pausedResumeAndPermissionRevocationDoNotReuseDetails() throws Exception {
+        long id=image("scope");
+        fixture.db.setRating(id,4);
+        var session=new IntegritySession(fixture.context);
+        AtomicBoolean paused=new AtomicBoolean();
+        session.observe(()->{
+            if (session.progress().phase()==Phase.PREPARING && paused.compareAndSet(false,true)) session.pause();
+        },true);
+        session.start(Scope.all(),false);
+        waitUntil(()->session.progress().phase()==Phase.PAUSED);
+        session.resume();
+        waitUntil(()->session.progress().phase()==Phase.DONE);
+        assertEquals(1,session.progress().pending());
+        var seen=new ArrayList<Issue>();
+        session.page("PENDING","",0,page->seen.addAll(page.items()));
+        waitUntil(()->!seen.isEmpty());
+        db.execSQL("UPDATE media SET hidden=1 WHERE id=?",new Object[]{id});
+        var detail=new ArrayList<Issue>();
+        session.detail(seen.get(0),detail::add);
+        waitUntil(()->!detail.isEmpty());
+        assertNull(detail.get(0));
+        session.invalidate();
+    }
+}

@@ -334,7 +334,16 @@ public class SettingsLayoutTest {
         for(int n=0;n<205;n++){Models.MediaItem m=new Models.MediaItem();m.uri="content://settings-test/"+n;m.name="pending-"+n+".jpg";m.relativePath="Test/";long id=f.db.upsertMedia(m);f.db.setRating(id,3);}
         try(ActivityController<MetadataStatusActivity> host=Robolectric.buildActivity(MetadataStatusActivity.class).setup()){
             MetadataStatusActivity a=host.get();settle();View root=a.getWindow().getDecorView();assertNull(text(root,"查看失败原因"));assertNull(text(root,"授权文件写入"));assertNull(text(root,"保存全部未保存改动"));assertNull(text(root,"继续保存"));assertEquals(0,images(a.body));assertEquals(205,a.pending);
-            PopupMenu menu=a.menu();assertNull(menu.getMenu().findItem(0));assertEquals(2,menu.getMenu().size());assertEquals("清理空 XMP",menu.getMenu().findItem(20).getTitle());assertEquals("说明",menu.getMenu().findItem(30).getTitle());menu.dismiss();
+            PopupMenu menu=a.menu();
+            assertNull(menu.getMenu().findItem(0));
+            assertEquals(3,menu.getMenu().size());
+            assertEquals("完整性检查",menu.getMenu().getItem(0).getTitle());
+            assertEquals("清理空 XMP",menu.getMenu().findItem(20).getTitle());
+            assertEquals("说明",menu.getMenu().findItem(30).getTitle());
+            assertTrue(menu.getMenu().performIdentifierAction(19,0));
+            assertEquals(IntegrityActivity.class.getName(),Shadows.shadowOf(a).getNextStartedActivity().getComponent().getClassName());
+            assertNull(Shadows.shadowOf(a).getNextStartedService());
+            menu.dismiss();
             a.more.performClick();AlertDialog confirm=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertNotNull(confirm);confirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick();settle();MetadataWriteBatch.Run run=new MetadataWriteBatch(f.context).latest();assertNotNull(run);assertEquals(205,run.total);assertEquals(205,f.scalar("SELECT COUNT(*) FROM metadata_save_items"));Intent service=Shadows.shadowOf(a).getNextStartedService();assertEquals(MetadataWriteService.class.getName(),service.getComponent().getClassName());assertEquals(run.id,service.getLongExtra("run",0));
         }
     }

@@ -330,12 +330,14 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
             if(running)items.add(1,2,1,"安全暂停");
             else{items.add(1,1,1,run.restoring()?"继续还原":"继续保存");items.add(1,3,2,"结束当前批次");}
         }
+        items.add(2,19,9,"完整性检查");
         items.add(2,20,10,"清理空 XMP").setEnabled(!running);
         items.add(2,30,20,"说明");
         menu.setOnMenuItemClickListener(item->{switch(item.getItemId()){
             case 1:resumeBatch();break;
             case 2:MetadataWriteService.pause(this);reload();break;
             case 3:if(run!=null)confirmEndBatch(run.id);break;
+            case 19:startActivity(new android.content.Intent(this, IntegrityActivity.class));break;
             case 20:startCleanEmptyXmp();break;
             case 30:showHelp();break;
         }return true;});
