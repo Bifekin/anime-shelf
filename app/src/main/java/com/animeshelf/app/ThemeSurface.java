@@ -185,7 +185,7 @@ final class ThemeSurface implements View.OnLayoutChangeListener {
             root.setBackground(sheet(tone.drawer));
             if(root.getChildAt(0) instanceof ViewGroup body)
                 for(int i=0;i<body.getChildCount();i++){
-                    View child=body.getChildAt(i);
+                    View child=drawerLabel(body.getChildAt(i));
                     if(child!=header&&child instanceof TextView label)
                         protectLabel(label,active,tone.drawer,light());
                 }
@@ -328,6 +328,12 @@ final class ThemeSurface implements View.OnLayoutChangeListener {
         return new LayerDrawable(new Drawable[]{fade,corner});
     }
 
+    private static View drawerLabel(View child){
+        // The browse heading shares its row with a self-contained shuffle button.
+        return child instanceof ViewGroup row && row.getChildCount()>0 && row.getChildAt(0).isAccessibilityHeading()
+                ?row.getChildAt(0):child;
+    }
+
     private void resetWall(){
         if(!painted)return;
         painted=false;
@@ -336,7 +342,7 @@ final class ThemeSurface implements View.OnLayoutChangeListener {
         if(edge!=null){edge.remove();edge=null;}
         if(drawer){
             if(root.getChildAt(0) instanceof ViewGroup body)
-                for(int i=0;i<body.getChildCount();i++)ThemeInk.restore(body.getChildAt(i));
+                for(int i=0;i<body.getChildCount();i++)ThemeInk.restore(drawerLabel(body.getChildAt(i)));
         }else owner.layers.show(null);
         if(initial instanceof Ui.SystemBarBackground frame)frame.setArt(null);
         else if(!(root.getBackground() instanceof Ui.SystemBarBackground))root.setBackground(initial);

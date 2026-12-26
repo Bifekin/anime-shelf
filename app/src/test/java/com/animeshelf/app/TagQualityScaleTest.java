@@ -202,6 +202,8 @@ public class TagQualityScaleTest {
             }
             sql.setTransactionSuccessful();
         } finally { sql.endTransaction(); }
+        sql.execSQL("INSERT INTO tag_aliases(alias,tag_id) SELECT replace(name,'a','ａ'),id"
+                +" FROM tags WHERE name LIKE '%a%' AND instr(name,'a')>0 LIMIT 1");
         int changes=f.scalar("SELECT total_changes()");
         var scan=new TagQualityScan(f.context);
         long start=System.nanoTime();

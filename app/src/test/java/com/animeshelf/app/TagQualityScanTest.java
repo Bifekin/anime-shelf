@@ -95,6 +95,61 @@ public class TagQualityScanTest {
         assertEquals(List.of("Ｂｌｕｅ＿Ｈａｉｒ"),ungrouped.label(three).aliases());
     }
 
+    @Test public void aliasDoesNotDuplicateStrongerFormalMatchInAnyScope() {
+        long one=f.db.createTag("Blue Hair"),two=f.db.createTag("blue hair");
+        long group=groups.create("发色");
+        groups.add(group,one);
+        var old=run(all);
+        assertEquals(1,rows(old,Type.NEAR).size());
+        f.db.addTagAlias(one,"blue_hair");
+        var fresh=old.refresh(List.of(one),stop);
+        assertEquals(rows(run(all),Type.NEAR),rows(fresh,Type.NEAR));
+        assertEquals(1,rows(fresh,Type.NEAR).size());
+        assertEquals(List.of(one,two),rows(fresh,Type.NEAR).get(0).ids());
+        assertEquals(1,rows(fresh,Type.ALIAS).size());
+        var report=new TagQualityReport(fresh,null,stop);
+        assertEquals(2,report.candidates());
+        report.skip(rows(fresh,Type.NEAR).get(0));
+        assertTrue(report.remaining(Type.NEAR,stop).isEmpty());
+        assertEquals(1,report.remaining(Type.ALIAS,stop).size());
+        report.restore();
+        assertEquals(1,report.remaining(Type.NEAR,stop).size());
+        for (Scope scope:List.of(new Scope(group,List.of()),new Scope(TagGroups.ALL,List.of(one)))) {
+            var partial=run(scope);
+            for (Type type:List.of(Type.NEAR,Type.ALIAS)) {
+                var matches=rows(partial,type);
+                assertEquals(1,matches.size());
+                assertEquals(List.of(one),matches.get(0).ids());
+                assertTrue(matches.get(0).reason().contains("范围外"));
+                assertNull(partial.label(two));
+            }
+            assertTrue(rows(partial,Type.NEAR).get(0).reason().contains("大小写"));
+        }
+        assertTrue(f.db.deleteTagAlias(one,"blue_hair"));
+        var updated=fresh.refresh(List.of(one),stop);
+        assertEquals(rows(old,Type.NEAR),rows(updated,Type.NEAR));
+        assertTrue(rows(updated,Type.ALIAS).isEmpty());
+    }
+
+    @Test public void extraFormalOwnerAndDifferentAliasesAreNotSuppressedAfterFiltering() {
+        long one=f.db.createTag("Blue Hair"),two=f.db.createTag("blue hair"),three=f.db.createTag("blue_hair");
+        f.db.addTagAlias(one,"sky");
+        f.db.addTagAlias(two,"SKY");
+        f.db.addTagAlias(one,"cloud");
+        f.db.addTagAlias(two,"Cloud");
+        var full=run(all);
+        assertEquals(List.of(List.of(one,two),List.of(one,two,three)),
+                rows(full,Type.NEAR).stream().map(Finding::ids).toList());
+        for (var scan:List.of(full,run(new Scope(TagGroups.ALL,List.of(one))))) {
+            assertEquals(2,rows(scan,Type.NEAR).size());
+            assertEquals(2,rows(scan,Type.ALIAS).size());
+            assertEquals(2,rows(scan,Type.ALIAS).stream().map(Finding::reason).distinct().count());
+            var report=new TagQualityReport(scan,null,stop);
+            report.skip(rows(scan,Type.ALIAS).get(0));
+            assertEquals(1,report.remaining(Type.ALIAS,stop).size());
+        }
+    }
+
     @Test public void aliasesNeverCreateTransitiveGroupsOrCompareAnIdAgainstItself() {
         long a=f.db.createTag("BLUE_HAIR"),b=f.db.createTag("artist:bbb"),c=f.db.createTag("sky");
         f.db.addTagAlias(a,"Blue Hair");

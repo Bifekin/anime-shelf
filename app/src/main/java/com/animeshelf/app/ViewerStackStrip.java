@@ -28,6 +28,8 @@ final class ViewerStackStrip {
     private final SwitchVersion switchVersion;
     private final AtomicInteger generation = new AtomicInteger();
     private StackRepository.VersionGroup current;
+    private final ShuffleViewer shuffle;
+    private ShuffleOrder boundOrder;
     private Models.MediaItem pending;
     private long[] pendingOrder;
     private Runnable coverChanged;
@@ -44,6 +46,7 @@ final class ViewerStackStrip {
     ViewerStackStrip(Activity activity, LinearLayout bottom, LibraryQuery query, SwitchVersion switchVersion) {
         this.activity = activity;
         this.query = query;
+        shuffle=activity instanceof ViewerActivity viewer ? viewer.shuffle : null;
         this.switchVersion = switchVersion;
         shell = new LinearLayout(activity);
         int surface=activity instanceof ViewerActivity viewer?viewer.barColor():GalleryTone.of(activity).viewerBar();
@@ -104,7 +107,8 @@ final class ViewerStackStrip {
             button.setScaleType(ImageView.ScaleType.FIT_CENTER);
             dock.addView(button,new LinearLayout.LayoutParams(-1,0,1));
         }
-        shell.addView(dock,new LinearLayout.LayoutParams(Ui.dp(activity,38),-1));
+        // The standard grid and cover editor operate on a whole stack, outside a temporary round.
+        if (shuffle==null) shell.addView(dock,new LinearLayout.LayoutParams(Ui.dp(activity,38),-1));
         shell.addView(previous,new LinearLayout.LayoutParams(Ui.dp(activity,26),-1));
         shell.addView(tiles,new LinearLayout.LayoutParams(0,Ui.dp(activity,64),1));
         shell.addView(next,new LinearLayout.LayoutParams(Ui.dp(activity,26),-1));
@@ -132,13 +136,14 @@ final class ViewerStackStrip {
         if(current==null||position<0||position>=current.images().size())return;
         requested=position;
         arrows();
-        switchVersion.open(current.images().get(position).id,position);
+        switchVersion.open(shuffle!=null?shuffle.member(position):current.images().get(position).id,position);
     }
     private void arrows(){
         previous.setEnabled(requested>0);
         next.setEnabled(current!=null&&requested+1<current.images().size());
         previous.setAlpha(previous.isEnabled()?1f:.35f);
         next.setAlpha(next.isEnabled()?1f:.35f);
+        if (shuffle!=null) return;
         boolean primary=current!=null&&selected>=0&&current.images().get(selected).id==current.cover();
         if(primaryState==null||primaryState!=primary){
             primaryState=primary;
@@ -161,8 +166,8 @@ final class ViewerStackStrip {
         var images=current.images();
         List<Models.MediaItem> result=new java.util.ArrayList<>();
         for(int step=1;step<=radius&&step<images.size();step++){
-            if(selected+step<images.size())result.add(images.get(selected+step));
-            if(selected>=step)result.add(images.get(selected-step));
+            if(selected+step<images.size() && images.get(selected+step)!=null)result.add(images.get(selected+step));
+            if(selected>=step && images.get(selected-step)!=null)result.add(images.get(selected-step));
         }
         return result;
     }
@@ -177,6 +182,25 @@ final class ViewerStackStrip {
         pendingOrder = null;
         if (image == null || image.stackId == 0 || image.offline || image.video) {
             show(null, RecyclerView.NO_POSITION);
+            return;
+        }
+        if (shuffle!=null) {
+            int size=shuffle.members(), at=shuffle.selected();
+            if (size<2 || at<0) { show(null,RecyclerView.NO_POSITION); return; }
+            if (current!=null && boundOrder==shuffle.state.order && current.id()==image.stackId
+                    && current.images().size()==size && clickedPosition>=0) {
+                show(current,at);
+                return;
+            }
+            // Keep RecyclerView's full scroll range without materializing all the media objects.
+            List<Models.MediaItem> window=new java.util.AbstractList<>() {
+                @Override public int size() { return size; }
+                @Override public Models.MediaItem get(int position) {
+                    return shuffle.checked(shuffle.member(position));
+                }
+            };
+            boundOrder=shuffle.state.order;
+            show(new StackRepository.VersionGroup(image.stackId,0,window),at);
             return;
         }
         if(current!=null&&current.id()==image.stackId){
@@ -226,6 +250,7 @@ final class ViewerStackStrip {
     private void updateVisibility() { shell.setVisibility(controls && current != null ? View.VISIBLE : View.GONE); }
 
     void show(StackRepository.VersionGroup group, int position) {
+        if (group==null) boundOrder=null;
         int previous = selected;
         selected = position;
         boolean newGroup=current!=group;
@@ -258,20 +283,33 @@ final class ViewerStackStrip {
         }
 
         @Override public void onBindViewHolder(@NonNull Tile tile, int position, @NonNull List<Object> payloads) {
-            if (payloads.isEmpty()) onBindViewHolder(tile, position);
-            else bindState(tile, position);
+            if (payloads.isEmpty() || shuffle!=null) onBindViewHolder(tile, position);
+            else bindState(tile, position,current.images().get(position));
         }
 
         @Override public void onBindViewHolder(@NonNull Tile tile, int position) {
+            if (shuffle!=null) {
+                tile.itemView.setContentDescription(null);
+                tile.itemView.setForeground(null);
+                tile.star.setVisibility(View.GONE);
+                tile.itemView.setEnabled(false);
+                long id=shuffle.member(position);
+                shuffle.thumbnail(tile.thumb,id,current.id(),image->{
+                    if (current==null || position>=current.images().size() || shuffle.member(position)!=id) return;
+                    tile.itemView.setEnabled(true);
+                    ThumbnailLoader.get(activity).load(image,tile.thumb,192);
+                    bindState(tile,position,image);
+                });
+                return;
+            }
             Models.MediaItem image = current.images().get(position);
             ThumbnailLoader.get(activity).load(image, tile.thumb, 192);
-            bindState(tile, position);
+            bindState(tile, position,image);
         }
 
-        private void bindState(Tile tile, int position) {
-            Models.MediaItem image = current.images().get(position);
+        private void bindState(Tile tile, int position,Models.MediaItem image) {
             boolean active = position == selected;
-            boolean cover = image.id == current.cover();
+            boolean cover = shuffle==null ? image.id == current.cover() : image.stackPrimary;
             tile.itemView.setForeground(active ? tile.border : null);
             tile.itemView.setSelected(active);
             androidx.core.view.ViewCompat.setStateDescription(tile.itemView,activity.getString(
@@ -281,6 +319,7 @@ final class ViewerStackStrip {
         }
 
         @Override public void onViewRecycled(@NonNull Tile tile) {
+            if(shuffle!=null)shuffle.unbind(tile.thumb);
             ThumbnailLoader.get(activity).cancel(tile.thumb);
         }
     }

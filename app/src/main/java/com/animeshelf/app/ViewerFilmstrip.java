@@ -53,6 +53,15 @@ public final class ViewerFilmstrip extends RecyclerView {
         recenter();
     }
 
+    void clearRound(){
+        int previousCount=ids.length;
+        ids=new long[0];
+        current=null;
+        selected=NO_POSITION;
+        focus.center(NO_POSITION);
+        if(previousCount!=0)thumbnails.notifyItemRangeRemoved(0,previousCount);
+    }
+
     @Override protected void onSizeChanged(int width,int height,int oldWidth,int oldHeight){
         super.onSizeChanged(width,height,oldWidth,oldHeight);
         if(focus!=null&&width!=oldWidth)recenter();
@@ -81,10 +90,21 @@ public final class ViewerFilmstrip extends RecyclerView {
 
         @Override public void onBindViewHolder(Tile tile,int position){
             boolean active=position==selected;
-            Models.MediaItem item=active?current:owner.viewerItem(ids[position]);
             ImageView image=tile.image;
             tile.border.setStroke(active?sideMargin:0,0xffaabaff);
             image.setSelected(active);
+            if (owner.shuffle!=null) {
+                image.setEnabled(false);
+                long id=ids[position];
+                owner.shuffle.thumbnail(image,id,0,item->{
+                    if (position>=ids.length || ids[position]!=id) return;
+                    image.setEnabled(true);
+                    image.setContentDescription(getContext().getString(R.string.compare_jump,position+1,ids.length,item.name));
+                    ThumbnailLoader.get(getContext()).load(item,image,160);
+                });
+                return;
+            }
+            Models.MediaItem item=active?current:owner.viewerItem(ids[position]);
             image.setEnabled(item!=null);
             if(item==null){
                 image.setTag(null);
@@ -96,6 +116,7 @@ public final class ViewerFilmstrip extends RecyclerView {
             }
         }
         @Override public void onViewRecycled(Tile tile){
+            if (owner!=null && owner.shuffle!=null)owner.shuffle.unbind(tile.image);
             ThumbnailLoader.get(getContext()).cancel(tile.image);
         }
     }

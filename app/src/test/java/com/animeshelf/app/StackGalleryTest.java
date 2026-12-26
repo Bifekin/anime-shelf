@@ -81,7 +81,8 @@ public class StackGalleryTest {
                         activity,grid,pager.query,()->{},()->{},pager,null);
                 var popup=show.get();
                 var items=popup.getMenu();
-                assertEquals(6,items.size());
+                assertEquals(7,items.size());
+                assertEquals("随机浏览",items.findItem(R.id.navigationShuffle).getTitle());
                 var expand=items.getItem(4);
                 var collapse=items.getItem(5);
                 assertEquals("展开所有堆叠",expand.getTitle());
@@ -121,6 +122,7 @@ public class StackGalleryTest {
                 idlePager(pager);
                 popup=show.get();
                 assertNull(popup.getMenu().findItem(94));
+                assertNull(popup.getMenu().findItem(R.id.navigationShuffle));
                 assertNull(popup.getMenu().findItem(91));
                 popup.dismiss();
             }

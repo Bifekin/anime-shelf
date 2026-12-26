@@ -1,0 +1,258 @@
+package com.animeshelf.app;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.os.Looper;
+import android.view.View;
+import android.widget.TextView;
+import com.animeshelf.app.security.AppLockManager;
+import java.io.*;
+import java.time.Duration;
+import java.util.*;
+import java.util.function.BooleanSupplier;
+
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.*;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.*;
+import org.robolectric.util.ReflectionHelpers;
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk=34,qualifiers="zh-rCN-w360dp-h800dp-night-mdpi")
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+public class ShuffleViewerTest {
+    private final LibraryDatabaseTest f=new LibraryDatabaseTest();
+
+    @Before public void init() throws Exception {
+        f.setup();
+        ShuffleHistory.invalidate();
+        f.context.getSharedPreferences("viewer",0).edit().clear().putBoolean("filmstrip",true).commit();
+        f.context.getSharedPreferences("display",0).edit().putBoolean("advanceRating",false).commit();
+    }
+    @After public void cleanup() { ShuffleHistory.invalidate(); f.close(); }
+
+    private long make(int n,boolean favorite) throws Exception {
+        var m=f.media("sample-"+n+".png");
+        Bitmap image=Bitmap.createBitmap(280,320,Bitmap.Config.ARGB_8888);
+        image.eraseColor(0xff395979 + n*0x132009);
+        try (var os=new FileOutputStream(m.path)) {
+            assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,os));
+        }
+        if (favorite) f.db.setFavorite(m.id,true);
+        return m.id;
+    }
+
+    private Intent intent(boolean favorites) {
+        var q=new LibraryQuery();
+        q.filter=favorites?"favorites":"all";
+        q.foldStacks=true;
+        try (var parent=Robolectric.buildActivity(Activity.class).setup()) {
+            var a=parent.get();
+            ShuffleViewer.open(a,q,favorites?"收藏夹":"全部图片");
+            return Shadows.shadowOf(a).getNextStartedActivity();
+        }
+    }
+    private static void await(BooleanSupplier test) throws Exception {
+        var main=Shadows.shadowOf(Looper.getMainLooper());
+        for (int i=0;i<500;i++) {
+            main.idleFor(Duration.ofMillis(10));
+            if (test.getAsBoolean()) return;
+            Thread.sleep(8);
+        }
+        fail("Timed out waiting for viewer");
+    }
+    private static void ready(ViewerActivity a) throws Exception {
+        await(()->a.isFinishing()||a.shuffle!=null && a.shuffle.ready());
+        assertFalse(a.isFinishing());
+        var root=a.findViewById(android.R.id.content);
+        GalleryInteractionTest.layout(root,360,800);
+        await(()->((PhotoPager)a.findViewById(R.id.photoPager)).image.getDrawable()!=null);
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40));
+    }
+    private ActivityController<ViewerActivity> open(boolean favorites) throws Exception {
+        long start=System.nanoTime();
+        var host=Robolectric.buildActivity(ViewerActivity.class,intent(favorites)).setup();
+        var a=host.get();
+        GalleryInteractionTest.layout(a.findViewById(android.R.id.content),360,800);
+        long click=System.nanoTime();
+        ready(a);
+        System.out.println("SHUFFLE viewer fixture startupMs="+(click-start)/1000000+" visibleAfterSetupMs="+(System.nanoTime()-click)/1000000);
+        return host;
+    }
+    private static void move(ViewerActivity a,int pos) throws Exception {
+        a.jumpTo(pos);
+        await(()->a.shuffle.state.index==pos&&!a.shuffle.busy());
+        ready(a);
+    }
+
+    @Test public void swipeCancelAndRoundTripCountOnlyDisplayedImagesAndKeepFrozenOrder() throws Exception {
+        for(int i=0;i<6;i++)make(i,false);
+        int before=f.scalar("SELECT total_changes()");
+        try(var host=open(false)) {
+            var a=host.get();
+            var pager=(PhotoPager)a.findViewById(R.id.photoPager);
+            long[] ids=a.shuffle.state.order.ids().clone();
+            assertTrue(a.viewing(ids[0]));
+            assertArrayEquals(new long[]{ids[0]},ShuffleHistory.snapshot().ids());
+            pager.settle(0);
+            if(pager.animator!=null)pager.animator.end();
+            assertEquals(0,a.shuffle.state.index);
+            assertEquals(1,ShuffleHistory.snapshot().ids().length);
+            move(a,1);
+            move(a,2);
+            move(a,1);
+            assertTrue(a.viewing(ids[1]));
+            move(a,2);
+            assertTrue(a.viewing(ids[2]));
+            assertArrayEquals(ids,a.shuffle.state.order.ids());
+            assertEquals(3,ShuffleHistory.snapshot().ids().length);
+            host.recreate();
+            a=host.get();
+            ready(a);
+            assertTrue(a.viewing(ids[2]));
+            assertArrayEquals(ids,a.shuffle.state.order.ids());
+            assertEquals(3,ShuffleHistory.snapshot().ids().length);
+            assertEquals(before,f.scalar("SELECT total_changes()"));
+        }
+    }
+
+    @Test public void favoriteVersionsAreScopedAndEditsFollowActualImage() throws Exception {
+        long cover=make(1,false),b=make(2,true),c=make(3,true);
+        long stack=new StackRepository(f.db).group(List.of(cover,b,c),null);
+        f.db.getWritableDatabase().execSQL("UPDATE media_stacks SET cover_media_id="+cover+" WHERE id="+stack);
+        try(var host=open(true)){
+            var a=host.get();
+            var session=a.shuffle;
+            assertEquals(1,session.state.order.size());
+            assertEquals(2,session.members());
+            assertNull(session.checked(cover));
+            long chosen=a.viewing(b)?c:b;
+            session.version(chosen);
+            ready(a);
+            assertTrue(a.viewing(chosen));
+            assertEquals(0,session.state.index);
+            assertNull(session.checked(cover));
+            a.quickRating(5);
+            assertEquals(5,f.db.getMedia(chosen).rating);
+            assertEquals(0,f.db.getMedia(cover).rating);
+            assertEquals(0,f.db.getMedia(chosen==c?b:c).rating);
+            assertEquals("收藏重温",((TextView)a.findViewById(R.id.title)).getText().toString());
+            assertEquals("1 / 1",((TextView)a.findViewById(R.id.counter)).getText().toString());
+            ShufflePanelTest.draw(a.findViewById(android.R.id.content),"favorite-viewer",360,800);
+            a.toggleSlideshow();
+            assertFalse((Boolean)ReflectionHelpers.getField(a,"slideshow"));
+            session.restart(false,0,true);
+            ready(a);
+            assertEquals(2,session.state.order.size());
+            assertNull(session.checked(cover));
+        }
+    }
+
+    @Test public void unstarCanBeUndoneButLeavingShrinksTheRoundAndRejectsNewcomers() throws Exception {
+        make(1,true); make(2,true); make(3,true);
+        long fourth=make(4,false);
+        try (var host=open(true)) {
+            var a=host.get();
+            long[] old=a.shuffle.state.order.ids().clone();
+            a.findViewById(R.id.btnFav).performClick();
+            assertFalse(f.db.getMedia(old[0]).favorite);
+            assertTrue(a.viewing(old[0]));
+            a.findViewById(R.id.btnFav).performClick();
+            assertTrue(f.db.getMedia(old[0]).favorite);
+            a.findViewById(R.id.btnFav).performClick();
+            f.db.setFavorite(fourth,true);
+            a.shuffle.go(1);
+            ready(a);
+            assertArrayEquals(new long[]{old[1],old[2]},a.shuffle.state.order.ids());
+            assertTrue(a.viewing(old[1]));
+            a.shuffle.restart(true,5,false);
+            ready(a);
+            assertTrue(a.viewing(old[1]));
+            assertEquals(2,a.shuffle.state.order.size());
+        }
+    }
+
+    @Test public void lostTicketEmptyFavoritesOrLockDoNotSelectAnUnrelatedPicture() throws Exception {
+        make(1,false);
+        Intent intent=intent(true);
+        try (var host=Robolectric.buildActivity(ViewerActivity.class,intent).setup()) {
+            await(()->host.get().isFinishing());
+            assertFalse(host.get().hasCurrentMedia());
+        }
+        try(var host=Robolectric.buildActivity(ViewerActivity.class,intent.putExtra("ids",new long[]{1})).setup()) {
+            assertTrue(host.get().isFinishing());
+            assertFalse(host.get().hasCurrentMedia());
+        }
+        try (var host=open(false)) {
+            AppLockManager.lockNow();
+            host.get().onThemePrivacyChanged();
+            assertTrue(host.get().isFinishing());
+            assertFalse(host.get().hasCurrentMedia());
+            assertEquals(0,ShuffleHistory.snapshot().ids().length);
+        }
+    }
+
+    @Test public void hideCurrentImmediatelyClearsBothStripsAndChoosesSibling() throws Exception {
+        long b=make(1,false),c=make(2,false);
+        new StackRepository(f.db).group(List.of(b,c),null);
+        try(var host=open(false)) {
+            var a=host.get();
+            long hidden=a.viewing(b)?b:c;
+            f.db.getWritableDatabase().execSQL("UPDATE media SET hidden=1 WHERE id="+hidden);
+            a.onFilesChanged();
+            assertFalse(a.hasCurrentMedia());
+            assertNull(((PhotoPager)a.findViewById(R.id.photoPager)).image.getDrawable());
+            assertEquals(0,((ViewerFilmstrip)a.findViewById(R.id.viewerFilmstrip)).getAdapter().getItemCount());
+            ready(a);
+            assertTrue(a.viewing(hidden==b?c:b));
+            assertEquals(1,a.shuffle.members());
+            assertNull(a.viewerItem(hidden));
+        }
+    }
+
+    @Test public void repeatedPhysicalFailuresPauseRatherThanWalkingTheEntireLibrary() throws Exception {
+        for (int i=0;i<10;i++) f.media("lost-"+i+".png");
+        f.db.getWritableDatabase().execSQL("UPDATE media SET uri=uri||'.missing'");
+        try(var host=Robolectric.buildActivity(ViewerActivity.class,intent(false)).setup()){
+            var a=host.get();
+            await(()->!a.shuffle.busy());
+            var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(dialog);
+            assertTrue(dialog.isShowing());
+            assertFalse(a.hasCurrentMedia());
+            assertEquals(0,ShuffleHistory.snapshot().ids().length);
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(30));
+            assertFalse(a.shuffle.busy());
+            assertTrue(dialog.isShowing());
+            dialog.cancel();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(a.isFinishing());
+        }
+    }
+
+    @Test public void autoRatingAndSimultaneousTimerAdvanceOnceThenPauseOnBackground() throws Exception {
+        for(int i=0;i<4;i++)make(i,false);
+        f.context.getSharedPreferences("display",0).edit().putBoolean("advanceRating",true).commit();
+        try(var host=open(false)) {
+            var a=host.get();
+            long[] sequence=a.shuffle.state.order.ids().clone();
+            a.toggleSlideshow();
+            a.quickRating(4);
+            ((Runnable)ReflectionHelpers.getField(a,"advance")).run();
+            await(()->a.shuffle.state.index==1&&!a.shuffle.busy());
+            assertTrue(a.viewing(sequence[1]));
+            assertEquals(4,f.db.getMedia(sequence[0]).rating);
+            assertEquals(0,f.db.getMedia(sequence[1]).rating);
+            host.pause().stop();
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(20));
+            host.start().resume();
+            ready(a);
+            assertTrue(a.viewing(sequence[1]));
+            assertFalse((Boolean)ReflectionHelpers.getField(a,"slideshow"));
+        }
+    }
+}

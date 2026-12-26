@@ -90,6 +90,9 @@
     <string name="nav_dest_model_recommendations">模型推荐标签</string>
     <string name="nav_dest_image_search">以图搜图</string>
     <string name="nav_dest_image_stacks">图片堆叠</string>
+    <string name="shuffle_browse">随机浏览</string>
+    <string name="shuffle_favorites">收藏重温</string>
+    <string name="shuffle_in_scope">在此范围随机浏览</string>
     <string name="nav_desc_pending_groups">%1$s，待处理 %2$s 组</string>
     <string name="nav_dest_hidden">隐藏媒体</string>
     <string name="nav_desc_count">%1$s，%2$s</string>

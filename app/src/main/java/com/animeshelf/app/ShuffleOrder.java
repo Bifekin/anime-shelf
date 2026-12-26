@@ -1,0 +1,260 @@
+package com.animeshelf.app;
+
+import java.util.Arrays;
+import java.util.Random;
+
+/**
+ * One in-memory round. Each position has a stable draw and a separately remembered
+ * version. Member slices are shared by all positions in a stack, even in flat mode.
+ * The caller owns the cursor. Only the owning viewer mutates a published round.
+ */
+final class ShuffleOrder {
+    private final boolean independent;
+    private final long[] stacks, members;
+    private final int[] start, byId;
+    private int[] group;
+    private long[] drawn, shown;
+    private int focus;
+
+    ShuffleOrder(long[] ids,long[] stacks,boolean independent,Random random,
+                 long[] recentIds,long[] recentStacks,Runnable check) {
+        this(ids,stacks,independent,random,null,0,check);
+        shuffle(random,recentIds,recentStacks,check);
+        shown=drawn.clone();
+    }
+
+    private ShuffleOrder(long[] ids,long[] stackIds,boolean independent,Random random,
+                         ShuffleOrder old,int oldFocus,Runnable check) {
+        check.run();
+        this.independent=independent;
+        if (ids.length!=stackIds.length) throw new IllegalArgumentException("媒体与堆叠范围不一致");
+        int n=ids.length;
+        // Neither source array is owned by this class. Pack the distinct eligible
+        // members in input order and build one lookup table shared by all slices.
+        int capacity=4;
+        while (capacity<n+n/2) capacity<<=1;
+        byId=new int[capacity];
+        int[] byStack=new int[capacity];
+        int[] owner=new int[n];
+        long[] stackKeys=new long[n];
+        int[] counts=new int[n+1];
+        long[] picks=old==null && !independent ? new long[n] : null;
+        boolean[] eligible=old==null ? null : old.liveMembers(check);
+        int groups=0,total=0;
+        for (int i=0;i<n;i++) {
+            if ((i&255)==0) check.run();
+            long id=ids[i],stack=stackIds[i];
+            if (id<=0) continue;
+            if (old!=null) {
+                int slot=old.slot(id);
+                if (slot<0 || !eligible[slot]) continue;
+            }
+            int at=probe(byId,ids,id);
+            if (byId[at]!=0) continue;
+            byId[at]=i+1;
+            int g;
+            if (stack>0) {
+                int p=probe(byStack,stackKeys,stack);
+                if (byStack[p]==0) {
+                    stackKeys[groups]=stack;
+                    byStack[p]=++groups;
+                }
+                g=byStack[p]-1;
+            } else g=groups++;
+            owner[i]=g+1;
+            total++;
+            int k=++counts[g];
+            if (picks!=null && (k==1 || random.nextInt(k)==0)) picks[g]=id;
+        }
+        stacks=groups==n ? stackKeys : Arrays.copyOf(stackKeys,groups);
+        start=groups==n ? counts : Arrays.copyOf(counts,groups+1);
+        int offset=0;
+        for (int g=0;g<groups;g++) {
+            int count=start[g];
+            start[g]=offset;
+            offset+=count;
+        }
+        members=new long[total];
+        Arrays.fill(byId,0);
+        for (int i=0;i<n;i++) {
+            if ((i&255)==0) check.run();
+            int g=owner[i]-1;
+            if (g<0) continue;
+            int at=start[g]++;
+            members[at]=ids[i];
+            byId[probe(byId,members,ids[i])]=at+1;
+        }
+        System.arraycopy(start,0,start,1,groups);
+        start[0]=0;
+        int positions=independent ? total : groups;
+        group=new int[positions];
+        if (old==null) {
+            drawn=independent ? members.clone() : Arrays.copyOf(picks,positions);
+            for (int g=0;g<groups;g++) {
+                if ((g&255)==0) check.run();
+                if (independent) Arrays.fill(group,start[g],start[g+1],g);
+                else group[g]=g;
+            }
+            focus=positions>0 ? 0 : -1;
+        } else {
+            // Reuse the now-dead per-input workspace for member-to-stack lookups.
+            for (int g=0;g<groups;g++) Arrays.fill(owner,start[g],start[g+1],g);
+            retain(old,oldFocus,owner,check);
+        }
+        check.run();
+    }
+
+    // Primitive open addressing. Entries are array offsets + 1. Media and stacks
+    // use separate tables, so equal identifiers cannot alias one another.
+    private static int probe(int[] table,long[] values,long key) {
+        long mixed=(key^(key>>>32))*0x9e3779b97f4a7c15L;
+        int mask=table.length-1;
+        int p=(int)(mixed^(mixed>>>32))&mask;
+        while (table[p]!=0 && values[table[p]-1]!=key) p=(p+1)&mask;
+        return p;
+    }
+
+    private int slot(long id) { return byId[probe(byId,members,id)]-1; }
+
+    private void shuffle(Random random,long[] recentIds,long[] recentStacks,Runnable check) {
+        int length=Math.min(64,Math.min(recentIds.length,recentStacks.length));
+        long[] media=Arrays.copyOf(recentIds,length);
+        long[] stack=Arrays.copyOf(recentStacks,length);
+        Arrays.sort(media);
+        Arrays.sort(stack);
+        int fresh=0;
+        for (int i=0;i<size();i++) {
+            if ((i&255)==0) check.run();
+            boolean seen=!independent && stack(i)>0 ? Arrays.binarySearch(stack,stack(i))>=0
+                    : Arrays.binarySearch(media,drawn[i])>=0;
+            if (!seen) swap(i,fresh++);
+        }
+        shuffleRange(0,fresh,random,check);
+        shuffleRange(fresh,size(),random,check);
+        if (length==0 || size()==0 || drawn[0]!=recentIds[0]) return;
+        if (size()>1) swap(0,1+random.nextInt((fresh>1?fresh:size())-1));
+        else if (memberCount(0)>1) {
+            int at=random.nextInt(memberCount(0)-1);
+            if (at>=memberIndex(0,drawn[0])) at++;
+            drawn[0]=member(0,at);
+        }
+    }
+
+    private void shuffleRange(int from,int end,Random random,Runnable check) {
+        for (int i=end-1;i>from;i--) {
+            if ((i&255)==0) check.run();
+            swap(i,from+random.nextInt(i-from+1));
+        }
+    }
+
+    private void swap(int a,int b) {
+        if (a==b) return;
+        long id=drawn[a]; drawn[a]=drawn[b]; drawn[b]=id;
+        int g=group[a]; group[a]=group[b]; group[b]=g;
+    }
+
+    int size() { return drawn.length; }
+    int focus() { return focus; }
+    long[] ids() { return shown; }
+    long stack(int index) { return stacks[group[index]]; }
+    long representative(int index) { return drawn[index]; }
+    int memberCount(int index) { int g=group[index]; return start[g+1]-start[g]; }
+
+    long member(int index,int sub) {
+        if (sub<0 || sub>=memberCount(index)) throw new IndexOutOfBoundsException();
+        return members[start[group[index]]+sub];
+    }
+
+    int memberIndex(int index,long id) {
+        int at=slot(id),g=group[index];
+        return at>=start[g] && at<start[g+1] ? at-start[g] : -1;
+    }
+
+    int indexOf(long id) {
+        for (int i=0;i<drawn.length;i++) if (drawn[i]==id) return i;
+        return -1;
+    }
+
+    void choose(int index,long id) {
+        if (memberIndex(index,id)<0) throw new IllegalArgumentException("不是当前范围的堆叠成员");
+        shown[index]=id;
+    }
+
+    /** Drop only the outside position. The viewer still validates every requested version. */
+    void remove(int index) {
+        if (index<0 || index>=size()) throw new IndexOutOfBoundsException();
+        int tail=size()-index-1;
+        System.arraycopy(group,index+1,group,index,tail);
+        System.arraycopy(drawn,index+1,drawn,index,tail);
+        System.arraycopy(shown,index+1,shown,index,tail);
+        group=Arrays.copyOf(group,group.length-1);
+        drawn=Arrays.copyOf(drawn,drawn.length-1);
+        shown=Arrays.copyOf(shown,shown.length-1);
+        focus=Math.min(focus,size()-1);
+    }
+
+    /**
+     * Intersect with the new source. Never insert a new position during a round.
+     * A merge keeps the requested position in preference to earlier positions.
+     * A split follows the selected member. Additional parts wait for the next round.
+     */
+    ShuffleOrder reconcile(long[] ids,long[] stackIds,int requested,Runnable check) {
+        return new ShuffleOrder(ids,stackIds,independent,null,this,requested,check);
+    }
+
+    private boolean[] liveMembers(Runnable check) {
+        boolean[] eligible=new boolean[members.length];
+        for (int i=0;i<size();i++) {
+            if ((i&255)==0) check.run();
+            if (independent) eligible[slot(drawn[i])]=true;
+            else Arrays.fill(eligible,start[group[i]],start[group[i]+1],true);
+        }
+        return eligible;
+    }
+
+    private int survivor(ShuffleOrder old,int i,Runnable check) {
+        if (independent) return slot(old.drawn[i]);
+        int chosen=slot(old.shown[i]);
+        if (chosen>=0) return chosen;
+        int representative=slot(old.drawn[i]);
+        if (representative>=0) return representative;
+        for (int j=0;j<old.memberCount(i);j++) {
+            if ((j&255)==0) check.run();
+            int alt=slot(old.member(i,j));
+            if (alt>=0) return alt;
+        }
+        return -1;
+    }
+
+    private void retain(ShuffleOrder old,int requested,int[] owner,Runnable check) {
+        int chosen=Math.max(0,Math.min(requested,old.size()-1));
+        int at=old.size()==0 ? -1 : survivor(old,chosen,check);
+        int priority=at<0 ? -1 : owner[at];
+        boolean[] taken=independent ? null : new boolean[stacks.length];
+        drawn=new long[group.length];
+        shown=new long[group.length];
+        int count=0;
+        focus=-1;
+        for (int i=0;i<old.size();i++) {
+            if ((i&255)==0) check.run();
+            int next=i==chosen ? at : survivor(old,i,check);
+            if (next<0) continue;
+            int g=owner[next];
+            if (!independent) {
+                if (taken[g] || g==priority && i!=chosen) continue;
+                taken[g]=true;
+            }
+            group[count]=g;
+            if (i>=chosen && focus<0) focus=count;
+            drawn[count]=memberIndex(count,old.drawn[i])>=0 ? old.drawn[i] : members[next];
+            shown[count]=memberIndex(count,old.shown[i])>=0 ? old.shown[i] : drawn[count];
+            count++;
+        }
+        if (focus<0) focus=count-1;
+        if (count<group.length) {
+            group=Arrays.copyOf(group,count);
+            drawn=Arrays.copyOf(drawn,count);
+            shown=Arrays.copyOf(shown,count);
+        }
+    }
+}

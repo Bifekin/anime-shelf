@@ -31,6 +31,9 @@ public class AppDatabase extends SQLiteOpenHelper {
     // This key is local to the live database. It is never imported from a portable backup.
     private volatile Long fileEpoch;
 
+    // Used by the viewer's main-thread generation check. Never open a database here.
+    Long cachedFileEpoch() { return fileEpoch; }
+
     long fileEpoch() {
         Long value=fileEpoch;
         if(value==null){
@@ -1268,7 +1271,7 @@ public class AppDatabase extends SQLiteOpenHelper {
     }
 
     /** Resolve the projection once per cursor, including the optional search and stack columns. */
-    private static final class MediaReader {
+    static final class MediaReader {
         private final Cursor c;
         private final int id, uri, hash, volume, documentParent, duration, coverFrame, dateTaken, offline;
         private final int stack, primary, visibleCount, hidden, metadataRead, path, name, relativePath, mime;

@@ -406,7 +406,7 @@ final class ViewerTagSheet {
         packedByGroup.clear();
     }
 
-    private void cancelPendingAdvance() {
+    void cancelPendingAdvance() {
         if (pendingAdvance != null) {
             mainHandler.removeCallbacks(pendingAdvance);
             pendingAdvance = null;
@@ -1298,6 +1298,8 @@ final class ViewerTagSheet {
 
     private void toggleTag(Models.Tag tag, TextView chipView) {
         if (!isShowing() || activeSnapshot == null || currentMedia == null || tag == null) return;
+        if (activity instanceof ViewerActivity owner && owner.shuffle!=null
+                && (!owner.viewing(currentMedia.id) || owner.blockedViewerAction())) return;
         selectionGeneration++;
         final long mediaId = currentMedia.id;
         final long tagId = tag.id;

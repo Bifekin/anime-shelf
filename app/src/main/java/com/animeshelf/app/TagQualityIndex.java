@@ -73,13 +73,16 @@ final class TagQualityIndex {
             int n=0;
             for (Term t=first;t!=null;t=t.next) {
                 if ((n++&255)==0) signal.throwIfCanceled();
-                exact.computeIfAbsent(t.raw,unused->new Owners()).add(t);
-                strict.computeIfAbsent(t.strict,unused->new Owners()).add(t);
-                loose.add(t);
+                boolean showAlias=t.alias && allowed.contains(t.id);
+                exact.computeIfAbsent(t.raw,unused->new Owners()).add(t,t.raw,showAlias);
+                strict.computeIfAbsent(t.strict,unused->new Owners()).add(t,t.raw,showAlias);
+                // A loose group adds evidence only if its *formal names* span
+                // distinct strict spellings. An alias alone cannot widen that set.
+                loose.add(t,t.strict,showAlias);
             }
-            for (Owners match:exact.values()) match.emit(out,allowed,0);
-            if (exact.size()>1) for (Owners match:strict.values()) match.emit(out,allowed,1);
-            if (strict.size()>1) loose.emit(out,allowed,2);
+            exact.forEach((spelling,match)->match.emit(out,allowed,0,spelling));
+            if (exact.size()>1) strict.forEach((spelling,match)->match.emit(out,allowed,1,spelling));
+            if (strict.size()>1) loose.emit(out,allowed,2,key);
             if (!out.isEmpty()) results.put(key,List.copyOf(out));
         }
     }
@@ -94,21 +97,21 @@ final class TagQualityIndex {
     private static final class Owners {
         final Set<Long> names=new TreeSet<>();
         final Set<Long> aliases=new TreeSet<>();
-        String firstName,firstAny;
+        String firstName,firstAny,example;
         boolean distinctNames,distinctTerms;
-        void add(Term t) {
+        void add(Term t,String spelling,boolean showAlias) {
+            if (showAlias && (example==null || t.raw.compareTo(example)<0)) example=t.raw;
             if (t.alias) aliases.add(t.id);
             else names.add(t.id);
-            // Comparing distinct raw spellings here lets an exact self-alias remain
-            // a single format finding; it never creates a two-label comparison.
-            if (firstAny==null) firstAny=t.raw;
-            else distinctTerms|=!firstAny.equals(t.raw);
+            // Compare the full bucket before hiding owners outside the scope.
+            if (firstAny==null) firstAny=spelling;
+            else distinctTerms|=!firstAny.equals(spelling);
             if (!t.alias) {
-                if (firstName==null) firstName=t.raw;
-                else distinctNames|=!firstName.equals(t.raw);
+                if (firstName==null) firstName=spelling;
+                else distinctNames|=!firstName.equals(spelling);
             }
         }
-        void emit(List<Finding> out,Set<Long> allowed,int level) {
+        void emit(List<Finding> out,Set<Long> allowed,int level,String basis) {
             String match=switch(level) {
                 case 0 -> "原文相同";
                 case 1 -> "忽略大小写、空白及组合字符写法后相同";
@@ -120,8 +123,17 @@ final class TagQualityIndex {
                 if (level==0) for (long id:aliases) if (names.contains(id) && allowed.contains(id))
                     out.add(new Finding(Type.ALIAS,"别名与自己的现用名重复",List.of(id),"self:"+id));
                 aliases.addAll(names);
-                if (aliases.size()>1) finding(out,allowed,Type.ALIAS,"alias"+level,
-                        level==0 ? "别名与其他标签的原文冲突" : "别名与其他标签"+match,aliases);
+                // The same two tags can independently conflict on several aliases.
+                // Each basis is also derivable from a visible term in this bucket.
+                if (aliases.size()>1) {
+                    String reason=level==0 ? "别名与其他标签的原文冲突" : "别名与其他标签"+match;
+                    if (example!=null) {
+                        String label=example.codePointCount(0,example.length())<=40 ? example
+                                : example.substring(0,example.offsetByCodePoints(0,40))+"…";
+                        reason+=" · 「"+label+"」";
+                    }
+                    finding(out,allowed,Type.ALIAS,"alias"+level+":"+basis,reason,aliases);
+                }
             }
         }
 

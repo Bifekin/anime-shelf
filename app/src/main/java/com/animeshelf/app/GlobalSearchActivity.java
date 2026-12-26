@@ -22,6 +22,9 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     private SearchSpec spec=new SearchSpec();
     private AlbumForm albumForm;
     private boolean inlineStacks;
+    // Keep only a one-shot identity check. The pager already owns its expanded stack IDs.
+    private record ShuffleReturn(LibraryQuery grid,String liveRule) {}
+    private ShuffleReturn shuffleReturn;
     private long owner;
     private String ownerName="",originalRule,baseline;
     private boolean returnDraft;
@@ -452,7 +455,17 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         if(composing()){handler.removeCallbacks(dispatch);handler.postDelayed(dispatch,90);return;}
         dispatched=true;
         suggest();
-        if(tab==0||tab==MATCH){pager.load(spec.query(),anchor,inlineStacks&&spec.fold);anchor=null;}
+        var back=shuffleReturn;
+        shuffleReturn=null;
+        if(tab==0||tab==MATCH){
+            var query=spec.query();
+            if(back!=null && tab==0 && pager.ready() && pager.query==back.grid()
+                    && query.rule.equals(back.liveRule())){
+                // Re-evaluate media and permissions, keeping only the same query's expansion state.
+                pager.refreshAt(anchor);
+            }else pager.load(query,anchor,inlineStacks&&spec.fold);
+            anchor=null;
+        }
     }
     private void suggest(){
         if(suggested||tab==MATCH||tab==0&&(scrolled||spec.term.trim().isEmpty()))return;
@@ -791,6 +804,27 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             };
         });
     }
+    private boolean canShuffle(int request,LibraryQuery visible){
+        return valid(request) && ready && tab==0 && !returnDraft && spec.active()
+                && opening==null && pendingPick==0 && grid.getVisibility()==View.VISIBLE
+                && pager.total>0 && pager.searchRevision()!=null && pager.canShuffle(visible);
+    }
+
+    private void shuffle(int request,LibraryQuery visible){
+        if(!canShuffle(request,visible))return;
+        String revision=pager.searchRevision();
+        var feature=visible.feature;
+        runAction(cancel->{
+            checkRevision(revision,cancel);
+            if(feature!=null)feature.check();
+            return ()->{
+                if(!canShuffle(request,visible))return;
+                if(pager.hasExpandedStacks())shuffleReturn=new ShuffleReturn(visible,"live:"+spec.json());
+                ShuffleViewer.open(this,visible,"搜索结果");
+            };
+        });
+    }
+
     private void menu(){
         PopupMenu popup=new PopupMenu(this,more);
         Menu items=popup.getMenu();
@@ -808,6 +842,10 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         }else{
             items.add(4,94,5,ready?"无可展开的堆叠":"等待图片结果").setEnabled(false);
         }
+        int generationAtOpen=generation;
+        LibraryQuery visible=pager.query;
+        if(canShuffle(generationAtOpen,visible))
+            MediaBrowseUi.shuffleMenu(items,visible,()->shuffle(generationAtOpen,visible));
         items.add(2,3,11,"组合条件").setOnMenuItemClickListener(item->{advanced();return true;});
         items.add(3,4,20,returnDraft?"应用到相册草稿":"保存为智能相册")
                 .setOnMenuItemClickListener(item->{saveQuery();return true;});
@@ -1214,6 +1252,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
                 if(!valid(n))return;
                 updateOrigins(available);
                 if(!same||!spec.advanced.isEmpty()){changed();return;}
+                shuffleReturn=null;
                 pager.resumeSearch();signal=new CancellationSignal();suggested=false;
                 grid.setVisibility(View.VISIBLE);anchor=null;finishAction();suggest();
                 if(lastViewed>0){pager.returnToImage(lastViewed);lastViewed=0;}

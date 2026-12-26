@@ -101,6 +101,8 @@ final class IntegrityLibraryAccess {
                 && uri.equals(DocumentsContract.buildDocumentUriUsingTree(tree, document));
     }
 
+    boolean hasDeferredChecks() { return limited != null && !limited.isEmpty(); }
+
     void filter(Map<Long, ?> rows, CancellationSignal signal) {
         if (limited == null) return;
         limited.forEach((collection, requested) -> {

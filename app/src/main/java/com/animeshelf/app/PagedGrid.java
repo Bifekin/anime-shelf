@@ -34,7 +34,7 @@ public final class PagedGrid implements AutoCloseable {
     private int windowStart,windowEnd,pendingSeek=-1;
     private boolean pendingSmoothSeek;
     private int pendingSmoothFrom=-1;
-    private boolean busy,closed,initialized;
+    private boolean busy,closed,initialized,queryFailed;
     private ScrollIndex index=ScrollIndex.EMPTY;
     private InlineStackOrder expandedOrder;
     private List<Models.MediaItem> baseWindow=List.of();
@@ -585,6 +585,12 @@ public final class PagedGrid implements AutoCloseable {
     }
 
     public boolean ready(){return initialized;}
+    // A still-painted page can belong to the preceding filter while a query loads or fails.
+    boolean canShuffle(LibraryQuery shown){
+        return !closed && initialized && !queryFailed && pendingQuery==null && shown==query
+                && !adapter.isSelectionMode() && !activity.getIntent().getBooleanExtra(IntegrityReviewUi.FROM_REVIEW,false)
+                && ShuffleSource.supports(shown);
+    }
     public boolean hasLoadedOrPending(){return initialized||pendingQuery!=null;}
     public LibraryQuery activeQuery(){return pendingQuery!=null?pendingQuery:query;}
     public void onLoadError(java.util.function.Consumer<Exception> callback){loadError=callback;}
@@ -1101,7 +1107,7 @@ public final class PagedGrid implements AutoCloseable {
                         }
                         else if(grid.hasPrefix()||!page.isEmpty())grid.setSelectionFromTop(0,0);
                         firstSearchRevision=null;
-                        busy=false;initialized=true;
+                        busy=false;initialized=true;queryFailed=false;
                         changed.accept(total);
                         if(measuring)android.util.Log.i("ShelfBench","cards="+count
                                 +" prepareUs="+(beforeIndex-started)/1000
@@ -1813,6 +1819,7 @@ public final class PagedGrid implements AutoCloseable {
             if(!current(token))return;
             busy=false;pendingSeek=-1;firstSearchRevision=null;
             pendingQuery=null;pendingPosition=null;
+            queryFailed=true;
             initialized=selectionToken!=null;
             if(loadError==null)Ui.toast(activity,SidecarManager.message(error));else loadError.accept(error);
         });

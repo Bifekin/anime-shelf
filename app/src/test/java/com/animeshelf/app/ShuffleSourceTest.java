@@ -1,0 +1,348 @@
+package com.animeshelf.app;
+
+import android.Manifest;
+import android.app.Application;
+import android.content.*;
+import android.database.Cursor;
+import android.database.MatrixCursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.net.Uri;
+import android.os.CancellationSignal;
+import android.os.OperationCanceledException;
+
+import com.animeshelf.app.hidden.HiddenPrefs;
+import com.animeshelf.app.security.AppLockManager;
+
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.SQLiteMode;
+import org.robolectric.shadows.ShadowContentResolver;
+
+import java.io.File;
+import java.nio.file.Files;
+import java.util.*;
+
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk=34)
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
+public class ShuffleSourceTest {
+    private final LibraryDatabaseTest f=new LibraryDatabaseTest();
+    private final CancellationSignal stop=new CancellationSignal();
+    private SQLiteDatabase sql;
+
+    @Before public void open() throws Exception { f.setup(); sql=f.db.getWritableDatabase(); }
+    @After public void close() { f.close(); }
+
+    private ShuffleSource source(LibraryQuery q) { return new ShuffleSource(f.context,q); }
+    private static LibraryQuery query(String mode,long id) {
+        var q=new LibraryQuery();
+        q.mode=mode;
+        q.id=id;
+        return q;
+    }
+
+    private void matchesFlat(LibraryQuery q,long... expected) {
+        q.foldStacks=false;
+        assertArrayEquals(expected,q.imageIds(f.db).stream().mapToLong(Long::longValue).sorted().toArray());
+        q.foldStacks=true;
+        String previous=q.json();
+        var source=source(q);
+        var read=source.read(false,0,stop);
+        assertArrayEquals(q.mode,expected,read.ids());
+        var page=source.verify(read.ids(),false,0,0,stop);
+        assertArrayEquals(q.mode,expected,page.keySet().stream().mapToLong(Long::longValue).sorted().toArray());
+        assertEquals(previous,q.json());
+    }
+
+    @Test public void folderAlbumTagGroupRatingAndStableSearchMatchUnfoldedIds() throws Exception {
+        long a=f.media("skyA.png").id,b=f.media("skyB.png").id,c=f.media("other.png").id;
+        sql.execSQL("UPDATE media SET volume='primary',folder_key='Art',relative_path='Art/' WHERE id="+a);
+        sql.execSQL("UPDATE media SET volume='primary',folder_key='Art/blue',relative_path='Art/blue/' WHERE id="+b);
+        sql.execSQL("UPDATE media SET volume='primary',folder_key='Art-1',relative_path='Art-1/' WHERE id="+c);
+        var folder=query("folder",0);
+        folder.folder="primary|Art";
+        matchesFlat(folder,a);
+        folder.descendants=true;
+        matchesFlat(folder,a,b);
+        folder.filename="skyB";
+        matchesFlat(folder,b);
+        long album=f.db.createAlbum("Collection",null,false,null);
+        f.db.addToAlbum(album,List.of(a,b));
+        var manual=query("album",album);
+        manual.sort="manual";
+        matchesFlat(manual,a,b);
+        long tag=f.db.createTag("blue");
+        f.db.addTagToMedia(b,tag,"MANUAL",1);
+        f.db.addTagToMedia(c,tag,"MANUAL",1);
+        matchesFlat(query("tag",tag),b,c);
+        var groups=new TagGroups(f.db);
+        long group=groups.create("Colors");
+        groups.add(group,tag);
+        matchesFlat(query("tagGroup",group),b,c);
+        f.db.setRating(a,4);
+        f.db.setRating(b,5);
+        matchesFlat(RatingBrowser.query(4),a);
+        matchesFlat(RatingBrowser.query(0),c);
+        var rule=new SmartRule();
+        rule.conditions.add(new SmartRule.Condition("rating","gte","4"));
+        matchesFlat(query("smart",f.db.createAlbum("Stars",null,true,rule.toJson())),a,b);
+        var live=new SearchSpec();
+        live.term="sky";
+        matchesFlat(live.query(),a,b);
+        var frozen=GlobalSearch.snapshotIds(f.db,List.of(b));
+        matchesFlat(frozen,b);
+        var session=source(frozen);
+        assertArrayEquals(new long[]{b},session.read(false,0,stop).ids());
+        GlobalSearch.discardSnapshot(f.db,frozen.rule);
+        assertThrows(IllegalStateException.class,()->session.verify(new long[]{b},false,0,b,stop));
+        assertThrows(IllegalStateException.class,()->session.read(false,0,stop));
+    }
+
+    @Test public void liveSearchUsesPointChecksForQueueChangesAndDoesNotAddNewMatches() throws Exception {
+        long a=f.media("sky-one.png").id,b=f.media("sky-two.png").id;
+        f.db.setRating(a,4);
+        var spec=new SearchSpec();
+        spec.term="sky";
+        spec.filters.put("pending","1");
+        var source=source(spec.query());
+        assertArrayEquals(new long[]{a},source.read(false,0,stop).ids());
+        var all=new long[]{a,b};
+        assertEquals(Set.of(a),source.verify(all,false,0,0,stop).keySet());
+        f.db.setRating(b,4);
+        assertEquals(Set.of(a),source.verify(all,false,0,0,stop).keySet());
+        sql.execSQL("UPDATE sidecar_jobs SET status='SAVED' WHERE media_id="+a);
+        assertTrue(source.verify(all,false,0,0,stop).isEmpty());
+        assertArrayEquals(new long[]{b},source.fork().read(false,0,stop).ids());
+    }
+
+    @Test public void invalidAndEmptySmartAlbumsAreNotExpandedToTheLibrary() throws Exception {
+        long id=f.media("rated.png").id;
+        var q=query("smart",f.db.createAlbum("bad",null,true,"{\"tagId\":9999}"));
+        assertThrows(RuntimeException.class,()->source(q).read(false,0,stop));
+        var source=source(RatingBrowser.query(5));
+        assertEquals(0,source.read(false,0,stop).ids().length);
+        f.db.setRating(id,5);
+        assertArrayEquals(new long[]{id},source.read(false,0,stop).ids());
+        f.db.setRating(id,4);
+        assertTrue(source.verify(new long[]{id},false,0,0,stop).isEmpty());
+        assertTrue(source.verify(new long[]{id},false,0,id,stop).containsKey(id));
+    }
+
+    @Test public void onlyEligibleStackMembersParticipateAndFrozenRowsCannotBeWidened() throws Exception {
+        long a=f.media("a.png").id,b=f.media("b.png").id,c=f.media("c.png").id;
+        long stack=new StackRepository(f.db).group(List.of(a,b,c),null);
+        sql.execSQL("UPDATE media_stacks SET cover_media_id="+a+" WHERE id="+stack);
+        f.db.setFavorite(b,true); f.db.setFavorite(c,true);
+        f.db.setRating(b,4); f.db.setRating(c,5);
+        var favorites=new LibraryQuery();
+        favorites.foldStacks=true;
+        favorites.filter="favorites";
+        var source=source(favorites);
+        favorites.filter="all";
+        assertTrue(source.favoritesOnly());
+        var rows=source.read(false,0,stop);
+        assertArrayEquals(new long[]{b,c},rows.ids());
+        assertArrayEquals(new long[]{stack,stack},rows.stacks());
+        var all=new long[]{a,b,c};
+        var visible=source.verify(all,false,0,a,stop);
+        assertEquals(Set.of(b,c),visible.keySet());
+        assertFalse(visible.get(b).stackPrimary);
+        assertEquals(stack,visible.get(b).stackId);
+        assertArrayEquals(new long[]{c},source.read(true,5,stop).ids());
+        assertEquals(Set.of(c),source.verify(all,true,5,0,stop).keySet());
+        f.db.setFavorite(a,true); f.db.setFavorite(c,false);
+        assertEquals(0,source.read(true,5,stop).ids().length);
+        assertEquals(Set.of(c),source.verify(all,true,5,c,stop).keySet());
+        assertTrue(source.verify(all,true,5,0,stop).isEmpty());
+        f.db.setFavorite(c,true);
+        assertEquals(Set.of(c),source.verify(all,true,5,0,stop).keySet());
+        var single=source(query("stack",stack));
+        assertTrue(single.stackOnly());
+        assertArrayEquals(all,single.read(false,0,stop).ids());
+        assertTrue(single.verify(all,false,0,0,stop).get(a).stackPrimary);
+        var scope=query("filter",0);
+        scope.filter="favorites";
+        var clicked=source(scope.stackPage(stack));
+        assertTrue(clicked.stackOnly());
+        assertArrayEquals(all,clicked.read(false,0,stop).ids());
+        sql.execSQL("INSERT OR IGNORE INTO stack_reconcile(stack_id) VALUES("+stack+")");
+        assertTrue(single.verify(all,false,0,0,stop).isEmpty());
+        assertArrayEquals(new long[]{0,0,0},source(new LibraryQuery()).read(false,0,stop).stacks());
+    }
+
+    @Test public void hiddenTransitionDeletionAndPhysicalLossOverrideAllowCurrent() throws Exception {
+        var flag=HiddenPrefs.class.getDeclaredField("showHidden");
+        flag.setAccessible(true);
+        boolean before=flag.getBoolean(null);
+        flag.setBoolean(null,true);
+        try {
+            var source=source(new LibraryQuery());
+            assertEquals(0,source.read(false,0,stop).ids().length);
+            var flags=List.of("hidden","offline","deleted","excluded","is_video");
+            for(String column:flags) {
+                long id=f.media(column+".png").id;
+                assertArrayEquals(new long[]{id},source.read(false,0,stop).ids());
+                sql.execSQL("UPDATE media SET "+column+"=1 WHERE id="+id);
+                assertTrue(column,source.verify(new long[]{id},false,0,id,stop).isEmpty());
+                assertEquals(column,0,source.read(false,0,stop).ids().length);
+            }
+            long inFlight=f.media("moving.png").id;
+            source.read(false,0,stop);
+            sql.execSQL("INSERT INTO hidden_records(media_id,orig_uri,orig_path,orig_dir,orig_name,hidden_path,"
+                    +"hidden_sidecar_path,volume_key,hidden_at,state,image_key) VALUES(?,'','','','','','','',1,0,'')",
+                    new Object[]{inFlight});
+            assertTrue(source.verify(new long[]{inFlight},false,0,inFlight,stop).isEmpty());
+            assertEquals(0,source.read(false,0,stop).ids().length);
+            var lost=f.media("lost.png");
+            source.read(false,0,stop);
+            Files.delete(new File(lost.path).toPath());
+            assertTrue(source.verify(new long[]{lost.id},false,0,lost.id,stop).isEmpty());
+        } finally { flag.setBoolean(null,before); }
+    }
+
+    @Test public void undoGraceDoesNotFollowAMovedFileOrLeaveTheEntryAlbumAndSearch() throws Exception {
+        long a=f.media("edited.png").id,b=f.media("other.png").id;
+        f.db.setFavorite(a,true);
+        long album=f.db.createAlbum("Keep",null,false,null);
+        f.db.addToAlbum(album,List.of(a));
+        var folder=query("folder",0);
+        folder.folder="primary|Test";
+        folder.filter="favorites";
+        var token=GlobalSearch.snapshotIds(f.db,List.of(a,b));
+        var origins=List.of(source(folder),source(query("album",album)),source(token));
+        long[] targets={a};
+        for(var source:origins) assertArrayEquals(targets,source.read(true,0,stop).ids());
+        f.db.setFavorite(a,false);
+        for(var source:origins) assertEquals(Set.of(a),source.verify(targets,true,0,a,stop).keySet());
+        sql.execSQL("UPDATE media SET folder_key='Elsewhere',relative_path='Elsewhere/' WHERE id="+a);
+        sql.execSQL("DELETE FROM album_items WHERE media_id="+a);
+        sql.execSQL("DELETE FROM global_search_media WHERE media_id="+a);
+        for(var source:origins) assertTrue(source.verify(targets,true,0,a,stop).isEmpty());
+    }
+
+    @Test public void settingsForkAndPhysicalLossKeepOriginalRoundIsolated() throws Exception {
+        var a=f.media("a.png");
+        var b=f.media("b.png");
+        f.db.setRating(a.id,5);
+        var source=source(new LibraryQuery());
+        var all=source.read(false,0,stop);
+        var candidate=source.fork();
+        assertArrayEquals(new long[]{a.id},candidate.read(false,5,stop).ids());
+        assertEquals(Set.of(a.id,b.id),source.verify(all.ids(),false,0,0,stop).keySet());
+        assertTrue(candidate.verify(new long[]{b.id},false,5,b.id,stop).isEmpty());
+        var file=new File(b.path).toPath();
+        var raw=Files.readAllBytes(file);
+        Files.delete(file);
+        assertEquals(Set.of(a.id),source.verify(all.ids(),false,0,b.id,stop).keySet());
+        assertArrayEquals(new long[]{a.id},source.read(false,0,stop).ids());
+        Files.write(file,raw);
+        assertArrayEquals(all.ids(),source.fork().read(false,0,stop).ids());
+    }
+
+    @Test @Config(sdk=34,shadows=TrashDeletionTest.PermissionEnvironment.class)
+    public void plainFileFastPathNeverExtendsPrivateAccess() {
+        TrashDeletionTest.PermissionEnvironment.allowed=false;
+        var app=Shadows.shadowOf((Application)f.context);
+        app.denyPermissions(Manifest.permission.READ_MEDIA_IMAGES,Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
+        String root=f.context.getApplicationInfo().dataDir.replace('\\','/');
+        if(!root.startsWith("/")) root="/"+root;
+        String local="file:"+root+"/";
+        String[] uris={local+"one.jpg","file://"+root+"/two.png",local+"with%20space.png",
+                local+"../third.jpg",local+"%2E%2E/secret.png","file://host"+root+"/x.png",
+                local+"a.jpg?secret",local+"a.jpg#fragment","file:"+root+"-wrong/other.png",
+                "file:/storage/emulated/0/normal.png","file:outside.png"};
+        for(int i=0;i<uris.length;i++) sql.execSQL("INSERT INTO media(id,name,uri) VALUES(?,?,?)",
+                new Object[]{i+1,"entry"+i+".png",uris[i]});
+        var expected=new IntegrityLibraryAccess(f.context);
+        var allowed=new ArrayList<Long>();
+        for(int i=0;i<uris.length;i++) if(expected.accept(i+1,uris[i],false)) allowed.add(i+1L);
+        assertEquals(List.of(1L,2L,3L),allowed);
+        var source=source(new LibraryQuery());
+        assertArrayEquals(new long[]{1,2,3},source.read(false,0,stop).ids());
+        try {
+            TrashDeletionTest.PermissionEnvironment.allowed=true;
+            assertFalse(source.current());
+            assertArrayEquals(new long[]{1,2,3,9,10},source(new LibraryQuery()).read(false,0,stop).ids());
+        } finally { TrashDeletionTest.PermissionEnvironment.allowed=false; }
+    }
+
+    @Test public void noImplicitFallbackAndNoWritesOnReadRecheckOrCancel() throws Exception {
+        for(String blocked:List.of("offline","trash","excluded","videos","hidden","pending")) {
+            var q=new LibraryQuery(); q.filter=blocked;
+            assertFalse(ShuffleSource.supports(q));
+        }
+        for(String mode:List.of("vault","modelRecommendations","duplicates","similarClusters","unavailable")) {
+            var q=query(mode,1);
+            assertFalse(ShuffleSource.supports(q));
+            assertThrows(IllegalStateException.class,()->source(q));
+        }
+        var image=f.media("a.png");
+        var source=source(new LibraryQuery());
+        int changes=f.scalar("SELECT total_changes()");
+        for(int i=0;i<3;i++) {
+            var rows=source.read(false,0,stop);
+            assertEquals(Set.of(image.id),source.verify(rows.ids(),false,0,0,stop).keySet());
+        }
+        var cancelled=new CancellationSignal();
+        cancelled.cancel();
+        assertThrows(OperationCanceledException.class,()->source.read(false,0,cancelled));
+        assertThrows(OperationCanceledException.class,()->source.verify(new long[]{image.id},false,0,0,cancelled));
+        assertEquals(changes,f.scalar("SELECT total_changes()"));
+        assertFalse(new File(f.directory,"a.xmp").exists());
+        try {
+            AppLockManager.enablePin(f.context,"7512");
+            AppLockManager.lockNow();
+            assertFalse(source.current());
+            assertThrows(IllegalStateException.class,()->source.read(false,0,stop));
+        } finally {
+            AppLockManager.disable(f.context);
+            AppLockManager.resetProcessStateForTest();
+        }
+        f.db.publishFileEpoch(f.db.fileEpoch()+1);
+        assertFalse(source.current());
+        assertThrows(IllegalStateException.class,()->source.verify(new long[]{image.id},false,0,0,stop));
+    }
+
+    @Test @Config(sdk=34,shadows=TrashDeletionTest.PermissionEnvironment.class)
+    public void selectedMediaGrantIsBatchedAndRecheckedEvenWhenFlagsStayIdentical() throws Exception {
+        TrashDeletionTest.PermissionEnvironment.allowed=false;
+        var app=Shadows.shadowOf((Application)f.context);
+        app.denyPermissions(Manifest.permission.READ_MEDIA_IMAGES);
+        app.grantPermissions(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
+        var provider=new ContentProvider() {
+            int calls;
+            boolean revoke;
+            @Override public boolean onCreate() { return true; }
+            @Override public Cursor query(Uri uri,String[] projection,String selection,String[] args,String sort) {
+                calls++;
+                assertTrue(args.length<=IntegrityLibrary.BATCH);
+                var rows=new MatrixCursor(new String[]{"_id"});
+                if(!revoke) for(String id:args) if(Integer.parseInt(id)%2==1) rows.addRow(new Object[]{id});
+                return rows;
+            }
+            @Override public String getType(Uri uri) { return null; }
+            @Override public Uri insert(Uri uri,ContentValues values) { throw new AssertionError(); }
+            @Override public int delete(Uri uri,String where,String[] args) { throw new AssertionError(); }
+            @Override public int update(Uri uri,ContentValues values,String where,String[] args) { throw new AssertionError(); }
+        };
+        ShadowContentResolver.registerProviderInternal("media",provider);
+        sql.execSQL("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<513)"
+                +" INSERT INTO media(id,name,uri) SELECT x,x||'.png','content://media/external_primary/images/media/'||x FROM n");
+        var source=source(new LibraryQuery());
+        var rows=source.read(false,0,stop);
+        assertEquals(257,rows.ids().length);
+        assertEquals(3,provider.calls);
+        assertEquals(Set.of(1L,513L),source.verify(new long[]{1,2,513},false,0,0,stop).keySet());
+        provider.revoke=true;
+        assertTrue(source.verify(new long[]{1},false,0,1,stop).isEmpty());
+        assertTrue(source.read(false,0,stop).ids().length==0);
+        app.denyPermissions(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
+        assertFalse(source.current());
+        assertThrows(IllegalStateException.class,()->source.verify(new long[]{1},false,0,1,stop));
+    }
+}

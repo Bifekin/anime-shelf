@@ -124,6 +124,33 @@ public final class MediaBrowseUi {
                 .setOnMenuItemClickListener(item->{dispatch.accept(pager::collapseAllStacks);return true;});
     }
 
+    static void shuffleMenu(Menu items,LibraryQuery query,Runnable open){
+        boolean all="filter".equals(query.mode) && "all".equals(query.filter) && query.filename.isEmpty()
+                && query.text.isEmpty() && query.volume.isEmpty() && query.stackScope.isEmpty() && query.matchedStack==0;
+        int label="favorites".equals(query.filter)?R.string.shuffle_favorites:
+                all?R.string.shuffle_browse:R.string.shuffle_in_scope;
+        items.add(2,R.id.navigationShuffle,10,label).setOnMenuItemClickListener(item->{
+            open.run();
+            return true;
+        });
+    }
+
+    private static String source(Activity host,LibraryQuery query){
+        String title;
+        if("globalSearch".equals(query.mode))title="搜索结果";
+        else if(!"filter".equals(query.mode)){
+            TextView heading=host.findViewById(R.id.title);
+            title=heading==null?"当前范围":heading.getText().toString();
+        }else title=switch(query.filter){
+            case "favorites"->"收藏夹";
+            case "rated"->"已评分";
+            case "untagged"->"无标签";
+            case "large"->"大文件";
+            default->"全部图片";
+        };
+        return query.filename.isEmpty()?title:title+" · 文件名含「"+query.filename+"」";
+    }
+
     public static PopupMenu menu(Activity a,View anchor,LibraryQuery query,Runnable presentation,Runnable customOrder){
         return menu(a,anchor,query,presentation,customOrder,null);
     }
@@ -142,6 +169,11 @@ public final class MediaBrowseUi {
                 ?"隐藏已隐藏媒体":"显示已隐藏媒体");
         if(pager!=null&&query.canFoldStacks()&&pager.hasStackActions())
             stackMenu(items,pager,Runnable::run);
+        if(pager!=null && pager.canShuffle(query))
+            shuffleMenu(items,query,()->{
+                if(a.isFinishing()||a.isDestroyed()||!pager.canShuffle(query))return;
+                ShuffleViewer.open(a,query,source(a,query));
+            });
         if(query.id>0&&"tag".equals(query.mode))
             items.add(2,7,21,"查找待补标图片");
         if("pending".equals(query.filter)){

@@ -14,6 +14,8 @@ public final class PhotoPager extends FrameLayout {
     final ZoomImageView image;final PagePreviewView previous,next;final int slop;float downX,downY,offset;boolean dragging,multiTouch,canPrevious,canNext;
     ValueAnimator animator;int settling;boolean fingerDown;VelocityTracker velocity;long eventTime=-1;IntConsumer selected;private Drawable arriving;
     boolean comparison;
+    // Shuffle revalidates the incoming ID asynchronously. Hold the arriving preview until it commits.
+    boolean waitingForPage;
     void interruptPage(){
         if(animator!=null){animator.cancel();position(0);}
     }
@@ -27,6 +29,7 @@ public final class PhotoPager extends FrameLayout {
     public void setOnPageSelected(IntConsumer listener){selected=listener;}
     boolean interacting(){return fingerDown||dragging||animator!=null;}
     @Override public boolean dispatchTouchEvent(MotionEvent event){
+        if(waitingForPage)return true;
         if(event.getActionMasked()==MotionEvent.ACTION_DOWN)fingerDown=true;
         else if(event.getActionMasked()==MotionEvent.ACTION_UP||event.getActionMasked()==MotionEvent.ACTION_CANCEL)fingerDown=false;
         return super.dispatchTouchEvent(event);
@@ -98,7 +101,10 @@ public final class PhotoPager extends FrameLayout {
     void settle(int delta){
         settling=delta;float target=-delta*getWidth();ValueAnimator animation=ValueAnimator.ofFloat(offset,target);animator=animation;animation.setDuration(!ValueAnimator.areAnimatorsEnabled()?0:Math.max(130,Math.round((comparison?160:220)*Math.abs(target-offset)/Math.max(1,getWidth()))));animation.setInterpolator(new PathInterpolator(.2f,0,0,1));animation.addUpdateListener(v->position((float)v.getAnimatedValue()));
         animation.addListener(new AnimatorListenerAdapter(){boolean cancelled;@Override public void onAnimationCancel(Animator a){cancelled=true;}@Override public void onAnimationEnd(Animator a){animator=null;settling=0;
-            if(!cancelled&&delta!=0&&selected!=null){arriving=(delta<0?previous:next).getDrawable();try{selected.accept(delta);}finally{arriving=null;position(0);}}else position(0);
+            if(!cancelled&&delta!=0&&selected!=null){
+                arriving=(delta<0?previous:next).getDrawable();
+                try{selected.accept(delta);}finally{arriving=null;if(!waitingForPage)position(0);}
+            }else position(0);
         }});animation.start();
     }
     @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){super.onSizeChanged(w,h,oldw,oldh);if(animator!=null){animator.cancel();animator=null;}position(0);}
