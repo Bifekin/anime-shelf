@@ -123,12 +123,12 @@ final class OcrLookup {
                 !result.generation.isEmpty() && revision.get()!=result.revision) throw SearchEvidence.changed();
     }
 
-    private static final String PERMITTED = "m.deleted=0 AND m.is_video=0 AND m.hidden=0 AND m.excluded=0"
+    static final String PERMITTED = "m.deleted=0 AND m.is_video=0 AND m.hidden=0 AND m.excluded=0"
             + " AND NOT EXISTS(SELECT 1 FROM hidden_records WHERE media_id=m.id)"
             + " AND NOT EXISTS(SELECT 1 FROM ocr_revoked WHERE media_id=m.id)";
-    private static final String ONLINE = "m.offline=0"
+    static final String ONLINE = "m.offline=0"
             + " AND NOT EXISTS(SELECT 1 FROM file_journal WHERE media_id=m.id AND "+FileOperations.RECOVERABLE+")";
-    private static final String VISIBLE = PERMITTED + " AND " + ONLINE;
+    static final String VISIBLE = PERMITTED + " AND " + ONLINE;
 
     static OcrMatches search(AppDatabase library, String term, SmartRule.Sql scope, boolean bounded,
                              CancellationSignal stop, Consumer<String> notify) {
@@ -317,7 +317,23 @@ final class OcrLookup {
         var entries=new ArrayList<>(index.entries(ids).values());
         Set<Long> invalid=new HashSet<>();
         for(var row:entries)invalid.add(row.id());
-        new Filter(AppDatabase.get(context),stop).page(entries,ignored -> {},invalid);
+        var library = AppDatabase.get(context);
+        var filter = new Filter(library,stop);
+        filter.page(entries,ignored -> {},invalid);
+        entries.removeIf(row->!invalid.contains(row.id()));
+        if (entries.isEmpty()) return entries;
+
+        // Only re-probe candidates for destructive cleanup. Never drop a row on
+        // the first missing permission result, or when a transfer has just begun.
+        filter.page(entries,ignored -> {},invalid);
+        if (invalid.isEmpty()) return List.of();
+        String[] args=invalid.stream().map(String::valueOf).toArray(String[]::new);
+        String sql="SELECT m.id FROM media m WHERE m.id IN ("+BulkMetadataEdit.marks(args.length)
+                +") AND "+PERMITTED+" AND NOT ("+ONLINE+")";
+        try(var c=library.getReadableDatabase().rawQuery(sql,args,stop)) {
+            while(c.moveToNext()) invalid.remove(c.getLong(0));
+        }
+        stop.throwIfCanceled();
         entries.removeIf(row->!invalid.contains(row.id()));
         return entries;
     }

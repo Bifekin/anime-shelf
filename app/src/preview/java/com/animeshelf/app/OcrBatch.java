@@ -52,19 +52,25 @@ final class OcrBatch {
 
     static int limit(Context c) { return c.getSharedPreferences("ocr_budget", 0).getInt("mib", 256); }
 
+    static boolean start(Context context, OcrBatchPlan plan, OcrBatchPlan.Mode mode,
+                         boolean japanese, boolean trial, Job resume) {
+        return start(context, plan, mode, japanese, trial, resume, null);
+    }
+
     static synchronized boolean start(Context context, OcrBatchPlan plan, OcrBatchPlan.Mode mode,
-                                      boolean japanese, boolean trial, Job resume) {
+                                      boolean japanese, boolean trial, Job resume, OcrFailurePage.Retry retry) {
         if (active != null || !foreground) return false;
         OcrBatch next = new OcrBatch(context);
         if (!ModelGate.acquire(next.token)) return false;
         active = next;
         notice = "";
         AppLockManager.observeLock(next.locked, true);
-        TaskUi.worker.execute(() -> next.startWorker(plan, mode, japanese, trial, resume));
+        TaskUi.worker.execute(() -> next.startWorker(plan, mode, japanese, trial, resume, retry));
         return true;
     }
 
-    private void startWorker(OcrBatchPlan plan, OcrBatchPlan.Mode mode, boolean ja, boolean trial, Job resume) {
+    private void startWorker(OcrBatchPlan plan, OcrBatchPlan.Mode mode, boolean ja, boolean trial, Job resume,
+                             OcrFailurePage.Retry retry) {
         try {
             if (!available()) throw new Pause("已停止准备");
             if (app.getNoBackupFilesDir().getUsableSpace() <= 512*MIB)
@@ -88,6 +94,11 @@ final class OcrBatch {
                 if (!space(needed * 96L)) throw new Pause("空间不足以保存任务清单，请缩小范围或提高额度");
                 Set<Long> sample = trial && mode == OcrBatchPlan.Mode.FILL ? OcrBatchPlan.trial(plan.rows) : Set.of();
                 int reused = mode == OcrBatchPlan.Mode.FILL ? plan.text + plan.empty : 0;
+                if (retry != null) {
+                    if (mode != OcrBatchPlan.Mode.RETRY || !matchesRetry(app, plan, retry))
+                        throw new Pause("失败项已变化，请重新核对");
+                    check();
+                }
                 long id = begin(db, token, plan.scope.type(), ja, needed + reused, reused, sample.size());
                 List<OcrBatchPlan.Row> page = new ArrayList<>(OcrBatchPlan.PAGE);
                 try {
@@ -120,6 +131,12 @@ final class OcrBatch {
         } catch (RuntimeException | OutOfMemoryError e) {
             finish(e instanceof OperationCanceledException ? "准备已停止，请重新核对范围" : message(e));
         }
+    }
+
+    static boolean matchesRetry(Context app, OcrBatchPlan plan, OcrFailurePage.Retry retry) {
+        if (plan.rows.size() != 1) return false;
+        var only = plan.rows.get(0);
+        return only.failed() && only.id() == retry.id() && only.key().equals(retry.key()) && retry.current(app);
     }
 
     void pause() {
@@ -210,14 +227,15 @@ final class OcrBatch {
     private Write infer(Pending item) {
         if (item.key().isEmpty()) return Write.error(item,Result.SKIPPED,"授权已撤销");
         var source = AppDatabase.get(app).getMedia(item.id());
-        if (!OcrAccess.eligible(source) || !item.key().equals(OcrIndex.key(source)))
+        if (!OcrAccess.eligible(source) || !item.key().equals(OcrIndex.key(source))) {
+            if (source != null && source.offline) requireResolved(app, item);
             return Write.error(item, Result.SKIPPED, "图片已变化");
+        }
         OcrAccess access;
         try {
             access = OcrAccess.check(app, source);
         } catch (IOException denied) {
-            if (!grants.current() || !grants.readable(Map.of(item.id(),source.uri)).contains(item.id()))
-                throw new Pause("图片权限已收紧，请核对范围后继续");
+            requireReadable(app, grants, item, source.uri);
             return Write.error(item, Result.FAILED, "无法读取原图");
         }
         check();
@@ -246,20 +264,39 @@ final class OcrBatch {
         }
     }
 
-    private boolean flush() {
-        check();
-        if (!space(estimated)) throw new Pause("存储空间或缓存额度不足，已暂停");
-        for (int i=0; i<pending.size(); i++) {
-            Write write = pending.get(i);
-            if (write.access()==null) continue;
+    // A stopped file service can still have a recoverable journal entry. Only
+    // probe the journal on failures, never once more for every successful image.
+    private static void requireResolved(Context app, Pending item) {
+        if (!item.key().isEmpty() && OcrBatchFiles.deferred(AppDatabase.get(app), item.id()))
+            throw new Pause("图片离线或文件操作未完成，恢复后可继续");
+    }
+
+    private static void requireReadable(Context app, MappingReadAccess grants, Pending item, String uri) {
+        requireResolved(app, item);
+        if (!grants.current() || !grants.readable(Map.of(item.id(), uri)).contains(item.id()))
+            throw new Pause("图片权限已变化，请核对范围后继续");
+    }
+
+    static Write revalidate(Context app, MappingReadAccess grants, Write write) {
+        if (write.access() == null) {
+            // A move may have started after the read or while decoding failed.
+            requireResolved(app, write.item());
+        } else {
             try {
                 write.access().recheck(app);
             } catch (IOException changed) {
-                if (!grants.current() || !grants.readable(Map.of(write.item().id(),write.access().source.uri)).contains(write.item().id()))
-                    throw new Pause("图片权限已收紧，请核对范围后继续");
-                pending.set(i,Write.error(write.item(),Result.SKIPPED,"提交前图片已变化"));
+                requireReadable(app, grants, write.item(), write.access().source.uri);
+                return Write.error(write.item(), Result.SKIPPED, "提交前图片已变化");
             }
         }
+        return write;
+    }
+
+    private boolean flush() {
+        check();
+        if (!space(estimated)) throw new Pause("存储空间或缓存额度不足，已暂停");
+        for (int i=0; i<pending.size(); i++)
+            pending.set(i, revalidate(app, grants, pending.get(i)));
         check();
         int sample = job.trial();
         boolean changed = false, replaced = false;
@@ -299,7 +336,7 @@ final class OcrBatch {
         return false;
     }
 
-    private static class Pause extends RuntimeException {
+    static final class Pause extends RuntimeException {
         Pause(String message) { super(message); }
     }
     private String message(Throwable e) {

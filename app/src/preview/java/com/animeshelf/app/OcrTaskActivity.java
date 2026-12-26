@@ -26,8 +26,11 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
     private OcrBatchPlan plan;
     private OcrBatchFiles.Stats stats;
     private Mode mode = Mode.FILL;
-    private boolean japanese, visible, waiting, reading, auditGrants;
+    private boolean japanese, visible, waiting, reading, auditGrants, recheckFiles;
+    private long[] deferredIds = new long[0];
     private CancellationSignal request;
+    private CancellationSignal failureRequest;
+    private OcrFailurePage.Retry retry;
     private long revision;
     private OcrBatch observing;
     private Job displayedJob;
@@ -66,6 +69,9 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
                 label = state.getString("label");
                 scope = new OcrBatchPlan.Scope(state.getString("pick"),state.getString("folder"),
                         state.getLong("album"),state.getBoolean("all"));
+                if (state.containsKey("retryId"))
+                    retry = new OcrFailurePage.Retry(state.getLong("retryId"),state.getString("retryKey"),
+                            state.getLong("retryJob"),state.getString("retryToken"),state.getString("retryStamp"));
             }
         }
     }
@@ -76,6 +82,11 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
         if (scope != null) {
             b.putString("label",label); b.putString("pick",scope.selection());
             b.putString("folder",scope.folder()); b.putLong("album",scope.album()); b.putBoolean("all",scope.all());
+            if (retry != null) {
+                b.putLong("retryId",retry.id()); b.putString("retryKey",retry.key());
+                b.putLong("retryJob",retry.job()); b.putString("retryToken",retry.token());
+                b.putString("retryStamp",retry.stamp());
+            }
         }
     }
 
@@ -93,13 +104,14 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
         visible = false;
         if (request != null) request.cancel();
         OcrBatch.UI.removeCallbacks(observe);
-        if (failures != null) failures.dismiss();
+        cancelFailures();
         body.removeAllViews();
         super.onPause();
     }
 
     @Override protected void onFilesChanged() {
-        if (failures != null) failures.dismiss();
+        cancelFailures();
+        recheckFiles = true;
         if (visible && OcrBatch.active == null && !waiting) reload();
     }
 
@@ -112,6 +124,7 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
     }
 
     private void reload() {
+        cancelFailures();
         if (request != null) request.cancel();
         var signal = request = new CancellationSignal();
         plan = null;
@@ -126,24 +139,41 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
             return;
         }
         boolean audit = auditGrants;
+        long[] revisit = recheckFiles && deferredIds.length > 0 ? deferredIds : null;
         var frozen = scope;
+        var selectedFailure = retry;
         TaskUi.worker.execute(() -> {
             try {
                 signal.throwIfCanceled();
                 OcrLookup.drain(getApplicationContext(),signal);
-                if (audit) OcrBatchFiles.audit(getApplicationContext(),signal);
+                long[] deferred = audit ? OcrBatchFiles.audit(getApplicationContext(),signal)
+                        : revisit == null ? null : OcrGrantAudit.run(getApplicationContext(),signal,revisit);
                 signal.throwIfCanceled();
                 var info = OcrBatchFiles.stats(this);
                 Job last = info.history().isEmpty() ? null : info.history().get(0);
                 boolean paused = last != null && last.state()==OcrBatchStore.READY;
                 var draft = frozen == null || paused ? null : OcrBatchPlan.readAfterDrain(getApplicationContext(),frozen,signal);
+                // A repeated failure belongs to the new job. Do not keep offering the
+                // previous job's action or silently redirect it to another record.
+                boolean reselect = selectedFailure != null && draft != null && draft.failed > 0
+                        && !OcrBatch.matchesRetry(getApplicationContext(),draft,selectedFailure);
                 runOnUiThread(() -> {
                     if (!visible || signal.isCanceled()) return;
                     if (revision != OcrBatch.revision || OcrBatch.active != null) {
                         reload();
                         return;
                     }
-                    plan = draft; stats = info;
+                    stats = info;
+                    if (reselect) {
+                        plan = null;
+                        scope = null;
+                        retry = null;
+                        Ui.toast(this,"失败项已更新，请从任务记录或原范围重新选择");
+                    } else {
+                        plan = draft;
+                    }
+                    if (deferred != null) deferredIds = deferred;
+                    recheckFiles = false;
                     auditGrants = false;
                     reading = false;
                     render();
@@ -152,11 +182,19 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
                 runOnUiThread(() -> {
                     if (!visible || signal.isCanceled()) return;
                     reading = false;
-                    error = frozen != null ? "范围或权限已变化，请重新选择" : "缓存不可用，请检查存储空间或清除图片文字";
+                    error = readError(e, frozen != null);
                     render();
                 });
             }
         });
+    }
+
+    static String readError(Exception e, boolean selected) {
+        if (e instanceof OcrBatchFiles.AuditUnavailable || e instanceof SecurityException)
+            return "图片授权暂时不可用，请检查权限后重试";
+        if (e instanceof OcrIndex.Corrupt)
+            return "图片文字缓存损坏，请清理后重新识别";
+        return selected ? "范围或权限已变化，请重新核对" : "暂时无法读取图片文字，请检查文件和存储空间后重试";
     }
 
     private TextView line(LinearLayout parent,String value,int size,int color,boolean bold) {
@@ -209,7 +247,10 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
             line(body,waiting ? "正在更新图片文字…" : "正在核对任务…",14,ui.muted,false);
             return;
         }
-        if (!error.isEmpty()) line(body,error,14,ui.accent,false);
+        if (!error.isEmpty()) {
+            line(body,error,14,ui.accent,false);
+            button(actions(body),"重新核对",false,() -> { auditGrants = true; reload(); });
+        }
         if (observing != null || paused) {
             var task = panel(observing != null ? "批量识别" : "待继续任务");
             status = line(task,"",14,ui.ink,true);
@@ -270,6 +311,7 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
         // Repeating the same tap should not restart a large scope while it is loading.
         if (reading && next.equals(scope)) return;
         scope = next;
+        retry = null;
         label = name;
         reload();
     }
@@ -353,7 +395,8 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
     }
 
     private void start(boolean trial, Job prior) {
-        if (!OcrBatch.start(this,plan,mode,japanese,trial,prior)) Ui.toast(this,"请等其他模型任务结束后重试");
+        var single = prior == null && mode == Mode.RETRY ? retry : null;
+        if (!OcrBatch.start(this,plan,mode,japanese,trial,prior,single)) Ui.toast(this,"请等其他模型任务结束后重试");
         else reload();
     }
 
@@ -462,47 +505,89 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
                 "清除已结束的记录？","识别结果与待重试的失败项将保留。",()->update(Action.HISTORY,null))).show();
     }
 
+    private void cancelFailures() {
+        if (failureRequest != null) failureRequest.cancel();
+        failureRequest = null;
+        if (failures != null) failures.dismiss();
+        failures = null;
+    }
+
+    private boolean active(CancellationSignal signal) {
+        return visible && signal == failureRequest && !signal.isCanceled()
+                && !isFinishing() && !isDestroyed() && !AppLockManager.needsUnlock(this);
+    }
+
     private void failures(Job job,int page) {
-        var signal=request;
+        cancelFailures();
+        var signal = failureRequest = new CancellationSignal();
         TaskUi.worker.execute(() -> {
             try {
-                var rows=OcrBatchFiles.failures(getApplicationContext(),job,page);
+                var result = OcrFailurePage.read(getApplicationContext(),job,page,signal);
                 runOnUiThread(() -> {
-                    if (!visible || signal!=request || signal.isCanceled()) return;
-                    if (rows.isEmpty()) { Ui.toast(this,"没有更多待重试的图片"); return; }
-                    String[] labels = new String[rows.size()];
-                    for (int i=0; i<rows.size(); i++) labels[i] = rows.get(i).label();
+                    if (!active(signal)) return;
+                    if (result.rows().isEmpty()) {
+                        Ui.toast(this,page>0 ? "列表已更新，已返回首页" : "当前没有待重试的图片");
+                        if (page>0) failures(job,0);
+                        return;
+                    }
+                    String[] labels = new String[result.rows().size()];
+                    for (int i=0;i<labels.length;i++) labels[i] = result.rows().get(i).label();
                     var builder = new GalleryDialogBuilder(this).setTitle("失败项 · 第 "+(page+1)+" 页")
-                            .setItems(labels,(dialog,n)->{
-                                long id = rows.get(n).id();
-                                if (id<=0) { Ui.toast(this,"图片不可用，请核对权限"); return; }
-                                if (latest()!=null && latest().state()==OcrBatchStore.READY) {
-                                    Ui.toast(this,"请先完成或结束待继续任务");
-                                    return;
-                                }
-                                TaskUi.load(this,"正在核对图片…",() -> SelectionStore.save(getApplicationContext(),new long[]{id}),
-                                        selection -> {
-                                            if (!visible || signal!=request || signal.isCanceled()) return;
-                                            scope = new OcrBatchPlan.Scope(selection,null,0,false);
-                                            label = "所选失败项";
-                                            mode = Mode.RETRY;
-                                            japanese = job.japanese();
-                                            reload();
-                                        });
+                            .setItems(labels,(d,n) -> {
+                                if (active(signal)) retry(job,result.rows().get(n).retry(),signal);
                             }).setNegativeButton("关闭",null);
-                    if (rows.size()==20) builder.setPositiveButton("下一页",(d,w)->failures(job,page+1));
-                    if (page>0) builder.setNeutralButton("上一页",(d,w)->failures(job,page-1));
-                    failures=builder.create();
+                    if (result.hasNext()) builder.setPositiveButton("下一页",(d,w) -> {
+                        if (active(signal)) failures(job,page+1);
+                    });
+                    if (page>0) builder.setNeutralButton("上一页",(d,w) -> {
+                        if (active(signal)) failures(job,page-1);
+                    });
+                    failures = builder.create();
+                    failures.setOnDismissListener(d -> { if (failures == d) failures = null; });
                     failures.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
                     failures.show();
                 });
-            } catch (RuntimeException e) { runOnUiThread(() -> { if (visible) Ui.toast(this,"任务记录已变化"); }); }
+            } catch (RuntimeException e) {
+                runOnUiThread(() -> { if (active(signal)) Ui.toast(this,"任务记录已变化，请重新核对"); });
+            }
+        });
+    }
+
+    private void retry(Job job, OcrFailurePage.Retry row, CancellationSignal signal) {
+        if (row == null) { Ui.toast(this,"图片暂不可用，请核对文件和权限"); return; }
+        if (latest()!=null && latest().state()==OcrBatchStore.READY) {
+            Ui.toast(this,"请先完成或结束待继续任务");
+            return;
+        }
+        TaskUi.worker.execute(() -> {
+            if (signal.isCanceled()) return;
+            var app = getApplicationContext();
+            String selection = null;
+            try {
+                if (row.current(app) && !signal.isCanceled())
+                    selection = SelectionStore.save(app,new long[]{row.id()});
+            } catch (RuntimeException ignored) { /* Do not forward provider errors. */ }
+            String pick = selection;
+            runOnUiThread(() -> {
+                if (!active(signal)) return;
+                if (pick == null || pick.isEmpty()) {
+                    Ui.toast(this,"失败项已变化或不可用，请重新核对");
+                    return;
+                }
+                scope = new OcrBatchPlan.Scope(pick,null,0,false);
+                retry = row;
+                label = "所选失败项";
+                mode = Mode.RETRY;
+                japanese = job.japanese();
+                reload();
+            });
         });
     }
 
     private void update(Action action, Job job) {
         String token = UUID.randomUUID().toString();
         if (waiting || !ModelGate.acquire(token)) { Ui.toast(this,"请等当前任务结束后操作"); return; }
+        cancelFailures();
         waiting = true;
         var captured = plan;
         render();

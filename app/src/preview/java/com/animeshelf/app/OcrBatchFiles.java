@@ -5,9 +5,8 @@ import android.database.sqlite.SQLiteDatabase;
 import android.os.CancellationSignal;
 import com.animeshelf.app.security.AppLockManager;
 import java.io.File;
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 final class OcrBatchFiles {
     enum Action { RANGE, INVALID, ALL, HISTORY, STOP }
@@ -38,68 +37,21 @@ final class OcrBatchFiles {
         return java.util.Arrays.copyOf(page,count);
     }
 
-    /**
-     * Only on the OCR task screen. The selected set may have narrowed without a flag
-     * change. Check only IDs known to OCR, never open an image or scan the gallery.
-     * Offline rows are invisible to search but retain their text for revalidation.
-     */
-    static void audit(Context context, CancellationSignal stop) {
-        if (!OcrIndex.exists(context)) return;
-        var library = AppDatabase.get(context);
-        var index = OcrIndex.get(context);
-        var db = index.db();
-        var grants = new MappingReadAccess(context);
-        var sources = new ArrayList<>(List.of("ocr_entry WHERE ","ocr_error WHERE "));
-        var last = OcrBatchStore.latest(db);
-        if (last!=null && last.state()==OcrBatchStore.READY) {
-            for (int sample=0; sample<=1; sample++)
-                sources.add("ocr_item WHERE job="+last.id()+" AND sample="+sample+" AND source_key<>'' AND ");
-        }
-        boolean removed = false;
-        try {
-            for (String source : sources) {
-                long after = 0;
-                for (;;) {
-                    stop.throwIfCanceled();
-                    long[] ids = next(db,after,source,stop);
-                    if (ids.length==0) break;
-                    after = ids[ids.length-1];
-                    String[] args = new String[ids.length];
-                    for (int i=0;i<ids.length;i++) args[i] = Long.toString(ids[i]);
-                    var check = new HashMap<Long,String>();
-                    try (var c = library.getReadableDatabase().rawQuery("SELECT id,uri FROM media WHERE offline=0"
-                            + " AND id IN (" + BulkMetadataEdit.marks(ids.length) + ")",args,stop)) {
-                        while (c.moveToNext()) {
-                            String uri = c.getString(1);
-                            // Direct file readability is rechecked before use. A sleeping
-                            // removable volume is not evidence of a revoked URI grant.
-                            if (grants.fullyGranted(uri) || uri!=null && uri.startsWith("file:")) continue;
-                            check.put(c.getLong(0),uri);
-                        }
-                    }
-                    if (check.isEmpty()) {
-                        continue;
-                    }
-                    check.keySet().removeAll(grants.readableStrict(check,stop));
-                    if (check.isEmpty()) continue;
-                    long[] denied = check.keySet().stream().mapToLong(Long::longValue).toArray();
-                    db.beginTransactionNonExclusive();
-                    try {
-                        for (var row : index.entries(denied).values()) {
-                            stop.throwIfCanceled();
-                            index.remove(row);
-                        }
-                        OcrBatchStore.revoke(db,denied);
-                        stop.throwIfCanceled();
-                        if (!grants.current()) throw new IllegalStateException("图片权限已变化");
-                        db.setTransactionSuccessful();
-                        removed = true;
-                    } finally { db.endTransaction(); }
-                }
-            }
-            if (!grants.current()) throw new IllegalStateException("图片权限已变化");
-        } finally {
-            if (removed) OcrLookup.changed(context,true);
+    static final class AuditUnavailable extends IllegalStateException {
+        AuditUnavailable() { super("图片授权暂时无法核实，请稍后重试"); }
+    }
+
+    /** Return a bounded list of items to recheck when file operations finish. */
+    static long[] audit(Context context, CancellationSignal stop) {
+        return OcrGrantAudit.run(context, stop, null);
+    }
+
+    // Only used after a failed read. A revocation always takes precedence over waiting.
+    static boolean deferred(AppDatabase library, long id) {
+        String sql = "SELECT 1 FROM media m WHERE m.id=? AND " + OcrLookup.PERMITTED
+                + " AND NOT (" + OcrLookup.ONLINE + ")";
+        try (var row = library.getReadableDatabase().rawQuery(sql, new String[]{Long.toString(id)})) {
+            return row.moveToFirst();
         }
     }
 
@@ -134,6 +86,7 @@ final class OcrBatchFiles {
                 if (AppLockManager.needsUnlock(context)) throw new IllegalStateException("应用已锁定");
                 long[] remove;
                 List<OcrIndex.Entry> stale = null;
+                Map<Long,OcrGrantAudit.Revision> before = null;
                 if (action == Action.RANGE) {
                     if (offset >= plan.rows.size()) break;
                     remove = new long[Math.min(OcrBatchPlan.PAGE,plan.rows.size()-offset)];
@@ -142,6 +95,7 @@ final class OcrBatchFiles {
                     long[] page = next(db,after,"ocr_entry WHERE ",locked);
                     if (page.length == 0) break;
                     after = page[page.length-1];
+                    before = OcrGrantAudit.snapshot(db,page,locked);
                     stale = OcrLookup.invalid(context,index,page,locked);
                     remove = stale.stream().mapToLong(OcrIndex.Entry::id).toArray();
                     // A lock rejects every verification; it is never proof of stale data.
@@ -151,11 +105,12 @@ final class OcrBatchFiles {
                 if (remove.length == 0) continue;
                 index.db().beginTransactionNonExclusive();
                 try {
+                    var current = stale == null ? null : OcrGrantAudit.snapshot(db,remove,locked);
                     for (int n=0; n<remove.length; n++) {
                         locked.throwIfCanceled();
                         long id = remove[n];
                         if (stale == null) index.remove(id);
-                        else if (!index.remove(stale.get(n))) continue;
+                        else if (!before.get(id).equals(current.get(id)) || !index.remove(stale.get(n))) continue;
                         db.execSQL("DELETE FROM ocr_error WHERE media_id=?",new Object[]{id});
                     }
                     locked.throwIfCanceled();
@@ -167,28 +122,5 @@ final class OcrBatchFiles {
             AppLockManager.observeLock(invalidate,false);
             if (changed) OcrLookup.changed(context,true);
         }
-    }
-
-    // Reveal names only for still-readable current members. Never store a path or native error.
-    record Failure(long id, String label) {}
-    static List<Failure> failures(Context context, OcrBatchStore.Job job, int page) {
-        List<Failure> rows = new ArrayList<>();
-        var index = OcrIndex.get(context);
-        var library = AppDatabase.get(context);
-        try (var c = index.db().rawQuery("SELECT media_id,source_key,reason FROM ocr_error WHERE job=?"
-                + " ORDER BY media_id LIMIT 20 OFFSET ?",new String[]{Long.toString(job.id()),Integer.toString(page*20)})) {
-            while (c.moveToNext()) {
-                var media = library.getMedia(c.getLong(0));
-                if (!OcrAccess.eligible(media) || !c.getString(1).equals(OcrIndex.key(media))) {
-                    rows.add(new Failure(0,"图片已变化或不可用"));
-                    continue;
-                }
-                try {
-                    OcrAccess.check(context, media);
-                    rows.add(new Failure(media.id, media.name + "\n" + c.getString(2) + " · 点按重试"));
-                } catch (java.io.IOException refused) { rows.add(new Failure(0,"图片不可用，请核对权限")); }
-            }
-        }
-        return rows;
     }
 }

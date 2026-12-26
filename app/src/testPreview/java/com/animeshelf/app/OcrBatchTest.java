@@ -180,18 +180,286 @@ public class OcrBatchTest {
     }
 
     public static final class SelectedPhotos extends ContentProvider {
-        int readable;
+        int readable, calls;
+        boolean all;
+        Runnable duringQuery;
         @Override public boolean onCreate() { return true; }
         @Override public Cursor query(Uri uri,String[] fields,String sql,String[] args,String sort) {
+            calls++;
+            if (duringQuery != null) duringQuery.run();
             if (readable < 0) return null;
             var rows = new MatrixCursor(new String[]{"_id"});
-            if (readable>0) rows.addRow(new Object[]{readable});
+            for (String id:args) {
+                if (all || id.equals(Integer.toString(readable))) rows.addRow(new Object[]{id});
+            }
             return rows;
         }
         @Override public String getType(Uri uri) { return "image/jpeg"; }
         @Override public Uri insert(Uri uri,ContentValues values) { throw new UnsupportedOperationException(); }
         @Override public int delete(Uri uri,String where,String[] args) { throw new UnsupportedOperationException(); }
         @Override public int update(Uri uri,ContentValues values,String where,String[] args) { throw new UnsupportedOperationException(); }
+    }
+
+    private SelectedPhotos partialPhotos() {
+        Shadows.shadowOf(app).denyPermissions(Manifest.permission.READ_MEDIA_IMAGES);
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
+        return org.robolectric.Robolectric.setupContentProvider(SelectedPhotos.class,"media");
+    }
+
+    @Test public void selectedPhotosTemporarilyMissingDuringMovePreserveTextFailureAndTask() {
+        var photos=partialPhotos();
+        var library=AppDatabase.get(app);
+        var image=OcrIndexTest.item(1);
+        image.uri="content://media/external/images/media/321";
+        image.id=library.upsertMedia(image);
+        index.put(image,"stamp",false,false,List.of(OcrIndexTest.line("saved")));
+        var saved=index.entry(image.id);
+        var key=OcrIndex.key(image);
+        db.execSQL("INSERT INTO ocr_error VALUES(?,?,?,?)",new Object[]{image.id,7,key,"retry"});
+        long id=begin(db,"paused","多选",false,1,0,0);
+        addPage(db,id,List.of(new Row(image.id,key,true,true,0,1)),Set.of());
+        ready(db,id,"paused");
+        var job=latest(db);
+        library.getWritableDatabase().execSQL("INSERT INTO file_journal(media_id,status,operation) VALUES(?,'STAGING','MOVE')",new Object[]{image.id});
+        photos.readable=0;
+        OcrBatchFiles.audit(app,new CancellationSignal());
+        assertEquals(saved,index.entry(image.id));
+        assertEquals(key,page(db,job).get(0).key());
+        assertEquals(1,android.database.DatabaseUtils.longForQuery(db,"SELECT count(*) FROM ocr_error",null));
+        library.getWritableDatabase().execSQL("DELETE FROM file_journal");
+        photos.readable=321;
+        OcrBatchFiles.audit(app,new CancellationSignal());
+        assertEquals(saved,index.entry(image.id));
+        assertEquals(key,page(db,job).get(0).key());
+    }
+
+    @Test public void mixedPageDefersOnlyUnavailableRowsIncludingFailureAndQueueOnlyIds() {
+        SQLiteDatabase media=pictures(8,0);
+        var photos=partialPhotos();
+        photos.readable=1;
+        var library=AppDatabase.get(app);
+        for (int i=1;i<=4;i++) index.put(library.getMedia(i),"stamp",false,false,List.of());
+        // Text or empty result 1..4, failure only 5 and 7, paused item only 6 and 8.
+        for (int i:new int[]{5,7}) db.execSQL("INSERT INTO ocr_error VALUES(?,?,?,?)",
+                new Object[]{i,12,OcrIndex.key(library.getMedia(i)),"retry"});
+        long id=begin(db,"paused","多选",false,2,0,1);
+        String key=OcrIndex.key(library.getMedia(6));
+        addPage(db,id,List.of(new Row(6,key,false,false,0,1),
+                new Row(8,OcrIndex.key(library.getMedia(8)),false,false,0,1)),Set.of(6L));
+        ready(db,id,"paused");
+        media.execSQL("UPDATE media SET offline=1 WHERE id=2");
+        media.execSQL("INSERT INTO file_journal(media_id,status,operation) VALUES"
+                + "(3,'STAGING','MOVE'),(5,'COMMITTED','RENAME'),(6,'PURGING','PURGE')");
+        var deferred = OcrBatchFiles.audit(app,new CancellationSignal());
+        assertArrayEquals(new long[]{2,3,5,6}, deferred);
+        assertNotNull(index.entry(1));
+        assertNotNull(index.entry(2));
+        assertNotNull(index.entry(3));
+        assertNull(index.entry(4));
+        try (var failures=db.rawQuery("SELECT media_id FROM ocr_error",null)) {
+            assertTrue(failures.moveToFirst());
+            assertEquals(5,failures.getLong(0));
+            assertFalse(failures.moveToNext());
+        }
+        try (var pending=db.rawQuery("SELECT media_id,source_key FROM ocr_item ORDER BY media_id",null)) {
+            assertTrue(pending.moveToFirst());
+            assertEquals(6,pending.getLong(0));
+            assertEquals(key,pending.getString(1));
+            assertTrue(pending.moveToNext());
+            assertEquals(8,pending.getLong(0));
+            assertEquals("",pending.getString(1));
+        }
+        // An explicit revocation wins over any journal, even if hidden only briefly.
+        media.execSQL("UPDATE media SET hidden=1 WHERE id IN(3,5,6)");
+        media.execSQL("UPDATE media SET hidden=0 WHERE id IN(3,5,6)");
+        OcrLookup.drain(app);
+        assertNull(index.entry(3));
+        assertEquals(0,android.database.DatabaseUtils.longForQuery(db,"SELECT count(*) FROM ocr_error",null));
+        assertEquals("",page(db,latest(db)).get(0).key());
+        assertNotNull(index.entry(1));
+        assertNotNull(index.entry(2));
+    }
+
+    @Test public void revisitAfterMoveDoesNotRescanUnrelatedPermissions() {
+        var media=pictures(3,0);
+        var photos=partialPhotos();
+        var library=AppDatabase.get(app);
+        for(int i=1;i<=3;i++) index.put(library.getMedia(i),"stamp",false,false,List.of());
+        media.execSQL("INSERT INTO file_journal(media_id,status,operation) VALUES(2,'STAGING','MOVE')");
+        photos.all=true;
+        long[] pending=OcrBatchFiles.audit(app,new CancellationSignal());
+        assertArrayEquals(new long[]{2},pending);
+        media.execSQL("DELETE FROM file_journal");
+        photos.all=false;
+        photos.readable=2;
+        assertEquals(0,OcrGrantAudit.run(app,new CancellationSignal(),pending).length);
+        assertEquals(2,photos.calls);
+        assertEquals(3,OcrBatchFiles.stats(app).entries());
+        photos.readable=1;
+        OcrGrantAudit.run(app,new CancellationSignal(),pending);
+        assertNull(index.entry(2));
+        assertNotNull(index.entry(1));
+        assertNotNull(index.entry(3));
+    }
+
+    @Test public void manualCleanupCannotEraseNewFailuresOrFilesThatStartedMoving() {
+        var media=pictures(3,0);
+        var photos=partialPhotos();
+        var library=AppDatabase.get(app);
+        for(int i=1;i<=3;i++) index.put(library.getMedia(i),"stamp",false,false,List.of());
+        photos.duringQuery=()->{
+            assertFalse(db.inTransaction());
+            if(photos.calls==2) {
+                media.execSQL("INSERT INTO file_journal(media_id,status,operation) VALUES(1,'STAGING','MOVE')");
+                db.execSQL("INSERT INTO ocr_error VALUES(2,12,'new','error')");
+            }
+        };
+        OcrBatchFiles.update(app,OcrBatchFiles.Action.INVALID,null,null);
+        assertEquals(2,photos.calls);
+        assertNotNull(index.entry(1));
+        assertNotNull(index.entry(2));
+        assertNull(index.entry(3));
+        assertEquals(1,android.database.DatabaseUtils.longForQuery(db,
+                "SELECT count(*) FROM ocr_error WHERE media_id=2 AND job=12",null));
+    }
+
+    @Test public void recheckProtectsMovesRestoredGrantsAndNewerOcrWrites() {
+        var media=pictures(4,0);
+        var photos=partialPhotos();
+        var library=AppDatabase.get(app);
+        for(int i=1;i<=4;i++) index.put(library.getMedia(i),"stamp",false,false,List.of());
+        photos.duringQuery=()->{
+            assertFalse("no provider calls inside an OCR transaction",db.inTransaction());
+            if(photos.calls==2) {
+                photos.readable=1;
+                media.execSQL("INSERT INTO file_journal(media_id,status,operation) VALUES(2,'STAGING','MOVE')");
+                index.put(library.getMedia(3),"new-stamp",true,false,List.of(OcrIndexTest.line("updated")));
+            }
+        };
+        assertArrayEquals(new long[]{2}, OcrBatchFiles.audit(app,new CancellationSignal()));
+        assertEquals(2,photos.calls);
+        assertNotNull(index.entry(1));
+        assertNotNull(index.entry(2));
+        assertEquals("updated",index.lines(index.entry(3)).get(0).text());
+        assertNull(index.entry(4));
+    }
+
+    @Test public void entryOnlyScanPreservesTasksAndFailuresCreatedDuringPermissionQuery() {
+        pictures(3,0);
+        var photos=partialPhotos();
+        var library=AppDatabase.get(app);
+        for(int i=1;i<=3;i++) index.put(library.getMedia(i),"stamp",false,false,List.of());
+        String key=OcrIndex.key(library.getMedia(2));
+        photos.duringQuery=()->{
+            if(photos.calls!=1) return;
+            db.execSQL("INSERT INTO ocr_error VALUES(1,11,'new','retry')");
+            long id=begin(db,"newer","多选",false,1,0,0);
+            addPage(db,id,List.of(new Row(2,key,false,false,0,1)),Set.of());
+            ready(db,id,"newer");
+        };
+        OcrBatchFiles.audit(app,new CancellationSignal());
+        assertNotNull(index.entry(1));
+        assertNotNull(index.entry(2));
+        assertNull(index.entry(3));
+        assertEquals(key,page(db,latest(db)).get(0).key());
+        assertEquals(1,android.database.DatabaseUtils.longForQuery(db,"SELECT count(*) FROM ocr_error",null));
+    }
+
+    @Test public void staleDenialCannotEraseANewerFailedJobOrResumedTask() {
+        pictures(2,0);
+        var photos=partialPhotos();
+        var library=AppDatabase.get(app);
+        db.execSQL("INSERT INTO ocr_error VALUES(1,10,?,'retry')",new Object[]{OcrIndex.key(library.getMedia(1))});
+        long id=begin(db,"paused","多选",false,1,0,0);
+        String key=OcrIndex.key(library.getMedia(2));
+        addPage(db,id,List.of(new Row(2,key,false,false,0,1)),Set.of());
+        ready(db,id,"paused");
+        photos.duringQuery=()->{
+            if (photos.calls!=2) return;
+            db.execSQL("UPDATE ocr_error SET job=11 WHERE media_id=1");
+            resume(db,latest(db),"replacement");
+        };
+        OcrBatchFiles.audit(app,new CancellationSignal());
+        assertEquals(11,android.database.DatabaseUtils.longForQuery(db,"SELECT job FROM ocr_error WHERE media_id=1",null));
+        assertEquals("replacement",latest(db).token());
+        assertEquals(key,page(db,latest(db)).get(0).key());
+    }
+
+    @Test public void grantChecksArePageBoundAndCancellationCannotCommitAPartialPage() {
+        int n=OcrBatchPlan.PAGE;
+        pictures(n,0);
+        var photos=partialPhotos();
+        var library=AppDatabase.get(app);
+        db.beginTransactionNonExclusive();
+        try {
+            for(int i=1;i<=n;i++) index.put(library.getMedia(i),"stamp",false,false,List.of());
+            db.setTransactionSuccessful();
+        } finally {db.endTransaction();}
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_IMAGES);
+        long start=System.nanoTime();
+        OcrBatchFiles.audit(app,new CancellationSignal());
+        long full=System.nanoTime()-start;
+        assertEquals(0,photos.calls);
+        Shadows.shadowOf(app).denyPermissions(Manifest.permission.READ_MEDIA_IMAGES);
+        photos.all=true;
+        start=System.nanoTime();
+        OcrBatchFiles.audit(app,new CancellationSignal());
+        long limited=System.nanoTime()-start;
+        assertEquals(1,photos.calls);
+        var stop=new CancellationSignal();
+        photos.all=false;
+        photos.calls=0;
+        photos.duringQuery=()->{if (photos.calls==2) stop.cancel();};
+        assertThrows(OperationCanceledException.class,()->OcrBatchFiles.audit(app,stop));
+        assertEquals(n,OcrBatchFiles.stats(app).entries());
+        photos.duringQuery=null;
+        photos.calls=0;
+        OcrBatchFiles.audit(app,new CancellationSignal());
+        assertEquals(2,photos.calls);
+        assertEquals(0,OcrBatchFiles.stats(app).entries());
+        System.out.println("OCR_AUDIT count="+n+" fullUs="+full/1000+" partialUs="+limited/1000
+                +" fullQueries=0 grantedQueries=1 deniedQueries="+photos.calls);
+    }
+
+    @Test public void cancellingTheNextPageKeepsAlreadyCommittedRevocations() {
+        int last=OcrBatchPlan.PAGE+1;
+        pictures(last,0);
+        var photos=partialPhotos();
+        // No result body exists for any of these IDs. A queue-only page must still
+        // advance by ID when the first page's previously valid keys are blanked.
+        var rows=new ArrayList<Row>();
+        var library=AppDatabase.get(app);
+        for(int i=1;i<=last;i++) rows.add(new Row(i,OcrIndex.key(library.getMedia(i)),false,false,0,1));
+        long id=begin(db,"paused","多选",false,last,0,0);
+        addPage(db,id,rows,Set.of());
+        ready(db,id,"paused");
+        var stop=new CancellationSignal();
+        photos.duringQuery=()->{if (photos.calls==3) stop.cancel();};
+        assertThrows(OperationCanceledException.class,()->OcrBatchFiles.audit(app,stop));
+        assertEquals(OcrBatchPlan.PAGE,android.database.DatabaseUtils.longForQuery(db,
+                "SELECT count(*) FROM ocr_item WHERE source_key=''",null));
+        assertEquals(last,android.database.DatabaseUtils.longForQuery(db,
+                "SELECT media_id FROM ocr_item WHERE source_key<>''",null));
+    }
+
+    @Test public void providerFailureMustNotPurgeDirectFilesOrIntactResults() {
+        var library=AppDatabase.get(app);
+        var source=OcrIndexTest.item(1);
+        source.uri="content://media/external/images/media/1";
+        source.id=library.upsertMedia(source);
+        var local=OcrIndexTest.item(2);
+        local.id=library.upsertMedia(local);
+        index.put(source,"stamp",false,false,List.of());
+        index.put(local,"stamp",false,false,List.of());
+        var photos=partialPhotos();
+        photos.duringQuery=()->{throw new SecurityException("provider unavailable");};
+        assertThrows(IllegalStateException.class,()->OcrBatchFiles.audit(app,new CancellationSignal()));
+        assertNotNull(index.entry(source.id));
+        assertNotNull(index.entry(local.id));
+        photos.duringQuery=null;
+        OcrBatchFiles.audit(app,new CancellationSignal());
+        assertNull(index.entry(source.id));
+        assertNotNull(index.entry(local.id));
     }
 
     @Test public void partialGrantAuditedEveryVisitWithoutPurgingOfflineOrProviderErrors() {

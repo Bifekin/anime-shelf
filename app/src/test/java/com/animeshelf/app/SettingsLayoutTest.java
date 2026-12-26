@@ -98,11 +98,15 @@ public class SettingsLayoutTest {
             total+=pageActions(a,"图库与存储",ToolsActivity.Page.STORAGE,"统一文件授权","排除、包含文件夹","清理缩略图缓存");
             total+=pageActions(a,"文件整理",ToolsActivity.Page.ORGANIZE,a.getString(R.string.origin_title),
                     "同名多格式自动堆叠","查找完全相同的文件","图片堆叠","大文件（20MB 以上）");
-            total+=pageActions(a,"模型与词典",ToolsActivity.Page.MODEL,"模型管理","Haruka Base 448 翻译词典");
+            boolean preview = "preview".equals(BuildConfig.BUILD_TYPE);
+            String[] modelActions = preview
+                    ? new String[]{"模型管理","Haruka Base 448 翻译词典","图片文字识别"}
+                    : new String[]{"模型管理","Haruka Base 448 翻译词典"};
+            total+=pageActions(a,"模型与词典",ToolsActivity.Page.MODEL,modelActions);
             total+=pageActions(a,"帮助与诊断",ToolsActivity.Page.HELP,"APP 指南","诊断与崩溃日志");
             int privacy=pageActions(a,"安全与隐私",ToolsActivity.Page.PRIVACY,
                     a.getString(R.string.settings_app_lock),a.getString(R.string.settings_screen_protection));
-            assertEquals(26,total+privacy);
+            assertEquals(preview ? 27 : 26,total+privacy);
             enter(a,"备份与还原",ToolsActivity.Page.BACKUP);
             assertNotNull(text(a.findViewById(android.R.id.content),"备份和还原"));
             assertRemoved(a);
@@ -115,7 +119,7 @@ public class SettingsLayoutTest {
                     a.getString(R.string.settings_app_lock),a.getString(R.string.settings_screen_protection),
                     a.getString(R.string.settings_app_lock_change_pin),a.getString(R.string.settings_app_lock_biometric),
                     a.getString(R.string.settings_app_lock_timeout));
-            assertEquals(29,total+locked);
+            assertEquals(preview ? 30 : 29,total+locked);
         }finally{com.animeshelf.app.security.AppLockManager.disable(f.context);}
     }
 
