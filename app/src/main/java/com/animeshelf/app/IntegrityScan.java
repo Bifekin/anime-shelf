@@ -272,14 +272,18 @@ final class IntegrityScan implements AutoCloseable {
         }
     }
 
-    record Outcome(boolean changed,String message) {}
-    private static final Outcome STALE=new Outcome(false,"文件、标注或权限已变化，请重新核对");
+    record Outcome(boolean changed,boolean resolved,boolean stale,String message) {
+        static Outcome expired() { return new Outcome(false,false,true,"核对已失效，请重新打开此项"); }
+        static Outcome failed() { return new Outcome(false,false,false,"处理未完成，请复核当前图片和元数据任务"); }
+    }
+    private static final Outcome STALE=new Outcome(false,false,true,"文件、标注或权限已变化，请重新核对");
 
     Outcome resolve(Issue item,String mode,IntegrityLibrary current,Control signal) {
         Decision decision=item.decision();
         if (!standard || decision==null || decision.epoch()!=epoch || item.id()!=decision.row().id()
                 || !Set.of("library","external","merge").contains(mode)
-                || decision.missing() && !"library".equals(mode)) return STALE;
+                || decision.missing() && !"library".equals(mode)
+                || "external".equals(mode) && !decision.externalAvailable()) return STALE;
         State old=findings.original(item.id(),signal);
         if (old==null) return STALE;
         signal.check();
@@ -287,21 +291,32 @@ final class IntegrityScan implements AutoCloseable {
         try {
             if (!new SidecarManager(context,AppDatabase.get(context)).resolveIntegrity(decision,mode,signal))
                 return STALE;
+        } catch (android.os.OperationCanceledException cancelled) {
+            return Outcome.expired();
         } catch (Exception failed) {
-            return new Outcome(false,"处理未完成，请复核当前图片和元数据任务");
+            return Outcome.failed();
         }
-        // An accepted action is not proof that all discrepancies have disappeared.
+        // Once the write is committed the dialog's signal can no longer cancel the
+        // single-item verification. Do not carry the old grant or bypass visibility.
         try {
-            Issue after=detail(item,current,signal);
+            Control finish=SidecarManager.commitControl();
+            Issue after=detail(item,new IntegrityLibrary(context,finish),finish);
             if (after!=null && after.state()==State.VERIFIED && after.flags()==0) {
                 findings.resolved(item.id(),old);
                 if (decision.missing()) files++;
                 counts[old.ordinal()]--;
                 counts[State.VERIFIED.ordinal()]++;
-                return new Outcome(true,"已处理并重新核实当前图片");
+                return new Outcome(true,true,false,"已处理并重新核实当前图片");
+            }
+            if (after!=null && after.decision()!=null) {
+                findings.revised(after);
+                counts[old.ordinal()]--;
+                counts[after.state().ordinal()]++;
+                if (after.state()==State.PENDING)
+                    return new Outcome(true,false,false,"已采用外部提供的字段，其余标注仍待保存");
             }
         } catch (RuntimeException unavailable) { /* Keep the finding for explicit recheck. */ }
-        return new Outcome(true,"已处理，请复查剩余差异");
+        return new Outcome(true,false,false,"已处理，请复查剩余差异");
     }
 
     @Override public void close() {

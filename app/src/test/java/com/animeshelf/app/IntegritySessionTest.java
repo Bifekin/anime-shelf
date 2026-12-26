@@ -179,13 +179,13 @@ public class IntegritySessionTest {
             waitUntil(()->!locations.isEmpty());
             assertEquals("primary|Test/",locations.get(0));
             var messages=new ArrayList<String>();
-            session.resolve(old,"external",messages::add);
+            session.resolveReview(old,"external",o->messages.add(o.message()));
             assertTrue(messages.get(0).contains("失效"));
             assertEquals(2,fixture.db.getMedia(id).rating);
             session.detail(item,details::add);
             waitUntil(()->details.size()==2);
-            session.resolve(details.get(1),"external",messages::add);
-            session.resolve(details.get(1),"library",messages::add);
+            session.resolveReview(details.get(1),"external",o->messages.add(o.message()));
+            session.resolveReview(details.get(1),"library",o->messages.add(o.message()));
             waitUntil(()->messages.size()==3);
             assertTrue(messages.get(1).contains("失效"));
             assertTrue(messages.toString(),messages.get(2).contains("已处理并重新核实"));
@@ -197,6 +197,121 @@ public class IntegritySessionTest {
             waitUntil(()->session.progress().phase()==Phase.DONE);
             assertEquals(1,session.progress().total());
             assertEquals(1,session.progress().pending());
+        } finally { session.invalidate(); }
+    }
+
+    private Issue approvedComparison(IntegritySession session,long id) throws Exception {
+        session.start(Scope.all(),true);
+        waitUntil(()->session.progress().phase()==Phase.DONE);
+        List<Issue> items=new ArrayList<>();
+        session.page("","",0,p->items.addAll(p.items()));
+        waitUntil(()->!items.isEmpty());
+        assertEquals(id,items.get(0).id());
+        List<Issue> visible=new ArrayList<>();
+        session.detail(items.get(0),visible::add);
+        waitUntil(()->!visible.isEmpty());
+        assertNotNull(visible.get(0).decision());
+        return visible.get(0);
+    }
+
+    @Test public void detachAfterCommitStillPublishesOnceWithoutKeepingTheWindow() throws Exception {
+        long id=image("gone");
+        fixture.db.setRating(id,1);
+        var file=new File(fixture.directory,"gone.xmp").toPath();
+        Files.write(file,XmpCodec.write(null,Set.of("夏天"),5,true));
+        var session=new IntegritySession(fixture.context);
+        try {
+            Issue item=approvedComparison(session,id);
+            var app=Shadows.shadowOf((android.app.Application)fixture.context.getApplicationContext());
+            var outcomes=new ArrayList<IntegrityScan.Outcome>();
+            int before=app.getBroadcastIntents().size();
+            session.resolveReview(item,"merge",outcomes::add);
+            // The main looper stays paused until after the writer commits. This
+            // deterministically hits the lost callback window of the old read pipeline.
+            for(int i=0;i<500 && fixture.db.getMedia(id).rating!=5;i++) Thread.sleep(10);
+            assertEquals(5,fixture.db.getMedia(id).rating);
+            assertTrue(outcomes.isEmpty());
+            session.detachQueries();
+            session.visible();
+            waitUntil(()->!outcomes.isEmpty());
+            assertTrue(outcomes.get(0).resolved());
+            assertFalse(session.resolving());
+            assertEquals(0,session.progress().issues());
+            assertEquals(1,session.progress().verified());
+            long notified=app.getBroadcastIntents().stream().skip(before)
+                    .filter(i->(fixture.context.getPackageName()+".FILES_CHANGED").equals(i.getAction()))
+                    .filter(i->i.getLongExtra(StackRepository.EXTRA_CHANGE_SOURCE,0)==IntegritySession.CHANGE_SOURCE)
+                    .count();
+            assertEquals(1,notified);
+            session.resolveReview(item,"library",outcomes::add);
+            assertTrue(outcomes.get(1).stale());
+        } finally { session.invalidate(); }
+    }
+
+    @Test public void detachBeforeWriterHasTheLockRevokesTheGrant() throws Exception {
+        long id=image("cancel");
+        fixture.db.setRating(id,1);
+        var file=new File(fixture.directory,"cancel.xmp").toPath();
+        byte[] data=XmpCodec.write(null,Set.of("春天"),5,true);
+        Files.write(file,data);
+        var session=new IntegritySession(fixture.context);
+        try {
+            Issue item=approvedComparison(session,id);
+            var outcomes=new ArrayList<IntegrityScan.Outcome>();
+            synchronized(SidecarManager.LOCK) {
+                session.resolveReview(item,"merge",outcomes::add);
+                session.detachQueries();
+            }
+            waitUntil(()->!outcomes.isEmpty());
+            assertFalse(outcomes.get(0).changed());
+            assertEquals(1,fixture.db.getMedia(id).rating);
+            assertArrayEquals(data,Files.readAllBytes(file));
+            assertEquals(1,session.progress().issues());
+        } finally { session.invalidate(); }
+    }
+
+    @Test public void partialAdoptionMovesOnlyThisIssueToPendingAndRequiresFreshApproval() throws Exception {
+        long id=image("partial");
+        fixture.db.setFavorite(id,true);
+        fixture.db.setRating(id,1);
+        assertTrue(new SidecarManager(fixture.context,fixture.db).exportById(id));
+        fixture.db.addTagToMedia(id,"本地改动","MANUAL",1);
+        Files.write(new File(fixture.directory,"partial.xmp").toPath(),
+                ("<rdf:RDF xmlns:rdf='"+XmpCodec.RDF+"'><rdf:Description xmlns:xmp='http://ns.adobe.com/xap/1.0/'"
+                        +" xmp:Rating='4'/></rdf:RDF>").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var session=new IntegritySession(fixture.context);
+        try {
+            Issue item=approvedComparison(session,id);
+            assertEquals(State.REVIEW,item.state());
+            var outcomes=new ArrayList<IntegrityScan.Outcome>();
+            session.resolveReview(item,"external",outcomes::add);
+            waitUntil(()->!outcomes.isEmpty());
+            assertTrue(outcomes.get(0).changed());
+            assertFalse(outcomes.get(0).resolved());
+            assertEquals(1,session.progress().pending());
+            assertEquals(0,session.progress().review());
+            assertEquals(1,session.progress().issues());
+            List<Page> pages=new ArrayList<>();
+            session.page("REVIEW","",0,pages::add);
+            waitUntil(()->!pages.isEmpty());
+            assertTrue(pages.get(0).items().isEmpty());
+            session.page("PENDING","",0,pages::add);
+            waitUntil(()->pages.size()==2);
+            var result=pages.get(1).items().get(0);
+            assertEquals(id,result.id());
+            assertEquals(State.PENDING,result.state());
+            assertEquals("partial.png",result.title());
+            session.resolveReview(item,"library",outcomes::add);
+            assertTrue(outcomes.get(1).stale());
+            var fresh=new ArrayList<Issue>();
+            session.detail(result,fresh::add);
+            waitUntil(()->!fresh.isEmpty());
+            session.resolveReview(fresh.get(0),"library",outcomes::add);
+            waitUntil(()->outcomes.size()==3);
+            assertTrue(outcomes.get(2).resolved());
+            assertEquals(0,session.progress().pending());
+            assertEquals(0,session.progress().issues());
+            assertEquals(1,session.progress().verified());
         } finally { session.invalidate(); }
     }
 

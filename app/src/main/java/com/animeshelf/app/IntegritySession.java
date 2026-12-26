@@ -22,7 +22,7 @@ import java.util.function.Consumer;
 /** One foreground check per process. Only an unfinished flag survives process death. */
 final class IntegritySession {
     private static volatile IntegritySession instance;
-    // Session observers already refresh the visible page after a single-item confirmation.
+    // The active comparison manages its own navigation, so do not rebuild it on our own broadcast.
     static final long CHANGE_SOURCE=Long.MIN_VALUE;
     private final Application app;
     private final Handler main=new Handler(Looper.getMainLooper());
@@ -38,6 +38,7 @@ final class IntegritySession {
     private Read query;
     private Consumer<Object> recipient;
     private Decision grant;
+    private Read resolving;
     private boolean watching, listeningForScreen;
     private final BroadcastReceiver screen=new BroadcastReceiver() {
         @Override public void onReceive(Context context,Intent intent) {
@@ -74,6 +75,9 @@ final class IntegritySession {
     private static Progress idle(String message) {
         return new Progress(Scope.all(),true,false,Phase.IDLE,-1,0,0,0,0,0,0,0,0,0,0,0,message);
     }
+
+    long reportGeneration() { return generation; }
+    boolean resolving() { return resolving!=null; }
 
     Progress progress() { return latest; }
     void observe(Runnable listener,boolean add) {
@@ -113,7 +117,7 @@ final class IntegritySession {
     }
 
     private void begin(Scope scope,boolean standard,IntegrityScan previous) {
-        if (running!=null || AppLockManager.needsUnlock(app)) return;
+        if (running!=null || resolving!=null || AppLockManager.needsUnlock(app)) return;
         detachQueries();
         long expected=previous!=null ? previous.epoch
                 : selectedEpoch>=0 ? selectedEpoch : report==null ? -1 : report.epoch;
@@ -280,6 +284,9 @@ final class IntegritySession {
 
     void detachQueries() {
         if (query!=null) query.cancel();
+        // Before committing, leaving the foreground revokes authorization. The writer
+        // uses a separate, non-UI control to finish an already-started file commit.
+        if (resolving!=null) resolving.cancel();
         grant=null;
         query=null;
         recipient=null;
@@ -322,19 +329,46 @@ final class IntegritySession {
         },null,callback);
     }
 
-    void resolve(Issue item,String mode,Consumer<String> callback) {
+    // The callback must retain only anonymous queue state and a weak reference to the
+    // screen. Unlike a list read, a committed action survives detaching that screen.
+    void resolveReview(Issue item,String mode,Consumer<IntegrityScan.Outcome> callback) {
         IntegrityScan source=report;
-        if (source==null || grant==null || item.decision()!=grant || AppLockManager.needsUnlock(app)) {
-            callback.accept("核对已失效，请重新打开此项");
+        if (source==null || resolving!=null || grant==null || item.decision()!=grant
+                || AppLockManager.needsUnlock(app)) {
+            callback.accept(IntegrityScan.Outcome.expired());
             return;
         }
-        // read consumes the visible comparison immediately. A second tap cannot reuse it.
-        read(source,(library,control)->source.resolve(item,mode,library,control),
-                new IntegrityScan.Outcome(false,"暂时无法处理，请重新核对"),result->{
-            if (result.changed()) latest=source.progress(latest.phase(),latest.message());
-            callback.accept(result.message());
-            notifyViews();
-            if (result.changed()) StackRepository.changed(app,CHANGE_SOURCE);
+        detachQueries();
+        Read action=new Read();
+        resolving=action;
+        worker.execute(()->{
+            IntegrityScan.Outcome result;
+            try {
+                action.check();
+                result=source.resolve(item,mode,new IntegrityLibrary(app,action),action);
+            } catch (OperationCanceledException cancelled) {
+                result=IntegrityScan.Outcome.expired();
+            } catch (RuntimeException unavailable) {
+                result=IntegrityScan.Outcome.failed();
+            }
+            final var outcome=result;
+            onMain(()->{
+                if (resolving==action) resolving=null;
+                // A gallery refresh belongs to the commit, never to the visibility of
+                // the old dialog. A different report/library cannot inherit its result.
+                if (outcome.changed()) StackRepository.changed(app,CHANGE_SOURCE);
+                if (report!=source) {
+                    callback.accept(IntegrityScan.Outcome.expired());
+                    return;
+                }
+                if (source.epoch!=FileJobs.epoch(app) || AppLockManager.needsUnlock(app)) {
+                    invalidate();
+                    callback.accept(IntegrityScan.Outcome.expired());
+                    return;
+                }
+                if (outcome.changed()) latest=source.progress(latest.phase(),latest.message());
+                callback.accept(outcome);
+            });
         });
     }
 

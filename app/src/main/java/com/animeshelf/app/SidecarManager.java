@@ -137,6 +137,12 @@ public final class SidecarManager {
     boolean acceptCurrentExternal(long id,boolean skipIfDeleted)throws Exception{
         return acceptExternal(id,null,false,skipIfDeleted);
     }
+    static boolean hasCoreFields(XmpCodec.Data data){
+        return data!=null && (data.updatesTags() || data.rating!=null || data.favorite!=null);
+    }
+    private static void requireCoreFields(XmpCodec.Data data)throws Conflict{
+        if(!hasCoreFields(data))throw new Conflict("外部 XMP 未提供标签、评分或收藏，已保留当前标注");
+    }
     private boolean acceptExternal(long id,String comparedHash,boolean verifyComparison,boolean skipIfDeleted)throws Exception{
         synchronized(LOCK){
             refreshLocations();
@@ -146,7 +152,9 @@ public final class SidecarManager {
             Job previous=job(id);
             External input=readExternal(media,comparedHash,verifyComparison,skipIfDeleted,false);
             if(input==null)return false;
-            applyExternal(id,previous,input.data,input.hash,input.match.ref(),false);
+            boolean adopt=verifyComparison || "CONFLICT".equals(previous.status);
+            if(adopt)requireCoreFields(input.data);
+            applyExternal(id,previous,input.data,input.hash,input.match.ref(),adopt?ImportUse.ADOPT:ImportUse.RESTORE);
             return input.hash!=null;
         }
     }
@@ -224,6 +232,7 @@ public final class SidecarManager {
                 throw new Conflict("外部 XMP 在比较后发生变化，请重新比较");
             byte[] chosenRaw=useLegacy?fullRaw:canonicalRaw;
             XmpCodec.Data chosenData=XmpCodec.read(chosenRaw);
+            requireCoreFields(chosenData);
             StorageAccess.Ref written=canonical;
             if(useLegacy&&!fullHash.equals(canonicalHash)){
                 written=access.saveChecked(dir,canonicalName,canonical,fullRaw,canonicalRaw);
@@ -233,7 +242,7 @@ public final class SidecarManager {
             deleteRedundant(written,useLegacy?fullHash:canonicalHash,fullRef,fullHash);
             files.remove(fullName);
             String finalHash=useLegacy?fullHash:canonicalHash;
-            applyExternal(id,previous,chosenData,finalHash,written,false);
+            applyExternal(id,previous,chosenData,finalHash,written,ImportUse.ADOPT);
             Models.MediaItem updated=db.getMedia(id);
             if(updated!=null)refreshSharedSiblings(updated,new ArrayList<>(tagNames(id)));
             return true;
@@ -307,7 +316,7 @@ public final class SidecarManager {
                 deleteRedundant(written,mergedHash,fullRef,fullHash);
                 files.remove(fullName);
                 XmpCodec.Data mergedData=XmpMerger.fromLibrary(merged.tags,merged.rating,merged.favorite);
-                applyExternal(id,previous,mergedData,mergedHash,written,false);
+                applyExternal(id,previous,mergedData,mergedHash,written,ImportUse.MERGED);
                 Models.MediaItem updated=db.getMedia(id);
                 if(updated!=null)refreshSharedSiblings(updated,new ArrayList<>(merged.tags));
                 return true;
@@ -332,7 +341,7 @@ public final class SidecarManager {
                 afterWrite.run();
             }
             XmpCodec.Data mergedData=XmpMerger.fromLibrary(merged.tags,merged.rating,merged.favorite);
-            applyExternal(id,previous,mergedData,mergedHash,written,false);
+            applyExternal(id,previous,mergedData,mergedHash,written,ImportUse.MERGED);
             Models.MediaItem updated=db.getMedia(id);
             if(updated!=null)refreshSharedSiblings(updated,new ArrayList<>(merged.tags));
             return raw!=null;
@@ -705,24 +714,29 @@ public final class SidecarManager {
                     return true;
                 }
                 if(!force&&!"SAVED".equals(j.status)){state(m.id,"CONFLICT","外部 XMP 已改变，本地也有未保存修改");return false;}
-                applyExternal(m.id,j,XmpCodec.read(raw),hash,ref,!force);
+                applyExternal(m.id,j,XmpCodec.read(raw),hash,ref,force?ImportUse.RESTORE:ImportUse.SCAN);
                 return true;
             }catch(Conflict e){state(m.id,"CONFLICT",e.getMessage());}
             catch(Exception e){if(!"SAVED".equals(job(m.id).status))state(m.id,"FAILED",message(e));}
             return false;
         }
     }
-    private void applyExternal(long id,Job previous,XmpCodec.Data data,String hash,StorageAccess.Ref ref,boolean requireClean)throws Conflict{
+    private enum ImportUse { SCAN, RESTORE, ADOPT, MERGED }
+    private void applyExternal(long id,Job previous,XmpCodec.Data data,String hash,StorageAccess.Ref ref,ImportUse use)throws Conflict{
         SQLiteDatabase sql=db.getWritableDatabase();
         long modified=ref==null?0:ref.modified(),size=ref==null?0:ref.size();
         boolean[] tagCatalogMutated={false};
         sql.beginTransaction();
         try{
             Job latest=job(id);
-            if(latest.revision!=previous.revision||(requireClean&&!"SAVED".equals(latest.status)))
+            if(latest.revision!=previous.revision||(use==ImportUse.SCAN&&!"SAVED".equals(latest.status)))
                 throw new Conflict("读取期间发生本地修改，已保留两边数据");
+            // A revision covers the whole image. For a partial adoption we cannot tell
+            // which omitted fields were edited, including deliberate local clears.
+            boolean keepPending=use==ImportUse.ADOPT && !"SAVED".equals(latest.status)
+                    && (!data.updatesTags() || data.rating==null || data.favorite==null);
             sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
-            applyImportedRow(sql,id,previous.revision,data,hash,modified,size,null,tagCatalogMutated);
+            applyImportedRow(sql,id,previous.revision,data,hash,modified,size,null,tagCatalogMutated,keepPending);
             endImport(sql,data.updatesTags());
             sql.setTransactionSuccessful();
             sidecarJobWriteTransactions++;
@@ -734,6 +748,11 @@ public final class SidecarManager {
     // the media identity, revision and disk state before applying this exact packet.
     void applyImportedRow(SQLiteDatabase sql,long id,int revision,XmpCodec.Data data,String hash,
                           long modified,long size,Map<String,Long> tagIds,boolean[] tagCatalogMutated){
+        applyImportedRow(sql,id,revision,data,hash,modified,size,tagIds,tagCatalogMutated,false);
+    }
+
+    private void applyImportedRow(SQLiteDatabase sql,long id,int revision,XmpCodec.Data data,String hash,
+                          long modified,long size,Map<String,Long> tagIds,boolean[] tagCatalogMutated,boolean keepPending){
         String[] args={Long.toString(id)};
         // Missing fields are partial updates. An empty collection or our clear marker is explicit.
         if(data.updatesTags())sql.delete("media_tags","media_id=?",args);
@@ -747,7 +766,12 @@ public final class SidecarManager {
         }else if(data.rating!=null)db.setRating(id,data.rating);
         else if(data.favorite!=null)db.setFavorite(id,data.favorite);
         sql.execSQL("INSERT OR IGNORE INTO sidecar_jobs(media_id) VALUES(?)",new Object[]{id});
-        sql.execSQL("UPDATE sidecar_jobs SET status=CASE WHEN revision=? THEN 'SAVED' ELSE 'PENDING' END,"
+        // Accept this exact external digest as the new comparison baseline. Only a
+        // complete save or adoption may advance the save receipt for a dirty job.
+        if(keepPending)sql.execSQL("UPDATE sidecar_jobs SET status='PENDING',baseline_hash=?,error=NULL,"
+                        +"file_modified=?,file_size=? WHERE media_id=?",
+                new Object[]{hash,modified,size,id});
+        else sql.execSQL("UPDATE sidecar_jobs SET status=CASE WHEN revision=? THEN 'SAVED' ELSE 'PENDING' END,"
                         +"baseline_hash=?,error=NULL,saved_at=MAX(saved_at+1,?),file_modified=?,file_size=? WHERE media_id=?",
                 new Object[]{revision,hash,System.currentTimeMillis(),modified,size,id});
         sql.delete("sidecar_receipts","media_id=?",args);
@@ -949,7 +973,7 @@ public final class SidecarManager {
         return resolveIntegrity(expected,mode,commitControl());
     }
 
-    private static Integrity.Control commitControl() {
+    static Integrity.Control commitControl() {
         return new Integrity.Control() {
             final android.os.CancellationSignal signal=new android.os.CancellationSignal();
             public android.os.CancellationSignal signal(){return signal;}
@@ -960,7 +984,7 @@ public final class SidecarManager {
     boolean resolveIntegrity(Integrity.Decision expected,String mode,Integrity.Control control) throws Exception {
         boolean library="library".equals(mode), merge="merge".equals(mode);
         if ((!library && !merge && !"external".equals(mode)) || expected==null || expected.row()==null
-                || expected.missing() && !library) return false;
+                || expected.missing() && !library || "external".equals(mode) && !expected.externalAvailable()) return false;
         synchronized (LOCK) {
             var row=expected.row();
             long id=row.id();
@@ -1031,7 +1055,7 @@ public final class SidecarManager {
                 if (!row.equals(check.rows(ids).get(id))
                         || !write && com.animeshelf.app.security.AppLockManager.needsUnlock(context)) return false;
                 if (!write) control.check();
-                applyExternal(id,previous,parsed,hash,ref,false);
+                applyExternal(id,previous,parsed,hash,ref,merge?ImportUse.MERGED:ImportUse.ADOPT);
                 return true;
             }
             long modified=ref.modified();

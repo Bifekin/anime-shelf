@@ -32,7 +32,7 @@ final class IntegrityDirectory {
         final String name, document;
         final long size, modified;
         int owners, selectedOwners;
-        boolean ambiguous, counted, restricted;
+        boolean ambiguous, counted, restricted, includesVideo;
 
         Entry(String name, String document, long size, long modified) {
             this.name=name;
@@ -232,7 +232,12 @@ final class IntegrityDirectory {
                 }
                 if (!(a!=null && a.shared() || b!=null && b.shared())) continue;
                 long id=c.getLong(0);
-                if (!selected.test(id) || !grants.accept(id,c.getString(3),c.getInt(4)!=0)) continue;
+                boolean video=c.getInt(4)!=0;
+                if (!selected.test(id) || !grants.accept(id,c.getString(3),video)) continue;
+                if (video) {
+                    if (a!=null) a.includesVideo=true;
+                    if (b!=null) b.includesVideo=true;
+                }
                 check.put(id,original);
                 if (check.size()>=256) {
                     include(check,grants);
@@ -274,6 +279,20 @@ final class IntegrityDirectory {
 
     Entry canonical(String name) { return byName.get(SidecarManager.baseName(name)+".xmp"); }
     Entry legacy(String name) { return byName.get(name+".xmp"); }
+
+    // Only called for a detail that passed both naming and ownership checks. A
+    // canonical and a legacy file can share exactly one owner: this original.
+    String sharedImpact(String name) {
+        Entry first=canonical(name), second=legacy(name);
+        if (first==null) first=second;
+        if (first==second) second=null;
+        if (first==null || first.ambiguous || first.inaccessible()
+                || second!=null && (second.ambiguous || second.inaccessible())) return "";
+        int owners=first.owners+(second==null ? 0 : second.owners-1);
+        if (owners<2) return "";
+        boolean video=first.includesVideo || second!=null && second.includesVideo;
+        return "涉及 "+(second==null ? 1 : 2)+" 份 XMP · 影响 "+owners+(video ? " 项媒体" : " 张图片");
+    }
 
     void checkDirectory() throws IOException {
         if (location.file!=null && !directoryStamp.equals(RestoreSidecars.stamp(location.file,true)))

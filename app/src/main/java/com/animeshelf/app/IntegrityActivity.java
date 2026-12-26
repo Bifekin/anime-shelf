@@ -31,7 +31,6 @@ public final class IntegrityActivity extends BaseGalleryActivity {
     private TextView status, progressNote, message;
     private ListView list;
     private final Issues rows = new Issues();
-    private final java.util.LinkedHashMap<Long, Issue> selected = new java.util.LinkedHashMap<>();
     private int returnRow = -1, returnTop;
     private final Runnable changed = this::onSessionChanged;
     private Dialog dialog;
@@ -46,7 +45,10 @@ public final class IntegrityActivity extends BaseGalleryActivity {
         boolean standard = true, expand;
         String code = "", folder = "";
         int page;
-        void noFilters() { code = folder = ""; page = 0; }
+        long reportGeneration=-1;
+        final java.util.LinkedHashMap<Long,Issue> picks=new java.util.LinkedHashMap<>();
+        IntegrityReviewQueue review;
+        void noFilters() { code = folder = ""; page = 0; picks.clear(); }
     }
     private Draft draft;
 
@@ -92,9 +94,9 @@ public final class IntegrityActivity extends BaseGalleryActivity {
         list.setAdapter(rows);
         list.setOnItemClickListener((parent, row, position, id) -> {
             if (!(parent.getItemAtPosition(position) instanceof Issue issue)) return;
-            if (selected.isEmpty()) {
+            if (draft.picks.isEmpty()) {
                 var queue = new java.util.ArrayList<Issue>(rows.items.size());
-                for (Issue item : rows.items) queue.add(target(item));
+                for (Issue item : rows.items) queue.add(IntegrityReviewQueue.target(item));
                 review(queue, position - list.getHeaderViewsCount(), false);
             } else toggle(issue);
         });
@@ -137,7 +139,14 @@ public final class IntegrityActivity extends BaseGalleryActivity {
 
     private void redactScope() {
         draft.scope = selectionAfterExit(draft.scope);
-        draft.noFilters();
+        // Drop typed paths before leaving the foreground. A review can only resume by
+        // its original, anonymous targets and within the very same report generation.
+        if (draft.review==null && draft.picks.isEmpty()) draft.noFilters();
+        else if (!draft.folder.isEmpty()) {
+            draft.folder="";
+            draft.page=0;
+            if (draft.review!=null) draft.review.firstRow=0;
+        }
         namedReport = null;
     }
 
@@ -183,7 +192,6 @@ public final class IntegrityActivity extends BaseGalleryActivity {
         ++generation;
         if (dialog != null) { dialog.dismiss(); dialog = null; }
         loadingPage = false;
-        selected.clear();
         rows.replace(List.of());
         header.removeAllViews();
         actions.removeAllViews();
@@ -200,7 +208,22 @@ public final class IntegrityActivity extends BaseGalleryActivity {
 
     private void refresh() {
         if (!ready()) { clear(); return; }
+        long report=session.reportGeneration();
+        if (draft.reportGeneration!=report) {
+            draft.reportGeneration=report;
+            draft.review=null;
+            draft.picks.clear();
+            returnRow=-1;
+        }
+        if (draft.review!=null) {
+            returnRow=draft.review.firstRow;
+            returnTop=draft.review.top;
+        }
         render(session.progress());
+        if (draft.review!=null && !loadingPage) {
+            draft.review.refreshList=true;
+            showReview(draft.review,null);
+        }
     }
 
     void render(Progress p) {
@@ -485,7 +508,7 @@ public final class IntegrityActivity extends BaseGalleryActivity {
         header.addView(row);
         notice("点按核对本页，长按可跨页选择图片", ui.muted);
         message = notice("", ui.muted);
-        loadPage(false);
+        if (draft.review==null || !draft.review.submitting && !draft.review.finished()) loadPage(false);
     }
 
     private void metric(LinearLayout grid, String label, int count, int color) {
@@ -507,7 +530,7 @@ public final class IntegrityActivity extends BaseGalleryActivity {
     private void loadPage(boolean jump) {
         int ticket = ++generation;
         loadingPage = true;
-        if (!selected.isEmpty()) actionsFor(session.progress());
+        if (!draft.picks.isEmpty()) actionsFor(session.progress());
         rows.replace(List.of());
         pager.removeAllViews();
         message.setVisibility(View.VISIBLE);
@@ -522,12 +545,13 @@ public final class IntegrityActivity extends BaseGalleryActivity {
                 return;
             }
             bindPage(page, jump);
+            if (draft.review!=null && dialog==null) showReview(draft.review,null);
         });
     }
 
     void bindPage(Page page, boolean jump) {
         loadingPage = false;
-        if (!selected.isEmpty()) actionsFor(session.progress());
+        if (!draft.picks.isEmpty()) actionsFor(session.progress());
         rows.replace(page.items());
         message.setText("没有可显示的记录，请更改筛选或复查。");
         message.setVisibility(page.items().isEmpty() ? View.VISIBLE : View.GONE);
@@ -579,6 +603,7 @@ public final class IntegrityActivity extends BaseGalleryActivity {
         var filterDialog = new GalleryDialogBuilder(this).setTitle("筛选检查结果").setView(scroll)
                 .setNegativeButton("取消", null).setPositiveButton("应用", (d, w) -> {
                     if (!ready()) return;
+                    draft.picks.clear();
                     draft.code = selected[0];
                     draft.folder = input.getText().toString().trim();
                     draft.page = 0;
@@ -609,14 +634,14 @@ public final class IntegrityActivity extends BaseGalleryActivity {
 
     private void actionsFor(Progress p) {
         actions.removeAllViews();
-        if (!selected.isEmpty()) {
+        if (!draft.picks.isEmpty()) {
             ui.footerAction(actions, "取消选择", false, () -> {
-                selected.clear();
+                draft.picks.clear();
                 rows.notifyDataSetChanged();
                 actionsFor(p);
             });
-            primary(actions, "核对已选 " + Ui.integer(selected.size()),
-                    () -> review(new java.util.ArrayList<>(selected.values()), 0, true)).setEnabled(!loadingPage);
+            primary(actions, "核对已选 " + Ui.integer(draft.picks.size()),
+                    () -> review(new java.util.ArrayList<>(draft.picks.values()), 0, true)).setEnabled(!loadingPage);
             return;
         }
         if (p.issues() > 0) {
@@ -635,64 +660,62 @@ public final class IntegrityActivity extends BaseGalleryActivity {
     }
 
     private void toggle(Issue item) {
-        if (item.id() <= 0 || item.state() == State.BLOCKED) {
+        if (item.id() <= 0 || item.state() == State.BLOCKED && !draft.picks.containsKey(item.id())) {
             Ui.toast(this, "请单独查看此项");
             return;
         }
-        if (selected.remove(item.id()) == null)
-            selected.put(item.id(), target(item));
+        if (draft.picks.remove(item.id()) == null)
+            draft.picks.put(item.id(), IntegrityReviewQueue.target(item));
         rows.notifyDataSetChanged();
         actionsFor(session.progress());
     }
 
-    // Do not retain paths, field values or approval tokens during cross-page selection.
-    private static Issue target(Issue issue) {
-        return new Issue(issue.id(), issue.code(), "", "", "", issue.state(), issue.flags());
-    }
-
     private void review(List<Issue> queue, int at, boolean explicit) {
-        if (at < 0 || at >= queue.size()) return;
+        if (at < 0 || at >= queue.size() || draft.review!=null || session.resolving()) return;
         int ticket = ++generation;
         var original = queue.get(at);
         session.detail(original, item -> {
             if (ticket != generation || !ready() || dialog != null && dialog.isShowing()) return;
-            showReview(queue, at, explicit, item == null ? IntegrityReviewUi.unavailable(original) : item);
+            showReview(new IntegrityReviewQueue(queue, at, explicit),
+                    item == null ? IntegrityReviewUi.unavailable(original) : item);
         });
     }
 
     void showDetail(Issue item) {
-        showReview(List.of(target(item)),0,false,item);
+        showReview(new IntegrityReviewQueue(List.of(IntegrityReviewQueue.target(item)),0,false),item);
     }
 
-    private void showReview(List<Issue> queue, int at, boolean explicit, Issue first) {
-        int ticket = ++generation;
-        dialog = new IntegrityReviewUi(this, session, ui, queue, explicit, at,
+    private void showReview(IntegrityReviewQueue queue, Issue first) {
+        if (queue!=draft.review) {
+            queue.firstRow=list.getFirstVisiblePosition();
+            queue.top=list.getChildCount()>0 ? list.getChildAt(0).getTop() : 0;
+            draft.review=queue;
+        }
+        int ticket=++generation;
+        dialog=new IntegrityReviewUi(this,session,ui,queue,
                 () -> generation==ticket && ready()).open(first);
     }
 
-    void resolve(Issue item, String mode) {
-        if (!ready()) return;
-        int first = list.getFirstVisiblePosition();
-        int top = list.getChildCount() > 0 ? list.getChildAt(0).getTop() : 0;
-        int ticket = generation;
-        var owner = new java.lang.ref.WeakReference<>(this);
-        session.resolve(item, mode, result -> {
-            var activity = owner.get();
-            if (activity == null || !activity.ready()) return;
-            if (activity.generation == ticket) {
-                activity.returnRow = first;
-                activity.returnTop = top;
-                if (activity.dialog != null) activity.dialog.dismiss();
-            }
-            Ui.toast(activity, result);
-        });
+    void closeReview(IntegrityReviewQueue queue) {
+        if (queue!=draft.review || !ready()) return;
+        dialog=null;
+        draft.review=null;
+        if (queue.selected) {
+            for (int i=0;i<queue.items.size();i++)
+                if (queue.solved(i)) draft.picks.remove(queue.items.get(i).id());
+        }
+        if (!queue.refreshList) return;
+        draft.page=Math.min(draft.page,Math.max(0,session.progress().issues()-1)/IntegrityFindings.PAGE);
+        returnRow=queue.firstRow;
+        returnTop=queue.top;
+        refresh();
     }
 
     private void help() {
         dialog = new GalleryDialogBuilder(this).setTitle("元数据完整性检查")
                 .setMessage("快速检查核对图库记录。标准检查核对目录及有疑点的 XMP。深度检查会读取每份可核实的 XMP。"
                         + "\n\n隐藏、排除、回收站及保险箱内容不参与检查。仅在单个已授权的非根目录可选查找未配对 XMP，不含子目录。"
-                        + "\n\n点一项可连续核对本页，长按可跨页选择图片。跳过只切换当前项。复查异常仅重查上轮清单。"
+                        + "\n\n点一项可连续核对本页，长按可跨页选择图片。核实一致后进入下一项，跳过保留问题。关闭后未解决的选项仍会保留。复查异常仅重查上轮清单。"
                         + "\n\n检查只读。只有点「处理此项」并确认才会更改当前图片的标注。共享、双份或归属不明的 XMP 只供核对。检查无法替代备份。")
                 .setPositiveButton("知道了", null).show();
     }
@@ -726,7 +749,7 @@ public final class IntegrityActivity extends BaseGalleryActivity {
                 row.addView(ui.glyph("next", ui.muted, 15, 26));
                 row.addView(ui.glyph("check", ui.accent, 18, 26));
             }
-            boolean checked = selected.containsKey(item.id());
+            boolean checked = draft.picks.containsKey(item.id());
             row.getChildAt(2).setVisibility(checked ? View.GONE : View.VISIBLE);
             row.getChildAt(3).setVisibility(checked ? View.VISIBLE : View.GONE);
             row.setActivated(checked);

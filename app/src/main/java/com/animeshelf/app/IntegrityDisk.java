@@ -180,6 +180,11 @@ final class IntegrityDisk implements AutoCloseable {
             safDirty=directory.location.file==null;
             Result result=check(row,tags);
             if (result.state()==State.BLOCKED) resetEvidence();
+            else if (details && (result.flags() & Flag.SHARED)!=0) {
+                String impact=directory.sharedImpact(row.name());
+                if (!impact.isEmpty())
+                    result=new Result(result.state(),result.code(),impact+"\n"+result.detail(),result.flags());
+            }
             control.check();
             return result;
         } catch (OperationCanceledException e) {

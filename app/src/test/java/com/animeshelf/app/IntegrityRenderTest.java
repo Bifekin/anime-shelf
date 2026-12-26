@@ -193,6 +193,42 @@ public class IntegrityRenderTest {
         }
     }
 
+    @Test public void thirdPartyOnlyAndSummaryKeepExplicitBoundaries() throws Exception {
+        for (var theme:List.of("light","dark")) try (var host=launch(theme)) {
+            var owner=host.get();
+            var item=difference(Flag.PARTIAL);
+            var approval=new Decision(1,null,"original","target","digest",java.util.Set.of(),false);
+            var thirdParty=new Issue(item.id(),"外部字段不全",item.title(),item.folder(),"仅第三方信息",
+                    State.UNKNOWN,Flag.PARTIAL,List.of(),approval);
+            owner.showDetail(thirdParty);
+            var dialog=ShadowAlertDialog.getLatestAlertDialog();
+            var panel=dialog.getWindow().getDecorView();
+            assertTrue(SettingsLayoutTest.text(panel,"处理此项").performClick());
+            assertNull(SettingsLayoutTest.text(panel,"用外部"));
+            assertNotNull(SettingsLayoutTest.text(panel,"用图库"));
+            assertNotNull(SettingsLayoutTest.text(panel,"XMP 中没有可采用的标注。"));
+            draw(panel,theme+"-third-party",360,470);
+            dialog.dismiss();
+            var queue=new IntegrityReviewQueue(List.of(IntegrityReviewQueue.target(item),
+                    new Issue(2,"已有冲突","","","",State.REVIEW),
+                    new Issue(3,"已有冲突","","","",State.REVIEW)),0,true);
+            queue.skip();
+            queue.submitting=true;
+            queue.completed(IntegrityScan.Outcome.failed());
+            queue.at=2;
+            queue.skip();
+            var end=new IntegrityReviewUi(owner,IntegritySession.get(owner),new SearchStyle(owner),
+                    queue,()->true).open(null);
+            var summary=end.getWindow().getDecorView();
+            assertNotNull(SettingsLayoutTest.text(summary,"已解决 0"));
+            assertNotNull(SettingsLayoutTest.text(summary,"跳过 2"));
+            assertNotNull(SettingsLayoutTest.text(summary,"失败 1"));
+            assertNotNull(SettingsLayoutTest.text(summary,"未处理 0"));
+            draw(summary,theme+"-review-summary",360,400);
+            end.dismiss();
+        }
+    }
+
     @Test @Config(qualifiers="zh-rCN-w320dp-h620dp-night-mdpi",fontScale=1.35f)
     public void ambiguousFilesNeverExposeAnActionAndTagsAreCombined() throws Exception {
         try (var host=launch("dark")) {

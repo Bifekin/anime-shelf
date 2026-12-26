@@ -11,7 +11,6 @@ import android.widget.ScrollView;
 
 import com.animeshelf.app.Integrity.*;
 
-import java.util.List;
 import java.util.function.BooleanSupplier;
 
 /** Review only the snapshot supplied by this page or the user's explicit selection.
@@ -21,25 +20,22 @@ final class IntegrityReviewUi {
     private final IntegrityActivity owner;
     private final IntegritySession session;
     private final SearchStyle ui;
-    private final List<Issue> queue;
-    private final boolean selected;
+    private final IntegrityReviewQueue review;
     private final BooleanSupplier current;
     private final AlertDialog dialog;
     private final LinearLayout top, body;
     private final ScrollView scroll;
     private final SearchWrap controls;
-    private int at, request;
-    private boolean submitting;
+    private int request;
     private Issue displayed;
 
-    IntegrityReviewUi(IntegrityActivity owner, IntegritySession session, SearchStyle ui, List<Issue> queue,
-                      boolean selected, int at, BooleanSupplier current) {
+    IntegrityReviewUi(IntegrityActivity owner, IntegritySession session, SearchStyle ui,
+                      IntegrityReviewQueue review, BooleanSupplier current) {
         this.owner = owner;
         this.session = session;
         this.ui = ui;
-        this.queue = queue;
-        this.selected = selected;
-        this.at = at;
+        this.review=review;
+        review.attach(this);
         this.current = current;
 
         var root = TagUi.column(owner);
@@ -63,15 +59,20 @@ final class IntegrityReviewUi {
         dialog.setOnDismissListener(d -> {
             request++;
             displayed = null;
-            if (current.getAsBoolean() && !submitting) session.detachQueries();
+            if (current.getAsBoolean()) {
+                session.detachQueries();
+                owner.closeReview(review);
+            }
             reset();
         });
     }
 
     AlertDialog open(Issue first) {
-        render(first, false);
+        if (first!=null) render(first,false);
+        else if (review.submitting) waiting();
         dialog.show();
         ui.centeredPanel(dialog);
+        if (first==null && !review.submitting) afterSubmit();
         return dialog;
     }
 
@@ -83,18 +84,19 @@ final class IntegrityReviewUi {
     }
 
     private boolean live() {
-        return current.getAsBoolean() && dialog.isShowing() && !submitting;
+        return current.getAsBoolean() && dialog.isShowing() && !review.submitting;
     }
 
     private void load(int index) {
-        if (!live() || index < 0 || index >= queue.size()) return;
+        if (!live() || index < 0 || index >= review.items.size() || review.solved(index)) return;
+        if (index!=review.at) review.notice="";
         displayed = null;
-        at = index;
+        review.at = index;
         int ticket = ++request;
         reset();
         heading("重新核实中…", false);
         note("正在读取当前记录", ui.muted);
-        Issue target = queue.get(index);
+        Issue target = review.items.get(index);
         session.detail(target, item -> {
             if (ticket != request || !live()) return;
             if (item == null) item = unavailable(target);
@@ -112,8 +114,8 @@ final class IntegrityReviewUi {
         var title = ui.text(caption, 15, ui.ink, true);
         title.setAccessibilityHeading(true);
         top.addView(title, Ui.lp(0,-2,1));
-        if (reload) ui.action(top, "复查此项", () -> load(at));
-        ui.icon(top, "close", "关闭", ui.muted, dialog::dismiss);
+        if (reload) ui.action(top, "复查此项", () -> { review.notice=""; load(review.at); });
+        if (!review.submitting) ui.icon(top, "close", "关闭", ui.muted, dialog::dismiss);
     }
 
     private void note(String text, int color) {
@@ -180,23 +182,66 @@ final class IntegrityReviewUi {
         request++;
         reset();
         displayed = item;
-        String caption = queue.size()==1 ? "单项核对" :
-                (selected ? "已选 " : "本页 ") + (at + 1) + " / " + queue.size();
+        String caption = review.items.size()==1 ? "单项核对" :
+                (review.selected ? "已选 " : "本页 ") + (review.at + 1) + " / " + review.items.size();
         heading(caption, item.id()!=0);
+        note(review.notice,SettingsUi.skippedColor(owner));
         identify(item);
         links(item);
         if (item.state()!=State.BLOCKED && !item.fields().isEmpty()) fields(item,reveal);
         note(item.detail(),ui.muted);
-        if (queue.size()>1) {
-            ui.action(controls, "上一项", () -> load(at-1)).setEnabled(at>0);
+        if (review.items.size()>1) {
+            int previous=review.seek(-1), next=review.seek(1);
+            ui.action(controls, "上一项", () -> load(previous)).setEnabled(previous>=0);
             ui.action(controls, "跳过", () -> {
-                if (at + 1 < queue.size()) load(at + 1);
-                else dialog.dismiss();
+                if (!live() || item!=displayed) return;
+                review.skip();
+                afterSubmit();
             });
-            ui.action(controls, "下一项", () -> load(at+1)).setEnabled(at+1 < queue.size());
+            ui.action(controls, "下一项", () -> load(next)).setEnabled(next<review.items.size());
         }
         if (canProcess(item)) owner.primary(controls, "处理此项", () -> options(item));
-        else if (queue.size()==1) ui.footerAction(controls, "关闭", false, dialog::dismiss);
+        else if (review.items.size()==1) ui.footerAction(controls, "关闭", false, dialog::dismiss);
+    }
+
+    private void waiting() {
+        displayed=null;
+        dialog.setCancelable(false);
+        reset();
+        heading("正在处理…",false);
+        note("正在核实当前图片与 XMP。",ui.muted);
+    }
+
+    // A background commit can finish after the previous window was detached.
+    // Never reuse a comparison or a confirmation when a window becomes visible again.
+    void afterSubmit() {
+        if (!live()) return;
+        dialog.setCancelable(true);
+        if (!review.finished()) {
+            load(review.at);
+            return;
+        }
+        displayed=null;
+        reset();
+        heading("核对结束",false);
+        var total=review.totals();
+        var grid=TagUi.column(owner);
+        grid.setPadding(ui.dp(10),ui.dp(6),ui.dp(10),ui.dp(6));
+        grid.setBackground(ui.shape(ui.tone,4,0));
+        body.addView(grid);
+        counts(grid,"已解决 "+total.solved(),SettingsUi.doneColor(owner),"跳过 "+total.skipped(),ui.ink);
+        counts(grid,"失败 "+total.failed(),total.failed()>0?SettingsUi.dangerColor(owner):ui.ink,
+                "未处理 "+total.open(),ui.ink);
+        if (total.solved()<review.items.size()) note("未解决的项目仍在问题清单中。",ui.muted);
+        owner.primary(controls,"返回清单",dialog::dismiss);
+    }
+
+    private void counts(LinearLayout grid,String first,int ink,String second,int secondInk) {
+        var line=ui.row();
+        line.setPadding(0,ui.dp(5),0,ui.dp(5));
+        line.addView(ui.text(first,14,ink,true),Ui.lp(0,-2,1));
+        line.addView(ui.text(second,14,secondInk,true),Ui.lp(0,-2,1));
+        grid.addView(line);
     }
 
     private void fields(Issue item, boolean reveal) {
@@ -294,8 +339,10 @@ final class IntegrityReviewUi {
         var menu = new SearchWrap(owner);
         body.addView(menu);
         option(menu,item,"library","用图库","使用图库当前的标签、评分和收藏覆盖这份 XMP 中的对应字段。");
-        option(menu,item,"external","用外部","将 XMP 明确提供的标注应用到图库。外部明确为空的字段会清空本地值。");
+        if (item.decision().externalAvailable())
+            option(menu,item,"external","用外部","将 XMP 明确提供的标注应用到图库。外部明确为空的字段会清空本地值。");
         option(menu,item,"merge","合并保留","标签合并去重，保留较高评分和任一方的收藏，并同步图库与 XMP。");
+        if (!item.decision().externalAvailable()) note("XMP 中没有可采用的标注。",ui.muted);
         ui.footerAction(controls,"返回核对",false,()->{
             if (live() && item == displayed) render(item,false);
         });
@@ -317,12 +364,9 @@ final class IntegrityReviewUi {
         });
         owner.primary(controls,"确认" + label,()->{
             if (!live() || ticket != request || item != displayed || !canProcess(item)) return;
-            submitting = true;
-            displayed = null;
-            reset();
-            heading("正在处理…", false);
-            note("正在核实图片与 XMP，完成后请复查。",ui.muted);
-            owner.resolve(item,mode);
+            review.submitting=true;
+            waiting();
+            session.resolveReview(item,mode,review::completed);
         });
     }
 }

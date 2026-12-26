@@ -97,7 +97,7 @@ final class IntegrityComparison {
                         && doc.token()!=null && doc.hash()!=null && doc.hash().length()==64)
                     && !result.code().isEmpty()) {
                 grant=new Decision(epoch,row,disk.originalToken(),missing ? null : doc.token(),
-                        missing ? null : doc.hash(),Set.copyOf(tags));
+                        missing ? null : doc.hash(),Set.copyOf(tags),!missing && SidecarManager.hasCoreFields(doc.data()));
             }
         }
         return new Issue(row.id(),code,row.name(),row.folder(),detail,result.state(),result.flags(),

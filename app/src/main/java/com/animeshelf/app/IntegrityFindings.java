@@ -140,6 +140,16 @@ final class IntegrityFindings implements AutoCloseable {
     private final List<Start> pages = new ArrayList<>();
     private String activeCode,activeFolder;
     private final Map<Long,State> resolved = new HashMap<>();
+    private record Revision(State state,Label label,long stamp) {}
+    // Only explicitly processed items with remaining differences need an override.
+    // Keep the original order and do not retain paths, filenames, tags or decisions.
+    private final Map<Long,Revision> revisions=new HashMap<>();
+
+    void revised(Issue item) {
+        revisions.put(item.id(),new Revision(item.state(),new Label(item.code(),item.flags()),
+                stamp(item.decision().row())));
+        resetPages();
+    }
     int loadedBlocks;
 
     void resetPages() {
@@ -151,6 +161,8 @@ final class IntegrityFindings implements AutoCloseable {
     // Only used for an explicit single-item action. No per-image heap map on large scans.
     State original(long id,Control control) {
         if (id<=0 || resolved.containsKey(id)) return null;
+        Revision revised=revisions.get(id);
+        if (revised!=null) return revised.state;
         var scratch=ByteBuffer.allocate(ROW*BLOCK);
         for (int g=0;g<groups.size();g++) for (Block b:groups.get(g)) {
             control.check();
@@ -162,6 +174,7 @@ final class IntegrityFindings implements AutoCloseable {
 
     void resolved(long id,State state) {
         if (resolved.putIfAbsent(id,state)==null) {
+            revisions.remove(id);
             count--;
             resetPages();
         }
@@ -194,7 +207,7 @@ final class IntegrityFindings implements AutoCloseable {
         for (int g=start.group;g<groups.size();g++) {
             State state=ORDER[g];
             var list=groups.get(g);
-            boolean all=code.isEmpty() || code.equals(state.name()) || g>=4 && "OPTIONAL".equals(code);
+            boolean all=matchesState(code,state);
             for (int block=g==start.group ? start.block : 0;block<list.size();block++) {
                 control.check();
                 Block b=list.get(block);
@@ -207,8 +220,10 @@ final class IntegrityFindings implements AutoCloseable {
                     int pos=i*ROW;
                     long id=data.getLong(pos);
                     if (id>0 && resolved.containsKey(id)) continue;
-                    Label label=names.get(data.getInt(pos+16));
-                    if (!all && (mask!=0 ? (label.flags & mask)==0 : !label.code.contains(code))) continue;
+                    Revision revision=revisions.isEmpty() ? null : revisions.get(id);
+                    Label label=revision==null ? names.get(data.getInt(pos+16)) : revision.label;
+                    if (!(revision==null ? all : matchesState(code,revision.state))
+                            && (mask!=0 ? (label.flags & mask)==0 : !label.code.contains(code))) continue;
                     // Without a folder predicate membership is entirely in this compact
                     // index. Jumping to page 90 need not load 9,000 library records.
                     if (!filter && current<target) {
@@ -238,7 +253,11 @@ final class IntegrityFindings implements AutoCloseable {
                     if (id<0 && orphan!=null) item=orphan.apply(id);
                     else if (id==0) item=new Issue(0,label.code,"图库关系","",
                             "复查仅核对本次发现的引用",state,label.flags);
-                    else item=present(id,rows.get(id),data.getLong(pos+8),state,label);
+                    else {
+                        Revision revision=revisions.isEmpty() ? null : revisions.get(id);
+                        item=revision==null ? present(id,rows.get(id),data.getLong(pos+8),state,label)
+                                : present(id,rows.get(id),revision.stamp,revision.state,revision.label);
+                    }
                     if (filter && !item.folder().toLowerCase(Locale.ROOT).contains(query)) continue;
                     if (current==target) {
                         if (out.size()==PAGE) return new Page(out,true);
@@ -257,6 +276,11 @@ final class IntegrityFindings implements AutoCloseable {
             }
         }
         return new Page(out,false);
+    }
+
+    private static boolean matchesState(String code,State state) {
+        return code.isEmpty() || code.equals(state.name()) || "OPTIONAL".equals(code)
+                && (state==State.VERIFIED || state==State.UNCHANGED || state==State.NORMAL);
     }
 
     private record Label(String code,int flags) {}
@@ -285,6 +309,7 @@ final class IntegrityFindings implements AutoCloseable {
         names.clear();
         keys.clear();
         resolved.clear();
+        revisions.clear();
         resetPages();
     }
 }

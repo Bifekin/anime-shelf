@@ -18,6 +18,9 @@ import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowAlertDialog;
 
+import java.io.File;
+import java.nio.file.Files;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
@@ -142,6 +145,129 @@ public class IntegrityFlowUiTest {
             assertEquals("PENDING", f.state(first.id()));
             assertEquals("PENDING", f.state(last.id()));
             assertEquals(102, session.progress().pending());
+        } finally {
+            session.invalidate();
+            f.close();
+        }
+    }
+
+    private static void click(View root, String text) {
+        var view=SettingsLayoutTest.text(root,text);
+        assertNotNull(text,view);
+        assertTrue(text,view.isEnabled() && view.performClick());
+    }
+
+    private static void conflict(LibraryDatabaseTest f,String name) throws Exception {
+        var m=f.media(name+".png");
+        f.db.getWritableDatabase().execSQL("UPDATE media SET date_modified=? WHERE id=?",
+                new Object[]{new File(m.path).lastModified(),m.id});
+        f.db.setRating(m.id,2);
+        Files.write(new File(f.directory,name+".xmp").toPath(),XmpCodec.write(null,Set.of("星空"),5,true));
+    }
+
+    @Test public void resolvingTheFirstSelectionKeepsTheSecondPageAndRequiresAnotherDecision() throws Exception {
+        var f=new LibraryDatabaseTest();
+        f.setup();
+        var session=IntegritySession.get(f.context);
+        try (var host=Robolectric.buildActivity(IntegrityActivity.class).setup()) {
+            for (int i=0;i<102;i++) conflict(f,"绘图"+i);
+            var root=host.get().getWindow().getDecorView();
+            var results=list(root);
+            session.start(Scope.all(),true);
+            await("100 findings", () -> session.progress().phase()==Phase.DONE && results.getCount()==102);
+            Issue first=(Issue)results.getItemAtPosition(1);
+            results.getOnItemLongClickListener().onItemLongClick(results,results.getChildAt(1),1,0);
+            click(results.getAdapter().getView(results.getCount()-1,null,results),"下一页");
+            await("two left on page two", () -> results.getCount()==4);
+            Issue last=(Issue)results.getItemAtPosition(2);
+            results.performItemClick(results.getChildAt(2),2,0);
+            click(root,"核对已选 2");
+            await("first comparison", () -> ShadowAlertDialog.getLatestAlertDialog()!=null
+                    && ShadowAlertDialog.getLatestAlertDialog().isShowing());
+            var dialog=ShadowAlertDialog.getLatestAlertDialog();
+            var panel=dialog.getWindow().getDecorView();
+            assertNotNull(SettingsLayoutTest.text(panel,first.title()));
+            click(panel,"处理此项");
+            click(panel,"合并保留");
+            click(panel,"确认合并保留");
+            await("first write verified", () -> session.progress().issues()==101);
+            await("second selection stays open after merge", () -> dialog.isShowing()
+                    && SettingsLayoutTest.text(panel,last.title())!=null);
+            assertNull(SettingsLayoutTest.text(panel,"确认合并保留"));
+            assertEquals(5,f.db.getMedia(first.id()).rating);
+            assertEquals(2,f.db.getMedia(last.id()).rating);
+            click(panel,"跳过");
+            await("finished", () -> SettingsLayoutTest.text(panel,"已解决 1")!=null);
+            assertNotNull(SettingsLayoutTest.text(panel,"跳过 1"));
+            assertNotNull(SettingsLayoutTest.text(panel,"失败 0"));
+            assertNotNull(SettingsLayoutTest.text(panel,"未处理 0"));
+            click(panel,"返回清单");
+            await("only skipped entry remains selected", () -> results.getCount()==3
+                    && SettingsLayoutTest.text(root,"核对已选 1")!=null);
+            assertEquals(last.id(),((Issue)results.getItemAtPosition(1)).id());
+            assertEquals(101,session.progress().issues());
+        } finally {
+            session.invalidate();
+            f.close();
+        }
+    }
+
+    @Test public void changedEvidenceAndResumeRequireFreshConfirmationOnExactlyTheCurrentItem() throws Exception {
+        var f=new LibraryDatabaseTest();
+        f.setup();
+        var session=IntegritySession.get(f.context);
+        try (var host=Robolectric.buildActivity(IntegrityActivity.class).setup()) {
+            conflict(f,"初版");
+            conflict(f,"第二版");
+            var root=host.get().getWindow().getDecorView();
+            var results=list(root);
+            session.start(Scope.all(),true);
+            await("both eligible", () -> session.progress().phase()==Phase.DONE && results.getCount()==4);
+            Issue first=(Issue)results.getItemAtPosition(1);
+            Issue last=(Issue)results.getItemAtPosition(2);
+            results.getOnItemLongClickListener().onItemLongClick(results,results.getChildAt(1),1,0);
+            results.performItemClick(results.getChildAt(2),2,0);
+            click(root,"核对已选 2");
+            await("review appears", () -> ShadowAlertDialog.getLatestAlertDialog()!=null
+                    && ShadowAlertDialog.getLatestAlertDialog().isShowing());
+            var dialog=ShadowAlertDialog.getLatestAlertDialog();
+            var panel=dialog.getWindow().getDecorView();
+            click(panel,"跳过");
+            await("second item", () -> SettingsLayoutTest.text(panel,last.title())!=null);
+            click(panel,"处理此项");
+            click(panel,"用外部");
+            var side=new File(f.directory,last.title().replace(".png",".xmp")).toPath();
+            Files.write(side,XmpCodec.write(null,Set.of("新内容"),4,false));
+            click(panel,"确认用外部");
+            await("changed bytes re-read", () -> SettingsLayoutTest.text(panel,"新内容")!=null);
+            assertNotNull(SettingsLayoutTest.text(panel,last.title()));
+            assertNotNull(SettingsLayoutTest.text(panel,"已选 2 / 2"));
+            assertNull(SettingsLayoutTest.text(panel,"确认用外部"));
+            assertEquals(2,f.db.getMedia(last.id()).rating);
+            click(panel,"处理此项");
+            click(panel,"用外部");
+            assertNotNull(SettingsLayoutTest.text(panel,"确认用外部"));
+            host.pause().stop();
+            assertFalse(dialog.isShowing());
+            Files.write(side,XmpCodec.write(null,Set.of("切回后"),3,false));
+            host.restart().start().resume();
+            await("new review in foreground", () -> ShadowAlertDialog.getLatestAlertDialog()!=dialog
+                    && ShadowAlertDialog.getLatestAlertDialog().isShowing());
+            var reopened=ShadowAlertDialog.getLatestAlertDialog();
+            var fresh=reopened.getWindow().getDecorView();
+            await("fresh data after resume", () -> SettingsLayoutTest.text(fresh,"切回后")!=null);
+            assertNotNull(SettingsLayoutTest.text(fresh,"已选 2 / 2"));
+            assertNull(SettingsLayoutTest.text(fresh,"确认用外部"));
+            assertEquals(2,f.db.getMedia(last.id()).rating);
+            click(fresh,"处理此项");
+            click(fresh,"用外部");
+            click(fresh,"确认用外部");
+            await("resolved after fresh approval", () -> SettingsLayoutTest.text(fresh,"已解决 1")!=null);
+            assertEquals(3,f.db.getMedia(last.id()).rating);
+            assertEquals(2,f.db.getMedia(first.id()).rating);
+            assertNotNull(SettingsLayoutTest.text(fresh,"跳过 1"));
+            assertNotNull(SettingsLayoutTest.text(fresh,"失败 0"));
+            assertEquals(1,session.progress().issues());
         } finally {
             session.invalidate();
             f.close();

@@ -122,7 +122,11 @@ final class Integrity {
     record Document(String name,String token,String hash,XmpCodec.Data data,boolean shared,boolean legacy) {}
     record Orphan(String key,String name,String code,String detail,XmpCodec.Data data) {}
     record Field(String label,String local,String external,boolean same) {}
-    record Decision(long epoch,Row row,String originalToken,String token,String hash,java.util.Set<String> tags) {
+    record Decision(long epoch,Row row,String originalToken,String token,String hash,java.util.Set<String> tags,
+                    boolean externalAvailable) {
+        Decision(long epoch,Row row,String originalToken,String token,String hash,java.util.Set<String> tags) {
+            this(epoch,row,originalToken,token,hash,tags,hash!=null);
+        }
         boolean missing() { return hash==null; }
         @Override public String toString() { return "单项复核凭据"; }
     }

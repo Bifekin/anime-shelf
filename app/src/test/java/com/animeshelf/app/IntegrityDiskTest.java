@@ -145,6 +145,54 @@ public class IntegrityDiskTest {
         assertEquals(State.BLOCKED,inspect(first).state());
     }
 
+    @Test public void sharedImpactOnlyCountsAuthorizedOwnersAndNeverEnablesWrites() throws Exception {
+        var first=f.media("same.jpg");
+        f.media("same.png");
+        var last=f.media("same.webp");
+        write("same.xmp",saved);
+        var row=row(first,"SAVED",hash);
+        try (var disk=open()) {
+            disk.mode(true,true);
+            var result=disk.inspect(row,()->Set.of("测试"));
+            assertTrue(result.detail(),result.detail().startsWith("涉及 1 份 XMP · 影响 3 张图片"));
+            assertEquals(1,disk.reads());
+            assertFalse(disk.exclusive());
+        }
+        try (var disk=new IntegrityDisk(f.context,control,id->id!=last.id)) {
+            disk.mode(true,true);
+            Result result=disk.inspect(row,Set::of);
+            assertEquals(State.BLOCKED,result.state());
+            assertFalse(result.detail().contains("影响"));
+            assertEquals(0,disk.reads());
+        }
+        f.db.getWritableDatabase().execSQL("UPDATE media SET hidden=1 WHERE id=?",new Object[]{last.id});
+        try (var disk=open()) {
+            disk.mode(true,true);
+            Result result=disk.inspect(row,Set::of);
+            assertEquals(State.BLOCKED,result.state());
+            assertFalse(result.detail().contains("影响"));
+            assertTrue(disk.documents().isEmpty());
+        }
+    }
+
+    @Test public void sharedDualImpactCountsOverlappingOriginalOnceAndIncludesVideo() throws Exception {
+        var first=f.media("version.jpg");
+        f.media("version.png");
+        var clip=f.media("version.jpg.mp4");
+        f.db.getWritableDatabase().execSQL("UPDATE media SET is_video=1 WHERE id=?",new Object[]{clip.id});
+        write("version.xmp",saved);
+        write("version.jpg.xmp",saved);
+        try (var disk=open()) {
+            disk.mode(true,true);
+            Result result=disk.inspect(row(first,"SAVED",hash),()->Set.of("测试"));
+            assertEquals(Integrity.Flag.DUAL|Integrity.Flag.SHARED,
+                    result.flags()&(Integrity.Flag.DUAL|Integrity.Flag.SHARED));
+            assertTrue(result.detail(),result.detail().startsWith("涉及 2 份 XMP · 影响 3 项媒体"));
+            assertEquals(2,disk.reads());
+            assertFalse(disk.exclusive());
+        }
+    }
+
     @Test public void resumedSharedFileIsRevalidatedWithoutDoubleCounting() throws Exception {
         var a=f.media("pair.jpg");
         var b=f.media("pair.png");
