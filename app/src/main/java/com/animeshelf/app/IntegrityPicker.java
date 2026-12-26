@@ -121,6 +121,7 @@ final class IntegrityPicker extends BaseAdapter {
             public void afterTextChanged(Editable text) { load(0, 220); }
         });
         dialog.show();
+        if (multiple) IntegrityActivity.stylePrimary(ui,dialog.getButton(AlertDialog.BUTTON_POSITIVE));
         ui.centeredPanel(dialog);
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);

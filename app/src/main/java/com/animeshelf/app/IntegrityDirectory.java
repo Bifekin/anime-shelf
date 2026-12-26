@@ -55,6 +55,7 @@ final class IntegrityDirectory {
     private final Map<String,Entry> byName = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     private int characters;
     private RestoreSidecars.Stamp directoryStamp;
+    private int fileCount, uniqueCount;
 
     IntegrityDirectory(Context context, Control control, Row row, LongPredicate selected) throws IOException {
         this.context=context;
@@ -68,17 +69,12 @@ final class IntegrityDirectory {
             }
             checkDirectory();
         } else {
-            Uri uri=location.uri;
-            Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(uri,DocumentsContract.getDocumentId(uri));
-            try (Cursor entries=context.getContentResolver().query(children,COLUMNS,null,null,null,control.signal())) {
-                if (entries==null) throw new IOException();
-                documents(entries);
-            }
+            documents(false);
         }
         indexOwners(row,selected);
     }
 
-    private static StorageAccess.Ref resolve(Context context, Row row) throws IOException {
+    static StorageAccess.Ref resolve(Context context, Row row) throws IOException {
         var folder=new ScanFolder(row.volume(),row.folder());
         if (!folder.volume.matches("[a-z0-9_-]+") || ScanDirectories.hidden(context,folder.path)
                 || HiddenStorage.isHiddenRelativePath(folder.path) || folder.path.contains("\\")
@@ -135,18 +131,46 @@ final class IntegrityDirectory {
                 || extras.containsKey(DocumentsContract.EXTRA_ERROR))) throw new IOException();
     }
 
-    private void documents(Cursor c) throws IOException {
-        requireComplete(c.getExtras());
-        Set<String> ids=new HashSet<>();
-        while (c.moveToNext()) {
-            String id=c.getString(0);
-            if ((ids.size()&127)==0) control.check();
-            if (ids.size()>=160_000) throw new Limit();
-            if (id==null || id.isEmpty() || !ids.add(id)) throw new IOException();
-            if (Document.MIME_TYPE_DIR.equals(c.getString(4))) continue;
-            add(c.getString(1),id,c.isNull(2)?-1:c.getLong(2),c.isNull(3)?-1:c.getLong(3));
+    // A document ID is an identity, not a clock. Compare against a fresh directory cursor
+    // before committing a page, including both spellings, the original and possible owners.
+    private void documents(boolean verify) throws IOException {
+        Uri uri=location.uri;
+        if (verify) {
+            Uri tree=DocumentsContract.buildTreeDocumentUri(uri.getAuthority(),DocumentsContract.getTreeDocumentId(uri));
+            if (!new StorageAccess(context).roots().contains(tree)) throw new Changed();
         }
-        requireComplete(c.getExtras());
+        Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(uri,DocumentsContract.getDocumentId(uri));
+        try (Cursor c=context.getContentResolver().query(children,COLUMNS,null,null,null,control.signal())) {
+            if (c==null) throw new IOException();
+            requireComplete(c.getExtras());
+            Set<String> ids=new HashSet<>();
+            int count=0, unique=0;
+            while (c.moveToNext()) {
+                if ((ids.size()&127)==0) control.check();
+                String id=c.getString(0), name=c.getString(1);
+                if (ids.size()>=160_000) throw new Limit();
+                if (id==null || id.isEmpty() || !ids.add(id) || !valid(name)) throw new IOException();
+                if (Document.MIME_TYPE_DIR.equals(c.getString(4))
+                        || StorageAccess.isPartFileName(name) || ends(name,".asxmp")) continue;
+                long size=c.isNull(2)?-1:c.getLong(2), modified=c.isNull(3)?-1:c.getLong(3);
+                count++;
+                if (!verify) add(name,id,size,modified);
+                else {
+                    Entry old=byName.get(name);
+                    if (old==null || !old.ambiguous && (!name.equals(old.name) || !id.equals(old.document)
+                            || size!=old.size || modified!=old.modified)) throw new Changed();
+                    if (!old.ambiguous) unique++;
+                }
+            }
+            requireComplete(c.getExtras());
+            if (verify && (count!=fileCount || unique!=uniqueCount)) throw new Changed();
+            fileCount=count;
+        }
+    }
+
+    void verifyListing() throws IOException {
+        if (location.file==null) documents(true);
+        else checkDirectory();
     }
 
     private void add(String name, String document, long size, long modified) throws IOException {
@@ -158,7 +182,8 @@ final class IntegrityDirectory {
         if (byName.size()>=160_000 || characters>8_000_000) throw new Limit();
         Entry item=new Entry(name,document,size,modified);
         Entry old=byName.putIfAbsent(name,item);
-        if (old!=null) old.ambiguous=true;
+        if (old==null) uniqueCount++;
+        else if (!old.ambiguous) { old.ambiguous=true; uniqueCount--; }
     }
 
     static boolean valid(String name) {
@@ -174,16 +199,16 @@ final class IntegrityDirectory {
     // possible owners too. Resolve all shared spellings in one directory query.
     private void indexOwners(Row row, LongPredicate selected) {
         int scanned=0;
-        boolean paired=false;
+        boolean hasSidecars=false;
         for (Entry e:byName.values()) {
             if ((scanned++&127)==0) control.check();
-            if (ends(e.name,".xmp")) continue;
+            if (ends(e.name,".xmp")) { hasSidecars=true; continue; }
             int weight=e.ambiguous?2:1;
             Entry a=canonical(e.name), b=legacy(e.name);
-            if (a!=null) { a.owners+=weight; paired=true; }
-            if (b!=null && b!=a) { b.owners+=weight; paired=true; }
+            if (a!=null) a.owners+=weight;
+            if (b!=null && b!=a) b.owners+=weight;
         }
-        if (!paired) return;
+        if (!hasSidecars) return;
         // A temporarily missing or protected owner may exist only in the database.
         // Never infer exclusivity from one remaining image in the directory.
         String sql="SELECT m.id,m.name,m.path,m.uri,m.is_video,(m.offline=0 AND ("+IntegrityLibrary.VISIBLE
@@ -261,6 +286,73 @@ final class IntegrityDirectory {
         if (!Files.notExists(new File(location.file,SidecarManager.baseName(name)+".xmp").toPath(),LinkOption.NOFOLLOW_LINKS)
                 || !Files.notExists(new File(location.file,name+".xmp").toPath(),LinkOption.NOFOLLOW_LINKS))
             throw new Changed();
+    }
+
+    Iterable<Entry> entries() { return byName.values(); }
+
+    // Orphan classification relies on absence of *any* owner, even an unsupported
+    // extension. Check the complete name set again even if local clocks are coarse.
+    void confirmOwners() throws IOException {
+        verifyListing();
+        if (location.file==null) return;
+        int seen=0;
+        try (var paths=Files.newDirectoryStream(location.file.toPath())) {
+            for (var path:paths) {
+                if ((seen&127)==0) control.check();
+                String name=path.getFileName().toString();
+                if (StorageAccess.isPartFileName(name) || ends(name,".asxmp")) continue;
+                Entry e=byName.get(name);
+                if (e==null || e.ambiguous || !name.equals(e.name)) throw new Changed();
+                seen++;
+            }
+        }
+        if (seen!=byName.size()) throw new Changed();
+        checkDirectory();
+    }
+
+    /** The page can only offer processing for an unambiguous local canonical target.
+     * Check even the not-yet-created name for database-only or unindexed siblings. */
+    boolean exclusive(Row row, Entry canonical, Entry legacy) throws IOException {
+        if (location.file==null || legacy!=null || !location.file.canWrite()
+                || row.mediaSize()<=0 || row.mediaModified()<=0 || !row.relation().isEmpty()) return false;
+        String stem=SidecarManager.baseName(row.name());
+        if (row.name().equals(stem)) return false;
+        if (canonical!=null && (!canonical.name.equals(stem+".xmp") || canonical.ambiguous
+                || canonical.restricted || canonical.owners!=1 || !new File(location.file,canonical.name).canWrite())) return false;
+        if (canonical==null) confirmAbsent(row.name());
+        int n=0;
+        for (Entry e:byName.values()) {
+            if ((n++&127)==0) control.check();
+            if (!ends(e.name,".xmp") && !e.name.equals(row.name()) && owns(e.name,stem)) return false;
+        }
+        String[] args={row.volume(),FolderUtils.normalize(row.folder()),Long.toString(row.id())};
+        try (Cursor c=AppDatabase.get(context).getReadableDatabase().rawQuery(
+                "SELECT name FROM media WHERE volume=? AND folder_key=? AND id<>?",args,control.signal())) {
+            while (c.moveToNext()) {
+                if ((c.getPosition()&127)==0) control.check();
+                if (owns(c.getString(0),stem)) return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean owns(String name,String stem) {
+        return stem.equalsIgnoreCase(name) || stem.equalsIgnoreCase(SidecarManager.baseName(name));
+    }
+
+    private String identity(Entry file) {
+        return location.file!=null ? new File(location.file,file.name).getPath() : documentUri(file).toString();
+    }
+
+    String locationKey(Entry file) { return digest(identity(file)); }
+
+    String token(Entry file,RestoreSidecars.Stamp stamp) {
+        return digest(identity(file)+"\0"+stamp.key()+"\0"+stamp.size()+"\0"+stamp.modified());
+    }
+
+    static String digest(String value) {
+        try { return StorageAccess.hash(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
+        catch (Exception unavailable) { throw new IllegalStateException(); }
     }
 
     private Uri documentUri(Entry e) {

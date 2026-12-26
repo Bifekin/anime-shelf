@@ -940,6 +940,135 @@ public final class SidecarManager {
         }
     }
 
+    /**
+     * Process only a freshly compared, single local target. The ordinary export and conflict
+     * pipelines may recover other writes, remove duplicate files or refresh siblings. None
+     * of those actions belongs to the user's decision for this one picture.
+     */
+    boolean resolveIntegrity(Integrity.Decision expected,String mode) throws Exception {
+        return resolveIntegrity(expected,mode,commitControl());
+    }
+
+    private static Integrity.Control commitControl() {
+        return new Integrity.Control() {
+            final android.os.CancellationSignal signal=new android.os.CancellationSignal();
+            public android.os.CancellationSignal signal(){return signal;}
+            public void check() {}
+        };
+    }
+
+    boolean resolveIntegrity(Integrity.Decision expected,String mode,Integrity.Control control) throws Exception {
+        boolean library="library".equals(mode), merge="merge".equals(mode);
+        if ((!library && !merge && !"external".equals(mode)) || expected==null || expected.row()==null
+                || expected.missing() && !library) return false;
+        synchronized (LOCK) {
+            var row=expected.row();
+            long id=row.id();
+            long[] ids={id};
+            control.check();
+            Context context=access.context;
+            var check=new IntegrityLibrary(context,control);
+            if (check.epoch()!=expected.epoch() || !row.equals(check.rows(ids).get(id))
+                    || fileTaskPending(id) || com.animeshelf.app.security.AppLockManager.needsUnlock(context)) return false;
+            Set<String> tags=check.tags(ids).get(id);
+            if (tags==null || !tags.equals(expected.tags())) return false;
+            XmpCodec.Data parsed;
+            try (var disk=new IntegrityDisk(context,control,selected->selected==id)) {
+                disk.mode(true,true);
+                var result=disk.inspect(row,()->tags);
+                if (!disk.exclusive() || !expected.equals(IntegrityComparison.build(row,tags,disk,result,check.epoch(),true).decision()))
+                    return false;
+                parsed=expected.missing()?null:disk.documents().get(0).data();
+            }
+
+            var dir=IntegrityDirectory.resolve(context,row);
+            if (dir.file==null) return false;
+            String name=baseName(row.name())+".xmp";
+            var source=new java.io.File(dir.file,row.name());
+            var file=new java.io.File(dir.file,name);
+            var legacy=new java.io.File(dir.file,row.name()+".xmp");
+            StorageAccess.Ref ref=expected.missing()?null:new StorageAccess.Ref(null,file);
+            if (ref!=null && java.nio.file.Files.isSameFile(source.toPath(),file.toPath())) return false;
+            var directoryBefore=RestoreSidecars.stamp(dir.file,true);
+            byte[] prior=ref==null?null:readIntegrity(file);
+            if (prior!=null && !expected.hash().equals(StorageAccess.hash(prior))) return false;
+            Job previous=job(id);
+            byte[] output=prior;
+            if (library) output=XmpCodec.write(prior,parsed,tags,row.rating(),row.favorite());
+            if (merge) {
+                var merged=XmpMerger.merge(XmpMerger.fromLibrary(tags,row.rating(),row.favorite()),null,parsed,prior);
+                output=merged.toBytes();
+                parsed=XmpMerger.fromLibrary(merged.tags,merged.rating,merged.favorite);
+            }
+            if (output.length>16*1024*1024) return false;
+            String hash=StorageAccess.hash(output);
+            if (!row.equals(check.rows(ids).get(id)) || previous.revision!=row.revision()
+                    || check.epoch()!=expected.epoch() || !integrityIdentity(source,expected.originalToken())
+                    || !integrityIdentity(file,expected.token()) || !integrityIdentity(legacy,null)
+                    || !directoryBefore.equals(RestoreSidecars.stamp(dir.file,true))
+                    || com.animeshelf.app.security.AppLockManager.needsUnlock(context)) return false;
+            SQLiteDatabase sql=db.getWritableDatabase();
+            boolean write=!Arrays.equals(prior,output);
+            RestoreSidecars.Stamp written=null;
+            if (write) {
+                // Once the operation crosses the file boundary, finish the matching commit
+                // even if the screen has gone away. A failed write retains its receipt.
+                control.check();
+                check=new IntegrityLibrary(context,commitControl());
+                // As in mergeConflict, a merge must import the combined tags before it can
+                // be considered saved. A library-only write uses the normal durable receipt.
+                if (library) sql.execSQL("INSERT INTO sidecar_receipts(media_id,revision,expected_hash,target) VALUES(?,?,?,?)",
+                        new Object[]{id,previous.revision,hash,ref==null?dir.token()+"/"+name:ref.token()});
+                ref=access.saveChecked(dir,name,ref,output,prior);
+                written=RestoreSidecars.stamp(file,false);
+                afterWrite.run();
+            }
+            if (check.epoch()!=expected.epoch() || !integrityIdentity(source,expected.originalToken())
+                    || !integrityIdentity(legacy,null) || !write && !integrityIdentity(file,expected.token())
+                    || !hash.equals(StorageAccess.hash(readIntegrity(file)))
+                    || write && !written.equals(RestoreSidecars.stamp(file,false))) return false;
+            if (!library) {
+                if (!row.equals(check.rows(ids).get(id))
+                        || !write && com.animeshelf.app.security.AppLockManager.needsUnlock(context)) return false;
+                if (!write) control.check();
+                applyExternal(id,previous,parsed,hash,ref,false);
+                return true;
+            }
+            long modified=ref.modified();
+            if (!write) control.check();
+            sql.beginTransaction();
+            try {
+                if (write && sql.delete("sidecar_receipts","media_id=? AND revision=? AND expected_hash=?",
+                        new String[]{Long.toString(id),Integer.toString(previous.revision),hash})!=1) return false;
+                if (!row.equals(check.rows(ids).get(id))) return false;
+                saved(id,previous.revision,hash);
+                sql.execSQL("UPDATE sidecar_jobs SET file_modified=?,file_size=? WHERE media_id=?",
+                        new Object[]{modified,output.length,id});
+                sql.setTransactionSuccessful();
+                sidecarJobWriteTransactions++;
+            } finally { sql.endTransaction(); }
+            return true;
+        }
+    }
+
+    private static byte[] readIntegrity(java.io.File file) throws java.io.IOException {
+        long size=RestoreSidecars.stamp(file,false).size();
+        if (size<0 || size>16*1024*1024) throw new java.io.IOException("XMP 超出读取上限");
+        byte[] bytes=new byte[(int)size];
+        try (var in=new java.io.DataInputStream(java.nio.file.Files.newInputStream(file.toPath(),
+                java.nio.file.LinkOption.NOFOLLOW_LINKS))) {
+            in.readFully(bytes);
+            if (in.read()!=-1) throw new java.io.IOException("XMP 在读取期间发生变化");
+        }
+        return bytes;
+    }
+
+    private static boolean integrityIdentity(java.io.File file,String token) throws java.io.IOException {
+        if (token==null) return java.nio.file.Files.notExists(file.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS);
+        var stamp=RestoreSidecars.stamp(file,false);
+        return token.equals(IntegrityDirectory.digest(file.getPath()+"\0"+stamp.key()+"\0"+stamp.size()+"\0"+stamp.modified()));
+    }
+
     public boolean export(Models.MediaItem m){return m!=null&&exportById(m.id);}
     public boolean exportById(long id){return exportById(id,false);}
     public boolean exportById(long id,boolean force){

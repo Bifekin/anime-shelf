@@ -50,8 +50,10 @@ public class IntegrityRenderTest {
     }
 
     private static void draw(View v, String name, int width, int height) throws Exception {
+        int mode = v == v.getRootView() ? View.MeasureSpec.AT_MOST : View.MeasureSpec.EXACTLY;
         v.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+                View.MeasureSpec.makeMeasureSpec(height, mode));
+        height = v.getMeasuredHeight();
         v.layout(0, 0, width, height);
         Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         File dir = new File("build/reports/integrity-previews");
@@ -95,6 +97,7 @@ public class IntegrityRenderTest {
                 assertTrue(SettingsLayoutTest.text(root, "标准检查").performClick());
                 a.render(sample(Phase.RUNNING));
                 draw(a, theme + "-running");
+                assertNull(SettingsLayoutTest.text(root, "点按核对本页，长按可跨页选择图片"));
                 assertNotNull(SettingsLayoutTest.text(root, "暂停"));
                 a.render(sample(Phase.PAUSED));
                 draw(a, theme + "-paused");
@@ -116,12 +119,18 @@ public class IntegrityRenderTest {
             var a = host.get();
             result(a);
             draw(a, "issues");
+            assertNotNull(SettingsLayoutTest.text(screen(a), "点按核对本页，长按可跨页选择图片"));
             assertTrue(SettingsLayoutTest.text(screen(a), "筛选").performClick());
             var dialog = ShadowAlertDialog.getLatestAlertDialog();
             var filter = dialog.getWindow().getDecorView();
+            assertNotNull(SettingsLayoutTest.text(filter,"摘要变化"));
+            assertNotNull(SettingsLayoutTest.text(filter,"待确认"));
             assertTrue(SettingsLayoutTest.text(filter, "可选整理").performClick());
             assertTrue(SettingsLayoutTest.text(filter, "可选整理").isSelected());
-            draw(filter, "filter-optional", 360, 372);
+            assertTrue(SettingsLayoutTest.text(filter, "XMP 缺失").performClick());
+            assertTrue(SettingsLayoutTest.text(filter, "XMP 缺失").isSelected());
+            assertFalse(SettingsLayoutTest.text(filter, "可选整理").isSelected());
+            draw(filter, "filter-missing", 360, 520);
             dialog.dismiss();
             var issue = new Issue(1, "共享 XMP 差异", "Mita_夏日限定壁纸与早期版本差分_预览_2025.png",
                     "插画/夏日特辑/待整理/备选/完整版", "共享 XMP。标签不同 · 评分一致 · 收藏未提供", State.REVIEW);
@@ -130,11 +139,101 @@ public class IntegrityRenderTest {
             View body = detail.getWindow().getDecorView();
             assertNotNull(SettingsLayoutTest.text(body, "复查此项"));
             assertNull(SettingsLayoutTest.text(body, "用图库"));
-            assertTrue(((TextView)body.findViewById(android.R.id.message)).getText().toString().contains(issue.title()));
-            draw(body, "shared-detail", 360, 326);
+            assertNotNull(SettingsLayoutTest.text(body, issue.title()));
+            assertNull(SettingsLayoutTest.text(body, "处理此项"));
+            draw(body, "shared-detail", 360, 368);
             host.pause();
             assertFalse(detail.isShowing());
             assertNull(SettingsLayoutTest.text(screen(a), "更改设置"));
+        }
+    }
+
+
+    private static Issue difference(int flags) {
+        var fields=List.of(
+                new Field("标签差异", "蓝发、天空、JK", "短发、雨后", false),
+                new Field("评分", "★★★★★", "★★★★", false),
+                new Field("收藏", "已收藏", "已收藏", true));
+        var decision=new Decision(1,null,"original","target","digest",java.util.Set.of());
+        return new Issue(1,"已有冲突","蓝天与夏日_表情差分_02.png", "插画/原画/场景",
+                "标签不同 · 评分不同 · 收藏一致",State.REVIEW,flags,fields,decision);
+    }
+
+    @Test public void comparisonFoldsMatchingFieldsAndConfirmationOnlyTargetsOneImage() throws Exception {
+        for (String theme:List.of("light","dark")) try (var host=launch(theme)) {
+            var a=host.get();
+            draw(a, theme+"-methods");
+            assertTrue(SettingsLayoutTest.text(screen(a),"深度检查").performClick());
+            draw(a, theme+"-deep");
+            var issue=difference(Flag.CONFLICT);
+            a.showDetail(issue);
+            var panel=ShadowAlertDialog.getLatestAlertDialog().getWindow().getDecorView();
+            assertNotNull(SettingsLayoutTest.text(panel,"图库"));
+            assertNotNull(SettingsLayoutTest.text(panel,"磁盘 XMP"));
+            assertNotNull(SettingsLayoutTest.text(panel, "蓝发、天空、JK"));
+            assertNull(SettingsLayoutTest.text(panel,"已收藏"));
+            draw(panel,theme+"-compare",360,470);
+            var action=(android.widget.TextView)SettingsLayoutTest.text(panel,"处理此项");
+            assertTrue(action.isEnabled());
+            var face=Bitmap.createBitmap(action.getWidth(),action.getHeight(),Bitmap.Config.ARGB_8888);
+            action.getBackground().draw(new android.graphics.Canvas(face));
+            var palette=new SearchStyle(a);
+            assertEquals(palette.fill,face.getPixel(face.getWidth()/2,face.getHeight()/2));
+            assertEquals(palette.onFill,action.getCurrentTextColor());
+            face.recycle();
+            assertTrue(SettingsLayoutTest.text(panel,"展开相同字段（1）").performClick());
+            assertNotNull(SettingsLayoutTest.text(panel,"已收藏"));
+            draw(panel,theme+"-expanded",360,524);
+            assertTrue(SettingsLayoutTest.text(panel,"处理此项").performClick());
+            assertTrue(SettingsLayoutTest.text(panel,"用外部").performClick());
+            assertNotNull(SettingsLayoutTest.text(panel,"确认用外部"));
+            draw(panel,theme+"-confirm-one",360,370);
+            assertTrue(SettingsLayoutTest.text(panel,"取消").performClick());
+            assertNotNull(SettingsLayoutTest.text(panel,"处理此项"));
+        }
+    }
+
+    @Test @Config(qualifiers="zh-rCN-w320dp-h620dp-night-mdpi",fontScale=1.35f)
+    public void ambiguousFilesNeverExposeAnActionAndTagsAreCombined() throws Exception {
+        try (var host=launch("dark")) {
+            var a=host.get();
+            var shared=difference(Flag.SHARED|Flag.DUAL|Flag.MISSING|Flag.CONFLICT);
+            String reasons=IntegrityReviewUi.reasons(shared);
+            for (String code:List.of("共享 XMP","双份 XMP","XMP 缺失","已有冲突")) assertTrue(reasons.contains(code));
+            a.showDetail(shared);
+            var dialog=ShadowAlertDialog.getLatestAlertDialog();
+            var panel=dialog.getWindow().getDecorView();
+            assertNull(SettingsLayoutTest.text(panel,"处理此项"));
+            draw(panel,"narrow-combined",320,580);
+            dialog.dismiss();
+            var fields=List.of(new Field("规范名 · 标签","蓝色","天空",false),
+                    new Field("规范名 · 评分","未评分","未提供",false),
+                    new Field("旧名 · 标签","蓝色","明确为空",false),
+                    new Field("旧名 · 评分","未评分","★★★★",false));
+            a.showDetail(new Issue(1,"双份 XMP 内容不同","蓝色.png","插画/双份对照","两份文件均保留。",
+                    State.REVIEW,Flag.DUAL,fields,null));
+            var dual=ShadowAlertDialog.getLatestAlertDialog();
+            panel=dual.getWindow().getDecorView();
+            assertNotNull(SettingsLayoutTest.text(panel,"规范名"));
+            assertNotNull(SettingsLayoutTest.text(panel,"旧名"));
+            assertNull(SettingsLayoutTest.text(panel,"处理此项"));
+            draw(panel,"narrow-dual",320,580);
+            dual.dismiss();
+            a.showDetail(new Issue(2,"存储离线","禁止展示.png","禁止展示","请连接存储后复查。",State.BLOCKED));
+            panel=ShadowAlertDialog.getLatestAlertDialog().getWindow().getDecorView();
+            assertNotNull(SettingsLayoutTest.text(panel,"存储离线"));
+            assertNull(SettingsLayoutTest.text(panel,"禁止展示.png"));
+            assertNull(SettingsLayoutTest.text(panel,"禁止展示"));
+            assertNull(SettingsLayoutTest.text(panel,"查看图片"));
+            assertNull(SettingsLayoutTest.text(panel,"定位目录"));
+            draw(panel,"narrow-offline",320,260);
+            ShadowAlertDialog.getLatestAlertDialog().dismiss();
+            a.showDetail(new Issue(-5,"疑似孤立","原画.xmp","插画","仅支持确认目录。",
+                    State.REVIEW,Flag.ORPHAN));
+            panel=ShadowAlertDialog.getLatestAlertDialog().getWindow().getDecorView();
+            assertNotNull(SettingsLayoutTest.text(panel,"定位目录"));
+            assertNull(SettingsLayoutTest.text(panel,"查看图片"));
+            assertNull(SettingsLayoutTest.text(panel,"处理此项"));
         }
     }
 
@@ -162,6 +261,16 @@ public class IntegrityRenderTest {
             result(a);
             draw(a, "landscape-partial");
             assertNotNull(SettingsLayoutTest.text(screen(a), "开始检查"));
+            a.showDetail(difference(Flag.CONFLICT));
+            var panel = ShadowAlertDialog.getLatestAlertDialog().getWindow().getDecorView();
+            draw(panel, "tablet-compare", 560, 660);
+            for (String label:List.of("查看图片","定位目录","处理此项")) {
+                var button=SettingsLayoutTest.text(panel,label);
+                assertNotNull(button);
+                assertTrue(button.getRight()<=((View)button.getParent()).getWidth());
+            }
+            SettingsLayoutTest.text(panel, "处理此项").performClick();
+            draw(panel, "tablet-methods", 560, 660);
         }
     }
 }

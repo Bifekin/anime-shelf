@@ -4,6 +4,8 @@ import android.content.Context;
 import android.os.OperationCanceledException;
 
 import com.animeshelf.app.Integrity.Control;
+import com.animeshelf.app.Integrity.Document;
+import com.animeshelf.app.Integrity.Flag;
 import com.animeshelf.app.Integrity.Result;
 import com.animeshelf.app.Integrity.Row;
 import com.animeshelf.app.Integrity.State;
@@ -17,7 +19,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -49,6 +53,53 @@ final class IntegrityDisk implements AutoCloseable {
     private IntegrityDirectory directory;
     private Result failure;
     private long files, reads, listings;
+    private boolean deep, details, exclusive, safDirty;
+    private String sourceToken;
+    private final List<Document> evidence=new ArrayList<>(2);
+    private final Set<String> staleDirectories=new HashSet<>();
+
+    void mode(boolean deep,boolean details) {
+        this.deep=deep;
+        this.details=details;
+    }
+    List<Document> documents() { return safDirty?List.of():List.copyOf(evidence); }
+    boolean exclusive() { return exclusive; }
+    String originalToken() { return sourceToken; }
+
+    private void resetEvidence() {
+        evidence.clear();
+        sourceToken=null;
+        exclusive=false;
+    }
+
+    // A page can span several directories. Validate each SAF listing once as we leave it,
+    // or at the page boundary for a large directory. Never retain its whole file index.
+    private void verifySaf() {
+        if (!safDirty) return;
+        safDirty=false;
+        try {
+            listings++;
+            directory.verifyListing();
+        } catch (OperationCanceledException | IntegrityScan.Invalid stopped) {
+            throw stopped;
+        } catch (IOException | RuntimeException unavailable) {
+            staleDirectories.add(key);
+            resetEvidence();
+            failure=CHANGED;
+        }
+    }
+
+    void verifyPage(long[] ids, Map<Long,Row> rows, Result[] results) {
+        verifySaf();
+        if (staleDirectories.isEmpty()) return;
+        for (int i=0;i<ids.length;i++) {
+            Row row=rows.get(ids[i]);
+            if (row!=null && staleDirectories.contains(row.dirKey())) results[i]=CHANGED.withFlags(
+                    results[i].flags() & (Flag.CONFLICT|Flag.PENDING|Flag.FAILED|Flag.RELATION));
+        }
+        if (staleDirectories.contains(key)) close();
+        staleDirectories.clear();
+    }
 
     // A pause releases the directory and streams. The next attempt may revisit a
     // shared sidecar from a completed page, so keep its identity for counting only.
@@ -87,6 +138,8 @@ final class IntegrityDisk implements AutoCloseable {
     long listings() { return listings; }
 
     @Override public void close() {
+        resetEvidence();
+        safDirty=false;
         key=null;
         directory=null;
         failure=null;
@@ -98,12 +151,14 @@ final class IntegrityDisk implements AutoCloseable {
 
     Result inspect(Row row, Supplier<Set<String>> tags) {
         control.check();
+        resetEvidence();
         if (row.offline() || row.busy() || "WAITING_FILE".equals(row.status()))
             return new Result(State.BLOCKED,"暂缓核对","图片离线或有未完成的操作。");
         if (!IntegrityDirectory.valid(row.name())) return UNAVAILABLE;
         try {
             String next=row.dirKey();
             if (!next.equals(key)) {
+                verifySaf();
                 close();
                 key=next;
                 listings++;
@@ -113,36 +168,49 @@ final class IntegrityDisk implements AutoCloseable {
                     throw e;
                 } catch (IntegrityDirectory.Limit e) {
                     failure=new Result(State.BLOCKED,"目录超出检查预算","本次未能完整核实此目录。");
-                } catch (IOException | SecurityException | IllegalArgumentException | IllegalStateException
-                        | UnsupportedOperationException | java.nio.file.DirectoryIteratorException e) {
+                } catch (OperationCanceledException | IntegrityScan.Invalid stopped) {
+                    throw stopped;
+                } catch (SecurityException denied) {
+                    failure=UNAVAILABLE.withFlags(Flag.DENIED);
+                } catch (IOException | RuntimeException e) {
                     failure=UNAVAILABLE;
                 }
             }
             if (failure!=null) return failure;
+            safDirty=directory.location.file==null;
             Result result=check(row,tags);
+            if (result.state()==State.BLOCKED) resetEvidence();
             control.check();
             return result;
         } catch (OperationCanceledException e) {
             throw e;
         } catch (IntegrityDirectory.Changed e) {
+            if (safDirty) staleDirectories.add(key);
             close();
             return CHANGED;
         } catch (IOException | SecurityException | UnsupportedOperationException e) {
+            resetEvidence();
             return new Result(State.BLOCKED,"读取未完成","文件状态或读取权限暂时无法核实。");
         }
+    }
+
+    static boolean sourceMatches(Row row,RestoreSidecars.Stamp source) {
+        long modified=source.modified().toMillis();
+        if (row.mediaSize()>0 && source.size()>=0 && source.size()!=row.mediaSize()) return false;
+        return row.mediaModified()<=0 || modified<=0 || row.mediaModified()==modified
+                || row.mediaModified()%1000==0 && modified/1000==row.mediaModified()/1000;
     }
 
     private Result check(Row row, Supplier<Set<String>> tags) throws IOException {
         Entry original=directory.original(row);
         if (original==null) return new Result(State.BLOCKED,"原图位置待核实","目录内未找到唯一匹配的原图，请核对文件位置。");
         var source=directory.stamp(original);
-        long modified=source.modified().toMillis();
-        if (row.mediaSize()>0 && source.size()>=0 && source.size()!=row.mediaSize()
-                || row.mediaModified()>0 && modified>0 && row.mediaModified()!=modified
-                && !(row.mediaModified()%1000==0 && modified/1000==row.mediaModified()/1000))
+        if (!sourceMatches(row,source))
             return new Result(State.BLOCKED,"图片身份变化","原图大小或修改时间已经改变，请核实原图。");
         Entry a=directory.canonical(row.name()), b=directory.legacy(row.name());
         if (a==b) b=null;
+        int pairing=(a!=null && b!=null?Flag.DUAL:0) | (b!=null?Flag.LEGACY:0)
+                | (a!=null && a.shared() || b!=null && b.shared()?Flag.SHARED:0);
         if (a!=null && a.ambiguous || b!=null && b.ambiguous)
             return new Result(State.REVIEW,"XMP 命名歧义","发现同名或仅大小写不同的文件，未选取其中任何一份。");
         if (a!=null && a.inaccessible() || b!=null && b.inaccessible())
@@ -150,31 +218,63 @@ final class IntegrityDisk implements AutoCloseable {
         if (pending(row,a,b)) return LOG;
         directory.checkDirectory();
         if (a==null && b==null) {
-            if (trusted(row)) directory.confirmAbsent(row.name());
+            if (trusted(row)) {
+                directory.confirmAbsent(row.name());
+                if (details) authorize(row,original,source,null);
+            }
             return absent(row);
         }
         count(a);
         count(b);
         Entry main=a!=null?a:b;
         var before=directory.stamp(main);
-        if (a!=null && b==null && !a.shared() && row.relation().isEmpty()
+        if (!deep && !details && a!=null && b==null && !a.shared() && row.relation().isEmpty()
                 && "SAVED".equals(row.status()) && trusted(row) && row.size()>0 && row.size()<=MAX_XML && row.modified()>0
                 && before.size()==row.size() && before.modified().toMillis()==row.modified()) return SAME;
 
         Packet one=read(main,before);
-        Packet two=a!=null && b!=null?read(b,directory.stamp(b)):null;
-        if (!source.equals(directory.stamp(original)) || !before.equals(directory.stamp(main)))
+        var second=a!=null && b!=null?directory.stamp(b):null;
+        Packet two=second==null?null:read(b,second);
+        if (!source.equals(directory.stamp(original)) || !before.equals(directory.stamp(main))
+                || second!=null && !second.equals(directory.stamp(b)))
             throw new IntegrityDirectory.Changed();
         directory.checkDirectory();
         if (pending(row,a,b)) return LOG;
-        if (one.error()!=null) return one.error();
+        if (details) {
+            evidence.add(document(main,before,one,a==null));
+            if (two!=null) evidence.add(document(b,second,two,true));
+        }
+        Result primary=one.error()!=null?one.error():compare(row,one,tags,a==null,main.shared());
         if (two!=null) {
-            if (two.error()!=null) return two.error();
-            return one.hash().equals(two.hash())
+            Result other=two.error()!=null?two.error():compare(row,two,tags,true,b.shared());
+            int both=pairing|primary.flags()|other.flags();
+            if (primary.state()==State.BLOCKED || other.state()==State.BLOCKED)
+                return (primary.state()==State.BLOCKED?primary:other).withFlags(both);
+            if (one.error()!=null || two.error()!=null)
+                return (one.error()!=null?one.error():two.error()).withFlags(both);
+            Result result=one.hash().equals(two.hash())
                     ?new Result(State.REVIEW,"双份 XMP 内容相同","规范命名和旧命名同时存在，已保留两份。")
                     :new Result(State.REVIEW,"双份 XMP 内容不同","两份文件摘要不同，未自动选择或合并。");
+            return result.withFlags(both);
         }
-        return compare(row,one,tags,a==null,main.shared());
+        if (one.error()!=null) return primary.withFlags(pairing);
+        Result result=primary.withFlags(pairing);
+        if (deep && main.shared() && result.state()==State.VERIFIED && result.code().isEmpty())
+            result=new Result(State.VERIFIED,"共享 XMP",result.detail(),result.flags());
+        if (details && a!=null && b==null && result.state()!=State.BLOCKED)
+            authorize(row,original,source,a);
+        return result;
+    }
+
+    private Document document(Entry entry, RestoreSidecars.Stamp stamp,Packet packet,boolean legacy) {
+        return new Document(entry.name,directory.token(entry,stamp),packet.hash(),packet.data(),entry.shared(),legacy);
+    }
+
+    private void authorize(Row row,Entry original,RestoreSidecars.Stamp source,Entry canonical) throws IOException {
+        sourceToken=directory.token(original,source);
+        if (source.key().isEmpty() || !directory.exclusive(row,canonical,null)) return;
+        directory.checkDirectory();
+        exclusive=source.equals(directory.stamp(original)) && !pending(row,canonical,null);
     }
 
     private void count(Entry file) {
@@ -189,6 +289,10 @@ final class IntegrityDisk implements AutoCloseable {
 
     // StorageAccess.journalDir() creates the directory. Probe its existing names only.
     private boolean pending(Row row,Entry a,Entry b) {
+        return pending(SidecarManager.baseName(row.name())+".xmp",row.name()+".xmp",a,b);
+    }
+
+    private boolean pending(String canonical, String legacy, Entry a,Entry b) {
         try {
             long now=journal.lastModified();
             if (now!=journalTime || ++journalAge>=128) {
@@ -210,8 +314,8 @@ final class IntegrityDisk implements AutoCloseable {
             }
             if (intents.isEmpty()) return false;
             StorageAccess.Ref dir=directory.location;
-            return access.hasPendingWrite(dir,SidecarManager.baseName(row.name())+".xmp",intents)
-                    || access.hasPendingWrite(dir,row.name()+".xmp",intents)
+            return access.hasPendingWrite(dir,canonical,intents)
+                    || access.hasPendingWrite(dir,legacy,intents)
                     || a!=null && access.hasPendingWrite(dir,a.name,intents)
                     || b!=null && access.hasPendingWrite(dir,b.name,intents);
         } catch (OperationCanceledException | IntegrityScan.Invalid e) {
@@ -219,6 +323,18 @@ final class IntegrityDisk implements AutoCloseable {
         } catch (Exception unavailable) {
             return true;
         }
+    }
+
+    Integrity.Orphan orphan(IntegrityDirectory source,Entry file,boolean parse) throws IOException {
+        directory=source;
+        String canonical=SidecarManager.baseName(file.name)+".xmp";
+        if (pending(canonical,null,file,null)) throw new IOException();
+        var stamp=source.stamp(file);
+        Packet packet=parse?read(file,stamp):null;
+        if (!stamp.equals(source.stamp(file)) || pending(canonical,null,file,null)) throw new IOException();
+        String note=packet==null?"未读取正文":packet.error()!=null?packet.error().code():"已解析正文";
+        return new Integrity.Orphan(source.locationKey(file),file.name,"疑似孤立 XMP",
+                "未找到可能的原图。"+note+"。请核实来源，勿据此直接删除。",packet==null?null:packet.data());
     }
 
     private static boolean trusted(Row row) {
@@ -238,9 +354,10 @@ final class IntegrityDisk implements AutoCloseable {
     }
 
     /** Shared entries retain only compact fingerprints and field presence, never XML or tags. */
-    private record Packet(String hash, String tags, int count, Integer rating, Boolean favorite, Result error) {
+    private record Packet(String hash, String tags, int count, Integer rating, Boolean favorite,
+                          XmpCodec.Data data,Result error) {
         static Packet failure(State state,String code,String detail) {
-            return new Packet(null,null,0,null,null,new Result(state,code,detail));
+            return new Packet(null,null,0,null,null,null,new Result(state,code,detail));
         }
     }
 
@@ -272,7 +389,7 @@ final class IntegrityDisk implements AutoCloseable {
         } catch (TooLarge e) {
             packet=Packet.failure(State.BLOCKED,"XMP 超出读取上限","单份 XMP 最多读取 16 MiB。");
         }
-        if (file.shared()) shared.put(file,new Shared(stamp,packet,file.owners-1));
+        if (file.shared() && !details) shared.put(file,new Shared(stamp,packet,file.owners-1));
         return packet;
     }
 
@@ -314,7 +431,7 @@ final class IntegrityDisk implements AutoCloseable {
             XmpCodec.Data data=XmpCodec.read(raw);
             control.check();
             return new Packet(StorageAccess.hash(raw),data.updatesTags()?tagDigest(data.tags):null,
-                    data.tags.size(),data.rating,data.favorite,null);
+                    data.tags.size(),data.rating,data.favorite,details?data:null,null);
         } catch (OperationCanceledException | IntegrityScan.Invalid e) {
             throw e;
         } catch (Exception malformed) {
@@ -347,17 +464,20 @@ final class IntegrityDisk implements AutoCloseable {
                 +"标签"+(!hasTags?"未提供":p.count()==0?"明确为空":tagDiff?"不同":"一致")
                 +" · 评分"+(p.rating()==null?"未提供":ratingDiff?"不同":"一致")
                 +" · 收藏"+(p.favorite()==null?"未提供":favoriteDiff?"不同":"一致");
-        if (!trusted(row)) return new Result(State.REVIEW,"外部 XMP 未确认",detail+"。没有可信的保存基线。");
-        boolean changed=!p.hash().equalsIgnoreCase(row.hash());
-        if ("PENDING".equals(row.status())) {
-            if (changed) return new Result(State.REVIEW,"两边均有变化",detail+"。外部摘要改变，本地尚未保存。");
-            return new Result(State.PENDING,"待保存",detail+"。文件摘要未变，本地有待保存标注。");
-        }
-        if ("CONFLICT".equals(row.status()) || "FAILED".equals(row.status()))
-            return new Result(State.REVIEW,"元数据任务待核实",detail);
-        if (tagDiff || ratingDiff || favoriteDiff)
-            return new Result(State.REVIEW,shared?"共享 XMP 差异":"标注不一致",detail);
-        if (partial) return new Result(State.UNKNOWN,"外部字段不全",detail+(changed?"。文件摘要已变化。":""));
-        return new Result(State.VERIFIED,changed?"仅文件内容变化":legacy?"旧命名 XMP":"",detail);
+        boolean different=tagDiff || ratingDiff || favoriteDiff;
+        boolean known=trusted(row);
+        boolean changed=known && !p.hash().equalsIgnoreCase(row.hash());
+        int flags=(different?Flag.DIFFERENT:0) | (partial?Flag.PARTIAL:0) | (changed?Flag.CHANGED:0);
+        Result result;
+        if (!known) result=new Result(State.REVIEW,"外部 XMP 未确认",detail+"。没有可信的保存基线。");
+        else if ("PENDING".equals(row.status())) {
+            result=changed?new Result(State.REVIEW,"两边均有变化",detail+"。外部摘要改变，本地尚未保存。")
+                    :new Result(State.PENDING,"待保存",detail+"。文件摘要未变，本地有待保存标注。");
+        } else if ("CONFLICT".equals(row.status()) || "FAILED".equals(row.status()))
+            result=new Result(State.REVIEW,"元数据任务待核实",detail);
+        else if (different) result=new Result(State.REVIEW,shared?"共享 XMP 差异":"标注不一致",detail);
+        else if (partial) result=new Result(State.UNKNOWN,"外部字段不全",detail+(changed?"。文件摘要已变化。":""));
+        else result=new Result(State.VERIFIED,changed?"仅文件内容变化":legacy?"旧命名 XMP":"",detail);
+        return result.withFlags(flags);
     }
 }

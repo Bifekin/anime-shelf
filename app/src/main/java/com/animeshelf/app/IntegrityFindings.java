@@ -23,13 +23,12 @@ final class IntegrityFindings implements AutoCloseable {
     private static final State[] ORDER = {State.REVIEW, State.BLOCKED, State.PENDING, State.UNKNOWN,
             State.VERIFIED, State.UNCHANGED, State.NORMAL};
     private final List<List<Block>> groups = new ArrayList<>();
-    private final Map<String,Integer> keys = new HashMap<>();
-    private final List<String> names = new ArrayList<>();
+    private final Map<Label,Integer> keys = new HashMap<>();
+    private final List<Label> names = new ArrayList<>();
     private final Context context;
     private FileChannel spill;
     private int count, blocks;
     private boolean closed;
-    private boolean relations;
 
     private static final class Block {
         ByteBuffer memory = ByteBuffer.allocate(ROW * BLOCK);
@@ -43,7 +42,6 @@ final class IntegrityFindings implements AutoCloseable {
     }
 
     int count() { return count; }
-    boolean hasRelations() { return relations; }
 
     void add(long id, Row row, Result result, boolean relation) {
         if (result.code().isEmpty()) return;
@@ -57,17 +55,17 @@ final class IntegrityFindings implements AutoCloseable {
             blocks++;
         }
         Block b = list.get(list.size()-1);
-        Integer key = keys.get(result.code());
+        Label label=new Label(result.code(),result.flags() | (relation ? Flag.RELATION : 0));
+        Integer key = keys.get(label);
         if (key == null) {
             if (names.size() >= 4096) throw new Limit();
             key = names.size();
-            keys.put(result.code(),key);
-            names.add(result.code());
+            keys.put(label,key);
+            names.add(label);
         }
-        b.memory.putLong(id).putLong(stamp(row)).putInt(relation ? ~key : key);
+        b.memory.putLong(id).putLong(stamp(row)).putInt(key);
         b.size++;
         count++;
-        if (relation) relations = true;
         if (b.size == BLOCK && blocks > MEMORY_BLOCKS) spill(b);
     }
 
@@ -127,7 +125,7 @@ final class IntegrityFindings implements AutoCloseable {
             var data = read(b,scratch);
             for (int i=0;i<b.size;i++) {
                 long id = data.getLong(i*ROW);
-                if (id > 0) marked[n++] = id;
+                if (id>0 && !resolved.containsKey(id)) marked[n++]=id;
             }
         }
         Arrays.sort(marked,0,n);
@@ -138,53 +136,146 @@ final class IntegrityFindings implements AutoCloseable {
         return Arrays.copyOf(out,used);
     }
 
+    private record Start(int group,int block,int row) {}
+    private final List<Start> pages = new ArrayList<>();
+    private String activeCode,activeFolder;
+    private final Map<Long,State> resolved = new HashMap<>();
+    int loadedBlocks;
+
+    void resetPages() {
+        pages.clear();
+        activeCode=null;
+        activeFolder=null;
+    }
+
+    // Only used for an explicit single-item action. No per-image heap map on large scans.
+    State original(long id,Control control) {
+        if (id<=0 || resolved.containsKey(id)) return null;
+        var scratch=ByteBuffer.allocate(ROW*BLOCK);
+        for (int g=0;g<groups.size();g++) for (Block b:groups.get(g)) {
+            control.check();
+            var data=read(b,scratch);
+            for (int i=0;i<b.size;i++) if (data.getLong(i*ROW)==id) return ORDER[g];
+        }
+        return null;
+    }
+
+    void resolved(long id,State state) {
+        if (resolved.putIfAbsent(id,state)==null) {
+            count--;
+            resetPages();
+        }
+    }
+
     Page page(IntegrityLibrary library, Control control, String code, String folder, int page) {
-        String query = folder.trim().toLowerCase(Locale.ROOT);
-        boolean filter = !query.isEmpty();
-        boolean relationOnly = "RELATION".equals(code);
-        int skip = Math.max(0,page) * PAGE;
-        var out = new ArrayList<Issue>(PAGE);
-        var scratch = ByteBuffer.allocate(ROW * BLOCK);
-        for (int g=0;g<groups.size();g++) {
-            var state = ORDER[g];
-            boolean all = code.isEmpty() || code.equals(state.name()) || g >= 4 && "OPTIONAL".equals(code);
-            for (Block b : groups.get(g)) {
+        return page(library,control,code,folder,page,null);
+    }
+
+    // Page starts contain positions in the immutable report only. Even on a cache
+    // hit every item is authorized and matched to its original revision again.
+    Page page(IntegrityLibrary library, Control control, String code, String folder, int page,
+              java.util.function.LongFunction<Issue> orphan) {
+        control.check();
+        String query=folder.trim().toLowerCase(Locale.ROOT);
+        if (!code.equals(activeCode) || !query.equals(activeFolder)) {
+            resetPages();
+            activeCode=code;
+            activeFolder=query;
+            pages.add(new Start(0,0,0));
+        }
+        int target=Math.max(0,page);
+        int current=Math.min(target,pages.size()-1);
+        Start start=pages.get(current);
+        boolean filter=!query.isEmpty();
+        int mask=Flag.filter(code);
+        int skipped=0;
+        var out=new ArrayList<Issue>(PAGE);
+        var scratch=ByteBuffer.allocate(ROW*BLOCK);
+        for (int g=start.group;g<groups.size();g++) {
+            State state=ORDER[g];
+            var list=groups.get(g);
+            boolean all=code.isEmpty() || code.equals(state.name()) || g>=4 && "OPTIONAL".equals(code);
+            for (int block=g==start.group ? start.block : 0;block<list.size();block++) {
                 control.check();
-                if (!filter && all && skip>=b.size) { skip-=b.size; continue; }
-                ByteBuffer data = read(b,scratch);
-                int[] offsets = new int[b.size];
-                long[] ids = new long[b.size];
+                Block b=list.get(block);
+                int first=g==start.group && block==start.block ? start.row : 0;
+                ByteBuffer data=read(b,scratch);
+                int[] offsets=new int[b.size];
+                long[] ids=new long[b.size];
                 int n=0;
-                for (int i=0;i<b.size;i++) {
-                    int pos=i*ROW, key=data.getInt(pos+16);
-                    if (!all && !(relationOnly ? key<0 : names.get(key<0 ? ~key : key).contains(code))) continue;
-                    if (!filter && skip>0) { skip--; continue; }
+                for (int i=first;i<b.size;i++) {
+                    int pos=i*ROW;
+                    long id=data.getLong(pos);
+                    if (id>0 && resolved.containsKey(id)) continue;
+                    Label label=names.get(data.getInt(pos+16));
+                    if (!all && (mask!=0 ? (label.flags & mask)==0 : !label.code.contains(code))) continue;
+                    // Without a folder predicate membership is entirely in this compact
+                    // index. Jumping to page 90 need not load 9,000 library records.
+                    if (!filter && current<target) {
+                        if (++skipped==PAGE) {
+                            current++;
+                            if (pages.size()==current) pages.add(new Start(g,block,i+1));
+                            skipped=0;
+                        }
+                        continue;
+                    }
                     offsets[n]=pos;
-                    ids[n++]=data.getLong(pos);
-                    if (!filter && n+out.size()>PAGE) break;
+                    ids[n++]=id;
+                    if (!filter && current==target && n+out.size()>PAGE) break;
                 }
                 if (n==0) continue;
-                var rows=library.rows(Arrays.copyOf(ids,n));
+                loadedBlocks++;
+                int mediaCount=0;
+                long[] media=new long[n];
+                for (int i=0;i<n;i++) if (ids[i]>0) media[mediaCount++]=ids[i];
+                Map<Long,Row> rows=mediaCount==0 ? Map.of() :
+                        library.rows(mediaCount==n ? media : Arrays.copyOf(media,mediaCount));
                 for (int i=0;i<n;i++) {
-                    int at=offsets[i], key=data.getInt(at+16);
-                    String reason=names.get(key<0 ? ~key : key);
+                    int pos=offsets[i];
                     long id=ids[i];
-                    Row row=rows.get(id);
-                    boolean available = row!=null && !row.offline() && !row.busy()
-                            && stamp(row)==data.getLong(at+8);
-                    String path=available ? row.folder() : "";
-                    if (path==null) path="";
-                    if (filter && !path.toLowerCase(Locale.ROOT).contains(query)) continue;
-                    if (skip>0) { skip--; continue; }
-                    if (out.size()==PAGE) return new Page(out,true);
-                    if (id==0) out.add(new Issue(0,reason,"图库关系","","重新检查以确认当前状态",state));
-                    else if (!available) out.add(new Issue(id,"暂无法核实","受限或已变化的项目","",
-                            "请在恢复访问后复查",State.BLOCKED));
-                    else out.add(new Issue(id,reason,row.name(),path,"",state));
+                    Label label=names.get(data.getInt(pos+16));
+                    Issue item;
+                    if (id<0 && orphan!=null) item=orphan.apply(id);
+                    else if (id==0) item=new Issue(0,label.code,"图库关系","",
+                            "复查仅核对本次发现的引用",state,label.flags);
+                    else item=present(id,rows.get(id),data.getLong(pos+8),state,label);
+                    if (filter && !item.folder().toLowerCase(Locale.ROOT).contains(query)) continue;
+                    if (current==target) {
+                        if (out.size()==PAGE) return new Page(out,true);
+                        out.add(item);
+                    }
+                    if (++skipped==PAGE) {
+                        current++;
+                        if (pages.size()==current) pages.add(new Start(g,block,pos/ROW+1));
+                        skipped=0;
+                        if (current>target) {
+                            // The lookahead tests membership; it belongs to the following page.
+                            current=target;
+                        }
+                    }
                 }
             }
         }
         return new Page(out,false);
+    }
+
+    private record Label(String code,int flags) {}
+    private static Issue present(long id,Row row,long stamp,State state,Label label) {
+        if (row==null || row.offline() || row.busy() || "WAITING_FILE".equals(row.status()))
+            return unavailable(id,row);
+        if (state==State.BLOCKED && (label.flags & Flag.DENIED)!=0)
+            return new Issue(id,"访问受限","不可访问的项目","",
+                    "请检查目录读取权限后复查。",state,label.flags);
+        if (stamp(row)!=stamp)
+            return new Issue(id,"记录已变化","需重新核对的项目","","请复查最新状态",State.BLOCKED);
+        return new Issue(id,label.code,row.name(),row.folder(),"",state,label.flags);
+    }
+
+    static Issue unavailable(long id,Row row) {
+        if (row==null) return new Issue(id,"访问受限","不可访问的项目","",
+                "当前授权或可见范围不包含此项，请核对访问权限后复查。",State.BLOCKED,Flag.DENIED);
+        Result reason=IntegrityScan.quick(row);
+        return new Issue(id,reason.code(),"暂缓检查的项目","",reason.detail(),State.BLOCKED,reason.flags());
     }
 
     @Override public void close() {
@@ -193,5 +284,7 @@ final class IntegrityFindings implements AutoCloseable {
         groups.clear();
         names.clear();
         keys.clear();
+        resolved.clear();
+        resetPages();
     }
 }

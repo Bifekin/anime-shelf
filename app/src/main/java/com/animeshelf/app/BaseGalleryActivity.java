@@ -132,7 +132,12 @@ public abstract class BaseGalleryActivity extends Activity {
     protected void onFilesChanged(long stackSource){onFilesChanged();}
     protected void onFilesChanged(){}
     protected void onModelStateChanged(){}
-    protected boolean allowsAutoScan(){return true;}
+    protected boolean allowsAutoScan(){
+        // Following a check result must not start an unrelated scan. Ordinary browsing keeps its policy.
+        if (!(this instanceof ViewerActivity || this instanceof GalleryActivity)) return true;
+        Intent launch=getIntent();
+        return launch==null || !launch.getBooleanExtra(IntegrityReviewUi.FROM_REVIEW,false);
+    }
     @Override protected void onStart(){
         super.onStart();
         refreshScreenProtection();

@@ -118,6 +118,88 @@ public class IntegritySessionTest {
         }
     }
 
+    @Test public void deepScanAndRetryAreReadOnlyAndKeepUnrelatedFindingsOut() throws Exception {
+        long id=image("deep");
+        fixture.db.addTagToMedia(id,"夏天","MANUAL",1);
+        fixture.db.setRating(id,4);
+        assertTrue(new SidecarManager(fixture.context,fixture.db).exportById(id));
+        File file=new File(fixture.directory,"deep.xmp");
+        long stamp=file.lastModified();
+        byte[] original=Files.readAllBytes(file.toPath());
+        byte[] external=XmpCodec.write(null,Set.of("冬天"),4,false);
+        assertEquals(original.length,external.length);
+        Files.write(file.toPath(),external);
+        assertTrue(file.setLastModified(stamp));
+        var before=snapshot();
+        var scope=new Scope(Kind.ALL,"",false,null,"全部图库",true,false);
+        var lib=new IntegrityLibrary(fixture.context,control);
+        try (var scan=new IntegrityScan(fixture.context,control,scope,true,null,p->{})) {
+            scan.run();
+            assertEquals(1,scan.reads);
+            var item=scan.page(lib,control,"DIFFERENT","",0).items().get(0);
+            var compared=scan.detail(item,lib,control);
+            assertNotNull(compared.decision());
+            assertTrue(compared.fields().stream().anyMatch(f->!f.same() && f.local().equals("夏天")
+                    && f.external().equals("冬天")));
+            assertEquals(before,snapshot());
+            fixture.db.setFavorite(image("unrelated"),true);
+            var second=snapshot();
+            try (var retry=new IntegrityScan(fixture.context,control,scope,true,scan,p->{})) {
+                retry.run();
+                assertEquals(1,retry.progress(Phase.DONE,"").total());
+                assertEquals(1,retry.reads);
+                assertEquals(second,snapshot());
+            }
+        }
+    }
+
+    @Test public void visibleDecisionIsSingleUseAndOnlyVerifiedItemLeavesResults() throws Exception {
+        long id=image("approved");
+        long untouched=image("other");
+        fixture.db.setRating(id,2);
+        fixture.db.setFavorite(untouched,true);
+        var file=new File(fixture.directory,"approved.xmp").toPath();
+        Files.write(file,XmpCodec.write(null,Set.of("蓝天"),5,true));
+        var session=new IntegritySession(fixture.context);
+        try {
+            session.start(Scope.all(),true);
+            waitUntil(()->session.progress().phase()==Phase.DONE);
+            assertEquals(2,session.progress().issues());
+            var items=new ArrayList<Issue>();
+            session.page("","",0,page->items.addAll(page.items()));
+            waitUntil(()->items.size()==2);
+            var item=items.stream().filter(i->i.id()==id).findFirst().orElseThrow();
+            var details=new ArrayList<Issue>();
+            session.detail(item,details::add);
+            waitUntil(()->details.size()==1);
+            var old=details.get(0);
+            assertNotNull(old.decision());
+            var locations=new ArrayList<String>();
+            session.location(old,locations::add);
+            waitUntil(()->!locations.isEmpty());
+            assertEquals("primary|Test/",locations.get(0));
+            var messages=new ArrayList<String>();
+            session.resolve(old,"external",messages::add);
+            assertTrue(messages.get(0).contains("失效"));
+            assertEquals(2,fixture.db.getMedia(id).rating);
+            session.detail(item,details::add);
+            waitUntil(()->details.size()==2);
+            session.resolve(details.get(1),"external",messages::add);
+            session.resolve(details.get(1),"library",messages::add);
+            waitUntil(()->messages.size()==3);
+            assertTrue(messages.get(1).contains("失效"));
+            assertTrue(messages.toString(),messages.get(2).contains("已处理并重新核实"));
+            assertEquals(5,fixture.db.getMedia(id).rating);
+            assertEquals(1,session.progress().issues());
+            assertEquals(1,session.progress().verified());
+            assertFalse(new File(fixture.directory,"other.xmp").exists());
+            session.recheck();
+            waitUntil(()->session.progress().phase()==Phase.DONE);
+            assertEquals(1,session.progress().total());
+            assertEquals(1,session.progress().pending());
+        } finally { session.invalidate(); }
+    }
+
     @Test public void changeLibraryDuringScanInvalidatesTheOldSelection() throws Exception {
         image("a");
         AtomicBoolean replaced=new AtomicBoolean();
@@ -206,12 +288,67 @@ public class IntegritySessionTest {
             assertTrue(findings.page(lib,control,"","",100).items().isEmpty());
             assertEquals(active,last.items().get(0).id());
             assertFalse(last.toString().contains("sensitive content"));
+            assertFalse(row.folder().isEmpty());
+            var next=findings.page(lib,control,"",row.folder(),90);
+            assertEquals(100,next.items().size());
+            int before=findings.loadedBlocks;
+            assertEquals(100,findings.page(lib,control,"",row.folder(),91).items().size());
+            assertTrue(findings.loadedBlocks-before<=2);
+            db.execSQL("UPDATE media SET hidden=1 WHERE id=?",new Object[]{active});
+            assertTrue(findings.page(lib,control,"",row.folder(),92).items().isEmpty());
             control.signal().cancel();
             assertThrows(OperationCanceledException.class,()->findings.page(lib,control,"","",0));
         }
         String[] scratch=fixture.context.getCacheDir().list((d,n)->n.startsWith("integrity-"));
         assertNotNull(scratch);
         assertEquals(0,scratch.length);
+    }
+
+    @Test public void conflictAndMissingHaveIndependentFiltersAndOneImage() throws Exception {
+        long id=image("conflict");
+        db.execSQL("INSERT OR REPLACE INTO sidecar_jobs(media_id,status,baseline_hash) VALUES(?,'CONFLICT',?)",
+                new Object[]{id,StorageAccess.hash(new byte[]{1})});
+        IntegrityLibrary lib=new IntegrityLibrary(fixture.context,control);
+        try (var scan=new IntegrityScan(fixture.context,control,Scope.all(),true,null,p->{})) {
+            scan.run();
+            assertEquals(1,scan.progress(Phase.DONE,"").review());
+            assertEquals(1,scan.findings.count());
+            for (String filter:List.of("MISSING","CONFLICT","XMP 缺失","已有冲突")) {
+                var items=scan.page(lib,control,filter,"",0).items();
+                assertEquals(filter,1,items.size());
+                var item=items.get(0);
+                assertEquals(id,item.id());
+                assertEquals(Flag.CONFLICT|Flag.MISSING,item.flags());
+                Issue detail=scan.detail(item,lib,control);
+                assertEquals(3,detail.fields().size());
+                assertNotNull(detail.decision());
+                assertTrue(detail.decision().missing());
+                assertFalse(scan.resolve(detail,"external",lib,control).changed());
+            }
+        }
+    }
+
+    @Test public void unavailablePreservesReasonAndDoesNotRevealName() throws Exception {
+        long first=image("private-offline"), second=image("private-busy");
+        db.execSQL("UPDATE media SET offline=1 WHERE id=?",new Object[]{first});
+        db.execSQL("INSERT OR REPLACE INTO sidecar_jobs(media_id,status) VALUES(?,'WAITING_FILE')",
+                new Object[]{second});
+        IntegrityLibrary lib=new IntegrityLibrary(fixture.context,control);
+        try (var scan=new IntegrityScan(fixture.context,control,Scope.all(),true,null,p->{})) {
+            scan.run();
+            for (String filter:List.of("OFFLINE","BUSY")) {
+                var item=scan.page(lib,control,filter,"",0).items().get(0);
+                assertEquals(filter.equals("OFFLINE")?"存储离线":"等待原任务",item.code());
+                assertEquals(item,scan.detail(item,lib,control));
+                assertFalse(item.toString().contains("private-"));
+                assertNull(item.decision());
+            }
+            db.execSQL("UPDATE media SET hidden=1 WHERE id=?",new Object[]{second});
+            var masked=scan.page(lib,control,"BUSY","",0).items().get(0);
+            assertEquals("访问受限",masked.code());
+            assertEquals(masked,scan.detail(masked,lib,control));
+            assertFalse(masked.toString().contains("private-"));
+        }
     }
 
     @Test public void pausedResumeAndPermissionRevocationDoNotReuseDetails() throws Exception {

@@ -88,6 +88,27 @@ public class IntegrityScaleTest {
         }
     }
 
+    @Test public void deepCheckVerifiesEveryUniqueBodyEvenWithUnchangedSizeAndTime() throws Exception {
+        int total=1000;
+        seed(0,total,XmpCodec.write(null,List.of(),0,false));
+        Scope scope=new Scope(Kind.ALL,"",false,null,"全部图库",true,false);
+        for (int trial=1;trial<=3;trial++) {
+            long start=System.nanoTime();
+            try (var scan=new IntegrityScan(f.context,control,scope,true,null,p->{})) {
+                scan.run();
+                var p=scan.progress(Phase.DONE,"");
+                System.out.println("INTEGRITY deep "+total+" trial="+trial+" ms="+(System.nanoTime()-start)/1000000
+                        +" listings="+scan.listings+" reads="+scan.reads+" issues="+p.issues());
+                assertEquals(1,scan.listings);
+                assertEquals(total,scan.reads);
+                assertEquals(total,scan.files);
+                assertEquals(total,p.verified());
+                assertEquals(0,p.unchanged());
+                assertEquals(0,p.issues());
+            }
+        }
+    }
+
     private void measure(int total,boolean standard) {
         for (int trial=1;trial<=3;trial++) {
             long start=System.nanoTime();

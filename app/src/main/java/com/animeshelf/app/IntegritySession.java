@@ -22,6 +22,8 @@ import java.util.function.Consumer;
 /** One foreground check per process. Only an unfinished flag survives process death. */
 final class IntegritySession {
     private static volatile IntegritySession instance;
+    // Session observers already refresh the visible page after a single-item confirmation.
+    static final long CHANGE_SOURCE=Long.MIN_VALUE;
     private final Application app;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final Set<Runnable> listeners=new LinkedHashSet<>();
@@ -35,6 +37,7 @@ final class IntegritySession {
     private long selectedEpoch=-1;
     private Read query;
     private Consumer<Object> recipient;
+    private Decision grant;
     private boolean watching, listeningForScreen;
     private final BroadcastReceiver screen=new BroadcastReceiver() {
         @Override public void onReceive(Context context,Intent intent) {
@@ -177,6 +180,7 @@ final class IntegritySession {
 
     void visible() {
         if (AppLockManager.needsUnlock(app)) { invalidate(); return; }
+        if (report!=null) worker.execute(report.findings::resetPages);
         long epoch=report!=null ? report.epoch : selectedEpoch;
         long serial=generation;
         if (epoch>=0) worker.execute(()->{
@@ -276,6 +280,7 @@ final class IntegritySession {
 
     void detachQueries() {
         if (query!=null) query.cancel();
+        grant=null;
         query=null;
         recipient=null;
         request++;
@@ -288,14 +293,49 @@ final class IntegritySession {
     void page(String code,String folder,int page,Consumer<Page> callback) {
         IntegrityScan source=report;
         if (source==null) { callback.accept(new Page(List.of(),false)); return; }
-        read(source,(library,control)->source.findings.page(library,control,code,folder,page),
+        read(source,(library,control)->source.page(library,control,code,folder,page),
                 new Page(List.of(),false),callback);
     }
 
     void detail(Issue issue,Consumer<Issue> callback) {
         IntegrityScan source=report;
         if (source==null) { callback.accept(null); return; }
-        read(source,(library,control)->source.detail(issue,library,control),null,callback);
+        read(source,(library,control)->source.detail(issue,library,control),null,ready->{
+            grant=ready==null ? null : ready.decision();
+            callback.accept(ready);
+        });
+    }
+
+    void location(Issue item,Consumer<String> callback) {
+        IntegrityScan source=report;
+        if (source==null || item.id()==0 || item.state()==State.BLOCKED) { callback.accept(null); return; }
+        read(source,(library,control)->{
+            Issue fresh=source.detail(item,library,control);
+            if (fresh==null || fresh.state()==State.BLOCKED
+                    || !item.folder().equals(fresh.folder()) || !item.title().equals(fresh.title())) return null;
+            if (item.id()<0)
+                return source.scope.orphans() && library.canInspectFolder(source.scope) ? source.scope.key() : null;
+            Row row=library.rows(new long[]{item.id()}).get(item.id());
+            if (IntegrityScan.quick(row).state()==State.BLOCKED
+                    || !item.title().equals(row.name()) || !item.folder().equals(row.folder())) return null;
+            return row.volume()+"|"+row.folder();
+        },null,callback);
+    }
+
+    void resolve(Issue item,String mode,Consumer<String> callback) {
+        IntegrityScan source=report;
+        if (source==null || grant==null || item.decision()!=grant || AppLockManager.needsUnlock(app)) {
+            callback.accept("核对已失效，请重新打开此项");
+            return;
+        }
+        // read consumes the visible comparison immediately. A second tap cannot reuse it.
+        read(source,(library,control)->source.resolve(item,mode,library,control),
+                new IntegrityScan.Outcome(false,"暂时无法处理，请重新核对"),result->{
+            if (result.changed()) latest=source.progress(latest.phase(),latest.message());
+            callback.accept(result.message());
+            notifyViews();
+            if (result.changed()) StackRepository.changed(app,CHANGE_SOURCE);
+        });
     }
 
     private interface Fetch<T> { T load(IntegrityLibrary library,Control control); }

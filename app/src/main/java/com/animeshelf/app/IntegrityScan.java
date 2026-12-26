@@ -23,6 +23,9 @@ final class IntegrityScan implements AutoCloseable {
     private long[] ids, sorted;
     long epoch = -1;
     private boolean relationsDone;
+    private final Set<IntegrityRelations.Target> targets=new LinkedHashSet<>();
+    private Set<IntegrityRelations.Target> retryTargets;
+    private IntegrityFolderReview folderReview;
     private final IntegrityDisk.Coverage coverage=new IntegrityDisk.Coverage();
     private int processed;
     long files, reads, listings;
@@ -78,9 +81,12 @@ final class IntegrityScan implements AutoCloseable {
         if (epoch<0) epoch=library.epoch();
         valid();
         if (ids==null) {
+            if (standard && scope.orphans())
+                folderReview=new IntegrityFolderReview(context,scope,recheck ? previous.folderReview : null);
             if (recheck) {
                 if (epoch!=previous.epoch || previous.ids==null) throw new Invalid();
-                relationsDone=!previous.findings.hasRelations();
+                retryTargets=Set.copyOf(previous.targets);
+                relationsDone=retryTargets.isEmpty();
                 ids=previous.findings.subset(previous.ids,control);
                 // Unaffected selected siblings remain possible owners, never new work.
                 sorted=previous.sorted;
@@ -96,11 +102,14 @@ final class IntegrityScan implements AutoCloseable {
         if (!relationsDone) {
             stage="正在核对图库关系";
             publish(true);
-            var structural=new LinkedHashSet<String>();
-            library.relations(scope,(id,reason)->structural.add(reason));
+            var structural=new LinkedHashSet<IntegrityRelations.Target>();
+            library.inspectTargets(scope,retryTargets,structural::add);
             valid();
-            for(String reason:structural)
-                findings.add(0,null,new Result(State.REVIEW,reason,""),true);
+            for (var target:structural) {
+                findings.add(0,null,new Result(State.REVIEW,target.reason(),""),true);
+                targets.add(target);
+            }
+            retryTargets=null;
             relationsDone=true;
         }
         valid();
@@ -108,6 +117,7 @@ final class IntegrityScan implements AutoCloseable {
         publish(true);
         long previousFiles=files, previousReads=reads, previousListings=listings;
         try (IntegrityDisk disk=standard ? new IntegrityDisk(context, control, this::contains,coverage) : null) {
+            if (disk!=null) disk.mode(scope.deep(),false);
             for (int start=processed;start<ids.length;start+=WIDTH) {
                 valid();
                 long[] batch=Arrays.copyOfRange(ids,start,Math.min(ids.length,start+WIDTH));
@@ -128,6 +138,14 @@ final class IntegrityScan implements AutoCloseable {
         }
         coverage.clear();
         valid();
+        if (folderReview!=null) {
+            stage="核实目录内未配对的 XMP";
+            publish(true);
+            folderReview.finish(library,control,findings);
+            valid();
+            files+=folderReview.count();
+            reads+=folderReview.reads();
+        }
     }
 
     private void process(long[] batch, IntegrityDisk disk) {
@@ -155,6 +173,7 @@ final class IntegrityScan implements AutoCloseable {
             results[i]=inspect(row,disk,tags);
             if ((i & 15)==0) publish(false);
         }
+        disk.verifyPage(batch,rows,results);
         valid();
         Map<Long,Row> now=library.verify(batch);
         valid();
@@ -162,6 +181,7 @@ final class IntegrityScan implements AutoCloseable {
             long id=batch[i];
             Row row=rows.get(id);
             boolean current=row==null ? now.get(id)==null : row.sameEvidence(now.get(id));
+            if (folderReview!=null && !recheck) folderReview.note(current ? row : null);
             record(id,row,current ? results[i] :
                     new Result(State.BLOCKED,"检查期间已变化","请重新核对本项"));
         }
@@ -176,7 +196,7 @@ final class IntegrityScan implements AutoCloseable {
         processed++;
     }
 
-    private static final Result ABSENT = new Result(State.BLOCKED,"暂无法核实","请检查图片范围或访问权限");
+    private static final Result ABSENT = new Result(State.BLOCKED,"访问受限","请检查图片范围或访问权限");
     private static final Result OFFLINE = new Result(State.BLOCKED,"存储离线","存储恢复后请重新检查");
     private static final Result BUSY = new Result(State.BLOCKED,"等待原任务","文件或元数据任务尚未稳定，完成后请复查");
     private static final Result PENDING = new Result(State.PENDING,"待保存","有尚未保存到外部文件的修改");
@@ -187,8 +207,7 @@ final class IntegrityScan implements AutoCloseable {
         if (row==null) return ABSENT;
         if (row.offline()) return OFFLINE;
         if (row.busy() || "WAITING_FILE".equals(row.status())) return BUSY;
-        if (!row.relation().isEmpty()) return new Result(State.REVIEW,"图库关系异常",row.relation());
-        return switch (row.status()) {
+        Result task=switch (row.status()) {
             case "CONFLICT" -> new Result(State.REVIEW,"已有冲突","请到元数据任务中核对冲突");
             case "FAILED" -> new Result(State.REVIEW,"上次保存失败","本轮未修改失败记录");
             case "PENDING" -> PENDING;
@@ -196,18 +215,21 @@ final class IntegrityScan implements AutoCloseable {
                     && (row.hash()==null || row.hash().length()!=64) ? UNKNOWN : NORMAL;
             default -> new Result(State.REVIEW,"任务状态异常","当前任务状态无法识别");
         };
+        return row.relation().isEmpty() ? task :
+                new Result(State.REVIEW,"图库关系异常",row.relation(),Flag.RELATION|task.flags());
     }
 
     private static Result inspect(Row row, IntegrityDisk disk, Tags tags) {
         Result db=quick(row);
         if (disk==null || db.state()==State.BLOCKED) return db;
         Result result=disk.inspect(row,()->tags.get(row.id()));
-        if (result.state()==State.BLOCKED) return result;
-        if (db.state()==State.REVIEW) {
-            return new Result(State.REVIEW,db.code(),db.detail()
-                    + (result.detail().isEmpty() ? "" : "\n"+result.detail()));
+        if (result.state()!=State.BLOCKED && db.state()==State.REVIEW) {
+            String extra=result.code().isEmpty() || result.code().equals(db.code())
+                    || "元数据任务待核实".equals(result.code()) ? "" : " · "+result.code();
+            return new Result(State.REVIEW,db.code()+extra,db.detail()
+                    +(result.detail().isEmpty() ? "" : "\n"+result.detail()),db.flags()|result.flags());
         }
-        return result;
+        return result.withFlags(db.flags());
     }
 
     private static final class Tags {
@@ -221,33 +243,72 @@ final class IntegrityScan implements AutoCloseable {
         }
     }
 
+    Page page(IntegrityLibrary current,Control signal,String code,String folder,int page) {
+        return findings.page(current,signal,code,folder,page,
+                folderReview==null ? null : folderReview.lookup(current,signal));
+    }
+
     Issue detail(Issue selected, IntegrityLibrary current, Control signal) {
         long id=selected.id();
+        if (id<0) return folderReview==null ? null : folderReview.detail(id,current,signal);
         if (id==0) return new Issue(0,selected.code(),"图库关系","",
-                "该问题涉及图库结构。请用「复查异常」重新核对，检查不会修复或删除记录。",State.REVIEW);
-        if (!contains(id)) return null;
+                "该问题涉及图库结构。请用「复查异常」重新核对，检查不会修复或删除记录。",State.REVIEW,Flag.RELATION);
+        if (!contains(id) || epoch!=current.epoch() || AppLockManager.needsUnlock(context)) return null;
         long[] one={id};
         Row row=current.rows(one).get(id);
-        if (row==null || row.offline() || row.busy()) return null;
+        if (row==null && (selected.flags()&Flag.DENIED)==0) return null;
+        if (quick(row).state()==State.BLOCKED) return IntegrityFindings.unavailable(id,row);
         try (IntegrityDisk disk=standard ? new IntegrityDisk(context,signal,this::contains) : null) {
-            Result result=inspect(row,disk,new Tags(current,one));
+            if (disk!=null) disk.mode(true,true);
+            Tags tags=new Tags(current,one);
+            Result[] results={inspect(row,disk,tags)};
+            if (disk!=null) disk.verifyPage(one,Map.of(id,row),results);
+            var local=disk==null || results[0].state()==State.BLOCKED ? null : tags.get(id);
             signal.check();
             if (!row.equals(current.rows(one).get(id)) || epoch!=current.epoch()) return null;
-            String title = result.code().isEmpty() ? switch (result.state()) {
-                case NORMAL -> standard ? "无需侧车" : "图库记录未发现异常";
-                case VERIFIED -> "已逐项核实";
-                case UNCHANGED -> "大小和时间未变";
-                default -> "复查结果";
-            } : result.code();
-            if (result.state()==State.BLOCKED)
-                return new Issue(id,title,"暂无法核实","",result.detail(),State.BLOCKED);
-            return new Issue(id,title,row.name(),row.folder(),result.detail(),result.state());
+            if (standard && local==null && results[0].state()!=State.BLOCKED)
+                return new Issue(id,"标签待核实","暂缓检查的项目","","未能完整读取标签，请稍后重试。",State.BLOCKED);
+            return IntegrityComparison.build(row,local,disk,results[0],epoch,standard);
         }
+    }
+
+    record Outcome(boolean changed,String message) {}
+    private static final Outcome STALE=new Outcome(false,"文件、标注或权限已变化，请重新核对");
+
+    Outcome resolve(Issue item,String mode,IntegrityLibrary current,Control signal) {
+        Decision decision=item.decision();
+        if (!standard || decision==null || decision.epoch()!=epoch || item.id()!=decision.row().id()
+                || !Set.of("library","external","merge").contains(mode)
+                || decision.missing() && !"library".equals(mode)) return STALE;
+        State old=findings.original(item.id(),signal);
+        if (old==null) return STALE;
+        signal.check();
+        if (epoch!=current.epoch() || AppLockManager.needsUnlock(context)) return STALE;
+        try {
+            if (!new SidecarManager(context,AppDatabase.get(context)).resolveIntegrity(decision,mode,signal))
+                return STALE;
+        } catch (Exception failed) {
+            return new Outcome(false,"处理未完成，请复核当前图片和元数据任务");
+        }
+        // An accepted action is not proof that all discrepancies have disappeared.
+        try {
+            Issue after=detail(item,current,signal);
+            if (after!=null && after.state()==State.VERIFIED && after.flags()==0) {
+                findings.resolved(item.id(),old);
+                if (decision.missing()) files++;
+                counts[old.ordinal()]--;
+                counts[State.VERIFIED.ordinal()]++;
+                return new Outcome(true,"已处理并重新核实当前图片");
+            }
+        } catch (RuntimeException unavailable) { /* Keep the finding for explicit recheck. */ }
+        return new Outcome(true,"已处理，请复查剩余差异");
     }
 
     @Override public void close() {
         if (previous!=null) { previous.close(); previous=null; }
         coverage.clear();
+        targets.clear();
+        folderReview=null;
         findings.close();
         sorted=null;
         ids=null;

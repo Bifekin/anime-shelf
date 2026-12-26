@@ -3,12 +3,18 @@ package com.animeshelf.app;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.net.Uri;
+import android.provider.DocumentsContract;
+import java.io.File;
+import java.io.IOException;
 
 import com.animeshelf.app.Integrity.*;
 import com.animeshelf.app.hidden.HiddenSql;
+import com.animeshelf.app.hidden.HiddenStorage;
 
 import java.util.*;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 /** No folder caches, materialized scopes, reconciliation or metadata import on this read path. */
 final class IntegrityLibrary {
@@ -250,7 +256,121 @@ final class IntegrityLibrary {
     }
 
     void relations(Scope scope, BiConsumer<Long, String> issue) {
-        IntegrityRelations.inspect(db, control, scope, issue);
+        var reasons = new LinkedHashSet<String>();
+        inspectTargets(scope, null, target -> reasons.add(target.reason()));
+        for (String reason : reasons) issue.accept(0L, reason);
+    }
+
+    void inspectTargets(Scope scope, Set<IntegrityRelations.Target> previous, Consumer<IntegrityRelations.Target> found) {
+        new IntegrityRelations(db, control, found).inspect(scope, previous);
+    }
+
+    /** Additional gate for orphan discovery. Normal media checks never need a complete directory. */
+    boolean canInspectFolder(Scope scope) {
+        control.check();
+        if (scope.kind()!=Kind.FOLDER || scope.recursive()) return false;
+        List<ScanFolder> candidates=ScanFolder.fromGallery(scope.key());
+        if (candidates.size()!=1) return false;
+        ScanFolder folder=candidates.get(0);
+        if (folder.path.isEmpty() || folder.path.startsWith(".") || folder.path.contains("/.")
+                || !folder.path.equals(FolderUtils.normalize(folder.path))
+                || ScanDirectories.hidden(context,folder.path)
+                || HiddenStorage.isHiddenRelativePath(folder.path)) return false;
+        try {
+            if (FolderRules.Matcher.load(context,sql).isExcluded(folder.volume,folder.path,null,null)) return false;
+            long first;
+            try (Cursor c=query("SELECT id FROM media WHERE " + folder.where() + " LIMIT 1",folder.args())) {
+                if (!c.moveToFirst()) return false;
+                first=c.getLong(0);
+            }
+            Row sample=verify(new long[]{first}).get(first);
+            if (sample==null || sample.offline() || sample.busy()) return false;
+            StorageAccess.Ref directory=IntegrityDirectory.resolve(context,sample);
+            File local;
+            if (directory.file!=null) {
+                local=directory.file;
+                if (!local.isDirectory() || !local.canRead() || new File(local,".nomedia").exists()
+                        || new File(local,VaultRepository.HEADER).exists()) return false;
+            } else {
+                Uri uri=directory.uri;
+                if (!FolderRules.STORAGE_PROVIDER.equals(uri.getAuthority()) || !DocumentsContract.isTreeUri(uri)
+                        || !folder.equals(ScanFolder.fromDocument(DocumentsContract.getDocumentId(uri)))) return false;
+                Uri root=DocumentsContract.buildTreeDocumentUri(uri.getAuthority(),DocumentsContract.getTreeDocumentId(uri));
+                if (!new StorageAccess(context).roots().contains(root)) return false;
+                local=new File(StoragePaths.root(folder.volume),folder.path);
+            }
+            // A physical directory can have unselected siblings, including records moved out
+            // of sight. Do not infer complete access from the grant of just the first image.
+            String state="SELECT m.id,m.uri,m.is_video,m.path,m.document_parent,m.relative_path,("
+                    + VISIBLE + " AND m.offline=0 AND NOT " + BUSY
+                    + " AND NOT EXISTS(SELECT 1 FROM hidden_records hr WHERE hr.media_id=m.id)"
+                    + " AND NOT EXISTS(SELECT 1 FROM sidecar_jobs j WHERE j.media_id=m.id AND j.status='WAITING_FILE'))"
+                    + " FROM media m WHERE " + folder.where();
+            var access=new IntegrityLibraryAccess(context);
+            Map<Long,Boolean> verified=new HashMap<>();
+            boolean sameSample=false;
+            try (Cursor c=query(state,folder.args())) {
+                while (c.moveToNext()) {
+                    if ((c.getPosition() & 127)==0) control.check();
+                    long id=c.getLong(0);
+                    if (c.getInt(6)==0 || !access.accept(id,c.getString(1),c.getInt(2)!=0)
+                            || !sample.parent().equals(string(c,4)) || !sample.folder().equals(string(c,5)))
+                        return false;
+                    String path=string(c,3);
+                    if (!path.isEmpty() && !local.equals(new File(path).getParentFile())) return false;
+                    if (id==first && sample.uri().equals(c.getString(1))) sameSample=true;
+                    verified.put(id,true);
+                    if (verified.size()>=BATCH && !complete(access,verified)) return false;
+                }
+            }
+            return sameSample && complete(access,verified) && !protectedOrigin(folder,local);
+        } catch (android.os.OperationCanceledException cancelled) {
+            throw cancelled;
+        } catch (IOException | RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    private boolean complete(IntegrityLibraryAccess access, Map<Long,Boolean> verified) {
+        int size=verified.size();
+        access.filter(verified,control.signal());
+        if (size!=verified.size()) return false;
+        verified.clear();
+        return true;
+    }
+
+    private boolean protectedOrigin(ScanFolder folder,File local) {
+        String prefix=local.getPath()+File.separator;
+        try (Cursor c=query("SELECT 1 FROM hidden_records WHERE orig_dir=? COLLATE NOCASE"
+                + " OR (restore_path IS NOT NULL AND substr(restore_path,1,length(?))=? COLLATE NOCASE) LIMIT 1",
+                new String[]{local.getPath(),prefix,prefix})) {
+            if (c.moveToFirst()) return true;
+        }
+        // A completed trash move changes media.folder_key to the trash directory. Its source is
+        // still protected until the row is restored or purged. Check both ends of active moves.
+        String journals="SELECT source,destination FROM file_journal WHERE " + FileOperations.RECOVERABLE
+                + " UNION ALL SELECT j.source,j.source FROM media m CROSS JOIN file_journal j"
+                + " WHERE m.deleted=1 AND j.media_id=m.id AND j.operation='TRASH' AND j.status='COMPLETE'";
+        try (Cursor c=query(journals,null)) {
+            while (c.moveToNext()) {
+                if ((c.getPosition() & 127)==0) control.check();
+                if (sameDirectory(folder,local,c.getString(0)) || sameDirectory(folder,local,c.getString(1))) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean sameDirectory(ScanFolder folder,File local,String token) {
+        if (token==null || token.isEmpty()) return true;
+        Uri uri=Uri.parse(token);
+        if ("file".equals(uri.getScheme()) || uri.getScheme()==null || new File(token).isAbsolute()) {
+            File file="file".equals(uri.getScheme()) ? new File(java.net.URI.create(token)) : new File(token);
+            return local.getPath().equalsIgnoreCase(file.getPath()) || local.equals(file.getParentFile());
+        }
+        if (!FolderRules.STORAGE_PROVIDER.equals(uri.getAuthority())) return true;
+        ScanFolder doc=ScanFolder.fromDocument(DocumentsContract.getDocumentId(uri));
+        return doc==null || doc.volume.equalsIgnoreCase(folder.volume)
+                && (doc.path.equalsIgnoreCase(folder.path) || folder.path.equalsIgnoreCase(FolderUtils.parent(doc.path)));
     }
 
     List<Choice> choices(Kind kind, String query, int page) {
