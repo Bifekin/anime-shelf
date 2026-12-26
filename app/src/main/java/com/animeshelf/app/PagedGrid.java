@@ -979,7 +979,8 @@ public final class PagedGrid implements AutoCloseable {
         pendingQuery=spec;
         pendingPosition=position;
         int previewSize=live?Math.max(48,Math.min(96,grid.mediaColumns()*18)):PAGE;
-        boolean lead=allowPreview&&live&&position==null&&firstSearchPage!=null;
+        boolean lead=allowPreview&&live&&position==null&&firstSearchPage!=null
+                &&!SearchSpec.parse(spec.rule.substring(5)).hasOcr();
         Runnable resume=lead&&deferSearchIndex!=null?()->{
                     if(current(token))reload(spec,null,interruptRetries,false);
         }:null;

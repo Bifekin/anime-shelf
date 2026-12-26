@@ -1,7 +1,10 @@
 package com.animeshelf.app;
 
 import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.os.*;
 import android.text.*;
 import android.view.*;
@@ -25,6 +28,28 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     private long owner;
     private String ownerName="",originalRule,baseline;
     private boolean returnDraft;
+    // An OCR term can itself be a private account or document number. Keep it local
+    // until the input is cleared, even if the user removes the field before pressing Enter.
+    private boolean privateTerm,ocrNew,ocrRegistered,pausedOcr;
+    private record PrivateVisit(String json, Bundle filters, int page, int scroll,
+                                Bundle groups, boolean inline, PagedGrid.Position position) {}
+    boolean allowOcrField(){return OcrEntry.available()&&!returnDraft&&owner==0;}
+    private boolean privateSearch(){return privateTerm||spec.hasOcr();}
+    private boolean privateState(){
+        return privateSearch()||panel!=null&&panel.sheet.isShowing()&&panel.draft.spec.hasOcr();
+    }
+    private final BroadcastReceiver ocrChanges=new BroadcastReceiver(){
+        @Override public void onReceive(Context context,Intent intent){
+            if(stopped||isFinishing()||!spec.ocrSearch())return;
+            if(intent.getBooleanExtra("destructive",false)){
+                if(ready)anchor=pager.position();
+                changed();
+            }else if(!ocrNew){
+                ocrNew=true;
+                if(ready&&(tab==0||tab==MATCH))status.setText(resultStatus());
+            }
+        }
+    };
     private LinearLayout shortcutsBar;
     private Map<Long,String> pinned=Map.of();
     private SearchHistory history;
@@ -112,7 +137,17 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         ownerName=Objects.toString(getIntent().getStringExtra("albumName"),"");
         originalRule=getIntent().getStringExtra("tree");
         returnDraft=getIntent().getBooleanExtra("returnDraft",false);
-        if(state!=null){
+        boolean wasPrivate=state!=null&&state.getBoolean("privateVisit");
+        PrivateVisit retained=wasPrivate&&getLastNonConfigurationInstance() instanceof PrivateVisit visit?visit:null;
+        if(wasPrivate&&retained==null){
+            state=null;
+            Ui.toast(this,"图片文字查询已结束，请重新输入");
+        }
+        if(retained!=null){
+            spec=SearchSpec.parse(retained.json());
+            privateTerm=!spec.term.isEmpty();
+            tab=retained.page();matchY=retained.scroll();restoredGroups=retained.groups();anchor=retained.position();
+        }else if(state!=null){
             spec=SearchSpec.parse(state.getString("spec"));tab=restoredPage(state);matchY=state.getInt("matchY");restoredGroups=state.getBundle("matchGroups");
             if(state.containsKey("ids"))anchor=new PagedGrid.Position(state.getLongArray("ids"),state.getInt("at"),-1,state.getInt("y"));
         }else{
@@ -141,7 +176,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
                 spec.advanced=scope.toJson();
             }
         }
-        baseline=state==null?spec.json():state.getString("baseline");
+        baseline=retained!=null?null:state==null?spec.json():state.getString("baseline");
         LinearLayout page=TagUi.column(this);page.setFitsSystemWindows(true);
         ui=new SearchStyle(this);
         LinearLayout bar=ui.row();bar.setBackgroundColor(ui.head);bar.setPadding(ui.dp(2),ui.dp(6),ui.dp(5),ui.dp(6));
@@ -157,6 +192,12 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         input.setContentDescription(getString(R.string.live_search_hint));
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(300)});
         input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        if(allowOcrField()){
+            input.setSaveEnabled(false);
+            input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+            input.setImeOptions(input.getImeOptions()|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+            if(Build.VERSION.SDK_INT>=30)input.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO);
+        }
         field.addView(input,new LinearLayout.LayoutParams(0,-2,1));
         clear=ui.icon(field,"clear",getString(R.string.live_search_clear),ui.muted,17,42,()->input.setText(""));
         var fieldParams=new LinearLayout.LayoutParams(0,-2,1);fieldParams.setMargins(ui.dp(2),0,ui.dp(2),0);bar.addView(field,fieldParams);
@@ -236,9 +277,9 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             if(tab==MATCH){matches();return;}
             if(tab!=0)return;
             status.setText(resultStatus());
-            open.setEnabled(count>0&&opening==null);
+            open.setEnabled(count>0&&opening==null&&canManage());
             grid.setVisibility(View.VISIBLE);
-            showModelHint();
+            showSourceHints();
             if(lastViewed>0){pager.returnToImage(lastViewed);lastViewed=0;}
             if(pendingPick>0){
                 long id=pendingPick;
@@ -256,7 +297,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             handler.postDelayed(resumeIndex,96);
         };
         pager.firstSearchPage=pageItems->{
-            if(stopped||ready||tab>1)return;
+            if(stopped||ready||tab>1||spec.ocrSearch())return;
             adapter.setItems(pageItems);grid.setVisibility(View.VISIBLE);
             if(pendingPick==0)status.setText("前 "+pageItems.size()+" 项 · 可点按预览");
         };
@@ -264,9 +305,10 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             if(error instanceof FeatureIndex.Updating){
                 status.setText(error.getMessage());scheduleFeatureRefresh();return;
             }
-            status.setText((spec.modelSearch()?"":error instanceof IllegalArgumentException?"条件失效 · ":"查询失败 · ")+SidecarManager.message(error));});
+            status.setText((spec.specialSearch()?"":error instanceof IllegalArgumentException?"条件失效 · ":"查询失败 · ")+SidecarManager.message(error));});
         status.setOnClickListener(v->{
-            if(tab==MATCH&&ready&&summary==null){changed();dispatch();}
+            if(ocrNew&&spec.ocrSearch()&&ready){anchor=pager.position();changed();dispatch();}
+            else if(tab==MATCH&&ready&&summary==null){changed();dispatch();}
             else if(!ready&&pager.firstSearchRevision!=null)resumeIndex();
             else if(!ready){changed();dispatch();}
         });
@@ -292,11 +334,13 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             MediaBrowseUi.hideSearchKeyboard(input);
             handler.removeCallbacks(dispatch);dispatch();record();return true;
         });
-        inlineStacks=state!=null&&state.getBoolean("inline")&&spec.fold;
+        inlineStacks=(retained!=null?retained.inline():state!=null&&state.getBoolean("inline"))&&spec.fold;
         changed();
         loadHistory();
         if(state!=null&&state.containsKey("albumForm"))saveAs(state.getBundle("albumForm"));
-        if(state!=null&&state.containsKey("sheet"))
+        if(retained!=null&&retained.filters()!=null)
+            panel=new SearchFilters(this,spec,null,retained.filters());
+        else if(state!=null&&state.containsKey("sheet"))
             panel=new SearchFilters(this,spec,null,state.getBundle("sheet"));
     }
     private void loadHistory(){hints.execute(readHistory);}
@@ -341,6 +385,11 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     private void changed(){changed(false);}
     private void changed(boolean textOnly){
         PerformanceBudget.interaction();
+        boolean protectedBefore=privateTerm;
+        privateTerm=!spec.term.isEmpty()&&(privateTerm||spec.hasOcr());
+        if(privateSearch())getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        else if(protectedBefore||allowOcrField()&&!textOnly)refreshScreenProtection();
+        ocrNew=false;
         if(evidence!=null)evidence.release();
         evidence=null;summary=null;pages.clear();offsets.clear();expanded.clear();full.clear();
         loadingGroups.clear();
@@ -509,22 +558,32 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         if(tab==0)ui.pillIcon(row,"add",getString(R.string.live_search_add)+hit.label(),ui.accent,()->add(hit));
         else ThemeLayers.icon(ui.icon(row,"add",getString(R.string.live_search_add)+hit.label(),ui.accent,()->add(hit)),ui.bg);
     }
-    private void showModelHint(){
-        if(tab!=0||!ready||scrolled||stopped||!spec.modelSearch()||spec.term.trim().isEmpty())return;
+    private void showSourceHints(){
+        if(tab!=0||!ready||scrolled||stopped||!spec.specialSearch())return;
         FeatureSearch f=pager.query.feature;
-        if(f==null||f.modelCount()<=0)return;
-        if(suggestions.findViewWithTag("hint:model")!=null)return;
+        if(f==null)return;
+        if(spec.modelSearch()&&f.modelCount()>0)
+            sourceHint("hint:model","模型 · "+spec.term.trim()+" "+ui.number(f.modelCount()),this::openModelMatches);
+        if(!spec.ocrSearch())return;
+        if(f.ocrMissing())sourceHint("hint:ocr","去识别图片文字",()->OcrEntry.tasks(this));
+        else if(f.ocrCount()>0)
+            sourceHint("hint:ocr","图片内文字 · 已核实命中 "+ui.number(f.ocrCount()),()->{
+                matchY=0;switchPage(MATCH);
+            });
+    }
+    private void sourceHint(String tag,String label,Runnable action){
+        if(suggestions.findViewWithTag(tag)!=null)return;
         LinearLayout row=ui.pill(suggestions,true,false);
-        row.setTag("hint:model");
+        row.setTag(tag);
         if(suggestions.getChildCount()>1){
             suggestions.removeView(row);
             suggestions.addView(row,0);
         }
-        String label="模型 · "+spec.term.trim()+" "+ui.number(f.modelCount());
-        Button b=ui.action(row,label,this::openModelMatches);
+        Button b=ui.action(row,label,action);
+        b.setContentDescription(label);
         b.setTextSize(13);b.setMinWidth(0);b.setMinimumWidth(0);
         b.setSingleLine();b.setEllipsize(TextUtils.TruncateAt.END);
-        b.setMaxWidth(ui.dp(190));b.setTextColor(ui.accent);
+        b.setMaxWidth(ui.dp("hint:ocr".equals(tag)?254:190));b.setTextColor(ui.accent);
         b.setPadding(ui.dp(10),0,ui.dp(10),0);
         ActionStyle.compactSize(b,0,32);
         showStrip(suggestions,true);
@@ -559,7 +618,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             }
         });
     }
-    private void record(){if(history!=null)history.record(spec);}
+    private void record(){if(history!=null&&!privateSearch())history.record(spec);}
     private LinearLayout section(int label){
         LinearLayout row=ui.row();row.setMinimumHeight(ui.dp(40));list.addView(row);
         TextView heading=panelText(getString(label),15,ui.ink,true);
@@ -740,6 +799,11 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         });
     }
     private boolean canConvert(){
+        if(privateSearch()){
+            String message=spec.hasOcr()?"图片内文字只用于实时搜索，不能保存或编辑组合条件":"请先清空图片文字关键词，再编辑或保存";
+            if(spec.active())status.setText(message);else Ui.toast(this,message);
+            return false;
+        }
         if(!spec.modelSearch())return true;
         status.setText(SearchSpec.LIVE_ONLY);
         return false;
@@ -811,7 +875,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         items.add(2,3,11,"组合条件").setOnMenuItemClickListener(item->{advanced();return true;});
         items.add(3,4,20,returnDraft?"应用到相册草稿":"保存为智能相册")
                 .setOnMenuItemClickListener(item->{saveQuery();return true;});
-        if(editing!=null)items.add(3,5,21,"更新旧搜索").setOnMenuItemClickListener(item->{
+        if(editing!=null&&!privateSearch())items.add(3,5,21,"更新旧搜索").setOnMenuItemClickListener(item->{
             name(editing.name(),value->{
                 history.save(editing,value,spec);editing=null;Ui.toast(this,"已更新旧搜索");
             });
@@ -835,11 +899,11 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         grid.setVisibility(tab==0&&ready?View.VISIBLE:View.GONE);
         open.setVisibility(tab==0?View.VISIBLE:View.GONE);
         status.setText(tab==0&&ready?resultStatus():"正在查找…");
-        open.setEnabled(ready&&pager.total>0);
+        open.setEnabled(ready&&pager.total>0&&canManage());
         if(!ready)resumeIndex();
         if(tab==0&&ready&&lastViewed>0){pager.returnToImage(lastViewed);lastViewed=0;}
         if(tab==MATCH)matches();
-        else{scroll.scrollTo(0,0);showModelHint();suggest();}
+        else{scroll.scrollTo(0,0);showSourceHints();suggest();}
     }
 
     private SearchEvidence evidence(){
@@ -924,10 +988,12 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             link("媒体类型与扩展名",expanded.contains(null)?"⌃":"⌄",()->toggleDetails(null));
             if(expanded.contains(null))children(null);
         }
+        if(spec.ocrSearch()&&pager.query.feature!=null&&pager.query.feature.ocrMissing())
+            link("去识别图片文字","›",()->OcrEntry.tasks(this));
         if(!summary.candidates().isEmpty()){
             section("可追加条件");
             for(var hit:summary.candidates())showHit(hit);
-        }else if(summary.rows().isEmpty()&&pager.rawSearchCount()==0)section("没有匹配的标签组或来源");
+        }else if(!spec.ocrSearch()&&summary.rows().isEmpty()&&pager.rawSearchCount()==0)section("没有匹配的标签组或来源");
         int y=matchY;
         scroll.post(()->{if(tab==MATCH&&!stopped)scroll.scrollTo(0,y);});
     }
@@ -1009,6 +1075,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     }
     private void openMatch(SearchEvidence.Row row){
         if(opening!=null||!ready)return;
+        if(!canManage()){incompleteMessage();return;}
         var request=evidence();
         matchY=scroll.getScrollY();
         runAction(reportWorker,stop->{
@@ -1017,7 +1084,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             return ()->{
                 stop.setOnCancelListener(null);
                 var it=new Intent(this,GalleryActivity.class).putExtra("query",q.json())
-                        .putExtra("title",row.title()).putExtra("searchManage",true)
+                        .putExtra("title",privateSearch()?"匹配结果":row.title()).putExtra("searchManage",true)
                         .putExtra("searchInline",inlineStacks&&q.foldStacks);
                 request.attach(it);startActivityForResult(it,54);
             };
@@ -1048,17 +1115,27 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         });
     }
     private void finishAction(){
-        opening=null;open.setEnabled(ready&&pager.total>0);
+        opening=null;open.setEnabled(ready&&pager.total>0&&canManage());
         status.setText(ready?resultStatus():"搜索");
     }
+    private boolean canManage(){
+        return !spec.ocrSearch()||pager.query.feature!=null&&!pager.query.feature.incomplete();
+    }
+    private void incompleteMessage(){Ui.toast(this,"部分匹配来源不可用，请重试或取消该字段后再管理");}
     private String resultStatus(){
         String count=pager.total==0?getString(R.string.live_search_empty):ui.count(pager.rawSearchCount(),pager.displayedTotal());
         if(tab==MATCH&&pager.total>0)count=ui.number(pager.rawSearchCount())+" 个媒体"+
                 (pager.rawSearchCount()==pager.displayedTotal()?"":" · 折叠后 "+ui.number(pager.displayedTotal())+" 项");
         FeatureSearch features=pager.query.feature;
-        if(features==null||features.notice.isEmpty())return count;
-        return pager.total==0&&(features.notice.startsWith("暂无")||features.notice.endsWith("不可读"))
+        if(features==null)return count;
+        if(ocrNew&&spec.ocrSearch())return "有新识别结果，点此刷新";
+        if(!features.notice.isEmpty())count=pager.total==0&&(features.notice.startsWith("暂无")||features.notice.endsWith("不可读"))
                 ?features.notice:count+" · "+features.notice;
+        if(!spec.ocrSearch())return count;
+        String note=features.ocrNotice();
+        if(note.isEmpty())note=features.ocrMissing()?"尚未识别图片文字"
+                :features.ocrCount()==0?"已识别范围内没有匹配文字":"仅搜索已识别图片";
+        return pager.total==0&&features.notice.isEmpty()?note:count+" · "+note;
     }
     private void checkRevision(String revision,CancellationSignal cancel){
         cancel.throwIfCanceled();
@@ -1080,6 +1157,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             if(select)manage(id);else view(pos);
             return;
         }
+        if(spec.ocrSearch())return;
         String revision=pager.firstSearchRevision;
         if(revision==null)return;
         if(select){
@@ -1090,7 +1168,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         }
 
         // A prefix grants only a single, read-only preview. It never becomes a selection.
-        String query=pager.query.json();
+        String query=privateSearch()?OcrEntry.privateQuery(pager.query):pager.query.json();
         runAction(TaskUi.interactionWorker,cancel->{
             if(!ViewerActivity.canPreviewSearch(db,query,id,revision,cancel))
                 throw new IllegalStateException("匹配范围已变化，请重新选择");
@@ -1106,7 +1184,8 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         if(!ready||opening!=null)return;
         var item=adapter.getItem(pos);
         long id=pager.representativeId(item.id);
-        Intent it=new Intent(this,ViewerActivity.class).putExtra("fromSearch",true).putExtra("searchRevision",pager.searchRevision()).putExtra("query",pager.query.json())
+        Intent it=new Intent(this,ViewerActivity.class).putExtra("fromSearch",true).putExtra("searchRevision",pager.searchRevision())
+                .putExtra("query",privateSearch()?OcrEntry.privateQuery(pager.query):pager.query.json())
                 .putExtra("selectedId",id).putExtra("index",pager.absolutePosition(pos));
         if(id!=item.id)it.putExtra("stackVersion",item.id);
         long[] order=pager.expandedStackOrder(item);
@@ -1126,6 +1205,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     }
     private void manage(long pick){
         if(stopped||grid.getVisibility()!=View.VISIBLE||!ready||pager.total==0||opening!=null){Ui.toast(this,"请等待图片结果准备完成");return;}
+        if(!canManage()){incompleteMessage();return;}
         long at=pick>0?pick:pager.searchOrder().get(Math.max(0,Math.min(pager.total-1,pager.firstVisibleIndex())));
         SearchSpec request=SearchSpec.parse(spec.json());
         if(pick>0&&!pager.hasSearchId(pick))request.fold=false;
@@ -1139,7 +1219,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             List<Long> raw=current==null?request.raw(db,cancel):current.raw(cancel);
             if(raw.size()!=count||pick>0&&!raw.contains(pick))throw new IllegalStateException("匹配范围已变化，请重新核对");
             checkRevision(revision,cancel);
-            LibraryQuery q=GlobalSearch.snapshotSubset(db,raw,cancel,current==null?Collections.emptySet():current.exclusive(cancel));
+            LibraryQuery q=GlobalSearch.snapshotSubset(db,raw,cancel,current==null?Collections.emptySet():current.exclusive(cancel),current);
             q.foldStacks=request.fold;q.sort=request.sort;q.grouping=request.grouping;q.ascending=request.ascending;
             try{checkRevision(revision,cancel);if(features!=null)features.check();}
             catch(RuntimeException e){GlobalSearch.discardSnapshot(db,q.rule);throw e;}
@@ -1176,7 +1256,24 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         }
         if(request==53&&data!=null)lastViewed=data.getLongExtra("lastViewed",0);
     }
+    @Override public Object onRetainNonConfigurationInstance(){
+        if(!privateState())return super.onRetainNonConfigurationInstance();
+        Bundle sheet=null;
+        if(panel!=null&&panel.sheet.isShowing()){
+            sheet=new Bundle();
+            panel.save(sheet);
+        }
+        return new PrivateVisit(spec.json(),sheet,tab,tab==MATCH?scroll.getScrollY():matchY,
+                groupState(),inlineStacks,ready?pager.position():anchor);
+    }
     @Override protected void onSaveInstanceState(Bundle out){
+        if(privateState()){
+            // No OCR text, match details or IDs in the saved task. Rotation has a
+            // process-local instance above. After process death simply ask again.
+            super.onSaveInstanceState(out);
+            out.putBoolean("privateVisit",true);
+            return;
+        }
         if(albumForm!=null)albumForm.saveState(out);
         out.putBoolean("inline",inlineStacks);
         super.onSaveInstanceState(out);out.putString("baseline",baseline);out.putString("spec",spec.json());
@@ -1190,6 +1287,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         if(pos!=null){out.putLongArray("ids",pos.ids());out.putInt("at",pos.index());out.putInt("y",pos.offset());}
     }
     @Override protected void onStop(){
+        if(ocrRegistered){unregisterReceiver(ocrChanges);ocrRegistered=false;}
         if(tab==MATCH){matchY=scroll.getScrollY();restoredGroups=groupState();}
         stopped=true;if(ready)anchor=pager.position();cancel();grid.setVisibility(View.GONE);
         suggestions.removeAllViews();list.removeAllViews();super.onStop();
@@ -1200,9 +1298,17 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     }
     @Override protected void onStart(){
         super.onStart();
+        if(allowOcrField()&&!ocrRegistered){
+            IntentFilter events=new IntentFilter(getPackageName()+".OCR_CHANGED");
+            String permission=getPackageName()+".permission.LIBRARY_EVENTS";
+            if(Build.VERSION.SDK_INT>=33)
+                registerReceiver(ocrChanges,events,permission,null,Context.RECEIVER_NOT_EXPORTED);
+            else registerReceiver(ocrChanges,events,permission,null);
+            ocrRegistered=true;
+        }
         if(!stopped)return;
         stopped=false;
-        if(!ready||spec.modelSearch()||tab!=0){changed();loadHistory();return;}
+        if(!ready||spec.specialSearch()||tab!=0){changed();loadHistory();return;}
         if(history==null)loadHistory();
         int n=generation;
         open.setEnabled(false);
@@ -1219,6 +1325,25 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
                 if(lastViewed>0){pager.returnToImage(lastViewed);lastViewed=0;}
             });
         });
+    }
+    @Override protected void onPause(){
+        if(privateSearch()){
+            // A transient permission change need not stop the Activity or alter the grant flags.
+            pausedOcr=true;
+            findViewById(android.R.id.content).setVisibility(View.INVISIBLE);
+            cancel();
+        }
+        super.onPause();
+    }
+    @Override protected void onResume(){
+        super.onResume();
+        if(privateSearch())getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        if(pausedOcr){
+            pausedOcr=false;
+            if(ready)anchor=pager.position();
+            if(ready||dispatched||signal==null||signal.isCanceled())changed();
+            findViewById(android.R.id.content).setVisibility(View.VISIBLE);
+        }
     }
     private final Runnable refreshFeatures=()->{
         if(stopped||!spec.modelSearch()||tab!=0&&tab!=MATCH||isFinishing())return;

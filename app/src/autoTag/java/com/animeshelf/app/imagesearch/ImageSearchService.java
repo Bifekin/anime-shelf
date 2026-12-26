@@ -21,6 +21,7 @@ import com.animeshelf.app.ImageScope;
 import com.animeshelf.app.hidden.HiddenPrefs;
 import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.ModelTasks;
+import com.animeshelf.app.ModelGate;
 import com.animeshelf.app.ModelTasksActivity;
 import com.animeshelf.app.Models;
 import com.animeshelf.app.R;
@@ -68,7 +69,7 @@ public final class ImageSearchService extends Service {
     }
 
     public static boolean running() { return liveToken!=null; }
-    public static boolean modelBusy() { return running() || AssistScanService.running || com.animeshelf.app.TagInference.benchmarkRunning(); }
+    public static boolean modelBusy() { return ModelGate.busy() || running() || AssistScanService.running || com.animeshelf.app.TagInference.benchmarkRunning(); }
 
     public static boolean launch(Activity context, LibraryQuery scope, ImageSearchModel.Kind setup, Uri imported) {
         return resume(context,scope.json(),setup,imported);
@@ -87,10 +88,13 @@ public final class ImageSearchService extends Service {
         Intent intent=new Intent(context,ImageSearchService.class).putExtra("scope",request);
         if (setup!=null) intent.putExtra("setup",setup.name());
         if (imported!=null) intent.setData(imported).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        String reservation=ModelGate.reserve(intent);
+        if(reservation==null){Ui.toast(context,"已有模型任务正在处理，请先暂停");return false;}
         try {
             context.startForegroundService(intent);
             return true;
         } catch (RuntimeException error) {
+            ModelGate.release(reservation);
             Ui.toast(context,"暂时无法启动图像搜索索引");
             return false;
         }
@@ -111,11 +115,13 @@ public final class ImageSearchService extends Service {
     @Override public int onStartCommand(Intent intent,int flags,int id) {
         if (running()) return START_NOT_STICKY;
         String spec=intent==null?null:intent.getStringExtra("scope");
-        if (spec==null || modelBusy()) {
+        String token=ModelGate.claim(intent);
+        if (spec==null || token==null || AssistScanService.running || com.animeshelf.app.TagInference.benchmarkRunning()) {
+            ModelGate.release(token);
             stopSelf(id);
             return START_NOT_STICKY;
         }
-        String token=UUID.randomUUID().toString();
+        try {
         pausing=false;
         liveToken=token;
         NotificationManager notifications=getSystemService(NotificationManager.class);
@@ -124,7 +130,13 @@ public final class ImageSearchService extends Service {
         String requested=intent.getStringExtra("setup");
         ImageSearchModel.Kind setup=requested==null?null:ImageSearchModel.Kind.valueOf(requested);
         TaskFeedback.started(this,token,setup==null?"正在建立搜图索引":"正在准备 "+setup.label+" 模型");
-        worker.execute(()->scan(id,token,spec,setup,intent.getData()));
+        worker.execute(()->{
+            try { scan(id,token,spec,setup,intent.getData()); }
+            finally { ModelGate.release(token); }
+        });
+        } catch(RuntimeException failed) {
+            liveToken=null;ModelGate.release(token);stopSelf(id);
+        }
         return START_NOT_STICKY;
     }
 

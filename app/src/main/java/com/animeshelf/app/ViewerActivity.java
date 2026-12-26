@@ -102,6 +102,10 @@ public class ViewerActivity extends BaseGalleryActivity {
         searchPreview=getIntent().getBooleanExtra(SEARCH_PREVIEW,false);
         ids = searchPreview?null:getIntent().getLongArrayExtra("ids");
         LibraryQuery stackScope = LibraryQuery.parse(getIntent().getStringExtra("query"));
+        if(stackScope.rule.startsWith("private:")){
+            try{ OcrMatches.resolve(stackScope.rule); }
+            catch(IllegalStateException stale){Ui.toast(this,"搜索会话已结束，请重新搜索");finish();return;}
+        }
         compareGroup="similarImages".equals(stackScope.mode);
         stackGrid="stack".equals(stackScope.mode);
         if(savedInstanceState==null)inlineOrder=getIntent().getLongArrayExtra("stackOrder");
@@ -743,6 +747,14 @@ public class ViewerActivity extends BaseGalleryActivity {
     Models.MediaItem currentImage(long id){
         return viewerResumed && showingSearchItem(id) ? media : null;
     }
+    void openTextMember(long from,long target){
+        if(currentImage(from)==null || media.stackId<=0)return;
+        Models.MediaItem match=viewerItem(target);
+        if(match==null||match.stackId!=media.stackId||match.hidden||match.offline)return;
+        stackVersion=target;
+        load();
+        if(currentImage(target)!=null)MediaDetails.show(this,target);
+    }
     void setImageTool(Runnable close){
         dismissImageTool();
         imageTool=close;
@@ -945,7 +957,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         cancel.throwIfCanceled();
         if(id<=0||revision==null||!revision.equals(BrowseIndexCache.revision(db)))return false;
         LibraryQuery source=LibraryQuery.parse(query);
-        if(!"globalSearch".equals(source.mode)||!source.rule.startsWith("live:"))return false;
+        if(!"globalSearch".equals(source.mode)||!(source.rule.startsWith("live:")||source.rule.startsWith("private:")))return false;
         source.searchSignal=cancel;
         // Check the selected member, not the folded order or all ids. Reuse the live hidden/pending predicates.
         SmartRule.Sql scope=source.whereForIds(db);

@@ -8,6 +8,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import com.animeshelf.app.AssistModel;
+import com.animeshelf.app.ModelGate;
 import com.animeshelf.app.DisplayOptions;
 import com.animeshelf.app.GalleryDialogBuilder;
 import com.animeshelf.app.PerformanceBudget;
@@ -31,7 +32,13 @@ final class AccelerationBenchmark implements Runnable {
     private volatile AcceleratedTagModel active;
 
     static boolean running(){return running.get();}
-    static boolean reserve(){return !ImageSearchService.modelBusy()&&running.compareAndSet(false,true);}
+    private static final String SLOT="haruka-benchmark";
+    static boolean reserve(){
+        if(ImageSearchService.modelBusy()||!ModelGate.acquire(SLOT))return false;
+        if(running.compareAndSet(false,true))return true;
+        ModelGate.release(SLOT);
+        return false;
+    }
 
     static void offer(Activity a,AccelerationPolicy policy){
         if(policy.mode==3){Ui.toast(a,"仅使用 CPU 时无需测速");return;}
@@ -74,6 +81,7 @@ final class AccelerationBenchmark implements Runnable {
             catch(RuntimeException|OutOfMemoryError error){progress.dismiss();throw error;}
         }catch(RuntimeException|OutOfMemoryError error){
             running.set(false);
+            ModelGate.release(SLOT);
             Ui.toast(a,"设备资源不足，暂时无法启动测速");
         }
     }
@@ -107,7 +115,7 @@ final class AccelerationBenchmark implements Runnable {
                 if(result.backend()!=null)policy.publish(result.backend(),result.report());
                 view.setMessage(result.report());
                 view.getButton(AlertDialog.BUTTON_NEGATIVE).setText("关闭");
-            }finally{running.set(false);}
+            }finally{running.set(false);ModelGate.release(SLOT);}
         });
     }
 

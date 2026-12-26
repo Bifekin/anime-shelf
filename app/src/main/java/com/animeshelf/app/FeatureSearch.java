@@ -30,6 +30,8 @@ final class FeatureSearch {
     private final boolean filtered;
     private final Map<String,Long> activeTargets;
     private final long[] modelIds, allIds;
+    private final long[] ordinaryIds;
+    final OcrMatches ocr;
     private final SmartRule.Sql ordinary;
 
     private record BatchQuery(String sql,List<String> keys){}
@@ -37,7 +39,7 @@ final class FeatureSearch {
 
     static FeatureSearch prepare(AppDatabase library,SearchSpec spec,CancellationSignal stop,Consumer<String> notify){
         stop.throwIfCanceled();
-        if(notify!=null)notify.accept("正在查找模型特征…");
+        if(notify!=null)notify.accept(spec.ocrSearch()?"正在查找图片内文字…":"正在查找模型特征…");
         try{return new FeatureSearch(library,spec,stop,notify);}
         catch(android.database.sqlite.SQLiteFullException full){
             throw new IllegalStateException("空间不足，无法准备索引。可取消模型特征继续搜索",full);
@@ -49,34 +51,35 @@ final class FeatureSearch {
         SQLiteDatabase db=store.db();
         var bounds=SearchSpec.parse(spec.json());
         bounds.term="";
+        bounds.fields.remove(GlobalSearch.Category.IMAGE_TEXT);
         var scope=bounds.active()?bounds.compile(library,stop):new SmartRule.Sql(LibraryQuery.visibleMedia("all"),List.of());
         var text=new SearchSpec();
         text.term=spec.term;
         text.fields.clear();
         text.fields.addAll(spec.fields);
         text.fields.remove(GlobalSearch.Category.MODEL_FEATURES);
+        text.fields.remove(GlobalSearch.Category.IMAGE_TEXT);
         text.fields.removeIf(GlobalSearch.Category::entity);
         ordinary=text.fields.isEmpty()?null:text.compile(library,stop);
+        ocr=spec.ocrSearch()?OcrLookup.search(library,spec.term,scope,bounds.active(),stop,notify):null;
         FeatureLexicon loadedLexicon=null;
         FeatureLexicon.Matches found=null;
         String readyGen=null;
         boolean modelDegraded=false;
-        String message;
-        try{
+        String message="";
+        if(spec.modelSearch())try{
             loadedLexicon=FeatureLexicon.get(library.appContext(),stop);
             found=loadedLexicon.find(spec.term,stop);
             message=found.notice();
             readyGen=found.ids().length==0?null:FeatureIndex.ensure(store,loadedLexicon,stop,notify);
-        }catch(FeatureIndex.Updating updating){
-            throw updating;
         }catch(IllegalStateException|android.database.sqlite.SQLiteFullException error){
-            if(ordinary==null)throw error;
+            if(ocr==null&&(ordinary==null||error instanceof FeatureIndex.Updating))throw error;
             modelDegraded=true;
-            message=DEGRADED_NOTICE;
+            message=ocr==null?DEGRADED_NOTICE:"模型特征暂不可用，仅显示已核实的结果";
         }
         lexicon=loadedLexicon;
         generation=readyGen;
-        revision=AssistRecommendationCache.reviewRevision(store);
+        revision=spec.modelSearch()?AssistRecommendationCache.reviewRevision(store):null;
         access=new MappingReadAccess(library.appContext());
         String visible=MappingHits.visible()+" AND "+AssistStore.cached(store.engine);
         boolean hasExclusions=false;
@@ -86,10 +89,10 @@ final class FeatureSearch {
             String damaged="SELECT 1 FROM media m NOT INDEXED WHERE m.id IN"
                     +" (SELECT media_id FROM feature_state WHERE status=2) AND "+visible+" AND ("+scope.where+") LIMIT 1";
             if(any(db,damaged,scope.args,stop)){
-                if(ordinary==null)
+                if(ordinary==null&&ocr==null)
                     throw new IllegalStateException("部分识别数据损坏，结果不完整。请重新识别或取消模型特征");
                 modelDegraded=true;
-                message=DEGRADED_NOTICE;
+                message=ocr==null?DEGRADED_NOTICE:"部分模型数据异常，仅显示已核实的结果";
             }
         }
         if(!modelDegraded&&generation!=null){
@@ -128,12 +131,9 @@ final class FeatureSearch {
         activeTargets=eval==null||eval.accepted.n==0||eval.targets==null?Collections.emptyMap():eval.targets;
         modelIds=eval==null||eval.accepted.n==0?EMPTY_LONG:eval.accepted.sorted();
         notice=message;
-        if(ordinary==null){
-            allIds=modelIds;
-        }else{
-            long[] ordIds=evaluateOrdinary(library,scope,ordinary,stop);
-            allIds=unionSorted(modelIds,ordIds);
-        }
+        ordinaryIds=ordinary==null?EMPTY_LONG:evaluateOrdinary(library,scope,ordinary,stop);
+        long[] independent=unionSorted(modelIds,ordinaryIds);
+        allIds=ocr==null?independent:unionSorted(independent,ocr.ids);
         sql=buildSql(scope,visible,bounds.active(),eval);
         check();
     }
@@ -177,6 +177,11 @@ final class FeatureSearch {
     private SmartRule.Sql buildSql(SmartRule.Sql scope,String visible,boolean bounded,EvalResult eval){
         if(allIds.length==0)return new GlobalSearch.IdFilter("0",List.of());
         int ordArgCount=ordinary==null?0:ordinary.args.size();
+        if(ocr!=null){
+            List<String> params=new ArrayList<>();
+            return new GlobalSearch.IdFilter(GlobalSearch.live()+" AND m.id IN ("+
+                    Ids.rows(allIds,allIds.length,params,IDS_MAX_ARGS)+")",params);
+        }
         if(modelIds.length==0&&ordinary!=null){
             if(scope.args.size()+ordArgCount<=ARG_LIMIT){
                 List<String> params=new ArrayList<>(scope.args.size()+ordArgCount);
@@ -403,8 +408,9 @@ final class FeatureSearch {
 
     void check(){
         if(!access.current())throw new IllegalStateException("图片访问权限已变化，请轻点重查");
-        if(!revision.equals(AssistRecommendationCache.reviewRevision(store))
-                ||!FeatureIndex.ready(store.db(),generation))throw new FeatureIndex.Updating();
+        if(ocr!=null)OcrLookup.check(store.library,ocr);
+        if(revision!=null&&(!revision.equals(AssistRecommendationCache.reviewRevision(store))
+                ||!FeatureIndex.ready(store.db(),generation)))throw new FeatureIndex.Updating();
     }
 
     List<Long> raw(CancellationSignal stop){
@@ -419,6 +425,24 @@ final class FeatureSearch {
 
     FeatureSearch recheck(SearchSpec spec,CancellationSignal stop){
         check();
+        if(ocr!=null){
+            if(incomplete()||OcrLookup.revokedIds(store.library,ocr,stop).length!=0)throw SearchEvidence.changed();
+            if(modelIds.length>0){
+                var guarded=modelSelection();
+                for(int i=0;i<modelIds.length;i+=256){
+                    stop.throwIfCanceled();
+                    List<String> part=new ArrayList<>();
+                    for(int j=i;j<Math.min(i+256,modelIds.length);j++)part.add(Long.toString(modelIds[j]));
+                    Ids accepted=new Ids();
+                    readAccess(store.library,"SELECT m.id,m.uri FROM media m WHERE "+MappingHits.visible()
+                            +" AND m.id IN ("+BulkMetadataEdit.marks(part.size())+")",part,access,accepted,new Ids(),null,stop);
+                    for(int j=0;j<accepted.n;j++)guarded.remove(accepted.ids[j]);
+                }
+                if(!guarded.isEmpty())throw SearchEvidence.changed();
+            }
+            check();
+            return this;
+        }
         FeatureSearch latest=prepare(store.library,spec,stop,null);
         if(degraded!=latest.degraded||!Arrays.equals(allIds,latest.allIds)||!Arrays.equals(modelIds,latest.modelIds))
             throw SearchEvidence.changed();
@@ -429,15 +453,11 @@ final class FeatureSearch {
     // Only model-exclusive hits need extra read guards for a union or a distribution row.
     Set<Long> exclusive(CancellationSignal stop){
         var protectedIds=modelSelection();
-        if(ordinary!=null&&!protectedIds.isEmpty()){
-            try(var scan=IndexWindow.open(store.library,"SELECT m.id FROM "+GlobalSearch.mediaSource(ordinary)
-                    +" WHERE "+ordinary.where,ordinary.args.toArray(new String[0]),stop)){
-                while(scan.rows.moveToNext()){
-                    stop.throwIfCanceled();
-                    protectedIds.remove(scan.rows.getLong(0));
-                }
-            }
-        }
+        // The ordinary IDs were already checked against the same scope during preparation.
+        if(ordinaryIds.length>0)protectedIds.removeIf(id->{
+            stop.throwIfCanceled();
+            return Arrays.binarySearch(ordinaryIds,id)>=0;
+        });
         check();
         return protectedIds;
     }
@@ -504,6 +524,12 @@ final class FeatureSearch {
     }
 
     int modelCount(){return modelIds.length;}
+    int ocrCount(){return ocr==null?0:ocr.ids.length;}
+    boolean ocrMissing(){return ocr!=null&&ocr.missing;}
+    String ocrNotice(){return ocr==null?"":ocr.notice;}
+    long[] ocrIds(){return ocr==null?EMPTY_LONG:ocr.ids.clone();}
+    boolean incomplete(){return degraded||ocr!=null&&ocr.failed;}
+    boolean hasIndependentHit(long id){return hasModel(id)||Arrays.binarySearch(ordinaryIds,id)>=0;}
     int activeFeatureCount(){return activeFeatures.length;}
     boolean isDegraded(){return degraded;}
     boolean hasModel(long id){return Arrays.binarySearch(modelIds,id)>=0;}
@@ -665,6 +691,7 @@ final class FeatureSearch {
 
     /** The managed set is frozen, not a saved query. Never add new hits or re-test text, scores or tags. */
     static void prune(AppDatabase library,String token,CancellationSignal stop){
+        if(token.startsWith("mixed:ocr:"))OcrMatches.prune(library,token,stop);
         SQLiteDatabase db=library.getWritableDatabase();
         var access=new MappingReadAccess(library.appContext());
         var denied=new Ids();

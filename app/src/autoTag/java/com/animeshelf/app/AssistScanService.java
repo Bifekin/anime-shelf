@@ -29,11 +29,13 @@ public final class AssistScanService extends Service {
         if(running||ImageSearchService.running()||TagInference.benchmarkRunning()){Ui.toast(a,"已有识别或索引任务，请等待或先暂停");return false;}
         Intent intent=new Intent(a,AssistScanService.class).putExtra("spec",spec).putExtra("mirror",mirror);
         if(imported!=null){intent.setData(imported);intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);}
+        String reservation=ModelGate.reserve(intent);
+        if(reservation==null){Ui.toast(a,"已有模型任务正在处理，请先暂停");return false;}
         try{
             a.startForegroundService(intent);
-            TaskFeedback.requestNotifications(a);
-            return true;
-        }catch(RuntimeException error){Ui.toast(a,SidecarManager.message(error));return false;}
+        }catch(RuntimeException error){ModelGate.release(reservation);Ui.toast(a,SidecarManager.message(error));return false;}
+        TaskFeedback.requestNotifications(a);
+        return true;
     }
     static void requestPause(Context c){
         if(!running)return;pausing=true;
@@ -44,13 +46,23 @@ public final class AssistScanService extends Service {
     @Override public int onStartCommand(Intent intent,int flags,int id){
         if(running)return START_NOT_STICKY;
         String spec=intent==null?null:intent.getStringExtra("spec");
-        if(!AssistEngine.supportsRequest(spec)||ImageSearchService.running()||TagInference.benchmarkRunning()){stopSelf(id);return START_NOT_STICKY;}
+        String token=ModelGate.claim(intent);
+        if(token==null||!AssistEngine.supportsRequest(spec)||ImageSearchService.running()||TagInference.benchmarkRunning()){
+            ModelGate.release(token);stopSelf(id);return START_NOT_STICKY;
+        }
+        try {
         NotificationManager manager=getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"辅助标注",NotificationManager.IMPORTANCE_LOW));
-        String token=UUID.randomUUID().toString();liveToken=token;running=true;pausing=false;
+        liveToken=token;running=true;pausing=false;
         startForeground(NOTICE,notice("正在准备本地识别",true),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         TaskFeedback.started(this,token,"正在识别");
-        worker.execute(()->scan(token,spec,intent.getData(),intent.getBooleanExtra("mirror",false)));
+        worker.execute(()->{
+            try { scan(token,spec,intent.getData(),intent.getBooleanExtra("mirror",false)); }
+            finally { ModelGate.release(token); }
+        });
+        } catch(RuntimeException failed) {
+            liveToken=null;running=false;ModelGate.release(token);stopSelf(id);
+        }
         return START_NOT_STICKY;
     }
     private Notification notice(String text,boolean active){

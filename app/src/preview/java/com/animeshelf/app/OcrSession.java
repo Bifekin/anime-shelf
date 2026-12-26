@@ -33,15 +33,20 @@ final class OcrSession {
     private static final class Original implements Source {
         final Context context;
         final Models.MediaItem item;
+        final OcrIndex.Entry saved;
         OcrAccess access;
 
-        Original(Context context, Models.MediaItem item) {
+        Original(Context context, Models.MediaItem item, OcrIndex.Entry saved) {
             this.context = context;
             this.item = item;
+            this.saved = saved;
         }
         @Override public void verify() throws IOException {
             if (access == null) access = OcrAccess.check(context, item);
             else access.recheck(context);
+            if (saved != null && (!saved.stamp().equals(access.stamp()) || !saved.key().equals(OcrIndex.key(item))
+                    || !saved.equals(OcrIndex.existing(context).entry(item.id))))
+                throw new IOException("识别结果已变化，请重新打开详情");
         }
         @Override public OcrDecoder.Frame prepare(RectF area, int edge) throws IOException {
             return OcrDecoder.decode(context, access, area, edge);
@@ -55,6 +60,8 @@ final class OcrSession {
                 job.run();
             }, "image-text"));
     private static final Handler UI = new Handler(Looper.getMainLooper());
+    // The batch hands back the worker after each photo so a foreground request can go next.
+    static void batch(Runnable task) { WORK.execute(task); }
     private final Source source;
     private final Reader reader;
     private Listener listener;
@@ -62,7 +69,15 @@ final class OcrSession {
     private volatile long generation;
 
     OcrSession(Context context, Models.MediaItem item, Listener listener) {
-        this(new Original(context.getApplicationContext(), item), new OcrEngine(context.getApplicationContext()), listener);
+        this(context, item, listener, null);
+    }
+    OcrSession(Context context, Models.MediaItem item, Listener listener, OcrIndex.Entry saved) {
+        this(new Original(context.getApplicationContext(), item, saved),
+                saved == null ? new OcrEngine(context.getApplicationContext()) : new Reader() {
+                    private final Context app = context.getApplicationContext();
+                    public List<Line> read(Bitmap bitmap, boolean japanese) { return OcrIndex.existing(app).lines(saved); }
+                    public void close() {}
+                }, listener);
     }
     OcrSession(Source source, Reader reader, Listener listener) {
         this.source = source;
@@ -98,7 +113,7 @@ final class OcrSession {
                 });
                 return;
             }
-            input = source.prepare(area, preview ? 1280 : 2048);
+            input = source.prepare(area, preview || source instanceof Original file && file.saved != null ? 1280 : 2048);
             if (ticket != generation) return;
             List<Line> lines = preview ? List.of() : reader.read(input.bitmap, japanese);
             if (ticket != generation) return;
@@ -125,10 +140,14 @@ final class OcrSession {
         });
     }
     void close() {
-        if (listener == null) return;
+        if (listener == null) {
+            return;
+        }
         listener = null;
         generation++;
-        if (queued != null) WORK.remove(queued);
+        if (queued != null) {
+            WORK.remove(queued);
+        }
         queued = null;
         WORK.execute(() -> {
             try { reader.close(); }

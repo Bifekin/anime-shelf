@@ -39,12 +39,23 @@ final class OcrDialog implements OcrSession.Listener {
     private String pendingCopy;
     private boolean selecting, useJapanese, closed, loading;
     private int active = -1;
+    private final OcrIndex.Entry saved;
+    private final int focus;
+    private final String term;
+    private final long revision;
 
     OcrDialog(ViewerActivity viewer, Models.MediaItem source) {
+        this(viewer, source, null, -1, "");
+    }
+    OcrDialog(ViewerActivity viewer, Models.MediaItem source, OcrIndex.Entry saved, int focus, String term) {
+        this.saved = saved;
+        this.focus = focus;
+        this.term = term;
+        revision = OcrLookup.revision();
         owner = viewer;
         item = source;
         ui = new SearchStyle(viewer);
-        session = new OcrSession(viewer, source, this);
+        session = new OcrSession(viewer, source, this, saved);
         dialog = new Dialog(owner);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         Window window = dialog.getWindow();
@@ -65,6 +76,10 @@ final class OcrDialog implements OcrSession.Listener {
         chinese = ui.action(top, "中文", () -> language(false));
         japanese = ui.action(top, "日文", () -> language(true));
         languages();
+        if (saved != null) {
+            chinese.setVisibility(View.GONE);
+            japanese.setVisibility(View.GONE);
+        }
         root.addView(top);
         hint = ui.text("", 13, ui.muted, false);
         hint.setPadding(0, ui.dp(6), 0, ui.dp(8));
@@ -92,12 +107,13 @@ final class OcrDialog implements OcrSession.Listener {
         owner.setImageTool(invalidate);
         AppLockManager.observeLock(invalidate, true);
         HiddenPrefs.observeVisibility(invalidate, true);
+        if (saved != null) OcrLookup.observe(invalidate, true);
         request(null, region);
     }
 
     private boolean current() {
         if (!closed && dialog.isShowing() && OcrAccess.sameVersion(owner.currentImage(item.id), item)
-                && !AppLockManager.needsUnlock(owner)) return true;
+                && (saved == null || revision == OcrLookup.revision()) && !AppLockManager.needsUnlock(owner)) return true;
         close();
         return false;
     }
@@ -107,6 +123,7 @@ final class OcrDialog implements OcrSession.Listener {
         closed = true;
         AppLockManager.observeLock(invalidate, false);
         HiddenPrefs.observeVisibility(invalidate, false);
+        if (saved != null) OcrLookup.observe(invalidate, false);
         session.close();
         clear();
         dialog.dismiss();
@@ -157,6 +174,10 @@ final class OcrDialog implements OcrSession.Listener {
         selecting = select;
         heading.setText(select ? "框选识别" : box == null ? "整图识别" : "选区识别");
         hint.setText(select ? "正在读取原图…" : "正在本机识别…");
+        if (saved != null) {
+            heading.setText(saved.japanese() ? "已识别文字 · 日文" : "已识别文字 · 中文");
+            hint.setText("正在核对原图…");
+        }
         body.setGravity(Gravity.CENTER);
         body.addView(spinner, new LinearLayout.LayoutParams(ui.dp(32), ui.dp(32)));
         action("取消", false, this::close);
@@ -241,10 +262,14 @@ final class OcrDialog implements OcrSession.Listener {
             else params.topMargin = ui.dp(8);
             body.addView(list, params);
             list.setAdapter(rows);
-            list.setSelection(0);
+            if (focus >= 0 && focus < result.size()) {
+                active = focus;
+                canvas.highlight(result.get(focus).box());
+            }
+            list.setSelection(Math.max(0, active));
         } else hint.setText("未识别到文字，可框选签名或对白再试");
         if (area != null) action("整图识别", false, () -> request(null, false));
-        action(area == null ? "框选识别" : "重新框选", !hasText, () -> request(null, true));
+        if (saved == null) action(area == null ? "框选识别" : "重新框选", !hasText, () -> request(null, true));
         if (hasText) action("复制全部", false, () -> copy(OcrSession.original(lines)));
         action("完成", hasText, this::close);
         resize(frame, split);
@@ -263,7 +288,7 @@ final class OcrDialog implements OcrSession.Listener {
         clear();
         hint.setText(message);
         action("关闭", false, this::close);
-        if (!selecting) action("框选识别", false, () -> request(null, true));
+        if (saved == null && !selecting) action("框选识别", false, () -> request(null, true));
         action("重试", true, () -> request(area, selecting));
         resize(null, false);
     }
@@ -312,7 +337,7 @@ final class OcrDialog implements OcrSession.Listener {
             }
             var line = getItem(i);
             TextView label = (TextView) row.getChildAt(0);
-            label.setText(line.text());
+            label.setText(term.isEmpty() ? line.text() : OcrSaved.mark(line.text(), term, ui.accent));
             boolean first = i == 0 || line.block() != getItem(i - 1).block();
             row.setPadding(0, ui.dp(first ? 6 : 1), 0, ui.dp(1));
             ui.surface(row, i == active ? ui.tint : owner.getColor(R.color.dialog_panel), 4, i == active ? ui.accent : 0);

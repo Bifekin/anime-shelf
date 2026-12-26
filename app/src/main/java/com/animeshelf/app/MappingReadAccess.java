@@ -55,7 +55,20 @@ final class MappingReadAccess {
     Set<Long> readable(Map<Long,String> uris){return readable(uris,null);}
 
     Set<Long> readable(Map<Long,String> uris,android.os.CancellationSignal signal){
-        if(uris.isEmpty()||!current())return Set.of();
+        return readable(uris,signal,false);
+    }
+
+    /** A caller purging private caches must distinguish a failed query from a revoked grant. */
+    Set<Long> readableStrict(Map<Long,String> uris,android.os.CancellationSignal signal){
+        return readable(uris,signal,true);
+    }
+
+    private Set<Long> readable(Map<Long,String> uris,android.os.CancellationSignal signal,boolean strict){
+        if(uris.isEmpty())return Set.of();
+        if(!current()){
+            if(strict)throw new IllegalStateException("图片权限已变化");
+            return Set.of();
+        }
         Set<Long> result=new HashSet<>();
         Map<Uri,Map<String,List<Long>>> limited=new HashMap<>();
         for(var entry:uris.entrySet()){
@@ -90,7 +103,7 @@ final class MappingReadAccess {
                 // One malformed or revoked URI must not suppress unrelated images.
             }
         }
-        limited.forEach((collection,ids)->readSelected(collection,ids,result,signal));
+        limited.forEach((collection,ids)->readSelected(collection,ids,result,signal,strict));
         return result;
     }
 
@@ -107,12 +120,15 @@ final class MappingReadAccess {
     }
 
     private void readSelected(Uri collection,Map<String,List<Long>> requested,Set<Long> result,
-                              android.os.CancellationSignal signal){
+                              android.os.CancellationSignal signal,boolean strict){
         String[] args=requested.keySet().toArray(new String[0]);
         String where="_id IN ("+BulkMetadataEdit.marks(args.length)+")";
         Set<Long> accepted=new HashSet<>();
         try(var rows=context.getContentResolver().query(collection,new String[]{"_id"},where,args,null,signal)){
-            if(rows==null)return;
+            if(rows==null){
+                if(strict)throw new IllegalStateException("图片授权暂时不可用");
+                return;
+            }
             while(rows.moveToNext()){
                 if(signal!=null)signal.throwIfCanceled();
                 List<Long> ids=requested.get(rows.getString(0));
@@ -122,6 +138,7 @@ final class MappingReadAccess {
             throw cancelled;
         }catch(RuntimeException unavailable){
             // No partial or cached results from a provider that failed during the read.
+            if(strict)throw new IllegalStateException("图片授权暂时不可用",unavailable);
             return;
         }
         result.addAll(accepted);

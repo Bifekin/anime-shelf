@@ -113,6 +113,7 @@ public abstract class BaseGalleryActivity extends Activity {
             if (!filesRegistered || isFinishing() || isDestroyed()) return;
             String action = intent.getAction();
             if ((getPackageName() + ".FILES_CHANGED").equals(action)) {
+                OcrLookup.schedule(getApplicationContext());
                 // A full file refresh also reloads the visible model badges.
                 modelChangeHandler.removeCallbacks(modelChangeTask);
                 onFilesChanged(intent.getLongExtra(StackRepository.EXTRA_CHANGE_SOURCE, 0L));

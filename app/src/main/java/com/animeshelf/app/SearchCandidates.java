@@ -38,6 +38,7 @@ final class SearchCandidates {
         this.db=db;this.signal=signal;this.limit=limit;
         term=request.term.trim();pattern=GlobalSearch.pattern(term);
         SearchSpec bounds=SearchSpec.parse(request.json());bounds.term="";
+        bounds.fields.remove(Category.IMAGE_TEXT);
         SmartRule.Sql part=bounds.active()?bounds.compile(db,signal):new SmartRule.Sql("1",List.of());
         scope=(request.legacy?GlobalSearch.live():(bounds.active()?"1=1":LibraryQuery.visibleMedia("all"))
                 +com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")

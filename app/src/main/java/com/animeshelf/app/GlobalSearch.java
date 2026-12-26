@@ -69,7 +69,8 @@ final class GlobalSearch {
         METADATA("媒体属性","匹配格式、分辨率、修改或拍摄日期、相机和镜头", "("+GlobalSearch.METADATA+")"+LIKE),
         STATUS("评分和状态","匹配星级、收藏、离线、类型和待保存状态", "("+GlobalSearch.STATUS+")"+LIKE),
         MODELS("模型名称（旧）","按旧版模型名称及识别记录匹配",null),
-        MODEL_FEATURES("模型特征","搜索已识别图片的特征原文和中文译名，无需先打标",null);
+        MODEL_FEATURES("模型特征","搜索已识别图片的特征原文和中文译名，无需先打标",null),
+        IMAGE_TEXT("图片内文字","仅搜索已保存的图片文字，按同一行连续匹配",null);
 
         static EnumSet<Category> regular(){
             return EnumSet.range(FILES,STATUS);
@@ -355,7 +356,7 @@ final class GlobalSearch {
         String bigramTerm=bigramCandidate!=null&&isBigramIndexUpToDate(db.getReadableDatabase())?bigramCandidate:null;
 
         // This compatibility API never requests content recognition or the new search index.
-        Category[] cats=EnumSet.complementOf(EnumSet.of(Category.MODEL_FEATURES)).toArray(new Category[0]);
+        Category[] cats=EnumSet.complementOf(EnumSet.of(Category.MODEL_FEATURES,Category.IMAGE_TEXT)).toArray(new Category[0]);
         List<CancellationSignal> childSignals=new ArrayList<>(cats.length);
         for(int i=0;i<cats.length;i++)childSignals.add(new CancellationSignal());
         List<Future<Integer>> futures=new ArrayList<>(cats.length);
@@ -471,8 +472,19 @@ final class GlobalSearch {
     }
 
     static LibraryQuery snapshotSubset(AppDatabase db,Collection<Long> ids,CancellationSignal signal,Set<Long> protectedIds){
+        return snapshotSubset(db,ids,signal,protectedIds,null);
+    }
+
+    static LibraryQuery snapshotSubset(AppDatabase db,Collection<Long> ids,CancellationSignal signal,
+                                       Set<Long> protectedIds,FeatureSearch features){
+        return snapshotSubset(db,ids,signal,protectedIds,features,false);
+    }
+
+    static LibraryQuery snapshotSubset(AppDatabase db,Collection<Long> ids,CancellationSignal signal,
+                                       Set<Long> protectedIds,FeatureSearch features,boolean onlyOcr){
         SQLiteDatabase sql=db.getWritableDatabase();
-        String token=(protectedIds.isEmpty()?"":protectedIds.size()==ids.size()?"features:":"mixed:")+UUID.randomUUID();
+        boolean ocr=features!=null&&features.ocrCount()>0;
+        String token=(ocr?"mixed:ocr:":protectedIds.isEmpty()?"":protectedIds.size()==ids.size()?"features:":"mixed:")+UUID.randomUUID();
         long now=System.currentTimeMillis();
         Set<Long> unique=new LinkedHashSet<>();
         if(ids!=null){
@@ -485,10 +497,11 @@ final class GlobalSearch {
             sql.delete("global_search_media","created<?",new String[]{Long.toString(now-SelectionStore.MAX_AGE)});
             if(!unique.isEmpty())saveMatches(sql,token,now,unique,signal);
             if(!unique.containsAll(protectedIds))throw new IllegalArgumentException("选区已变化");
-            if(token.startsWith("mixed:"))saveMatches(sql,token+"#model",now,protectedIds,signal);
+            if(token.startsWith("mixed:")&&!protectedIds.isEmpty())saveMatches(sql,token+"#model",now,protectedIds,signal);
             signal.throwIfCanceled();
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
+        if(ocr)OcrMatches.freeze(token,features,unique,onlyOcr);
         LibraryQuery query=new LibraryQuery();
         query.mode="globalSearch";
         query.rule=token;
@@ -497,6 +510,7 @@ final class GlobalSearch {
     }
 
     static void discardSnapshot(AppDatabase db,String token){
+        OcrMatches.discard(token);
         db.getWritableDatabase().delete("global_search_media","token IN (?,?)",new String[]{token,token+"#model"});
     }
 
@@ -504,6 +518,7 @@ final class GlobalSearch {
                                            String ftsTerm,String bigramTerm,CancellationSignal cancellation){
         checkCanceled(cancellation);
         if(category==Category.MODEL_FEATURES)throw new IllegalArgumentException("模型特征仅适用于全局实时搜索");
+        if(category==Category.IMAGE_TEXT)throw new IllegalArgumentException("图片内文字仅适用于全局实时搜索");
         if(category==Category.MODELS){
             String filter=models(term);
             return filter==null?null:new SmartRule.Sql(filter,Collections.emptyList());

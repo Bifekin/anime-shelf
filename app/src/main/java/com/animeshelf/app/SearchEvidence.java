@@ -87,6 +87,10 @@ final class SearchEvidence {
     private BitSet select(Category field,String value,CancellationSignal stop){
         long[] members=members(stop);
         var bits=new BitSet(members.length);
+        if(field==IMAGE_TEXT){
+            for(long id:features.ocrIds())set(bits,id);
+            return bits;
+        }
         if(field==MODEL_FEATURES){
             if(value==null){
                 for(int i=0;i<members.length;i++)if(features.hasModel(members[i]))bits.set(i);
@@ -124,7 +128,8 @@ final class SearchEvidence {
             var fields=fields();
             for(Category f:fields){
                 stop.throwIfCanceled();
-                int size=f==MODEL_FEATURES?features.modelCount():fields.size()==1?count:select(f,null,stop).cardinality();
+                int size=f==MODEL_FEATURES?features.modelCount():f==IMAGE_TEXT?features.ocrCount()
+                        :fields.size()==1?count:select(f,null,stop).cardinality();
                 if(size==0)continue;
                 sum+=size;
                 var row=new Row(f,null,f==FILES?"文件名包含 "+spec.term.trim():f.label,size);
@@ -139,7 +144,7 @@ final class SearchEvidence {
     private List<Category> fields(){return fields(spec);}
     private static List<Category> fields(SearchSpec spec){
         List<Category> fields=new ArrayList<>();
-        for(Category f:List.of(MODEL_FEATURES,TAGS,FILES,PATHS,METADATA,STATUS,MODELS,GROUPS,ALBUMS,SMART_ALBUMS))
+        for(Category f:List.of(IMAGE_TEXT,MODEL_FEATURES,TAGS,FILES,PATHS,METADATA,STATUS,MODELS,GROUPS,ALBUMS,SMART_ALBUMS))
             if(spec.fields.contains(f)&&(spec.legacy||!Category.entity(f)))fields.add(f);
         return fields;
     }
@@ -220,7 +225,7 @@ final class SearchEvidence {
             if(!Arrays.equals(ids,current))throw changed();
         }
         check();
-        var q=GlobalSearch.snapshotSubset(db,selected,stop,guarded);
+        var q=GlobalSearch.snapshotSubset(db,selected,stop,guarded,features,row.field==IMAGE_TEXT);
         try{
             stop.throwIfCanceled();check();
             q.sort=spec.sort;q.grouping=spec.grouping;q.ascending=spec.ascending;q.foldStacks=spec.fold;
@@ -240,6 +245,7 @@ final class SearchEvidence {
         }
         var bounds=SearchSpec.parse(spec.json());
         bounds.term="";
+        bounds.fields.remove(IMAGE_TEXT);
         SmartRule.Sql compiled;
         if(bounds.legacy){
             compiled=legacyBoundsSql(bounds,stop);
@@ -313,7 +319,7 @@ final class SearchEvidence {
         var args=new ArrayList<String>();
         for(Category field:fields(spec)){
             stop.throwIfCanceled();
-            if(field==MODEL_FEATURES)continue;
+            if(field==MODEL_FEATURES||field==IMAGE_TEXT)continue;
             if(field==TAGS){
                 long[] matchedTags=TagSearchIndex.matchingTagIds(db.getReadableDatabase(),word);
                 if(matchedTags.length>0){
@@ -418,7 +424,10 @@ final class SearchEvidence {
         String idArg=Long.toString(id);
         if(!spec.term.trim().isEmpty())for(Category field:fields()){
             stop.throwIfCanceled();
-            if(field==MODEL_FEATURES){
+            if(field==IMAGE_TEXT){
+                // Actual text is loaded by the secure preview pane only after a fresh grant check.
+                if(features!=null&&features.ocr!=null&&features.ocr.version(id)>0)reasons.add("图片内文字");
+            }else if(field==MODEL_FEATURES){
                 String why=features.explain(id,stop);
                 if(!why.isEmpty())reasons.add(why);
             }else if(field==TAGS){

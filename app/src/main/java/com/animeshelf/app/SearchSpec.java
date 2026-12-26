@@ -23,15 +23,22 @@ final class SearchSpec {
     final TreeMap<String,String> filters=new TreeMap<>();
     final EnumSet<Category> fields=Category.regular();
     boolean modelSearch(){return fields.contains(Category.MODEL_FEATURES)&&!term.trim().isEmpty();}
+    boolean hasOcr(){return fields.contains(Category.IMAGE_TEXT);}
+    boolean ocrSearch(){return hasOcr()&&!term.trim().isEmpty();}
+    boolean specialSearch(){return modelSearch()||ocrSearch();}
+    static final String OCR_LIVE_ONLY="图片内文字仅用于实时搜索，请先取消该字段";
     static final String LIVE_ONLY="模型特征仅用于实时搜索，请先取消该字段再保存或编辑组合条件";
     EnumSet<Category> choices(boolean album){
         var result=Category.regular();
         if(album)result.removeIf(Category::entity);
         else if(!legacy)result.add(Category.MODEL_FEATURES);
+        if(!album&&!legacy&&OcrEntry.available())result.add(Category.IMAGE_TEXT);
         if(fields.contains(Category.MODELS))result.add(Category.MODELS);
         return result;
     }
     String fieldLabel(){
+        if(hasOcr())return fields.size()==1?"仅图片内文字":fields.contains(Category.MODEL_FEATURES)
+                ?"含模型特征和图片内文字":"指定字段 · 含图片内文字";
         if(fields.contains(Category.MODEL_FEATURES))
             return fields.size()==1?"仅模型特征":"指定字段 · 含模型特征";
         if(fields.contains(Category.MODELS))
@@ -64,6 +71,7 @@ final class SearchSpec {
             s.fields.clear();
             JSONArray values=o.getJSONArray("fields");
             for(int i=0;i<values.length();i++)s.fields.add(Category.valueOf(values.getString(i)));
+            if(s.hasOcr()&&(s.legacy||!OcrEntry.available()))throw new IllegalArgumentException(OCR_LIVE_ONLY);
             if(s.legacy&&s.fields.contains(Category.MODEL_FEATURES))
                 throw new IllegalArgumentException("旧范围不支持模型特征，请先切换新版");
             JSONObject f=o.getJSONObject("filters");
@@ -97,7 +105,13 @@ final class SearchSpec {
         if(!active())return new SmartRule.Sql("0",List.of());
         if(signal==null)signal=new CancellationSignal();
         signal.throwIfCanceled();
-        if(modelSearch())return FeatureSearch.prepare(db,this,signal,null).sql;
+        if(specialSearch())return FeatureSearch.prepare(db,this,signal,null).sql;
+        if(hasOcr()&&fields.size()==1)return new SmartRule.Sql("0",List.of());
+        if(hasOcr()){
+            var ordinary=parse(json());
+            ordinary.fields.remove(Category.IMAGE_TEXT);
+            return ordinary.compile(db,signal,preview);
+        }
         if(legacy)return compileLegacy(db,signal);
         SmartRule tree=rule(db,true);
         SmartRule resolved=AlbumRules.draft(db,tree,parent>0?Long.valueOf(parent):null,0,signal);
@@ -189,6 +203,7 @@ final class SearchSpec {
     }
     SmartRule rule(AppDatabase db,boolean converting){
         if(converting&&modelSearch())throw new IllegalArgumentException(LIVE_ONLY);
+        if(converting&&hasOcr())throw new IllegalArgumentException(OCR_LIVE_ONLY);
         var rule=new SmartRule();
         List<Long> includeIds=new ArrayList<>(),excludeIds=new ArrayList<>();
         var tags=new SmartRule.Group();
@@ -318,7 +333,7 @@ final class SearchSpec {
     }
     List<Long> raw(AppDatabase db,CancellationSignal cancel){
         // A fresh feature request checks permissions while collecting the complete distinct set.
-        if(modelSearch())return FeatureSearch.prepare(db,this,cancel,null).raw(cancel);
+        if(specialSearch())return FeatureSearch.prepare(db,this,cancel,null).raw(cancel);
         var q=query();q.searchSignal=cancel;
         var part=q.where(db);
         var ids=new ArrayList<Long>();

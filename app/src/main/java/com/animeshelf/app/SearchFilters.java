@@ -54,6 +54,7 @@ final class SearchFilters {
         this.host=host;ui=new SearchStyle(host);
         draft=new SearchDraft(state==null?committed:SearchSpec.parse(state.getString("draft")));
         if(state!=null){
+            draft.spec.term=committed.term;
             Bundle pending=state.getBundle("pending");
             if(pending!=null)for(String key:pending.keySet())draft.pending.put(key,pending.getString(key));
             target=state.getString("expanded");
@@ -158,7 +159,10 @@ final class SearchFilters {
 
     void save(Bundle state){
         state.putBoolean("displayOnly",display);
-        state.putString("draft",draft.spec.json());state.putString("expanded",expanded);
+        // The keyword belongs to the search window, never to this filter dialog.
+        SearchSpec settings=SearchSpec.parse(draft.spec.json());
+        settings.term="";
+        state.putString("draft",settings.json());state.putString("expanded",expanded);
         state.putBoolean("more",more);state.putInt("scroll",scroll.getScrollY());
         Bundle pending=new Bundle();draft.pending.forEach(pending::putString);
         state.putBundle("pending",pending);editors.save(state);

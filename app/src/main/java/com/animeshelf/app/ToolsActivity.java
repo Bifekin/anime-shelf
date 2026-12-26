@@ -381,6 +381,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         button(R.string.settings_large_files,getString(R.string.settings_large_files_hint),()->openFilter("large",getString(R.string.settings_large_files_title)));
     }
     private void models(){
+        if(OcrEntry.available())button("图片文字识别","选择范围，离线识别并搜索图片中的文字",()->OcrEntry.tasks(this));
         modelRow=detail(R.string.settings_model_management,getString(R.string.settings_model_management_hint),
                 ()->startActivity(new Intent(this,ModelManagementActivity.class)),v->modelDetail=v);
         button("Haruka Base 448 翻译词典","中查英 / 英查中 · 离线双语标签词典查询",

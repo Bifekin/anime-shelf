@@ -48,6 +48,10 @@ public final class PerformanceBudget {
         if (activeUntil-now<400L) activeUntil=now+600L;
     }
 
+    static boolean browsing() {
+        return mode==Mode.BROWSE && SystemClock.uptimeMillis()<activeUntil;
+    }
+
     static void trim(int level) {
         if (level!=ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && level>=ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE)
             trimUntil=SystemClock.uptimeMillis()+15_000L;

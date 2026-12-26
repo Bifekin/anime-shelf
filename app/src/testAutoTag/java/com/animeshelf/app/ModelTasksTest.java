@@ -186,6 +186,12 @@ public class ModelTasksTest {
             click(root,"继续任务");ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
             settle();Intent retry=Shadows.shadowOf((Application)context).getNextStartedService();
             assertNotNull(retry);assertEquals(AssistScanService.class.getName(),retry.getComponent().getClassName());assertEquals(spec,retry.getStringExtra("spec"));
+            // Robolectric records the intent but does not dispatch onStartCommand.
+            String reservation=ModelGate.claim(retry);
+            try {
+                assertNotNull(reservation);
+                assertNull(ModelGate.claim(retry));
+            } finally { ModelGate.release(reservation); }
             click(root,"删除任务");ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();settle();
             assertEquals(0,tasks.count());assertEquals(1,tasks.list(false,0,20).size());
         }

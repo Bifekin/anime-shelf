@@ -82,6 +82,24 @@ final class OcrAccess {
         if (!initial.equals(verify(context))) throw new IOException(CHANGED);
     }
 
+    String stamp() { return encode(initial); }
+    // For direct files the page has already checked the library row and active grants.
+    // Content URIs still need a descriptor: the provider may return a different file.
+    static boolean lookupStamp(Context context, MediaItem item, String expected) {
+        try {
+            if (!item.uri.startsWith("file:")) return expected.equals(check(context,item).stamp());
+            File file = new File(item.path);
+            if (!file.equals(new File(Uri.parse(item.uri).getPath())) || HiddenStorage.isHiddenPath(file)
+                    || HiddenStorage.isHiddenRelativePath(item.relativePath) || TrashPurger.trashPath(item.path)
+                    || new File(file.getParentFile(),VaultRepository.HEADER).exists()) return false;
+            return expected.equals(encode(stamp(Os.lstat(item.path),0)));
+        } catch (Exception denied) { return false; }
+    }
+    private static String encode(Stamp s) {
+        return s.device + ":" + s.inode + ":" + s.bytes + ":" + s.seconds + ":" + s.nanos
+                + ":" + s.changedSeconds + ":" + s.changedNanos + ":" + s.generation;
+    }
+
     /** Check the descriptor the decoder actually opened, before it reads any bytes. */
     void requireSameFile(FileDescriptor descriptor) throws IOException {
         try {
@@ -100,7 +118,8 @@ final class OcrAccess {
     private Stamp verify(Context context) throws IOException {
         try {
             AppDatabase db = AppDatabase.get(context);
-            if (AppLockManager.needsUnlock(context) || db.fileEpoch() != epoch || !live(db))
+            if (AppLockManager.needsUnlock(context) || db.fileEpoch() != epoch || !live(db)
+                    || OcrLookup.revoked(db, source.id))
                 throw new AccessFailure(CHANGED);
             // A selected-photo grant can change its subset without changing permission flags.
             if (!grants.readable(Map.of(source.id, source.uri)).contains(source.id))

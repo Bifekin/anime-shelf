@@ -35,6 +35,7 @@ final class OcrDecoder {
         final int width, height; // Full-resolution upright coordinate space.
         final RectF bounds;       // Decoded rectangle in that space, normalized.
         final String path;
+        boolean low;
 
         Frame(Bitmap bitmap, int width, int height, RectF bounds, String path) {
             this.bitmap = bitmap;
@@ -78,6 +79,7 @@ final class OcrDecoder {
             try (FileInputStream stream = new ParcelFileDescriptor.AutoCloseInputStream(file)) {
                 verify(access, stream);
                 frame = decodeFile(stream, region, edge);
+                frame.low = edge < maxEdge;
                 verify(access, stream);
             }
             Frame result = frame;

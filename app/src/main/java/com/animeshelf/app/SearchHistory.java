@@ -110,7 +110,7 @@ final class SearchHistory {
         return s.term.trim().toLowerCase(Locale.ROOT)+"\n"+s.fields+"\n"+s.filters+"\n"+s.legacy+"|"+s.parent+"|"+s.advanced;
     }
     void record(SearchSpec s){
-        if(!enabled||HiddenPrefs.showHiddenInApp()||!s.active())return;
+        if(!enabled||s.hasOcr()||HiddenPrefs.showHiddenInApp()||!s.active())return;
         String query=s.json(),key=identity(query);
         recent.removeIf(row->identity(row.query).equals(key));
         recent.add(0,new Entry(s.term.trim(),query,false));
@@ -118,7 +118,7 @@ final class SearchHistory {
         persist();
     }
     void save(Entry old,String name,SearchSpec s){
-        if(HiddenPrefs.showHiddenInApp()||!s.active())return;
+        if(s.hasOcr()||HiddenPrefs.showHiddenInApp()||!s.active())return;
         saved.remove(old);
         saved.add(0,old==null?new Entry(name,s.json(),false):old.update(name,s.json(),old.pinned));
         persist();record(s);

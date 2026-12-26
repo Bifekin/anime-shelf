@@ -101,6 +101,11 @@ final class SelectionActions {
         });
         menu.add(1,7,2,"详情").setEnabled(hasAny);
         menu.add(1,8,3,"在文件夹中显示").setEnabled(single);
+        if(OcrEntry.available()&&canEdit&&(!canRestore||canHide))
+            menu.add(1,51,4,"识别图片文字").setOnMenuItemClickListener(item->{
+                OcrEntry.selection(a,ids,q);
+                return true;
+            });
         menu.add(2,1,10,"移动").setEnabled(hasAny);
         menu.add(2,0,11,"复制").setEnabled(hasAny);
         menu.add(2,9,12,"裁剪").setEnabled(single&&canEdit);

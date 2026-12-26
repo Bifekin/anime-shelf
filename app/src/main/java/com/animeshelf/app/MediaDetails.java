@@ -107,7 +107,7 @@ final class MediaDetails {
             Models.MediaItem item=db.getMedia(id);
             if(item==null)throw new IOException(activity.getString(R.string.details_unreadable));
             if(item.stackId>0&&scope.foldStacks){
-                boolean model=scope.rule.startsWith("live:")&&SearchSpec.parse(scope.rule.substring(5)).modelSearch();
+                boolean model=scope.rule.startsWith("live:")&&SearchSpec.parse(scope.rule.substring(5)).specialSearch();
                 if(model&&request!=null)scope.feature=request.features;
                 if(!model||scope.feature!=null)try{
                     item.stackVisibleCount=scope.stackCounts(db,List.of(item.stackId)).getOrDefault(item.stackId,1);
@@ -396,7 +396,7 @@ final class MediaDetails {
                 if(result==null||stop.isCanceled()||!anchor.isAttachedToWindow()||!viewer.showingSearchItem(mediaId)||!evidence.active())return;
                 var spec=evidence.spec;var ui=new SearchStyle(viewer);
                 var section=card(viewer);
-                section.addView(cardHeading(viewer,"本次搜索命中"+(spec.term.isBlank()?"":" · "+spec.term.trim())));
+                section.addView(cardHeading(viewer,"本次搜索命中"+(spec.hasOcr()||spec.term.isBlank()?"":" · "+spec.term.trim())));
                 if(SearchEvidence.STACK_SIBLING.equals(result)){
                     section.addView(ui.text(result,14,ui.muted,false));
                 }else if(!result.isEmpty()){

@@ -269,11 +269,22 @@ public final class LibraryQuery {
                 else w+=" AND "+AutoTagStore.LIVE+" AND "+AssistStore.cached(engine);
                 break;
             case "globalSearch":
+                if(rule.startsWith("private:")){
+                    LibraryQuery original=OcrMatches.resolve(rule);
+                    var source=LibraryQuery.parse(original.json());
+                    source.matchedStack=matchedStack;
+                    source.feature=original.feature;
+                    source.searchSignal=searchSignal;
+                    source.foldStacks=foldStacks;
+                    return source.where(db,inheritState,compilingSource,byId,false);
+                }
+                if(rule.startsWith("mixed:ocr:")&&!OcrMatches.active(rule))
+                    return new GlobalSearch.IdFilter("0",List.of());
                 if(rule.startsWith("live:")){
                     if(db==null)throw new IllegalArgumentException("实时搜索需要图库");
                     SearchSpec spec=SearchSpec.parse(rule.substring(5));
                     SmartRule.Sql search;
-                    if(spec.modelSearch()){
+                    if(spec.specialSearch()){
                         if(feature==null)feature=FeatureSearch.prepare(db,spec,
                                 searchSignal==null?new android.os.CancellationSignal():searchSignal,featureProgress);
                         else feature.check();

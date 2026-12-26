@@ -187,7 +187,7 @@ final class SearchEditors {
         SearchStyle.radioGroup(stacks,ui.title("stack"));
     }
     String fieldSummary(){
-        if(spec.fields.contains(GlobalSearch.Category.MODEL_FEATURES)||spec.fields.contains(GlobalSearch.Category.MODELS))
+        if(spec.hasOcr()||spec.fields.contains(GlobalSearch.Category.MODEL_FEATURES)||spec.fields.contains(GlobalSearch.Category.MODELS))
             return spec.fieldLabel();
         StringJoiner join=new StringJoiner(" · ");
         for(var value:spec.fields)join.add(value.label);
@@ -201,6 +201,7 @@ final class SearchEditors {
     private void fields(LinearLayout box){
         SearchWrap wrap=choices(box);wrap.setTag("fieldChoices");
         for(var value:spec.choices(false)){
+            if(value==GlobalSearch.Category.IMAGE_TEXT&&!host.allowOcrField())continue;
             CheckBox chip=new CheckBox(host);
             chip.setButtonDrawable(null);chip.setStateListAnimator(null);
             chip.setText(value.label);chip.setTextSize(13);chip.setGravity(Gravity.CENTER);
@@ -231,9 +232,11 @@ final class SearchEditors {
             wrap.addView(chip,new LinearLayout.LayoutParams(-2,-2));
         }
 
-        TextView tip=ui.text(spec.legacy?"长按只选该字段，再次长按恢复常规字段。切换新版后可查模型特征。"
-                :"可多选。长按只选一项，再长按恢复常规字段。\n模型特征查原文和中文译名，无需先打标。",
-                12,ui.muted,false);
+        String help=spec.legacy?"长按只选该字段，再次长按恢复常规字段。切换新版后可查模型特征。"
+                :"可多选。长按只选一项，再长按恢复常规字段。\n模型特征查原文和中文译名，无需先打标。";
+        if(!spec.legacy&&host.allowOcrField())
+            help+="\n图片内文字仅查已识别的同一行，不记录搜索历史。";
+        TextView tip=ui.text(help,12,ui.muted,false);
         tip.setPadding(0,ui.dp(6),0,ui.dp(2));
         box.addView(tip);
     }
