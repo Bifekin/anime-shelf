@@ -9,12 +9,23 @@ import com.animeshelf.app.Integrity.Orphan;
 import com.animeshelf.app.Integrity.Row;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /** Explicit single-folder inspection. Callers verify the scope before and after the
  * pass and commit provisional records only if this method completes normally. */
 final class IntegrityOrphans {
+    private static final int MAX_CANDIDATES=8192;
+
+    static final class Stats {
+        long reads,bytes;
+    }
+
+    static final class Limit extends IllegalStateException {
+        Limit(String reason) { super(reason); }
+    }
+
     private IntegrityOrphans() {}
 
     static void inspect(Context context, Control control, Row anchor, boolean deep, Consumer<Orphan> found) {
@@ -23,11 +34,17 @@ final class IntegrityOrphans {
 
     static void inspect(Context context, Control control, Row anchor, boolean deep, Predicate<String> wanted,
                         Consumer<Orphan> found) {
+        inspect(context,control,anchor,deep,wanted,found,null);
+    }
+
+    static void inspect(Context context, Control control, Row anchor, boolean deep, Predicate<String> wanted,
+                        Consumer<Orphan> found, Stats stats) {
         control.check();
         if (anchor==null || anchor.busy() || anchor.offline() || anchor.folder().isEmpty())
             throw new IllegalStateException();
-        try (var disk=new IntegrityDisk(context,control,id->false)) {
-            disk.mode(deep,true);
+        var disk=new IntegrityDisk(context,control,id->false);
+        try (disk) {
+            disk.mode(deep,stats==null);
             var dir=new IntegrityDirectory(context,control,anchor,id->false);
             if (dir.location.uri!=null) {
                 var uri=dir.location.uri;
@@ -40,6 +57,9 @@ final class IntegrityOrphans {
             if (image==null) throw new IOException();
             var original=dir.stamp(image);
             if (!IntegrityDisk.sourceMatches(anchor,original)) throw new IOException();
+            // Establish the full candidate budget before opening any XML. Reaching
+            // this cap must not discard unrelated media findings.
+            var candidates=new ArrayList<IntegrityDirectory.Entry>();
             for (var file:dir.entries()) {
                 control.check();
                 String name=file.name;
@@ -50,14 +70,41 @@ final class IntegrityOrphans {
                 // A second extension may indicate a legacy full-name sidecar even
                 // when an unsupported or no-longer-mounted original is absent.
                 if (stem.isEmpty() || stem.indexOf('.')>=0) continue;
-                if (wanted.test(dir.locationKey(file))) found.accept(disk.orphan(dir,file,deep));
+                if (!wanted.test(dir.locationKey(file))) continue;
+                if (candidates.size()>=MAX_CANDIDATES)
+                    throw new Limit("疑似未配对候选超过 8,192 份上限");
+                candidates.add(file);
+            }
+            var stamps=new ArrayList<RestoreSidecars.Stamp>(candidates.size());
+            for (var file:candidates) {
+                control.check();
+                stamps.add(dir.stamp(file));
+            }
+            for (int i=0;i<candidates.size();i++) {
+                control.check();
+                found.accept(disk.orphan(dir,candidates.get(i),stamps.get(i),deep));
+            }
+            // A same-name replacement of an earlier file need not change the
+            // directory clock. Revalidate the short-lived evidence before publishing.
+            if (dir.location.file!=null) {
+                for (int i=0;i<candidates.size();i++) {
+                    control.check();
+                    if (!stamps.get(i).equals(dir.stamp(candidates.get(i)))) throw new IOException();
+                }
             }
             if (!original.equals(dir.stamp(image))) throw new IOException();
             dir.confirmOwners();
         } catch (OperationCanceledException | IntegrityScan.Invalid stop) {
             throw stop;
+        } catch (IntegrityDirectory.Limit e) {
+            throw new Limit("目录超过完整枚举上限，未配对检查未完成");
         } catch (IOException | SecurityException | java.nio.file.DirectoryIteratorException unavailable) {
             throw new IllegalStateException();
+        } finally {
+            if (stats!=null) {
+                stats.reads+=disk.reads();
+                stats.bytes+=disk.bytes();
+            }
         }
     }
 }

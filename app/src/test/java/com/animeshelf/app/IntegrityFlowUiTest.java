@@ -165,6 +165,47 @@ public class IntegrityFlowUiTest {
         Files.write(new File(f.directory,name+".xmp").toPath(),XmpCodec.write(null,Set.of("星空"),5,true));
     }
 
+    @Test public void externallyRestoredPhotoStaysOnScreenUntilReturnAndOnlyItLeavesSelection() throws Exception {
+        var f=new LibraryDatabaseTest();
+        f.setup();
+        var session=IntegritySession.get(f.context);
+        try (var host=Robolectric.buildActivity(IntegrityActivity.class).setup()) {
+            var m=f.media("fixed.png");
+            f.db.getWritableDatabase().execSQL("UPDATE media SET date_modified=? WHERE id=?",
+                    new Object[]{new File(m.path).lastModified(),m.id});
+            f.db.setRating(m.id,3);
+            assertTrue(new SidecarManager(f.context,f.db).exportById(m.id));
+            File side=new File(f.directory,"fixed.xmp");
+            byte[] saved=Files.readAllBytes(side.toPath());
+            Files.delete(side.toPath());
+            conflict(f,"other");
+            var root=host.get().getWindow().getDecorView();
+            var results=list(root);
+            session.start(Scope.all(),true);
+            await("two findings",()->session.progress().phase()==Phase.DONE && results.getCount()==4);
+            int focus=((Issue)results.getItemAtPosition(1)).id()==m.id ? 1 : 2;
+            results.getOnItemLongClickListener().onItemLongClick(results,results.getChildAt(focus),focus,0);
+            results.performItemClick(results.getChildAt(3-focus),3-focus,0);
+            click(root,"核对已选 2");
+            await("explicit detail",()->ShadowAlertDialog.getLatestAlertDialog()!=null
+                    && ShadowAlertDialog.getLatestAlertDialog().isShowing());
+            var panel=ShadowAlertDialog.getLatestAlertDialog().getWindow().getDecorView();
+            Files.write(side.toPath(),saved);
+            var button=SettingsLayoutTest.text(panel,"复查此项");
+            assertNotNull(button);
+            button.performClick();
+            button.performClick();
+            await("one resolved",()->SettingsLayoutTest.text(panel,"已解决 · 已从清单移除")!=null);
+            assertNull(SettingsLayoutTest.text(panel,"other.png"));
+            assertNull(SettingsLayoutTest.text(panel,"处理此项"));
+            assertEquals(1,session.progress().issues());
+            assertArrayEquals(saved,Files.readAllBytes(side.toPath()));
+            click(panel,"返回清单");
+            await("keep other selection",()->results.getCount()==3 && SettingsLayoutTest.text(root,"核对已选 1")!=null);
+            assertEquals("other.png",((Issue)results.getItemAtPosition(1)).title());
+        } finally { session.invalidate(); f.close(); }
+    }
+
     @Test public void resolvingTheFirstSelectionKeepsTheSecondPageAndRequiresAnotherDecision() throws Exception {
         var f=new LibraryDatabaseTest();
         f.setup();

@@ -32,6 +32,7 @@ public final class IntegrityActivity extends BaseGalleryActivity {
     private ListView list;
     private final Issues rows = new Issues();
     private int returnRow = -1, returnTop;
+    private long returnAnchor;
     private final Runnable changed = this::onSessionChanged;
     private Dialog dialog;
     private boolean visible, loadingPage;
@@ -145,7 +146,10 @@ public final class IntegrityActivity extends BaseGalleryActivity {
         else if (!draft.folder.isEmpty()) {
             draft.folder="";
             draft.page=0;
-            if (draft.review!=null) draft.review.firstRow=0;
+            if (draft.review!=null) {
+                draft.review.firstRow=0;
+                draft.review.anchor=0;
+            }
         }
         namedReport = null;
     }
@@ -218,6 +222,7 @@ public final class IntegrityActivity extends BaseGalleryActivity {
         if (draft.review!=null) {
             returnRow=draft.review.firstRow;
             returnTop=draft.review.top;
+            returnAnchor=draft.review.anchor;
         }
         render(session.progress());
         if (draft.review!=null && !loadingPage) {
@@ -337,7 +342,7 @@ public final class IntegrityActivity extends BaseGalleryActivity {
                 draft.scope = new Scope(s.kind(), s.key(), s.recursive(), s.ids(), s.label(), s.deep(), include);
                 refresh();
             });
-            if (s.orphans()) notice("仅核对有入库图片且可完整读取的当前目录。疑似孤立文件只能查看。", ui.muted);
+            if (s.orphans()) notice("仅核对有入库图片且可完整读取的当前目录。疑似未配对的文件只能查看。", ui.muted);
         }
     }
 
@@ -472,29 +477,42 @@ public final class IntegrityActivity extends BaseGalleryActivity {
             case STOPPED -> "检查已停止";
             default -> p.recheck() ? "复查完成" : "检查完成";
         };
+        Extras extra=p.extras();
+        if (p.phase()==Phase.DONE && (p.blocked()>0 || extra.incomplete()))
+            title+=" · 部分未核实";
         heading((p.recheck() ? "仅上次异常 · " : "上一轮 · ") + title);
         notice(scopeOf(p) + (p.time() > 0 ? "\n" + Ui.date(p.time()) : ""), ui.muted);
         if (!TextUtils.isEmpty(p.message())) notice(p.message(), ui.ink);
         if (p.total() >= 0) {
             notice("已检查 " + Ui.integer(p.processed()) + " / " + Ui.integer(p.total()) + " 张"
                     + (p.standard() ? (ui.large || ui.narrow ? "\n" : " · ")
-                    + Ui.integer(p.files()) + " 份 XMP" : ""), ui.ink);
+                    + "检查时发现 " + Ui.integer(p.files()) + " 份 XMP" : ""), ui.ink);
             var grid = TagUi.column(this);
             grid.setBackground(ui.shape(ui.tone, 5, 0));
             grid.setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(6));
-            header.addView(grid);
-            if (p.standard()) {
-                metric(grid, "逐项核实", p.verified(), SettingsUi.doneColor(this));
-                metric(grid, "仅状态未变", p.unchanged(), ui.ink);
-            }
             metric(grid, "需要核对", p.review(), SettingsUi.dangerColor(this));
             metric(grid, "暂无法检查", p.blocked(), SettingsUi.skippedColor(this));
             metric(grid, "待保存", p.pending(), ui.ink);
             metric(grid, "待确认", p.unknown(), ui.ink);
-            metric(grid, p.standard() ? "无需侧车" : "记录无异常", p.normal(), ui.ink);
             metric(grid, "尚未检查", Math.max(0, p.total() - p.processed()), ui.ink);
+            if (p.standard()) {
+                metric(grid, "逐项核实", p.verified(), SettingsUi.doneColor(this));
+                metric(grid, "仅状态未变", p.unchanged(), ui.ink);
+            }
+            metric(grid, p.standard() ? "无需侧车" : "记录无异常", p.normal(), ui.ink);
+            if (grid.getChildCount()>0) header.addView(grid);
             if (p.unchanged() > 0) notice("仅状态未变的 XMP 大小和时间相同，未逐项核实。", ui.muted);
         }
+        if (extra.relations()>0 || extra.orphans()>0) {
+            String relations=extra.relations()>0 ? "图库关系异常 " + Ui.integer(extra.relations()) + " 项" : "";
+            String orphans=extra.orphans()>0 ? "疑似未配对 XMP " + Ui.integer(extra.orphans()) + " 份" : "";
+            String separator=ui.large || ui.narrow ? "\n" : " · ";
+            notice(relations + (!relations.isEmpty() && !orphans.isEmpty() ? separator : "") + orphans,ui.ink);
+        }
+        if (extra.limited()>0) notice("其中 " + Ui.integer(extra.limited()) + " 份正文未核实，详见清单。",
+                SettingsUi.skippedColor(this));
+        if (!extra.directoryNote().isEmpty()) notice(extra.directoryNote()+"。请核对目录范围和访问权限后重试。",
+                SettingsUi.skippedColor(this));
         if (p.issues() <= 0) return;
         var row = ui.row();
         var heading = ui.text("问题清单 · " + Ui.integer(p.issues()), 15, ui.ink, true);
@@ -512,6 +530,7 @@ public final class IntegrityActivity extends BaseGalleryActivity {
     }
 
     private void metric(LinearLayout grid, String label, int count, int color) {
+        if (count==0) return;
         int n = grid.getChildCount();
         LinearLayout pair = n == 0 ? null : (LinearLayout) grid.getChildAt(n - 1);
         if (pair == null || pair.getChildCount() >= 2 || ui.large || ui.narrow) {
@@ -521,7 +540,7 @@ public final class IntegrityActivity extends BaseGalleryActivity {
         var line = ui.row();
         line.setPadding(0, ui.dp(4), 0, ui.dp(4));
         line.addView(ui.text(label, 13, ui.muted, false), Ui.lp(0, -2, 1));
-        line.addView(ui.text(Ui.integer(count), 14, count > 0 ? color : ui.muted, true));
+        line.addView(ui.text(Ui.integer(count), 14, color, true));
         var lp = Ui.lp(0, -2, 1);
         if (pair.getChildCount() > 0) lp.setMarginStart(ui.dp(18));
         pair.addView(line, lp);
@@ -562,7 +581,16 @@ public final class IntegrityActivity extends BaseGalleryActivity {
         if (page.more())
             ui.footerAction(pager, "下一页", false, () -> { draft.page++; loadPage(true); });
         if (returnRow >= 0) {
+            // Resolving a selection before the visible row can shift an entire page.
+            if (returnAnchor!=0) {
+                for (int i=0;i<page.items().size();i++)
+                    if (page.items().get(i).id()==returnAnchor) {
+                        returnRow=list.getHeaderViewsCount()+i;
+                        break;
+                    }
+            }
             list.setSelectionFromTop(Math.min(returnRow, page.items().size()), returnTop);
+            returnAnchor=0;
             returnRow = -1;
         } else if (jump) list.setSelection(page.items().isEmpty() ? 0 : 1);
     }
@@ -591,11 +619,11 @@ public final class IntegrityActivity extends BaseGalleryActivity {
         if (session.progress().standard()) {
             radioFilters(body, options, selected, "XMP 问题", new String[][]{
                     {"OPTIONAL","可选整理"}, {"MISSING","XMP 缺失"}, {"DUAL","双份 XMP"},
-                    {"SHARED","共享 XMP"}, {"INVALID","无法解析"}, {"LEGACY","旧命名"},
+                    {"SHARED","共享 XMP"}, {"EMPTY","空文件"}, {"INVALID","无法解析"}, {"LEGACY","旧命名"},
                     {"PARTIAL","字段不全"}, {"DIFFERENT","标注不一致"}, {"CHANGED","摘要变化"}
             });
             if (session.progress().scope().orphans()) {
-                radioFilters(body, options, selected, "目录核对", new String[][]{{"ORPHAN","疑似孤立"}});
+                radioFilters(body, options, selected, "目录核对", new String[][]{{"ORPHAN","疑似未配对"}});
             }
         }
         var scroll = new android.widget.ScrollView(this);
@@ -688,6 +716,8 @@ public final class IntegrityActivity extends BaseGalleryActivity {
     private void showReview(IntegrityReviewQueue queue, Issue first) {
         if (queue!=draft.review) {
             queue.firstRow=list.getFirstVisiblePosition();
+            if (queue.firstRow>0 && queue.firstRow<list.getCount()
+                    && list.getItemAtPosition(queue.firstRow) instanceof Issue item) queue.anchor=item.id();
             queue.top=list.getChildCount()>0 ? list.getChildAt(0).getTop() : 0;
             draft.review=queue;
         }
@@ -700,7 +730,7 @@ public final class IntegrityActivity extends BaseGalleryActivity {
         if (queue!=draft.review || !ready()) return;
         dialog=null;
         draft.review=null;
-        if (queue.selected) {
+        if (!draft.picks.isEmpty()) {
             for (int i=0;i<queue.items.size();i++)
                 if (queue.solved(i)) draft.picks.remove(queue.items.get(i).id());
         }
@@ -708,6 +738,7 @@ public final class IntegrityActivity extends BaseGalleryActivity {
         draft.page=Math.min(draft.page,Math.max(0,session.progress().issues()-1)/IntegrityFindings.PAGE);
         returnRow=queue.firstRow;
         returnTop=queue.top;
+        returnAnchor=queue.anchor;
         refresh();
     }
 
@@ -715,7 +746,8 @@ public final class IntegrityActivity extends BaseGalleryActivity {
         dialog = new GalleryDialogBuilder(this).setTitle("元数据完整性检查")
                 .setMessage("快速检查核对图库记录。标准检查核对目录及有疑点的 XMP。深度检查会读取每份可核实的 XMP。"
                         + "\n\n隐藏、排除、回收站及保险箱内容不参与检查。仅在单个已授权的非根目录可选查找未配对 XMP，不含子目录。"
-                        + "\n\n点一项可连续核对本页，长按可跨页选择图片。核实一致后进入下一项，跳过保留问题。关闭后未解决的选项仍会保留。复查异常仅重查上轮清单。"
+                        + "\n\n打开详情只查看。复查此项会更新当前图片的状态，已解决时移出清单，不会写入或自动跳转。复查异常只核对上轮尚未解决的项目，标准和深度检查会重新读取可核实的异常 XMP。"
+                        + "\n\n长按可跨页选择图片。确认处理并核实一致后进入下一项，跳过保留问题。关闭后未解决的选项仍会保留。"
                         + "\n\n检查只读。只有点「处理此项」并确认才会更改当前图片的标注。共享、双份或归属不明的 XMP 只供核对。检查无法替代备份。")
                 .setPositiveButton("知道了", null).show();
     }
@@ -756,17 +788,19 @@ public final class IntegrityActivity extends BaseGalleryActivity {
             row.setBackgroundColor(checked ? ui.tint : Color.TRANSPARENT);
             var group = (LinearLayout) row.getChildAt(1);
             boolean blocked = item.state() == State.BLOCKED;
-            ((TextView)group.getChildAt(0)).setText(blocked ? "暂无法检查" : item.title());
+            boolean relation=IntegrityRelationReview.isRelation(item.id());
+            ((TextView)group.getChildAt(0)).setText(blocked && (item.flags()&Flag.ORPHAN)==0 ?
+                    "暂无法检查" : item.title());
             var code = (TextView) group.getChildAt(1);
-            code.setText(IntegrityReviewUi.reasons(item));
+            code.setText(relation && !item.detail().isEmpty() ? item.detail() : IntegrityReviewUi.reasons(item));
             code.setTextColor(switch (item.state()) {
                 case BLOCKED -> SettingsUi.skippedColor(IntegrityActivity.this);
                 case REVIEW -> SettingsUi.dangerColor(IntegrityActivity.this);
                 default -> ui.accent;
             });
             var path = (TextView) group.getChildAt(2);
-            path.setVisibility(blocked || TextUtils.isEmpty(item.folder()) ? View.GONE : View.VISIBLE);
-            path.setText(blocked ? "" : item.folder());
+            path.setVisibility(blocked || relation || TextUtils.isEmpty(item.folder()) ? View.GONE : View.VISIBLE);
+            path.setText(blocked || relation ? "" : item.folder());
             return row;
         }
     }

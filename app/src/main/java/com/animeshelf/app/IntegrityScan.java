@@ -25,10 +25,11 @@ final class IntegrityScan implements AutoCloseable {
     private boolean relationsDone;
     private final Set<IntegrityRelations.Target> targets=new LinkedHashSet<>();
     private Set<IntegrityRelations.Target> retryTargets;
+    private IntegrityRelationReview relations;
     private IntegrityFolderReview folderReview;
     private final IntegrityDisk.Coverage coverage=new IntegrityDisk.Coverage();
     private int processed;
-    long files, reads, listings;
+    long files, reads, bytes, listings;
     private long nextTick;
     private String stage = "正在确定检查范围";
     private IntegrityScan previous;
@@ -58,7 +59,9 @@ final class IntegrityScan implements AutoCloseable {
                 count(State.BLOCKED),count(State.REVIEW),count(State.PENDING),count(State.VERIFIED),
                 count(State.UNCHANGED),count(State.UNKNOWN),count(State.NORMAL),findings.count(),
                 files,phase==Phase.DONE || phase==Phase.STOPPED || phase==Phase.FAILED
-                        ? System.currentTimeMillis() : 0, message);
+                        ? System.currentTimeMillis() : 0, message,
+                folderReview==null ? new Extras(targets.size(),0,0,"")
+                        : new Extras(targets.size(),folderReview.count(),folderReview.limited(),folderReview.reason()));
     }
 
     private int count(State s) { return counts[s.ordinal()]; }
@@ -103,21 +106,27 @@ final class IntegrityScan implements AutoCloseable {
             stage="正在核对图库关系";
             publish(true);
             var structural=new LinkedHashSet<IntegrityRelations.Target>();
-            library.inspectTargets(scope,retryTargets,structural::add);
+            library.inspectTargets(scope,retryTargets,target->{
+                // A reused album ID or a new invalid rule is not the original finding.
+                if (retryTargets==null || retryTargets.contains(target)) structural.add(target);
+            });
             valid();
             for (var target:structural) {
-                findings.add(0,null,new Result(State.REVIEW,target.reason(),""),true);
+                findings.add(IntegrityRelationReview.id(targets.size()),null,
+                        new Result(State.REVIEW,target.reason(),""),true);
                 targets.add(target);
             }
+            if (!targets.isEmpty()) relations=new IntegrityRelationReview(context,List.copyOf(targets),epoch);
             retryTargets=null;
             relationsDone=true;
         }
         valid();
         stage=standard ? "正在核对目录与 XMP" : "正在核对图库记录";
         publish(true);
-        long previousFiles=files, previousReads=reads, previousListings=listings;
+        long previousFiles=files, previousReads=reads, previousBytes=bytes, previousListings=listings;
         try (IntegrityDisk disk=standard ? new IntegrityDisk(context, control, this::contains,coverage) : null) {
-            if (disk!=null) disk.mode(scope.deep(),false);
+            // An anomaly may have been repaired or replaced without changing length or mtime.
+            if (disk!=null) disk.mode(scope.deep() || recheck,false);
             for (int start=processed;start<ids.length;start+=WIDTH) {
                 valid();
                 long[] batch=Arrays.copyOfRange(ids,start,Math.min(ids.length,start+WIDTH));
@@ -126,6 +135,7 @@ final class IntegrityScan implements AutoCloseable {
                     disk.finishPage();
                     files=previousFiles+disk.files();
                     reads=previousReads+disk.reads();
+                    bytes=previousBytes+disk.bytes();
                     listings=previousListings+disk.listings();
                 }
                 publish(false);
@@ -135,6 +145,7 @@ final class IntegrityScan implements AutoCloseable {
                     if (delay>0) SystemClock.sleep(delay);
                 }
             }
+            if (BuildConfig.DEBUG && disk!=null) disk.debugStats();
         }
         coverage.clear();
         valid();
@@ -145,6 +156,7 @@ final class IntegrityScan implements AutoCloseable {
             valid();
             files+=folderReview.count();
             reads+=folderReview.reads();
+            bytes+=folderReview.bytes();
         }
     }
 
@@ -245,19 +257,53 @@ final class IntegrityScan implements AutoCloseable {
 
     Page page(IntegrityLibrary current,Control signal,String code,String folder,int page) {
         return findings.page(current,signal,code,folder,page,
-                folderReview==null ? null : folderReview.lookup(current,signal));
+                folderReview==null ? null : folderReview.lookup(current,signal),relations);
+    }
+
+    android.content.Intent destination(Issue item, IntegrityLibrary current,Control signal) {
+        return relations==null ? null : relations.destination(item,current,signal);
     }
 
     Issue detail(Issue selected, IntegrityLibrary current, Control signal) {
         long id=selected.id();
+        if (IntegrityRelationReview.isRelation(id))
+            return relations==null ? null : relations.detail(id,current,signal);
         if (id<0) return folderReview==null ? null : folderReview.detail(id,current,signal);
-        if (id==0) return new Issue(0,selected.code(),"图库关系","",
-                "该问题涉及图库结构。请用「复查异常」重新核对，检查不会修复或删除记录。",State.REVIEW,Flag.RELATION);
+        Checked checked=evaluate(selected,current,signal,null);
+        return checked==null ? null : checked.item();
+    }
+
+    record Checked(Issue item,State prior,long stamp,boolean clean) {}
+
+    static boolean independent(Issue item) {
+        return item!=null && item.id()>0 && (item.flags() & (Flag.DUAL|Flag.SHARED))==0;
+    }
+
+    Checked prepare(Issue selected,IntegrityLibrary current,Control signal) {
+        if (!independent(selected)) return null;
+        State prior=findings.original(selected.id(),signal);
+        return prior==null ? null : evaluate(selected,current,signal,prior);
+    }
+
+    // Publish only after the foreground request, library and lock have been revalidated.
+    void apply(Checked checked) {
+        Issue item=checked.item();
+        if (checked.prior()==null || !independent(item) || findings.isResolved(item.id())) return;
+        if (checked.clean()) findings.resolved(item.id(),checked.prior());
+        else findings.revised(item,checked.stamp());
+        counts[checked.prior().ordinal()]--;
+        counts[item.state().ordinal()]++;
+    }
+
+    private Checked evaluate(Issue selected,IntegrityLibrary current,Control signal,State prior) {
+        long id=selected.id();
         if (!contains(id) || epoch!=current.epoch() || AppLockManager.needsUnlock(context)) return null;
         long[] one={id};
         Row row=current.rows(one).get(id);
-        if (row==null && (selected.flags()&Flag.DENIED)==0) return null;
-        if (quick(row).state()==State.BLOCKED) return IntegrityFindings.unavailable(id,row);
+        if (prior==null && row==null && (selected.flags()&Flag.DENIED)==0) return null;
+        long stamp=IntegrityFindings.stamp(row);
+        if (quick(row).state()==State.BLOCKED)
+            return new Checked(IntegrityFindings.unavailable(id,row),prior,stamp,false);
         try (IntegrityDisk disk=standard ? new IntegrityDisk(context,signal,this::contains) : null) {
             if (disk!=null) disk.mode(true,true);
             Tags tags=new Tags(current,one);
@@ -265,10 +311,19 @@ final class IntegrityScan implements AutoCloseable {
             if (disk!=null) disk.verifyPage(one,Map.of(id,row),results);
             var local=disk==null || results[0].state()==State.BLOCKED ? null : tags.get(id);
             signal.check();
-            if (!row.equals(current.rows(one).get(id)) || epoch!=current.epoch()) return null;
+            if (epoch!=current.epoch()) return null;
+            if (!row.equals(current.rows(one).get(id))) {
+                if (prior==null) return null;
+                return new Checked(new Issue(id,"检查期间已变化","暂无法核实","","请重新核对本项",
+                        State.BLOCKED),prior,0,false);
+            }
             if (standard && local==null && results[0].state()!=State.BLOCKED)
-                return new Issue(id,"标签待核实","暂缓检查的项目","","未能完整读取标签，请稍后重试。",State.BLOCKED);
-            return IntegrityComparison.build(row,local,disk,results[0],epoch,standard);
+                return new Checked(new Issue(id,"标签待核实","暂缓检查的项目","","未能完整读取标签，请稍后重试。",
+                        State.BLOCKED),prior,stamp,false);
+            Result result=results[0];
+            boolean clean=result.code().isEmpty() && result.flags()==0
+                    && (result.state()==State.NORMAL || result.state()==State.VERIFIED);
+            return new Checked(IntegrityComparison.build(row,local,disk,result,epoch,standard),prior,stamp,clean);
         }
     }
 
@@ -323,6 +378,7 @@ final class IntegrityScan implements AutoCloseable {
         if (previous!=null) { previous.close(); previous=null; }
         coverage.clear();
         targets.clear();
+        relations=null;
         folderReview=null;
         findings.close();
         sorted=null;

@@ -28,9 +28,20 @@ final class Integrity {
     enum State { BLOCKED, REVIEW, PENDING, VERIFIED, UNCHANGED, UNKNOWN, NORMAL }
     enum Phase { IDLE, PREPARING, RUNNING, PAUSING, PAUSED, STOPPING, STOPPED, DONE, FAILED }
 
+    record Extras(int relations,int orphans,int limited,String directoryNote) {
+        static final Extras NONE=new Extras(0,0,0,"");
+        boolean incomplete() { return limited>0 || !directoryNote.isEmpty(); }
+    }
+
     record Progress(Scope scope, boolean standard, boolean recheck, Phase phase, int total,
                     int processed, int blocked, int review, int pending, int verified, int unchanged,
-                    int unknown, int normal, int issues, long files, long time, String message) {
+                    int unknown, int normal, int issues, long files, long time, String message,Extras extras) {
+        Progress(Scope scope,boolean standard,boolean recheck,Phase phase,int total,int processed,
+                 int blocked,int review,int pending,int verified,int unchanged,int unknown,int normal,
+                 int issues,long files,long time,String message) {
+            this(scope,standard,recheck,phase,total,processed,blocked,review,pending,verified,unchanged,
+                    unknown,normal,issues,files,time,message,Extras.NONE);
+        }
         boolean active() {
             return switch (phase) {
                 case PREPARING, RUNNING, PAUSING, PAUSED, STOPPING -> true;
@@ -67,13 +78,14 @@ final class Integrity {
     static final class Flag {
         static final int MISSING=1, DUAL=2, SHARED=4, INVALID=8, LEGACY=16, CONFLICT=32,
                 RELATION=64, OFFLINE=128, BUSY=256, DENIED=512, ORPHAN=1024, PENDING=2048,
-                FAILED=4096, PARTIAL=8192, DIFFERENT=16384, CHANGED=32768;
+                FAILED=4096, PARTIAL=8192, DIFFERENT=16384, CHANGED=32768, EMPTY=65536;
         static int of(String code) {
             return switch(code) {
                 case "原有 XMP 缺失", "XMP 缺失", "缺失" -> MISSING;
                 case "双份 XMP 内容相同","双份 XMP 内容不同","双份" -> DUAL;
                 case "共享 XMP 差异","共享 XMP","共享" -> SHARED;
-                case "XMP 无法解析","XMP 为空","无法解析" -> INVALID;
+                case "XMP 无法解析","无法解析" -> INVALID;
+                case "XMP 为空","空文件" -> EMPTY;
                 case "旧命名 XMP" -> LEGACY;
                 case "已有冲突","两边均有变化" -> CONFLICT;
                 case "图库关系异常" -> RELATION;
@@ -95,6 +107,7 @@ final class Integrity {
                 case "DUAL" -> DUAL;
                 case "SHARED" -> SHARED;
                 case "INVALID" -> INVALID;
+                case "EMPTY" -> EMPTY;
                 case "LEGACY" -> LEGACY;
                 case "CONFLICT" -> CONFLICT;
                 case "RELATION" -> RELATION;
@@ -119,8 +132,13 @@ final class Integrity {
         }
     }
 
-    record Document(String name,String token,String hash,XmpCodec.Data data,boolean shared,boolean legacy) {}
-    record Orphan(String key,String name,String code,String detail,XmpCodec.Data data) {}
+    record Document(String name,String token,String hash,XmpCodec.Data data,boolean shared,boolean legacy,String error) {
+        Document(String name,String token,String hash,XmpCodec.Data data,boolean shared,boolean legacy) {
+            this(name,token,hash,data,shared,legacy,"");
+        }
+    }
+    record Orphan(String key,String name,String code,String detail,XmpCodec.Data data,
+                  String token,State state,int flags,String hash) {}
     record Field(String label,String local,String external,boolean same) {}
     record Decision(long epoch,Row row,String originalToken,String token,String hash,java.util.Set<String> tags,
                     boolean externalAvailable) {

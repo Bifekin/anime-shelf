@@ -78,6 +78,45 @@ public class IntegrityScaleTest {
         }
     }
 
+    private void browse(int total,String stage) {
+        var query=new LibraryQuery();
+        query.sort="modified";
+        long[] elapsed=new long[20];
+        for (int i=0;i<elapsed.length;i++) {
+            long start=System.nanoTime();
+            var items=query.page(f.db,i*240,240);
+            elapsed[i]=(System.nanoTime()-start)/1000;
+            assertEquals(240,items.size());
+        }
+        Arrays.sort(elapsed);
+        System.out.println("INTEGRITY browse="+stage+" total="+total+" p50us="+elapsed[10]+" p95us="+elapsed[18]);
+    }
+
+    @Test public void galleryPagesRemainAvailableDuringAndAfterReadOnlyCheck() throws Exception {
+        int start=0;
+        for (int total : new int[]{50_000,100_000}) {
+            seed(start,total,null);
+            var started=new java.util.concurrent.CountDownLatch(1);
+            var worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+            try (var scan=new IntegrityScan(f.context,control,Scope.all(),false,null,p->{
+                if (p.total()>0 && p.message().contains("图库记录")) started.countDown();
+            })) {
+                browse(total,"before");
+                var reading=worker.submit(scan::run);
+                assertTrue(started.await(30,java.util.concurrent.TimeUnit.SECONDS));
+                assertFalse(reading.isDone());
+                browse(total,"during");
+                reading.get(60,java.util.concurrent.TimeUnit.SECONDS);
+                assertEquals(total,scan.progress(Phase.DONE,"").processed());
+                assertEquals(0,scan.reads);
+                browse(total,"after");
+            } finally {
+                worker.shutdownNow();
+            }
+            start=total;
+        }
+    }
+
     @Test public void singleFolderChangedOnePercentReadsOnlyChangedBodies() throws Exception {
         byte[] data=XmpCodec.write(null,List.of(),0,false);
         int start=0;
@@ -85,6 +124,45 @@ public class IntegrityScaleTest {
             seed(start,total,data);
             measure(total,true);
             start=total;
+        }
+    }
+
+    // Set ANIMESHELF_INTEGRITY_100K=1 to exercise the full 200k-entry fallback on demand.
+    @Test public void sparsePicksAndFullDirectoryUseBoundedPasses() throws Exception {
+        int total="1".equals(System.getenv("ANIMESHELF_INTEGRITY_100K")) ? 100_000 : 1_000;
+        byte[] raw=XmpCodec.write(null,List.of(),0,false);
+        seed(0,total,raw);
+        long[] ids=new long[total];
+        int n=0;
+        try (var rows=db.rawQuery("SELECT id FROM media ORDER BY id",null)) {
+            while (rows.moveToNext()) ids[n++]=rows.getLong(0);
+        }
+        assertEquals(total,n);
+        for (int count:new int[]{1,10,1_000,total}) {
+            long[] picks=new long[count];
+            int expected=0;
+            for (int i=0;i<count;i++) {
+                int position=(int)((long)i*(total-1)/Math.max(1,count-1));
+                picks[i]=ids[position];
+                if (position%100==0) expected++;
+            }
+            var scope=count==total ? Scope.all() : new Scope(Kind.PICKS,"",false,picks,"选区");
+            long start=System.nanoTime();
+            try (var scan=new IntegrityScan(f.context,control,scope,true,null,p->{})) {
+                scan.run();
+                var p=scan.progress(Phase.DONE,"");
+                System.out.println("INTEGRITY directory="+total+" picked="+count+" listings="+scan.listings
+                        +" reads="+scan.reads+" bytes="+scan.bytes+" ms="+(System.nanoTime()-start)/1_000_000);
+                assertEquals(count,p.processed());
+                assertEquals(count,p.files());
+                assertEquals(0,p.issues());
+                assertEquals(expected,p.verified());
+                assertEquals(expected,scan.reads);
+                assertEquals((long)expected*raw.length,scan.bytes);
+                assertEquals(count-expected,p.unchanged());
+                assertEquals(total<=1_000 ? 1 : count==total ? 5 : 2,scan.listings);
+            }
+            if (count==total) break;
         }
     }
 

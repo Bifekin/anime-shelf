@@ -52,8 +52,9 @@ final class IntegrityDisk implements AutoCloseable {
     private String key;
     private IntegrityDirectory directory;
     private Result failure;
-    private long files, reads, listings;
+    private long files, reads, listings, bytes;
     private boolean deep, details, exclusive, safDirty;
+    private long debugReadNanos,debugCheckNanos;
     private String sourceToken;
     private final List<Document> evidence=new ArrayList<>(2);
     private final Set<String> staleDirectories=new HashSet<>();
@@ -72,13 +73,13 @@ final class IntegrityDisk implements AutoCloseable {
         exclusive=false;
     }
 
-    // A page can span several directories. Validate each SAF listing once as we leave it,
-    // or at the page boundary for a large directory. Never retain its whole file index.
+    // Revalidate SAF listings and bounded local windows at page and window boundaries.
     private void verifySaf() {
         if (!safDirty) return;
         safDirty=false;
+        long start=BuildConfig.DEBUG ? System.nanoTime() : 0;
         try {
-            listings++;
+            if (directory.location.file==null) listings++;
             directory.verifyListing();
         } catch (OperationCanceledException | IntegrityScan.Invalid stopped) {
             throw stopped;
@@ -86,6 +87,8 @@ final class IntegrityDisk implements AutoCloseable {
             staleDirectories.add(key);
             resetEvidence();
             failure=CHANGED;
+        } finally {
+            if (BuildConfig.DEBUG) debugCheckNanos+=System.nanoTime()-start;
         }
     }
 
@@ -97,7 +100,7 @@ final class IntegrityDisk implements AutoCloseable {
             if (row!=null && staleDirectories.contains(row.dirKey())) results[i]=CHANGED.withFlags(
                     results[i].flags() & (Flag.CONFLICT|Flag.PENDING|Flag.FAILED|Flag.RELATION));
         }
-        if (staleDirectories.contains(key)) close();
+        if (staleDirectories.contains(key) && failure==null) close();
         staleDirectories.clear();
     }
 
@@ -135,7 +138,12 @@ final class IntegrityDisk implements AutoCloseable {
 
     long files() { return files; }
     long reads() { return reads; }
+    long bytes() { return bytes; }
     long listings() { return listings; }
+    void debugStats() {
+        if (BuildConfig.DEBUG) android.util.Log.d("Integrity", "listings="+listings+" reads="+reads
+                +" bytes="+bytes+" readAndParseMs="+debugReadNanos/1_000_000+" verifyMs="+debugCheckNanos/1_000_000);
+    }
 
     @Override public void close() {
         resetEvidence();
@@ -157,15 +165,31 @@ final class IntegrityDisk implements AutoCloseable {
         if (!IntegrityDirectory.valid(row.name())) return UNAVAILABLE;
         try {
             String next=row.dirKey();
-            if (!next.equals(key)) {
+            boolean entering=!next.equals(key);
+            if (entering || failure==null && !directory.covers(row)) {
                 verifySaf();
-                close();
-                key=next;
+                if (entering) {
+                    close();
+                    key=next;
+                } else {
+                    if (failure!=null) return failure;
+                    directory=null;
+                    shared.clear();
+                }
                 listings++;
                 try {
-                    directory=new IntegrityDirectory(context,control,row,selected);
+                    if (entering) {
+                        try {
+                            directory=new IntegrityDirectory(context,control,row,selected);
+                        } catch (IntegrityDirectory.Limit full) {
+                            if (!full.local) throw full;
+                            listings++;
+                            directory=IntegrityDirectory.window(context,control,row,selected,details);
+                        }
+                    } else directory=IntegrityDirectory.window(context,control,row,selected,details);
                 } catch (IntegrityDirectory.Changed e) {
-                    throw e;
+                    staleDirectories.add(key);
+                    failure=CHANGED;
                 } catch (IntegrityDirectory.Limit e) {
                     failure=new Result(State.BLOCKED,"目录超出检查预算","本次未能完整核实此目录。");
                 } catch (OperationCanceledException | IntegrityScan.Invalid stopped) {
@@ -177,7 +201,7 @@ final class IntegrityDisk implements AutoCloseable {
                 }
             }
             if (failure!=null) return failure;
-            safDirty=directory.location.file==null;
+            safDirty=directory.location.file==null || directory.windowed();
             Result result=check(row,tags);
             if (result.state()==State.BLOCKED) resetEvidence();
             else if (details && (result.flags() & Flag.SHARED)!=0) {
@@ -191,7 +215,11 @@ final class IntegrityDisk implements AutoCloseable {
             throw e;
         } catch (IntegrityDirectory.Changed e) {
             if (safDirty) staleDirectories.add(key);
-            close();
+            if (directory!=null && directory.windowed()) {
+                resetEvidence();
+                safDirty=false;
+                failure=CHANGED;
+            } else close();
             return CHANGED;
         } catch (IOException | SecurityException | UnsupportedOperationException e) {
             resetEvidence();
@@ -272,7 +300,8 @@ final class IntegrityDisk implements AutoCloseable {
     }
 
     private Document document(Entry entry, RestoreSidecars.Stamp stamp,Packet packet,boolean legacy) {
-        return new Document(entry.name,directory.token(entry,stamp),packet.hash(),packet.data(),entry.shared(),legacy);
+        return new Document(entry.name,directory.token(entry,stamp),packet.hash(),packet.data(),entry.shared(),legacy,
+                packet.error()==null?"":packet.error().code());
     }
 
     private void authorize(Row row,Entry original,RestoreSidecars.Stamp source,Entry canonical) throws IOException {
@@ -287,7 +316,7 @@ final class IntegrityDisk implements AutoCloseable {
         file.counted=true;
         if (file.shared()) {
             if (key.equals(coverage.directory) && coverage.sharedNames.contains(file.name)) return;
-            pageShares.add(file.name);
+            if (!pageShares.add(file.name)) return;
         }
         files++;
     }
@@ -330,16 +359,19 @@ final class IntegrityDisk implements AutoCloseable {
         }
     }
 
-    Integrity.Orphan orphan(IntegrityDirectory source,Entry file,boolean parse) throws IOException {
+    Integrity.Orphan orphan(IntegrityDirectory source,Entry file,RestoreSidecars.Stamp stamp,boolean parse)
+            throws IOException {
         directory=source;
         String canonical=SidecarManager.baseName(file.name)+".xmp";
         if (pending(canonical,null,file,null)) throw new IOException();
-        var stamp=source.stamp(file);
         Packet packet=parse?read(file,stamp):null;
         if (!stamp.equals(source.stamp(file)) || pending(canonical,null,file,null)) throw new IOException();
-        String note=packet==null?"未读取正文":packet.error()!=null?packet.error().code():"已解析正文";
-        return new Integrity.Orphan(source.locationKey(file),file.name,"疑似孤立 XMP",
-                "未找到可能的原图。"+note+"。请核实来源，勿据此直接删除。",packet==null?null:packet.data());
+        Result problem=packet==null?null:packet.error();
+        String note=problem!=null?problem.code():packet==null?"未读正文":"正文可读";
+        return new Integrity.Orphan(source.locationKey(file),file.name,"疑似未配对 · "+note,
+                "未找到可能的原图。"+note+"。"+(problem==null?"":problem.detail())+"请核实来源，勿据此直接删除。",
+                packet==null?null:packet.data(),source.token(file,stamp),problem==null?State.NORMAL:problem.state(),
+                Flag.ORPHAN | (problem==null?0:problem.flags()),packet==null?null:packet.hash());
     }
 
     private static boolean trusted(Row row) {
@@ -376,9 +408,8 @@ final class IntegrityDisk implements AutoCloseable {
             else shared.put(file,new Shared(stamp,cached.packet,cached.remaining-1));
             return cached.packet;
         }
-        if (file.shared() && shared.size()>=8192)
-            return Packet.failure(State.BLOCKED,"共享关系过多","本目录的共享文件已超过本轮核对上限。");
         Packet packet;
+        long start=BuildConfig.DEBUG ? System.nanoTime() : 0;
         try {
             if (stamp.size()>MAX_XML) throw new TooLarge();
             control.check();
@@ -393,8 +424,12 @@ final class IntegrityDisk implements AutoCloseable {
             else packet=parse(raw);
         } catch (TooLarge e) {
             packet=Packet.failure(State.BLOCKED,"XMP 超出读取上限","单份 XMP 最多读取 16 MiB。");
+        } finally {
+            if (BuildConfig.DEBUG) debugReadNanos+=System.nanoTime()-start;
         }
-        if (file.shared() && !details) shared.put(file,new Shared(stamp,packet,file.owners-1));
+        // Exhausting the reuse cache reduces reuse, never coverage.
+        if (file.shared() && !details && shared.size()<8192)
+            shared.put(file,new Shared(stamp,packet,file.owners-1));
         return packet;
     }
 
@@ -407,16 +442,21 @@ final class IntegrityDisk implements AutoCloseable {
                 int n=in.read(data,offset,Math.min(65536,data.length-offset));
                 if (n<=0) throw new IntegrityDirectory.Changed();
                 offset+=n;
+                bytes+=n;
             }
-            if (in.read()!=-1) throw new IntegrityDirectory.Changed();
+            if (in.read()!=-1) {
+                bytes++;
+                throw new IntegrityDirectory.Changed();
+            }
             return data;
         }
         ByteArrayOutputStream out=new ByteArrayOutputStream();
         byte[] buffer=new byte[16384];
         int n;
-        while ((n=in.read(buffer))!=-1) {
-            control.check();
+        while ((n=in.read(buffer,0,Math.min(buffer.length,MAX_XML+1-out.size())))!=-1) {
             if (n==0) throw new IOException();
+            bytes+=n;
+            control.check();
             if (out.size()+n>MAX_XML) throw new TooLarge();
             out.write(buffer,0,n);
         }
@@ -430,7 +470,7 @@ final class IntegrityDisk implements AutoCloseable {
         for (int i=0; i<raw.length; i++) {
             if ((i&65535)==0) control.check();
             if (raw[i]=='<' && ++marks>131072)
-                return Packet.failure(State.BLOCKED,"XMP 结构过大","内容超出本次解析预算。");
+                return Packet.failure(State.BLOCKED,"XMP 超出结构上限","内容超出本次解析预算。");
         }
         try {
             XmpCodec.Data data=XmpCodec.read(raw);
@@ -439,6 +479,8 @@ final class IntegrityDisk implements AutoCloseable {
                     data.tags.size(),data.rating,data.favorite,details?data:null,null);
         } catch (OperationCanceledException | IntegrityScan.Invalid e) {
             throw e;
+        } catch (XmpCodec.DepthLimit e) {
+            return Packet.failure(State.BLOCKED,"XMP 超出嵌套上限","XMP 嵌套超过 128 层。");
         } catch (Exception malformed) {
             return Packet.failure(State.REVIEW,"XMP 无法解析","文件格式或标注字段无效，原文件和图库均未改动。");
         }

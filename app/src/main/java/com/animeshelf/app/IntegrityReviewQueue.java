@@ -15,6 +15,7 @@ final class IntegrityReviewQueue {
     int at;
     boolean submitting,refreshList;
     int firstRow,top;
+    long anchor;
     String notice="";
 
     IntegrityReviewQueue(List<Issue> targets,int at,boolean selected) {
@@ -32,6 +33,12 @@ final class IntegrityReviewQueue {
 
     boolean finished() { return at==items.size(); }
     boolean solved(int index) { return status[index]==SOLVED; }
+
+    void rechecked(boolean clean) {
+        refreshList=true;
+        if (clean) status[at]=SOLVED;
+        notice="";
+    }
 
     int seek(int step) {
         int index=at+step;

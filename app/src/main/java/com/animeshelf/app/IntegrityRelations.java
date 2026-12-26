@@ -63,11 +63,16 @@ final class IntegrityRelations {
         }
     }
 
-    record Target(Type type, long id, long linkedId) {
+    record Target(Type type, long id, long linkedId, long created, String ruleStamp) {
+        Target(Type type, long id, long linkedId) { this(type, id, linkedId, -1, ""); }
+        static Target smart(Models.Album album) {
+            return new Target(Type.SMART, album.id, 0, album.createdAt,
+                    IntegrityDirectory.digest(album.parentId + "\n" + album.ruleJson));
+        }
         String reason() { return type.reason; }
     }
 
-    private static final int MAX_TARGETS = 8192;
+    static final int MAX_TARGETS = 8192;
     private final AppDatabase db;
     private final SQLiteDatabase sql;
     private final Control control;
@@ -111,7 +116,7 @@ final class IntegrityRelations {
                 if (definitions.size()>=IntegrityLibrary.BATCH) definitions.clear();
                 definitions.put(definition.id,definition);
                 if (!AlbumRules.compile(db,definition.id,definitions).valid)
-                    emit(new Target(Type.SMART,definition.id,0));
+                    emit(Target.smart(definition));
             }
         }
     }
@@ -120,7 +125,7 @@ final class IntegrityRelations {
         control.check();
         var definition=AlbumRules.definition(db,id);
         if (definition!=null && definition.smart && !AlbumRules.compile(db,id,null).valid)
-            emit(new Target(Type.SMART,id,0));
+            emit(Target.smart(definition));
     }
 
     private void emit(Target target) {
@@ -135,7 +140,7 @@ final class IntegrityRelations {
                 ? "(SELECT DISTINCT media_id FROM media_tags) d LEFT JOIN media m ON m.id=d.media_id"
                         + " CROSS JOIN media_tags t ON t.media_id=d.media_id"
                 : type.from;
-        String query="SELECT " + type.owner + "," + type.linked + " FROM " + from + " WHERE (" + type.condition + ")"
+        String query="SELECT " + type.owner + "," + type.linked + stampColumn(type) + " FROM " + from + " WHERE (" + type.condition + ")"
                 + (album==0 ? "" : " AND " + type.owner + "=?") + " LIMIT " + (MAX_TARGETS-count+1);
         read(type,query,album==0 ? null : new String[]{Long.toString(album)});
     }
@@ -165,7 +170,7 @@ final class IntegrityRelations {
                 // Always start from the frozen keys. Never select the whole relation and
                 // filter afterwards, not even when another issue has the same reason.
                 String query="WITH wanted(owner,linked) AS (VALUES "
-                        + String.join(",", Collections.nCopies(n,"(?,?)")) + ") SELECT w.owner,w.linked"
+                        + String.join(",", Collections.nCopies(n,"(?,?)")) + ") SELECT w.owner,w.linked" + stampColumn(type)
                         + " FROM wanted w CROSS JOIN " + type.from + " WHERE " + type.owner + "=w.owner AND "
                         + type.linked + "=w.linked AND (" + type.condition + ")";
                 read(type,query,args);
@@ -173,12 +178,22 @@ final class IntegrityRelations {
         });
     }
 
+    // A restored or replaced object must never inherit the old object's navigation target.
+    private static String stampColumn(Type type) {
+        return switch (type) {
+            case MEMBER, COVER -> ",COALESCE(a.created_at,0)";
+            case STACK_MEMBER, STACK_COVER -> ",COALESCE(s.created_at,0)";
+            default -> "";
+        };
+    }
+
     private void read(Type type,String query,String[] args) {
         control.check();
         try (var rows=sql.rawQuery(query,args,control.signal())) {
             while (rows.moveToNext()) {
                 control.check();
-                emit(new Target(type,rows.getLong(0),rows.getLong(1)));
+                emit(new Target(type,rows.getLong(0),rows.getLong(1),
+                        rows.getColumnCount() == 3 ? rows.getLong(2) : -1, ""));
             }
         }
     }

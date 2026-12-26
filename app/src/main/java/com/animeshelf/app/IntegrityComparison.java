@@ -79,7 +79,8 @@ final class IntegrityComparison {
             var documents=disk.documents();
             for (var doc:documents) {
                 String prefix=documents.size()==2 ? (doc.legacy() ? "旧名 · " : "规范名 · ") : "";
-                if (doc.data()==null) view.fields.add(new Field(prefix+"文件","已保留","无法解析",false));
+                if (doc.data()==null) view.fields.add(new Field(prefix+"文件","已保留",
+                        doc.error().isEmpty() ? "无法解析" : doc.error(),false));
                 else view.external(row,tags,doc.data(),prefix);
             }
             boolean missing=documents.isEmpty() && (result.flags() & Flag.MISSING)!=0;
@@ -92,7 +93,7 @@ final class IntegrityComparison {
             Document doc=documents.size()==1 ? documents.get(0) : null;
             if (allow && !view.truncated && disk.exclusive() && disk.originalToken()!=null
                     && !disk.originalToken().isEmpty() && row.relation().isEmpty()
-                    && (result.flags() & (Flag.DUAL|Flag.LEGACY|Flag.SHARED|Flag.INVALID))==0
+                    && (result.flags() & (Flag.DUAL|Flag.LEGACY|Flag.SHARED|Flag.INVALID|Flag.EMPTY))==0
                     && (missing || doc!=null && !doc.shared() && !doc.legacy() && doc.data()!=null
                         && doc.token()!=null && doc.hash()!=null && doc.hash().length()==64)
                     && !result.code().isEmpty()) {

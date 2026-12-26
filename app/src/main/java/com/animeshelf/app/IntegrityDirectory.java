@@ -23,6 +23,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.LongPredicate;
 
 /** One read-only directory, including possible owners outside the chosen scope.
@@ -44,34 +45,101 @@ final class IntegrityDirectory {
         boolean inaccessible() { return restricted || shared() && owners!=selectedOwners; }
     }
 
-    static final class Limit extends IOException {}
+    static final class Limit extends IOException {
+        final boolean local;
+        Limit() { this(false); }
+        Limit(boolean local) { this.local=local; }
+    }
     static final class Changed extends IOException {}
 
+    private static final int MAX_NAMES=160_000, MAX_CHARS=8_000_000, WINDOW_TARGETS=32_768;
     private static final String[] COLUMNS = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
             Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_MIME_TYPE};
     final StorageAccess.Ref location;
     private final Context context;
     private final Control control;
     private final Map<String,Entry> byName = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+    private final Set<String> windowStems;
+    private final Map<Entry,RestoreSidecars.Stamp> evidence;
     private int characters;
     private RestoreSidecars.Stamp directoryStamp;
     private int fileCount, uniqueCount;
 
     IntegrityDirectory(Context context, Control control, Row row, LongPredicate selected) throws IOException {
+        this(context,control,row,selected,0);
+    }
+
+    static IntegrityDirectory window(Context context, Control control, Row row, LongPredicate selected,
+                                     boolean details) throws IOException {
+        return window(context,control,row,selected,details ? 1 : WINDOW_TARGETS);
+    }
+
+    static IntegrityDirectory window(Context context, Control control, Row row, LongPredicate selected,
+                                     int targetCount) throws IOException {
+        if (targetCount<1 || targetCount>WINDOW_TARGETS) throw new IllegalArgumentException();
+        return new IntegrityDirectory(context,control,row,selected,targetCount);
+    }
+
+    private IntegrityDirectory(Context context, Control control, Row row, LongPredicate selected,
+                               int targetCount) throws IOException {
         this.context=context;
         this.control=control;
+        long start=BuildConfig.DEBUG ? System.nanoTime() : 0;
         location=resolve(context,row);
+        windowStems=targetCount==0 ? null : new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        evidence=windowed() ? new java.util.IdentityHashMap<>() : null;
         if (location.file!=null) {
             File dir=location.file;
             directoryStamp=RestoreSidecars.stamp(dir,true);
+            if (windowed()) collectTargets(row,selected,targetCount);
             try (var paths=Files.newDirectoryStream(dir.toPath())) {
                 for (var path:paths) add(path.getFileName().toString(),null,-1,-1);
             }
             checkDirectory();
         } else {
+            if (windowed()) throw new Changed();
             documents(false);
         }
+        long indexed=BuildConfig.DEBUG ? System.nanoTime() : 0;
         indexOwners(row,selected);
+        if (BuildConfig.DEBUG && (windowed() || fileCount>=1000))
+            android.util.Log.d("Integrity", "entries="+fileCount+" window="+windowed()
+                    +" listMs="+(indexed-start)/1_000_000+" ownersMs="+(System.nanoTime()-indexed)/1_000_000);
+    }
+
+    boolean windowed() { return windowStems!=null; }
+
+    boolean covers(Row row) {
+        return !windowed() || windowStems.contains(row.name())
+                && windowStems.contains(SidecarManager.baseName(row.name()));
+    }
+
+    // The frozen scan is ordered by directory and media ID. Only selected names spend
+    // this budget, so a sparse selection can share one pass across many media pages.
+    private void collectTargets(Row first,LongPredicate selected,int count) throws IOException {
+        control.check();
+        if (!addTarget(first.name())) throw new Limit();
+        if (--count==0) return;
+        String sql="SELECT m.id,m.name FROM media m WHERE m.volume=? AND m.folder_key=? AND m.id>?"
+                +" AND m.offline=0 AND "+IntegrityLibrary.VISIBLE+" ORDER BY m.id";
+        String[] args={first.volume(),FolderUtils.normalize(first.folder()),Long.toString(first.id())};
+        try (Cursor c=AppDatabase.get(context).getReadableDatabase().rawQuery(sql,args,control.signal())) {
+            while (c.moveToNext()) {
+                if ((c.getPosition()&127)==0) control.check();
+                if (!selected.test(c.getLong(0))) continue;
+                String name=c.getString(1);
+                if (valid(name) && (!addTarget(name) || --count==0)) break;
+            }
+        }
+    }
+
+    private boolean addTarget(String name) {
+        String stem=SidecarManager.baseName(name);
+        // Reserve most of the original budget for actual entries and outside owners.
+        if (characters+name.length()+stem.length()>MAX_CHARS*2/5) return false;
+        if (windowStems.add(name)) characters+=name.length();
+        if (windowStems.add(stem)) characters+=stem.length();
+        return true;
     }
 
     static StorageAccess.Ref resolve(Context context, Row row) throws IOException {
@@ -148,7 +216,7 @@ final class IntegrityDirectory {
             while (c.moveToNext()) {
                 if ((ids.size()&127)==0) control.check();
                 String id=c.getString(0), name=c.getString(1);
-                if (ids.size()>=160_000) throw new Limit();
+                if (ids.size()>=MAX_NAMES) throw new Limit();
                 if (id==null || id.isEmpty() || !ids.add(id) || !valid(name)) throw new IOException();
                 if (Document.MIME_TYPE_DIR.equals(c.getString(4))
                         || StorageAccess.isPartFileName(name) || ends(name,".asxmp")) continue;
@@ -170,16 +238,31 @@ final class IntegrityDirectory {
 
     void verifyListing() throws IOException {
         if (location.file==null) documents(true);
-        else checkDirectory();
+        else {
+            checkDirectory();
+            if (!windowed()) return;
+            for (var file:evidence.entrySet()) {
+                control.check();
+                if (!file.getValue().equals(RestoreSidecars.stamp(new File(location.file,file.getKey().name),false)))
+                    throw new Changed();
+            }
+            evidence.clear();
+            checkDirectory();
+        }
     }
 
     private void add(String name, String document, long size, long modified) throws IOException {
-        if ((byName.size()&127)==0) control.check();
+        if ((fileCount++&127)==0) control.check();
         if (!valid(name) || ".nomedia".equalsIgnoreCase(name) || VaultRepository.HEADER.equals(name))
             throw new IOException();
         if (StorageAccess.isPartFileName(name) || ends(name,".asxmp")) return;
+        // Keep both spellings and every possible owner, including unselected files
+        // with unknown extensions. Protection markers above always apply globally.
+        if (windowed() && !windowStems.contains(SidecarManager.baseName(name))
+                && (ends(name,".xmp") || !windowStems.contains(name))) return;
         characters+=name.length()+(document==null?0:document.length());
-        if (byName.size()>=160_000 || characters>8_000_000) throw new Limit();
+        if (byName.size()+(windowed() ? windowStems.size() : 0)>=MAX_NAMES || characters>MAX_CHARS)
+            throw new Limit(location.file!=null && !windowed());
         Entry item=new Entry(name,document,size,modified);
         Entry old=byName.putIfAbsent(name,item);
         if (old==null) uniqueCount++;
@@ -212,37 +295,58 @@ final class IntegrityDirectory {
         // A temporarily missing or protected owner may exist only in the database.
         // Never infer exclusivity from one remaining image in the directory.
         String sql="SELECT m.id,m.name,m.path,m.uri,m.is_video,(m.offline=0 AND ("+IntegrityLibrary.VISIBLE
-                +") AND NOT ("+IntegrityLibrary.BUSY+")) FROM media m WHERE m.volume=? AND m.folder_key=?";
+                +") AND NOT ("+IntegrityLibrary.BUSY+")) FROM media m"+(windowed()?" NOT INDEXED":"")+" WHERE m.volume=? AND m.folder_key=?";
         String[] args={row.volume(),FolderUtils.normalize(row.folder())};
+        if (!windowed()) {
+            try (Cursor c=AppDatabase.get(context).getReadableDatabase().rawQuery(sql,args,control.signal())) {
+                readOwners(c,selected);
+            }
+            return;
+        }
+        // A single cursor over the wide path/URI rows can rerun the entire busy/hidden
+        // predicate on each CursorWindow refill. Seek by the primary key for the fallback.
+        String page=sql+" AND m.id>? ORDER BY m.id LIMIT 1024";
+        long after=Long.MIN_VALUE;
+        while (true) {
+            control.check();
+            String[] bind={args[0],args[1],Long.toString(after)};
+            try (Cursor c=AppDatabase.get(context).getReadableDatabase().rawQuery(page,bind,control.signal())) {
+                readOwners(c,selected);
+                if (c.getCount()<1024) break;
+                if (!c.moveToLast() || c.getLong(0)<=after) throw new IllegalStateException();
+                after=c.getLong(0);
+            }
+        }
+    }
+
+    private void readOwners(Cursor c,LongPredicate selected) {
         Map<Long,Entry> check=new HashMap<>();
         var grants=new IntegrityLibraryAccess(context);
-        try (Cursor c=AppDatabase.get(context).getReadableDatabase().rawQuery(sql,args,control.signal())) {
-            while (c.moveToNext()) {
-                if ((c.getPosition()&127)==0) control.check();
-                String name=c.getString(1);
-                if (!valid(name)) continue;
-                Entry a=canonical(name), b=legacy(name);
-                if (a==null && b==null) continue;
-                Entry original=byName.get(name);
-                if (original==null || original.ambiguous || !original.name.equals(name) || c.getInt(5)==0
-                        || !matches(original,c.getString(2),c.getString(3))) {
-                    if (a!=null) a.restricted=true;
-                    if (b!=null) b.restricted=true;
-                    continue;
-                }
-                if (!(a!=null && a.shared() || b!=null && b.shared())) continue;
-                long id=c.getLong(0);
-                boolean video=c.getInt(4)!=0;
-                if (!selected.test(id) || !grants.accept(id,c.getString(3),video)) continue;
-                if (video) {
-                    if (a!=null) a.includesVideo=true;
-                    if (b!=null) b.includesVideo=true;
-                }
-                check.put(id,original);
-                if (check.size()>=256) {
-                    include(check,grants);
-                    grants=new IntegrityLibraryAccess(context);
-                }
+        while (c.moveToNext()) {
+            if ((c.getPosition()&127)==0) control.check();
+            String name=c.getString(1);
+            if (!valid(name)) continue;
+            Entry a=canonical(name), b=legacy(name);
+            if (a==null && b==null) continue;
+            Entry original=byName.get(name);
+            if (original==null || original.ambiguous || !original.name.equals(name) || c.getInt(5)==0
+                    || !matches(original,c.getString(2),c.getString(3))) {
+                if (a!=null) a.restricted=true;
+                if (b!=null) b.restricted=true;
+                continue;
+            }
+            if (!(a!=null && a.shared() || b!=null && b.shared())) continue;
+            long id=c.getLong(0);
+            boolean video=c.getInt(4)!=0;
+            if (!selected.test(id) || !grants.accept(id,c.getString(3),video)) continue;
+            if (video) {
+                if (a!=null) a.includesVideo=true;
+                if (b!=null) b.includesVideo=true;
+            }
+            check.put(id,original);
+            if (check.size()>=256) {
+                include(check,grants);
+                grants=new IntegrityLibraryAccess(context);
             }
         }
         if (!check.isEmpty()) include(check,grants);
@@ -312,6 +416,7 @@ final class IntegrityDirectory {
     // Orphan classification relies on absence of *any* owner, even an unsupported
     // extension. Check the complete name set again even if local clocks are coarse.
     void confirmOwners() throws IOException {
+        if (windowed()) throw new Limit();
         verifyListing();
         if (location.file==null) return;
         int seen=0;
@@ -332,7 +437,7 @@ final class IntegrityDirectory {
     /** The page can only offer processing for an unambiguous local canonical target.
      * Check even the not-yet-created name for database-only or unindexed siblings. */
     boolean exclusive(Row row, Entry canonical, Entry legacy) throws IOException {
-        if (location.file==null || legacy!=null || !location.file.canWrite()
+        if (windowed() || location.file==null || legacy!=null || !location.file.canWrite()
                 || row.mediaSize()<=0 || row.mediaModified()<=0 || !row.relation().isEmpty()) return false;
         String stem=SidecarManager.baseName(row.name());
         if (row.name().equals(stem)) return false;
@@ -379,7 +484,14 @@ final class IntegrityDirectory {
     }
 
     RestoreSidecars.Stamp stamp(Entry e) throws IOException {
-        if (location.file!=null) return RestoreSidecars.stamp(new File(location.file,e.name),false);
+        if (location.file!=null) {
+            var current=RestoreSidecars.stamp(new File(location.file,e.name),false);
+            if (evidence!=null) {
+                var first=evidence.putIfAbsent(e,current);
+                if (first!=null && !first.equals(current)) throw new Changed();
+            }
+            return current;
+        }
         return new RestoreSidecars.Stamp(java.nio.file.attribute.FileTime.fromMillis(e.modified),e.size,e.document);
     }
 

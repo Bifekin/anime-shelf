@@ -137,7 +137,8 @@ public class IntegrityRenderTest {
             a.showDetail(issue);
             var detail = ShadowAlertDialog.getLatestAlertDialog();
             View body = detail.getWindow().getDecorView();
-            assertNotNull(SettingsLayoutTest.text(body, "复查此项"));
+            assertNull(SettingsLayoutTest.text(body, "复查此项"));
+            assertNotNull(SettingsLayoutTest.text(body, "请用「复查异常」核实。"));
             assertNull(SettingsLayoutTest.text(body, "用图库"));
             assertNotNull(SettingsLayoutTest.text(body, issue.title()));
             assertNull(SettingsLayoutTest.text(body, "处理此项"));
@@ -148,6 +149,27 @@ public class IntegrityRenderTest {
         }
     }
 
+
+    @Test @Config(qualifiers="zh-rCN-w320dp-h640dp-night-mdpi",fontScale=1.3f)
+    public void relationshipAndIncompleteDirectoryRemainSeparateFromPhotoTotals() throws Exception {
+        try (var host=Robolectric.buildActivity(IntegrityActivity.class).setup()) {
+            var a=host.get();
+            a.render(new Progress(Scope.all(),true,false,Phase.DONE,10,10,
+                    0,0,0,2,8,0,0,5,13,0,"",new Extras(2,3,1,"")));
+            var relation=new Issue(IntegrityRelationReview.id(0),"固定封面失效","相册「夏日」 · 第 1 项",
+                    "查看相册","固定封面指向的图片已不在图库中。",State.REVIEW,Flag.RELATION);
+            a.bindPage(new Page(List.of(relation),false),false);
+            draw(a,"summary-v2");
+            assertNotNull(SettingsLayoutTest.text(screen(a),"图库关系异常 2 项\n疑似未配对 XMP 3 份"));
+            a.showDetail(relation);
+            var panel=ShadowAlertDialog.getLatestAlertDialog().getWindow().getDecorView();
+            draw(panel,"relation-v2",310,500);
+            assertNotNull(SettingsLayoutTest.text(panel,"查看相册"));
+            assertNull(SettingsLayoutTest.text(panel,"定位目录"));
+            assertNull(SettingsLayoutTest.text(panel,"复查此项"));
+            assertNull(SettingsLayoutTest.text(panel,"处理此项"));
+        }
+    }
 
     private static Issue difference(int flags) {
         var fields=List.of(

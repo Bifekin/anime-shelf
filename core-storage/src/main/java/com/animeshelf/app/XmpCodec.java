@@ -235,6 +235,11 @@ public final class XmpCodec {
         return false;
     }
 
+    /** A parser safety limit is not evidence of a malformed file. */
+    public static final class DepthLimit extends SAXException {
+        DepthLimit() { super("XMP 嵌套层级过深"); }
+    }
+
     private static final class XmpSaxHandler extends DefaultHandler {
         private static final int CAPTURE_NONE = -1;
         private static final int CAPTURE_RATING = 0;
@@ -295,7 +300,7 @@ public final class XmpCodec {
 
         @Override
         public void startElement(String uri, String localName, String qName, Attributes attrs) throws SAXException {
-            if (++depth > 128) throw new SAXException("XMP 嵌套层级过深");
+            if (++depth > 128) throw new DepthLimit();
             String ns = uri == null ? "" : uri;
             String local = (localName == null || localName.isEmpty()) ? qName : localName;
 

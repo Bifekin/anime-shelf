@@ -146,8 +146,11 @@ final class IntegrityFindings implements AutoCloseable {
     private final Map<Long,Revision> revisions=new HashMap<>();
 
     void revised(Issue item) {
-        revisions.put(item.id(),new Revision(item.state(),new Label(item.code(),item.flags()),
-                stamp(item.decision().row())));
+        revised(item,stamp(item.decision().row()));
+    }
+
+    void revised(Issue item,long evidence) {
+        revisions.put(item.id(),new Revision(item.state(),new Label(item.code(),item.flags()),evidence));
         resetPages();
     }
     int loadedBlocks;
@@ -172,6 +175,8 @@ final class IntegrityFindings implements AutoCloseable {
         return null;
     }
 
+    boolean isResolved(long id) { return resolved.containsKey(id); }
+
     void resolved(long id,State state) {
         if (resolved.putIfAbsent(id,state)==null) {
             revisions.remove(id);
@@ -188,6 +193,11 @@ final class IntegrityFindings implements AutoCloseable {
     // hit every item is authorized and matched to its original revision again.
     Page page(IntegrityLibrary library, Control control, String code, String folder, int page,
               java.util.function.LongFunction<Issue> orphan) {
+        return page(library,control,code,folder,page,orphan,null);
+    }
+
+    Page page(IntegrityLibrary library, Control control, String code, String folder, int page,
+              java.util.function.LongFunction<Issue> orphan,IntegrityRelationReview relations) {
         control.check();
         String query=folder.trim().toLowerCase(Locale.ROOT);
         if (!code.equals(activeCode) || !query.equals(activeFolder)) {
@@ -219,7 +229,7 @@ final class IntegrityFindings implements AutoCloseable {
                 for (int i=first;i<b.size;i++) {
                     int pos=i*ROW;
                     long id=data.getLong(pos);
-                    if (id>0 && resolved.containsKey(id)) continue;
+                    if (id>0 && resolved.containsKey(id) || filter && IntegrityRelationReview.isRelation(id)) continue;
                     Revision revision=revisions.isEmpty() ? null : revisions.get(id);
                     Label label=revision==null ? names.get(data.getInt(pos+16)) : revision.label;
                     if (!(revision==null ? all : matchesState(code,revision.state))
@@ -242,7 +252,18 @@ final class IntegrityFindings implements AutoCloseable {
                 loadedBlocks++;
                 int mediaCount=0;
                 long[] media=new long[n];
-                for (int i=0;i<n;i++) if (ids[i]>0) media[mediaCount++]=ids[i];
+                int related=0;
+                for (int i=0;i<n;i++) {
+                    if (ids[i]>0) media[mediaCount++]=ids[i];
+                    else if (IntegrityRelationReview.isRelation(ids[i])) related++;
+                }
+                Map<Long,Issue> objects=Map.of();
+                if (related!=0 && relations!=null) {
+                    long[] keys=new long[related];
+                    int index=0;
+                    for (int i=0;i<n;i++) if (IntegrityRelationReview.isRelation(ids[i])) keys[index++]=ids[i];
+                    objects=relations.page(keys,library,control);
+                }
                 Map<Long,Row> rows=mediaCount==0 ? Map.of() :
                         library.rows(mediaCount==n ? media : Arrays.copyOf(media,mediaCount));
                 for (int i=0;i<n;i++) {
@@ -250,7 +271,11 @@ final class IntegrityFindings implements AutoCloseable {
                     long id=ids[i];
                     Label label=names.get(data.getInt(pos+16));
                     Issue item;
-                    if (id<0 && orphan!=null) item=orphan.apply(id);
+                    if (IntegrityRelationReview.isRelation(id)) {
+                        item=objects.get(id);
+                        if (item==null) item=new Issue(id,label.code,"图库关系","",
+                                "对象已变化，请复查异常。",State.BLOCKED,Flag.RELATION);
+                    } else if (id<0 && orphan!=null) item=orphan.apply(id);
                     else if (id==0) item=new Issue(0,label.code,"图库关系","",
                             "复查仅核对本次发现的引用",state,label.flags);
                     else {

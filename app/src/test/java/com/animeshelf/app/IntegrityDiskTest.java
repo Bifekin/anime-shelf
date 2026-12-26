@@ -363,7 +363,7 @@ public class IntegrityDiskTest {
         try (var disk=open()) {
             disk.mode(true,true);
             Result result=disk.inspect(row(media,"CONFLICT",hash),()->Set.of("测试"));
-            flags|=Integrity.Flag.DUAL|Integrity.Flag.INVALID|Integrity.Flag.LEGACY;
+            flags|=Integrity.Flag.DUAL|Integrity.Flag.EMPTY|Integrity.Flag.LEGACY;
             assertEquals(flags,result.flags()&flags);
             assertFalse(disk.exclusive());
             assertEquals(2,disk.documents().size());

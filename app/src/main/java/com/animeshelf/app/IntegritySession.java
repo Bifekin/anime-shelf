@@ -137,7 +137,7 @@ final class IntegritySession {
         Progress p=latest;
         latest=new Progress(p.scope(),p.standard(),p.recheck(),phase,p.total(),p.processed(),p.blocked(),
                 p.review(),p.pending(),p.verified(),p.unchanged(),p.unknown(),p.normal(),p.issues(),
-                p.files(),p.time(),note);
+                p.files(),p.time(),note,p.extras());
         notifyViews();
     }
 
@@ -313,9 +313,29 @@ final class IntegritySession {
         });
     }
 
+    void recheckOne(Issue item,Consumer<IntegrityScan.Checked> callback) {
+        IntegrityScan source=report;
+        if (source==null || resolving!=null) { callback.accept(null); return; }
+        read(source,(library,control)->source.prepare(item,library,control),null,checked->{
+            if (checked!=null && IntegrityScan.independent(checked.item())) {
+                source.apply(checked);
+                latest=source.progress(latest.phase(),latest.message());
+                if (!checked.clean()) grant=checked.item().decision();
+            }
+            callback.accept(checked);
+        });
+    }
+
+    void destination(Issue item,Consumer<android.content.Intent> callback) {
+        IntegrityScan source=report;
+        if (source==null) { callback.accept(null); return; }
+        read(source,(library,control)->source.destination(item,library,control),null,callback);
+    }
+
     void location(Issue item,Consumer<String> callback) {
         IntegrityScan source=report;
-        if (source==null || item.id()==0 || item.state()==State.BLOCKED) { callback.accept(null); return; }
+        if (source==null || item.id()==0 || IntegrityRelationReview.isRelation(item.id())
+                || item.state()==State.BLOCKED) { callback.accept(null); return; }
         read(source,(library,control)->{
             Issue fresh=source.detail(item,library,control);
             if (fresh==null || fresh.state()==State.BLOCKED

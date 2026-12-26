@@ -104,7 +104,46 @@ final class IntegrityReviewUi {
         });
     }
 
+    private void recheck(Issue item) {
+        if (!live() || item==null || displayed!=item || review.solved(review.at)) return;
+        displayed=null;
+        review.notice="";
+        int ticket=++request;
+        reset();
+        heading("正在复查此项…",false);
+        session.recheckOne(item,checked->{
+            if (ticket!=request || !live()) return;
+            if (checked==null) {
+                review.notice="未更新清单，请复查异常。";
+                render(unavailable(review.items.get(review.at)),false);
+                return;
+            }
+            if (!IntegrityScan.independent(checked.item())) {
+                render(checked.item(),false);
+                return;
+            }
+            review.rechecked(checked.clean());
+            if (checked.clean()) solved();
+            else render(checked.item(),false);
+        });
+    }
+
+    // A read-only refresh never moves the user's cursor or counts as a write.
+    private void solved() {
+        displayed=null;
+        reset();
+        heading("复查完成",false);
+        body.addView(ui.text("已解决 · 已从清单移除",16,SettingsUi.doneColor(owner),true));
+        note("本次复查未写入任何标注。",ui.muted);
+        int previous=review.seek(-1), next=review.seek(1);
+        if (previous>=0) ui.action(controls,"上一项",()->load(previous));
+        if (next<review.items.size()) ui.action(controls,"下一项",()->load(next));
+        ui.footerAction(controls,"返回清单",true,dialog::dismiss);
+    }
+
     static Issue unavailable(Issue item) {
+        if (IntegrityRelationReview.isRelation(item.id()))
+            return new Issue(item.id(),"关系已变化","图库关系","","请复查异常，确认当前对象。",State.BLOCKED,Flag.RELATION);
         if (item.state() == State.BLOCKED)
             return new Issue(item.id(),item.code(),"受限项目","",item.detail(),State.BLOCKED,item.flags());
         return new Issue(item.id(),"暂无法核实","受限项目","","检查存储和访问权限后重试。",State.BLOCKED);
@@ -114,7 +153,10 @@ final class IntegrityReviewUi {
         var title = ui.text(caption, 15, ui.ink, true);
         title.setAccessibilityHeading(true);
         top.addView(title, Ui.lp(0,-2,1));
-        if (reload) ui.action(top, "复查此项", () -> { review.notice=""; load(review.at); });
+        if (reload) {
+            Issue item=displayed;
+            ui.action(top,"复查此项",()->recheck(item));
+        }
         if (!review.submitting) ui.icon(top, "close", "关闭", ui.muted, dialog::dismiss);
     }
 
@@ -128,18 +170,36 @@ final class IntegrityReviewUi {
 
     private void identify(Issue item) {
         if (item.state() == State.BLOCKED) {
+            if ((item.flags() & Flag.ORPHAN)!=0) body.addView(ui.text(item.title(),16,ui.ink,true));
             body.addView(ui.text(item.code(),16,SettingsUi.skippedColor(owner),true));
             return;
         }
         var name = ui.text(item.title(),16,ui.ink,true);
         body.addView(name);
-        note(item.folder(),ui.muted);
+        if (!IntegrityRelationReview.isRelation(item.id())) note(item.folder(),ui.muted);
         note(reasons(item), item.state() == State.REVIEW ? SettingsUi.skippedColor(owner) : ui.accent);
     }
 
     private void links(Issue item) {
         if (item.state() == State.BLOCKED || item.id() == 0) return;
         var row = new SearchWrap(owner);
+        if (IntegrityRelationReview.isRelation(item.id())) {
+            if (!TextUtils.isEmpty(item.folder())) ui.action(row,item.folder(),()->{
+                if (!live() || displayed!=item) return;
+                int ticket=++request;
+                displayed=null;
+                reset();
+                heading("核实访问权限…",false);
+                session.destination(item,intent->{
+                    if (ticket!=request || !live()) return;
+                    dialog.dismiss();
+                    if (intent==null) Ui.toast(owner,"对象或权限已变化，请复查异常");
+                    else owner.startActivity(intent);
+                });
+            });
+            if (row.getChildCount()!=0) body.addView(row);
+            return;
+        }
         if (item.id() > 0)
             ui.action(row, "查看图片", () -> locate(item, false));
         if (!TextUtils.isEmpty(item.folder()) && !FolderUtils.normalize(item.folder()).isEmpty())
@@ -184,12 +244,18 @@ final class IntegrityReviewUi {
         displayed = item;
         String caption = review.items.size()==1 ? "单项核对" :
                 (review.selected ? "已选 " : "本页 ") + (review.at + 1) + " / " + review.items.size();
-        heading(caption, item.id()!=0);
+        boolean independent=IntegrityScan.independent(item) && IntegrityScan.independent(review.items.get(review.at));
+        heading(caption, independent);
         note(review.notice,SettingsUi.skippedColor(owner));
         identify(item);
-        links(item);
+        boolean relation=IntegrityRelationReview.isRelation(item.id());
+        if (!relation) links(item);
         if (item.state()!=State.BLOCKED && !item.fields().isEmpty()) fields(item,reveal);
         note(item.detail(),ui.muted);
+        if (relation) links(item);
+        if (!independent && !item.detail().contains("复查异常") && !item.detail().contains("重新检查此文件夹"))
+            note(item.id()<0 && !IntegrityRelationReview.isRelation(item.id()) ?
+                    "请重新检查此文件夹以核实归属。" : "请用「复查异常」核实。",ui.muted);
         if (review.items.size()>1) {
             int previous=review.seek(-1), next=review.seek(1);
             ui.action(controls, "上一项", () -> load(previous)).setEnabled(previous>=0);
@@ -218,7 +284,8 @@ final class IntegrityReviewUi {
         if (!live()) return;
         dialog.setCancelable(true);
         if (!review.finished()) {
-            load(review.at);
+            if (review.solved(review.at)) solved();
+            else load(review.at);
             return;
         }
         displayed=null;
@@ -294,7 +361,7 @@ final class IntegrityReviewUi {
     }
 
     static String reasons(Issue item) {
-        if (item.state()==State.BLOCKED) return item.code();
+        if (item.state()==State.BLOCKED || IntegrityRelationReview.isRelation(item.id())) return item.code();
         StringBuilder out = new StringBuilder(item.code());
         int flags = item.flags();
         append(out,flags,Flag.CONFLICT,"冲突","已有冲突");
@@ -302,8 +369,9 @@ final class IntegrityReviewUi {
         append(out,flags,Flag.DUAL,"双份","双份 XMP");
         append(out,flags,Flag.SHARED,"共享","共享 XMP");
         append(out,flags,Flag.INVALID,"无法解析","无法解析");
+        append(out,flags,Flag.EMPTY,"为空","XMP 为空");
         append(out,flags,Flag.LEGACY,"旧命名","旧命名");
-        append(out,flags,Flag.ORPHAN,"孤立","疑似孤立");
+        append(out,flags,Flag.ORPHAN,"未配对","疑似未配对");
         append(out,flags,Flag.RELATION,"关系","图库关系");
         append(out,flags,Flag.PARTIAL,"字段不全","字段不全");
         append(out,flags,Flag.PENDING,"待保存","待保存");
@@ -320,7 +388,7 @@ final class IntegrityReviewUi {
     }
 
     private static boolean canProcess(Issue item) {
-        int forbidden = Flag.SHARED | Flag.DUAL | Flag.INVALID | Flag.LEGACY | Flag.OFFLINE | Flag.BUSY
+        int forbidden = Flag.SHARED | Flag.DUAL | Flag.INVALID | Flag.EMPTY | Flag.LEGACY | Flag.OFFLINE | Flag.BUSY
                 | Flag.DENIED | Flag.ORPHAN | Flag.RELATION;
         return item.id() > 0 && item.decision()!=null && item.state()!=State.BLOCKED
                 && (item.flags() & forbidden)==0;
