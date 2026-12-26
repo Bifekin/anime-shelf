@@ -54,7 +54,7 @@ final class IntegrityReviewQueue {
             at=seek(1);
             notice="";
         } else {
-            status[at]=result.changed()?OPEN:FAILED;
+            status[at]=result.stale() || result.changed() ? OPEN : FAILED;
             notice=result.stale() ? "上次确认已失效，请核对最新内容后再操作。" : result.message();
         }
         var ui=visible==null ? null : visible.get();

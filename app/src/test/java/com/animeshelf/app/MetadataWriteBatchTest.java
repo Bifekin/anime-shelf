@@ -87,6 +87,80 @@ public class MetadataWriteBatchTest {
         assertFalse(xmp(pending).exists());
         assertArrayEquals(external,Files.readAllBytes(xmp(ids.get(1)).toPath()));
     }
+    @Test public void failedBatchCounterCommitCannotStrandPartialAdoption()throws Exception{
+        long id=f.media("partial.png").id;
+        f.db.setRating(id,2);
+        f.db.addTagToMedia(id,"尚未写入","MANUAL",1);
+        byte[] raw=("<rdf:RDF xmlns:rdf='"+XmpCodec.RDF+"'><rdf:Description xmlns:xmp='"
+                +XmpCodec.XMP+"' xmp:Rating='4'/></rdf:RDF>").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        Files.write(xmp(id).toPath(),raw);
+        for(int policy:new int[]{MetadataWriteBatch.CONFLICT_EXTERNAL,MetadataWriteBatch.CONFLICT_EXTERNAL_SKIP_DELETED}){
+            f.db.setRating(id,2);
+            sql.execSQL("UPDATE sidecar_jobs SET status='CONFLICT' WHERE media_id=?",new Object[]{id});
+            var batch=new MetadataWriteBatch(f.context);
+            long run=batch.createConflicts(List.of(id),policy).id;
+            // Simulate failure after the item UPDATE, before the run UPDATE can commit.
+            sql.execSQL("CREATE TRIGGER interrupt_counter BEFORE UPDATE OF processed ON metadata_save_runs "
+                    +"WHEN NEW.processed>OLD.processed BEGIN SELECT RAISE(ABORT,'interrupted counter'); END");
+            try {
+                assertThrows(android.database.sqlite.SQLiteException.class,()->batch.run(run,null));
+            } finally { sql.execSQL("DROP TRIGGER interrupt_counter"); }
+            assertEquals("PAUSED",batch.get(run).status);
+            assertEquals(0,batch.get(run).processed);
+            assertEquals(1,f.scalar("SELECT COUNT(*) FROM metadata_save_items WHERE status='PENDING'"));
+            String interrupted=f.state(id);
+            int ratingBeforeRetry=f.db.getMedia(id).rating;
+            var retry=new MetadataWriteBatch(f.context).run(run,null);
+            assertEquals("COMPLETED",retry.status);
+            assertEquals("a committed import must not become a failed conflict on resume",0,retry.failed);
+            assertEquals("CONFLICT",interrupted);
+            assertEquals(2,ratingBeforeRetry);
+            assertEquals(1,retry.saved);
+            assertEquals(1,retry.processed);
+            assertEquals(4,f.db.getMedia(id).rating);
+            assertEquals("PENDING",f.state(id));
+            assertEquals(1,f.db.getTagsForMedia(id).size());
+            assertArrayEquals(raw,Files.readAllBytes(xmp(id).toPath()));
+        }
+    }
+
+    @Test public void resumedPartialAdoptionDoesNotReplayAlreadyCountedItems()throws Exception{
+        var ids=images(2);
+        byte[] raw=("<rdf:RDF xmlns:rdf='"+XmpCodec.RDF+"'><rdf:Description xmlns:xmp='"
+                +XmpCodec.XMP+"' xmp:Rating='4'/></rdf:RDF>").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        for(long id:ids) {
+            f.db.setFavorite(id,true);
+            Files.write(xmp(id).toPath(),raw);
+            sql.execSQL("UPDATE sidecar_jobs SET status='CONFLICT' WHERE media_id=?",new Object[]{id});
+        }
+        var batch=new MetadataWriteBatch(f.context);
+        long run=batch.createConflicts(true).id;
+        batch.afterItem=()->{throw new AssertionError("power loss after commit");};
+        assertThrows(AssertionError.class,()->batch.run(run,null));
+        assertEquals(1,batch.get(run).processed);
+        assertEquals("PENDING",f.state(ids.get(0)));
+        f.db.setRating(ids.get(0),5);
+        f.db.close();
+        var singleton=AppDatabase.class.getDeclaredField("INSTANCE");
+        singleton.setAccessible(true);
+        singleton.set(null,null);
+        f.db=AppDatabase.get(f.context);
+        sql=f.db.getWritableDatabase();
+        var resumed=new MetadataWriteBatch(f.context);
+        int[] calls={0};
+        resumed.afterItem=()->calls[0]++;
+        var result=resumed.run(run,null);
+        assertEquals(1,calls[0]);
+        assertEquals(2,result.processed);
+        assertEquals(2,result.saved);
+        assertEquals(0,result.failed);
+        assertEquals(5,f.db.getMedia(ids.get(0)).rating);
+        assertEquals(4,f.db.getMedia(ids.get(1)).rating);
+        for(long id:ids) assertEquals("PENDING",f.state(id));
+        assertEquals(2,resumed.run(resumed.create(null,false).id,null).saved);
+        for(long id:ids) assertTrue(XmpCodec.read(Files.readAllBytes(xmp(id).toPath())).favorite);
+    }
+
     @Test public void libraryConflictBatchLeavesDisagreeingSharedSidecarsForIndividualReview()throws Exception{
         long sharedA=f.media("same.jpg").id,sharedB=f.media("same.png").id;
         long normal=f.media("independent.png").id;

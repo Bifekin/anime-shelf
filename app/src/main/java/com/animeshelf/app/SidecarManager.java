@@ -129,13 +129,19 @@ public final class SidecarManager {
         return existing(directory(media),media);
     }
     boolean acceptExternal(long id,String comparedHash)throws Exception{
-        return acceptExternal(id,comparedHash,true,false);
+        return acceptExternal(id,comparedHash,true,false,null);
     }
     void acceptCurrentExternal(long id)throws Exception{
-        acceptExternal(id,null,false,false);
+        acceptExternal(id,null,false,false,null);
     }
     boolean acceptCurrentExternal(long id,boolean skipIfDeleted)throws Exception{
-        return acceptExternal(id,null,false,skipIfDeleted);
+        return acceptExternal(id,null,false,skipIfDeleted,null);
+    }
+    // A missing file can be an explicit reset. Only an opted-in deletion skip
+    // omits both the import and its batch acknowledgement.
+    boolean adoptForBatch(long id,boolean skipIfDeleted,java.util.function.Consumer<SQLiteDatabase> acknowledge)throws Exception{
+        boolean present=acceptExternal(id,null,false,skipIfDeleted,acknowledge);
+        return present || !skipIfDeleted;
     }
     static boolean hasCoreFields(XmpCodec.Data data){
         return data!=null && (data.updatesTags() || data.rating!=null || data.favorite!=null);
@@ -143,18 +149,21 @@ public final class SidecarManager {
     private static void requireCoreFields(XmpCodec.Data data)throws Conflict{
         if(!hasCoreFields(data))throw new Conflict("外部 XMP 未提供标签、评分或收藏，已保留当前标注");
     }
-    private boolean acceptExternal(long id,String comparedHash,boolean verifyComparison,boolean skipIfDeleted)throws Exception{
+    private boolean acceptExternal(long id,String comparedHash,boolean verifyComparison,boolean skipIfDeleted,
+                                   java.util.function.Consumer<SQLiteDatabase> acknowledge)throws Exception{
         synchronized(LOCK){
             refreshLocations();
             Models.MediaItem media=db.getMedia(id);
             if(media==null||media.offline||db.mediaState(id)!=0||fileTaskPending(id))
                 throw new java.io.IOException("媒体暂不可读取，请先检查目录和未完成的文件任务");
             Job previous=job(id);
+            if(acknowledge!=null && !"CONFLICT".equals(previous.status))throw new Conflict("冲突状态已变化");
             External input=readExternal(media,comparedHash,verifyComparison,skipIfDeleted,false);
             if(input==null)return false;
             boolean adopt=verifyComparison || "CONFLICT".equals(previous.status);
             if(adopt)requireCoreFields(input.data);
-            applyExternal(id,previous,input.data,input.hash,input.match.ref(),adopt?ImportUse.ADOPT:ImportUse.RESTORE);
+            applyExternal(id,previous,input.data,input.hash,input.match.ref(),
+                    adopt?ImportUse.ADOPT:ImportUse.RESTORE,acknowledge);
             return input.hash!=null;
         }
     }
@@ -723,13 +732,18 @@ public final class SidecarManager {
     }
     private enum ImportUse { SCAN, RESTORE, ADOPT, MERGED }
     private void applyExternal(long id,Job previous,XmpCodec.Data data,String hash,StorageAccess.Ref ref,ImportUse use)throws Conflict{
+        applyExternal(id,previous,data,hash,ref,use,null);
+    }
+    private void applyExternal(long id,Job previous,XmpCodec.Data data,String hash,StorageAccess.Ref ref,
+                               ImportUse use,java.util.function.Consumer<SQLiteDatabase> acknowledge)throws Conflict{
         SQLiteDatabase sql=db.getWritableDatabase();
         long modified=ref==null?0:ref.modified(),size=ref==null?0:ref.size();
         boolean[] tagCatalogMutated={false};
         sql.beginTransaction();
         try{
             Job latest=job(id);
-            if(latest.revision!=previous.revision||(use==ImportUse.SCAN&&!"SAVED".equals(latest.status)))
+            if(latest.revision!=previous.revision||(use==ImportUse.SCAN&&!"SAVED".equals(latest.status))
+                    ||(acknowledge!=null&&!"CONFLICT".equals(latest.status)))
                 throw new Conflict("读取期间发生本地修改，已保留两边数据");
             // A revision covers the whole image. For a partial adoption we cannot tell
             // which omitted fields were edited, including deliberate local clears.
@@ -738,6 +752,9 @@ public final class SidecarManager {
             sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
             applyImportedRow(sql,id,previous.revision,data,hash,modified,size,null,tagCatalogMutated,keepPending);
             endImport(sql,data.updatesTags());
+            // A partial adoption leaves the image PENDING. The run must remember
+            // that this particular adoption succeeded in the very same commit.
+            if(acknowledge!=null)acknowledge.accept(sql);
             sql.setTransactionSuccessful();
             sidecarJobWriteTransactions++;
         }finally{sql.endTransaction();}

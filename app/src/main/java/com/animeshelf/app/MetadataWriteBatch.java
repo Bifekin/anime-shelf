@@ -131,6 +131,26 @@ final class MetadataWriteBatch {
             else finish(id,"CANCELLED",null);
         }
     }
+    // Called inside the item's transaction. The batch records the chosen action,
+    // independently of whether the image still has other metadata to save.
+    private static void recordItem(SQLiteDatabase sql,long runId,long media,boolean success,boolean skipped,String error){
+        try(SQLiteStatement item=sql.compileStatement("UPDATE metadata_save_items SET status=?,error=? "
+                    +"WHERE run_id=? AND media_id=? AND status='PENDING'");
+            SQLiteStatement run=sql.compileStatement("UPDATE metadata_save_runs SET processed=processed+1,"
+                    +"saved=saved+?,failed=failed+?,updated_at=? WHERE id=? AND status='RUNNING'")){
+            item.bindString(1,success?"SAVED":skipped?"SKIPPED":"FAILED");
+            if(error==null)item.bindNull(2);else item.bindString(2,error);
+            item.bindLong(3,runId);
+            item.bindLong(4,media);
+            if(item.executeUpdateDelete()!=1)throw new android.database.sqlite.SQLiteException("保存项已变化");
+            run.bindLong(1,success?1:0);
+            run.bindLong(2,success||skipped?0:1);
+            run.bindLong(3,System.currentTimeMillis());
+            run.bindLong(4,runId);
+            if(run.executeUpdateDelete()!=1)throw new android.database.sqlite.SQLiteException("保存批次已变化");
+        }
+    }
+
     Run run(long id,Progress progress)throws Exception{
         Run initial=get(id);if(initial==null||!initial.active())return initial;
         if(initial.restoring()){
@@ -168,7 +188,7 @@ final class MetadataWriteBatch {
                             if(q.moveToFirst()){jobStatus=q.getString(0);already="SAVED".equals(jobStatus)&&q.getLong(1)>q.getLong(2);}
                         }
                         boolean success=already;
-                        boolean skippedDeleted=false;
+                        boolean skippedDeleted=false,recorded=false;
                         String error=null;
                         if(!already){
                             try{
@@ -177,22 +197,24 @@ final class MetadataWriteBatch {
                                 if(current.policy==CONFLICT_MERGE){
                                     writer.mergeConflict(media);
                                     success=true;
-                                }else if(current.policy==CONFLICT_EXTERNAL_SKIP_DELETED){
-                                    boolean applied=writer.acceptCurrentExternal(media,true);
-                                    if(applied){
-                                        success=true;
-                                    }else{
+                                }else if(current.external()){
+                                    recorded=writer.adoptForBatch(media,current.policy==CONFLICT_EXTERNAL_SKIP_DELETED,
+                                            transaction->recordItem(transaction,id,media,true,false,null));
+                                    success=recorded;
+                                    if(!recorded){
                                         skippedDeleted=true;
                                         error="外部 XMP 已删，已按保护规则跳过（图库标注已保留）";
                                     }
-                                }else if(current.external()){
-                                    writer.acceptCurrentExternal(media);
-                                    success=true;
                                 }else{
                                     if(current.policy==CONFLICT_LIBRARY)writer.checkBatchLibraryChoice(media);
                                     success=writer.exportById(media,current.force);
                                 }
-                            }catch(Exception failed){error=SidecarManager.message(failed);}
+                            }catch(Exception failed){
+                                // A failed database commit must remain retryable. Do not turn
+                                // a rolled-back adoption into a terminal item failure.
+                                if(current.external() && failed instanceof android.database.sqlite.SQLiteException)throw failed;
+                                error=SidecarManager.message(failed);
+                            }
                         }
                         if(!success&&!skippedDeleted&&error==null){
                             error="图片已变化或已移入回收站";
@@ -200,12 +222,14 @@ final class MetadataWriteBatch {
                                 if(q.moveToFirst())error=q.isNull(0)?"处理期间发生新改动或文件任务尚未完成，请重试":q.getString(0);
                             }
                         }
-                        sql.beginTransaction();try{
-                            if(!success&&!skippedDeleted&&current.conflictsOnly())
-                                sql.execSQL("UPDATE sidecar_jobs SET error=? WHERE media_id=? AND status='CONFLICT'",new Object[]{error,media});
-                            sql.execSQL("UPDATE metadata_save_items SET status=?,error=? WHERE run_id=? AND media_id=? AND status='PENDING'",new Object[]{success?"SAVED":(skippedDeleted?"SKIPPED":"FAILED"),error,id,media});
-                            sql.execSQL("UPDATE metadata_save_runs SET processed=processed+1,saved=saved+?,failed=failed+?,updated_at=? WHERE id=?",new Object[]{success?1:0,(success||skippedDeleted)?0:1,System.currentTimeMillis(),id});sql.setTransactionSuccessful();
-                        }finally{sql.endTransaction();}
+                        if(!recorded){
+                            sql.beginTransaction();try{
+                                if(!success&&!skippedDeleted&&current.conflictsOnly())
+                                    sql.execSQL("UPDATE sidecar_jobs SET error=? WHERE media_id=? AND status='CONFLICT'",new Object[]{error,media});
+                                recordItem(sql,id,media,success,skippedDeleted,error);
+                                sql.setTransactionSuccessful();
+                            }finally{sql.endTransaction();}
+                        }
                     }
                     afterItem.run();long now=android.os.SystemClock.elapsedRealtime();if(progress!=null&&now-lastUpdate[0]>=350){lastUpdate[0]=now;progress.update(get(id));}
                 }
