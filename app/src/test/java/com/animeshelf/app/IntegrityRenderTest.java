@@ -114,6 +114,27 @@ public class IntegrityRenderTest {
         }
     }
 
+    @Test public void invalidRuleIsNotPresentedAsAnEmptyAlbumAndPageFailureHasRetry() throws Exception {
+        try (var host=launch("light")) {
+            var a=host.get();
+            var scope=new Scope(Kind.ALBUM,"9",false,null,"演示");
+            a.render(new Progress(scope,true,false,Phase.DONE,-1,0,
+                    0,0,0,0,0,0,0,1,0,0,"条件已失效，未检查媒体。请核对所选智能相册的条件。",
+                    new Extras(1,0,0,"")));
+            a.bindPage(Page.unavailable(),false);
+            draw(a,"rc2-retry");
+            assertNotNull(SettingsLayoutTest.text(screen(a),"清单暂不可用，请重新读取。"));
+            assertNull(SettingsLayoutTest.text(screen(a),"当前筛选下没有剩余问题"));
+            var issue=new Issue(IntegrityRelationReview.id(0),"条件引用已失效","智能相册「演示」 · 第 1 项",
+                    "","条件无法解析，或引用的对象已失效。",State.REVIEW,Flag.RELATION);
+            a.bindPage(new Page(List.of(issue),false),false);
+            draw(a,"rc2-invalid-rule");
+            assertNotNull(SettingsLayoutTest.text(screen(a),"上一轮 · 检查完成 · 仅核对关系"));
+            assertNotNull(SettingsLayoutTest.text(screen(a),"条件已失效，未检查媒体。请核对所选智能相册的条件。"));
+            assertNull(SettingsLayoutTest.text(screen(a),"重新读取"));
+        }
+    }
+
     @Test public void issuesCanBeFilteredAndInspectedButNeverWritten() throws Exception {
         try (var host = launch("light")) {
             var a = host.get();

@@ -39,6 +39,11 @@ final class IntegrityDisk implements AutoCloseable {
     private static final Result SAME=new Result(State.UNCHANGED,"","大小和时间无变化，未逐项核实。");
     private static final Result PENDING=new Result(State.PENDING,"待保存","本地标注尚未保存到 XMP。");
 
+    private static final Result OVER_BUDGET=new Result(State.BLOCKED,"目录超出检查预算",
+            "本目录剩余项目超过检查预算，请缩小范围或分拆目录。");
+    private static final Result FAMILY_LIMIT=new Result(State.BLOCKED,"同名关联超出预算",
+            "无法完整核实这一组同名文件的归属。");
+
     private final Context context;
     private final Control control;
     private final LongPredicate selected;
@@ -51,6 +56,7 @@ final class IntegrityDisk implements AutoCloseable {
     private int journalAge;
     private String key;
     private IntegrityDirectory directory;
+    private IntegrityDirectory.Windows windows;
     private Result failure;
     private long files, reads, listings, bytes;
     private boolean deep, details, exclusive, safDirty;
@@ -150,11 +156,29 @@ final class IntegrityDisk implements AutoCloseable {
         safDirty=false;
         key=null;
         directory=null;
+        windows=null;
         failure=null;
         shared.clear();
         pageShares.clear();
         intents=Set.of();
         journalTime=-1;
+    }
+
+    private boolean nextWindow(Row row) throws IOException {
+        int width=details?1:windows.width;
+        while (true) {
+            control.check();
+            windows.begin();
+            listings++;
+            try {
+                directory=new IntegrityDirectory(context,control,row,selected,width,windows);
+                windows.width=width;
+                return true;
+            } catch (IntegrityDirectory.Limit full) {
+                width=windows.smaller(full,row);
+                if (width==0) return false;
+            }
+        }
     }
 
     Result inspect(Row row, Supplier<Set<String>> tags) {
@@ -166,7 +190,8 @@ final class IntegrityDisk implements AutoCloseable {
         try {
             String next=row.dirKey();
             boolean entering=!next.equals(key);
-            if (entering || failure==null && !directory.covers(row)) {
+            if (!entering && failure==null && windows!=null && windows.excluded(row.name())) return FAMILY_LIMIT;
+            if (entering || failure==null && (directory==null || !directory.covers(row))) {
                 verifySaf();
                 if (entering) {
                     close();
@@ -176,22 +201,22 @@ final class IntegrityDisk implements AutoCloseable {
                     directory=null;
                     shared.clear();
                 }
-                listings++;
                 try {
                     if (entering) {
+                        listings++;
                         try {
                             directory=new IntegrityDirectory(context,control,row,selected);
                         } catch (IntegrityDirectory.Limit full) {
                             if (!full.local) throw full;
-                            listings++;
-                            directory=IntegrityDirectory.window(context,control,row,selected,details);
+                            windows=new IntegrityDirectory.Windows(full);
                         }
-                    } else directory=IntegrityDirectory.window(context,control,row,selected,details);
+                    }
+                    if (windows!=null && !nextWindow(row)) return FAMILY_LIMIT;
                 } catch (IntegrityDirectory.Changed e) {
                     staleDirectories.add(key);
                     failure=CHANGED;
                 } catch (IntegrityDirectory.Limit e) {
-                    failure=new Result(State.BLOCKED,"目录超出检查预算","本次未能完整核实此目录。");
+                    failure=OVER_BUDGET;
                 } catch (OperationCanceledException | IntegrityScan.Invalid stopped) {
                     throw stopped;
                 } catch (SecurityException denied) {

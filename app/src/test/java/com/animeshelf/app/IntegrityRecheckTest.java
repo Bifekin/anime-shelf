@@ -196,7 +196,12 @@ public class IntegrityRecheckTest {
                 var check=scan.prepare(item,lib,control);
                 assertTrue(check.clean());
                 scan.apply(check);
-                if (item==last) assertTrue(scan.page(lib,control,"MISSING","",1).items().isEmpty());
+                if (item==last) {
+                    var back=scan.page(lib,control,"MISSING","",1);
+                    assertEquals(0,back.index());
+                    assertEquals(100,back.items().size());
+                    assertFalse(back.more());
+                }
             }
             assertEquals(100,scan.progress(Phase.DONE,"").verified());
             assertEquals(1,scan.progress(Phase.DONE,"").review());

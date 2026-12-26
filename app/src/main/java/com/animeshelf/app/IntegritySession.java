@@ -245,6 +245,9 @@ final class IntegritySession {
                 phase=paused && !stopped ? Phase.PAUSED : Phase.STOPPED;
                 message=phase==Phase.PAUSED ? "已释放读取资源，继续时将复核未完成的批次"
                         : "仅保留已完成的检查，未检查部分没有结论";
+            } catch (IntegrityLibrary.AlbumChanged changed) {
+                phase=Phase.FAILED;
+                message="相册定义已变化，请重新选择相册后检查";
             } catch (IntegrityFindings.Limit limit) {
                 phase=Phase.FAILED;
                 message="结果超过临时存储预算，请缩小检查范围";
@@ -298,10 +301,14 @@ final class IntegritySession {
     }
 
     void page(String code,String folder,int page,Consumer<Page> callback) {
+        page(code,folder,page,0,callback);
+    }
+
+    void page(String code,String folder,int page,long anchor,Consumer<Page> callback) {
         IntegrityScan source=report;
-        if (source==null) { callback.accept(new Page(List.of(),false)); return; }
-        read(source,(library,control)->source.page(library,control,code,folder,page),
-                new Page(List.of(),false),callback);
+        if (source==null) { callback.accept(Page.unavailable()); return; }
+        read(source,(library,control)->source.page(library,control,code,folder,page,anchor),
+                Page.unavailable(),callback);
     }
 
     void detail(Issue issue,Consumer<Issue> callback) {

@@ -193,11 +193,71 @@ final class IntegrityFindings implements AutoCloseable {
     // hit every item is authorized and matched to its original revision again.
     Page page(IntegrityLibrary library, Control control, String code, String folder, int page,
               java.util.function.LongFunction<Issue> orphan) {
-        return page(library,control,code,folder,page,orphan,null);
+        return page(library,control,code,folder,page,orphan,null,0);
+    }
+
+    // Reuse a bounded page of compact references while skipping forward. Only the page
+    // ultimately shown needs hydration, even when the request is far past the new end.
+    private static final class Matches {
+        final long[] ids, stamps;
+        final State[] states;
+        final Label[] labels;
+        int size;
+
+        Matches(int capacity) {
+            ids=new long[capacity];
+            stamps=new long[capacity];
+            states=new State[capacity];
+            labels=new Label[capacity];
+        }
+
+        void add(long id,long stamp,State state,Label label) {
+            ids[size]=id;
+            stamps[size]=stamp;
+            states[size]=state;
+            labels[size++]=label;
+        }
+
+        List<Issue> load(IntegrityLibrary library,Control control,java.util.function.LongFunction<Issue> orphan,
+                         IntegrityRelationReview relations) {
+            if (size==0) return List.of();
+            control.check();
+            int mediaCount=0, related=0;
+            long[] media=new long[size];
+            for (int i=0;i<size;i++) {
+                if (ids[i]>0) media[mediaCount++]=ids[i];
+                else if (IntegrityRelationReview.isRelation(ids[i])) related++;
+            }
+            Map<Long,Issue> objects=Map.of();
+            if (related!=0 && relations!=null) {
+                long[] keys=new long[related];
+                int index=0;
+                for (int i=0;i<size;i++) if (IntegrityRelationReview.isRelation(ids[i])) keys[index++]=ids[i];
+                objects=relations.page(keys,library,control);
+            }
+            Map<Long,Row> rows=mediaCount==0 ? Map.of() :
+                    library.rows(mediaCount==size ? media : Arrays.copyOf(media,mediaCount));
+            List<Issue> out=new ArrayList<>(size);
+            for (int i=0;i<size;i++) {
+                long id=ids[i];
+                Label label=labels[i];
+                Issue item;
+                if (IntegrityRelationReview.isRelation(id)) {
+                    item=objects.get(id);
+                    if (item==null) item=new Issue(id,label.code,"图库关系","",
+                            "对象已变化，请复查异常。",State.BLOCKED,Flag.RELATION);
+                } else if (id<0 && orphan!=null) item=orphan.apply(id);
+                else if (id==0) item=new Issue(0,label.code,"图库关系","",
+                        "复查仅核对本次发现的引用",states[i],label.flags);
+                else item=present(id,rows.get(id),stamps[i],states[i],label);
+                out.add(item);
+            }
+            return out;
+        }
     }
 
     Page page(IntegrityLibrary library, Control control, String code, String folder, int page,
-              java.util.function.LongFunction<Issue> orphan,IntegrityRelationReview relations) {
+              java.util.function.LongFunction<Issue> orphan, IntegrityRelationReview relations, long anchor) {
         control.check();
         String query=folder.trim().toLowerCase(Locale.ROOT);
         if (!code.equals(activeCode) || !query.equals(activeFolder)) {
@@ -207,12 +267,14 @@ final class IntegrityFindings implements AutoCloseable {
             pages.add(new Start(0,0,0));
         }
         int target=Math.max(0,page);
-        int current=Math.min(target,pages.size()-1);
+        int current=anchor==0 ? Math.min(target,pages.size()-1) : 0;
         Start start=pages.get(current);
         boolean filter=!query.isEmpty();
         int mask=Flag.filter(code);
-        int skipped=0;
-        var out=new ArrayList<Issue>(PAGE);
+        var chunk=new Matches(BLOCK);
+        var offsets=new int[BLOCK];
+        var result=new Matches(PAGE);
+        List<Issue> visible=filter ? new ArrayList<>(PAGE) : null;
         var scratch=ByteBuffer.allocate(ROW*BLOCK);
         for (int g=start.group;g<groups.size();g++) {
             State state=ORDER[g];
@@ -223,9 +285,7 @@ final class IntegrityFindings implements AutoCloseable {
                 Block b=list.get(block);
                 int first=g==start.group && block==start.block ? start.row : 0;
                 ByteBuffer data=read(b,scratch);
-                int[] offsets=new int[b.size];
-                long[] ids=new long[b.size];
-                int n=0;
+                chunk.size=0;
                 for (int i=first;i<b.size;i++) {
                     int pos=i*ROW;
                     long id=data.getLong(pos);
@@ -234,73 +294,40 @@ final class IntegrityFindings implements AutoCloseable {
                     Label label=revision==null ? names.get(data.getInt(pos+16)) : revision.label;
                     if (!(revision==null ? all : matchesState(code,revision.state))
                             && (mask!=0 ? (label.flags & mask)==0 : !label.code.contains(code))) continue;
-                    // Without a folder predicate membership is entirely in this compact
-                    // index. Jumping to page 90 need not load 9,000 library records.
-                    if (!filter && current<target) {
-                        if (++skipped==PAGE) {
-                            current++;
-                            if (pages.size()==current) pages.add(new Start(g,block,i+1));
-                            skipped=0;
-                        }
-                        continue;
-                    }
-                    offsets[n]=pos;
-                    ids[n++]=id;
-                    if (!filter && current==target && n+out.size()>PAGE) break;
+                    offsets[chunk.size]=i;
+                    chunk.add(id,revision==null ? data.getLong(pos+8) : revision.stamp,
+                            revision==null ? state : revision.state,label);
+                    if (!filter && current==target && chunk.size+result.size>PAGE) break;
                 }
-                if (n==0) continue;
+                if (chunk.size==0) continue;
                 loadedBlocks++;
-                int mediaCount=0;
-                long[] media=new long[n];
-                int related=0;
-                for (int i=0;i<n;i++) {
-                    if (ids[i]>0) media[mediaCount++]=ids[i];
-                    else if (IntegrityRelationReview.isRelation(ids[i])) related++;
-                }
-                Map<Long,Issue> objects=Map.of();
-                if (related!=0 && relations!=null) {
-                    long[] keys=new long[related];
-                    int index=0;
-                    for (int i=0;i<n;i++) if (IntegrityRelationReview.isRelation(ids[i])) keys[index++]=ids[i];
-                    objects=relations.page(keys,library,control);
-                }
-                Map<Long,Row> rows=mediaCount==0 ? Map.of() :
-                        library.rows(mediaCount==n ? media : Arrays.copyOf(media,mediaCount));
-                for (int i=0;i<n;i++) {
-                    int pos=offsets[i];
-                    long id=ids[i];
-                    Label label=names.get(data.getInt(pos+16));
-                    Issue item;
-                    if (IntegrityRelationReview.isRelation(id)) {
-                        item=objects.get(id);
-                        if (item==null) item=new Issue(id,label.code,"图库关系","",
-                                "对象已变化，请复查异常。",State.BLOCKED,Flag.RELATION);
-                    } else if (id<0 && orphan!=null) item=orphan.apply(id);
-                    else if (id==0) item=new Issue(0,label.code,"图库关系","",
-                            "复查仅核对本次发现的引用",state,label.flags);
-                    else {
-                        Revision revision=revisions.isEmpty() ? null : revisions.get(id);
-                        item=revision==null ? present(id,rows.get(id),data.getLong(pos+8),state,label)
-                                : present(id,rows.get(id),revision.stamp,revision.state,revision.label);
-                    }
+                List<Issue> namesForFilter=filter ? chunk.load(library,control,orphan,relations) : null;
+                for (int i=0;i<chunk.size;i++) {
+                    Issue item=filter ? namesForFilter.get(i) : null;
                     if (filter && !item.folder().toLowerCase(Locale.ROOT).contains(query)) continue;
-                    if (current==target) {
-                        if (out.size()==PAGE) return new Page(out,true);
-                        out.add(item);
-                    }
-                    if (++skipped==PAGE) {
+                    // Admit a new page only after its first real match, not after filling
+                    // the old one. Exactly 100, 200, ... results leave no phantom tail.
+                    if (result.size==PAGE) {
+                        if (pages.size()==current+1) pages.add(new Start(g,block,offsets[i]));
+                        if (current==target) return new Page(filter ? visible :
+                                result.load(library,control,orphan,relations),true,current);
                         current++;
-                        if (pages.size()==current) pages.add(new Start(g,block,pos/ROW+1));
-                        skipped=0;
-                        if (current>target) {
-                            // The lookahead tests membership; it belongs to the following page.
-                            current=target;
-                        }
+                        result.size=0;
+                        if (filter) visible.clear();
                     }
+                    if (anchor!=0 && chunk.ids[i]==anchor) target=current;
+                    if (filter) visible.add(item);
+                    result.add(chunk.ids[i],chunk.stamps[i],chunk.states[i],chunk.labels[i]);
                 }
             }
         }
-        return new Page(out,false);
+        if (current>0 && result.size==0) {
+            // A cached folder offset can become stale when a media grant disappears.
+            // Drop it once. The fresh pass starts at zero and cannot recurse again.
+            resetPages();
+            return page(library,control,code,folder,page,orphan,relations,anchor);
+        }
+        return new Page(filter ? visible : result.load(library,control,orphan,relations),false,current);
     }
 
     private static boolean matchesState(String code,State state) {

@@ -54,6 +54,67 @@ public class IntegrityRelationReviewTest {
         return new IntegrityRelationReview(f.context, targets, lib.epoch());
     }
 
+    private Scope selectedAlbum(boolean deep) {
+        var choice=lib.choices(Kind.ALBUM,"目标",0).get(0);
+        return new Scope(Kind.ALBUM,choice.key(),false,null,choice.label(),deep,false,choice.album());
+    }
+
+    @Test public void selectedInvalidRulesAreReadOnlyInAllModesAndRetryNeverDiscoversMedia() throws Exception {
+        long id=f.media("only.png").id;
+        f.db.setFavorite(id,true);
+        sql.execSQL("INSERT INTO albums(id,name,is_smart,rule_json) VALUES(100,'目标',1,'bad'),(200,'其他',1,'bad')");
+        for (String definition : List.of("bad","{\"tagId\":98765}",
+                "{\"conditions\":[{\"field\":\"albumRef\",\"op\":\"eq\",\"value\":\"100\"}]}")) {
+            for (int mode=0;mode<3;mode++) {
+                sql.execSQL("UPDATE albums SET rule_json=? WHERE id=100",new Object[]{definition});
+                var scope=selectedAlbum(mode==2);
+                try (var scan=new IntegrityScan(f.context,control,scope,mode>0,null,p->{})) {
+                    scan.run();
+                    var p=scan.progress(Phase.DONE,"");
+                    assertEquals(-1,p.total());
+                    assertEquals(0,p.processed());
+                    assertEquals(1,p.extras().relations());
+                    assertEquals(0,scan.listings);
+                    assertTrue(p.message().contains("条件已失效"));
+                    var listed=scan.page(lib,control,"RELATION","",0).items().get(0);
+                    var detail=scan.detail(listed,lib,control);
+                    assertEquals("查看条件",detail.folder());
+                    assertEquals(100,scan.destination(detail,lib,control).getLongExtra("id",0));
+                    sql.execSQL("UPDATE albums SET rule_json='{\"favorite\":true}' WHERE id=100");
+                    assertNull(scan.destination(detail,lib,control));
+                    try (var retry=new IntegrityScan(f.context,control,scope,mode>0,scan,p2->{})) {
+                        retry.run();
+                        var p2=retry.progress(Phase.DONE,"");
+                        assertEquals(0,p2.issues());
+                        assertEquals(-1,p2.total());
+                        assertEquals(0,retry.listings);
+                        assertTrue(p2.message().contains("未检查媒体"));
+                        assertTrue(p2.message().contains("重新选择"));
+                    }
+                }
+            }
+        }
+    }
+
+    @Test public void albumIdentityIsBoundAtSelectionAndEmptyIsNotInvalid() {
+        sql.execSQL("INSERT INTO albums(id,name,is_smart,rule_json,created_at) VALUES(99,'目标',1,'{\"favorite\":true}',33)");
+        var scope=selectedAlbum(false);
+        try (var scan=new IntegrityScan(f.context,control,scope,false,null,p->{})) {
+            scan.run();
+            var p=scan.progress(Phase.DONE,"");
+            assertEquals(0,p.issues());
+            assertEquals(0,p.total());
+            assertTrue(p.message().isEmpty());
+        }
+        sql.execSQL("UPDATE albums SET rule_json='invalid' WHERE id=99");
+        assertThrows(IntegrityLibrary.AlbumChanged.class,()->lib.freeze(scope));
+        var beforeRemoval=selectedAlbum(false);
+        sql.execSQL("DELETE FROM albums WHERE id=99");
+        assertThrows(IntegrityLibrary.AlbumChanged.class,()->lib.freeze(beforeRemoval));
+        sql.execSQL("INSERT INTO albums(id,name,is_smart,rule_json,created_at) VALUES(99,'新对象',1,'invalid',34)");
+        assertThrows(IntegrityLibrary.AlbumChanged.class,()->lib.freeze(beforeRemoval));
+    }
+
     @Test public void reportPaginatesStructuralObjectsSeparatelyAndRetryIgnoresNewIssues() {
         sql.execSQL("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<101)"
                 + " INSERT INTO albums(id,name,cover_media_id) SELECT x,'原相册'||x,x+1000 FROM n");

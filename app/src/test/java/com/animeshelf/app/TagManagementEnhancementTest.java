@@ -165,15 +165,16 @@ public class TagManagementEnhancementTest {
             assertEquals(2, activity.selected.size());
             assertEquals("2 / 2 ▾", activity.titleView.getText().toString());
 
-            // Selection-mode more menu has 5 unified batch actions matching TagBrowser G2/G3
+            // The quality check shares the selection but never opens from the groups tab.
             PopupMenu selMenu = activity.showMoreMenu();
-            assertEquals(5, selMenu.getMenu().size());
+            assertEquals(6, selMenu.getMenu().size());
             assertEquals("加入标签组", selMenu.getMenu().getItem(0).getTitle());
             assertEquals("重命名", selMenu.getMenu().getItem(1).getTitle());
             assertEquals("管理别名", selMenu.getMenu().getItem(2).getTitle());
             assertFalse(selMenu.getMenu().getItem(2).isEnabled());
             assertEquals("修改颜色", selMenu.getMenu().getItem(3).getTitle());
-            assertEquals("删除标签", selMenu.getMenu().getItem(4).getTitle());
+            assertEquals("标签质量检查", selMenu.getMenu().getItem(4).getTitle());
+            assertEquals("删除标签", selMenu.getMenu().getItem(5).getTitle());
             selMenu.dismiss();
 
             // Tap "2 / 2 ▾" again clears selection and auto-exits multi-select

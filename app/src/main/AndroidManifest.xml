@@ -71,6 +71,7 @@
         <activity android:name=".ExcludedFoldersActivity" android:exported="false" />
         <activity android:name=".MetadataStatusActivity" android:exported="false" />
         <activity android:name=".IntegrityActivity" android:exported="false" />
+        <activity android:name=".TagQualityActivity" android:exported="false" />
         <activity android:name=".TagEditorActivity" android:exported="false" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".CustomOrderActivity" android:exported="false"/>
         <activity android:name=".VaultActivity" android:exported="false"/>

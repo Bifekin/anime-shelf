@@ -86,15 +86,29 @@ final class IntegrityLibrary {
         return Arrays.copyOf(ids.ids, ids.n);
     }
 
+    static final class InvalidRule extends IllegalArgumentException {}
+    static final class AlbumChanged extends IllegalArgumentException {}
+
+    private Models.Album selectedAlbum(Scope scope) {
+        var album=AlbumRules.definition(db,Long.parseLong(scope.key()));
+        var stamp=scope.album();
+        if (album==null || stamp!=null && (stamp.created()!=album.createdAt || stamp.smart()!=album.smart
+                || stamp.definitionRevision()!=LibrarySchema.readAlbumDefRevision(sql))) throw new AlbumChanged();
+        return album;
+    }
+
+    void verifyScope(Scope scope) {
+        if (scope.kind()==Kind.ALBUM) selectedAlbum(scope);
+    }
+
     private String albumCondition(Scope scope, List<String> args) {
-        var album = AlbumRules.definition(db, Long.parseLong(scope.key()));
-        if (album == null) throw new IllegalArgumentException("相册已变化，请重新选择");
+        var album = selectedAlbum(scope);
         if (!album.smart) {
             args.add(scope.key());
             return "m.id IN (SELECT media_id FROM album_items WHERE album_id=?)";
         }
         var rule = AlbumRules.compile(db, album.id, null);
-        if (!rule.valid) throw new IllegalArgumentException("智能相册条件已失效，请检查引用");
+        if (!rule.valid) throw new InvalidRule();
         args.addAll(rule.sql.args);
         return rule.sql.where;
     }
@@ -435,15 +449,20 @@ final class IntegrityLibrary {
     }
 
     private List<Choice> albums(String word, int skip) {
-        String select = "SELECT a.id,a.name,a.is_smart,p.name FROM albums a LEFT JOIN albums p ON p.id=a.parent_id"
+        // Bind the picker result before the user starts the scan. The definition revision
+        // covers dependencies and same-ID replacement without loading 101 full rule bodies.
+        long revision=LibrarySchema.readAlbumDefRevision(sql);
+        String select = "SELECT a.id,a.name,a.is_smart,p.name,a.created_at FROM albums a LEFT JOIN albums p ON p.id=a.parent_id"
                 + " WHERE instr(lower(a.name),lower(?))>0 ORDER BY a.name COLLATE NOCASE,a.id LIMIT 101 OFFSET ?";
         List<Choice> result = new ArrayList<>();
         try (Cursor c = query(select, new String[]{word, Integer.toString(skip)})) {
             while (c.moveToNext()) {
                 String type = c.getInt(2) == 0 ? "普通相册" : "智能相册";
-                result.add(new Choice(c.getString(0), c.getString(1), c.isNull(3) ? type : type + " · " + c.getString(3)));
+                result.add(new Choice(c.getString(0),c.getString(1),c.isNull(3) ? type : type+" · "+c.getString(3),
+                        new AlbumStamp(c.getLong(4),c.getInt(2)!=0,revision)));
             }
         }
+        if (revision!=LibrarySchema.readAlbumDefRevision(sql)) throw new AlbumChanged();
         return result;
     }
 }

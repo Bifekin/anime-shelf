@@ -47,12 +47,47 @@ final class IntegrityDirectory {
 
     static final class Limit extends IOException {
         final boolean local;
-        Limit() { this(false); }
-        Limit(boolean local) { this.local=local; }
+        final int collected;
+        final RestoreSidecars.Stamp stamp;
+        Limit() { this(false,0,null); }
+        Limit(boolean local,int collected,RestoreSidecars.Stamp stamp) {
+            this.local=local;
+            this.collected=collected;
+            this.stamp=stamp;
+        }
     }
     static final class Changed extends IOException {}
 
     private static final int MAX_NAMES=160_000, MAX_CHARS=8_000_000, WINDOW_TARGETS=32_768;
+    /** Only allocated after the full local index overflows. A pathological owner family
+     * must not turn a scan into one directory walk per image. No state crosses directories. */
+    static final class Windows {
+        private final RestoreSidecars.Stamp stamp;
+        private final Set<String> excluded=new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        private int remaining=64, retries=20;
+        int width=WINDOW_TARGETS;
+
+        Windows(Limit first) { stamp=first.stamp; }
+        boolean excluded(String name) {
+            return !excluded.isEmpty() && (excluded.contains(name) || excluded.contains(SidecarManager.baseName(name)));
+        }
+        void begin() throws Limit {
+            if (remaining--<=0) throw new Limit();
+        }
+        int smaller(Limit full,Row first) throws Limit {
+            if (!full.local || full.collected<=0 || retries--<=0) throw full;
+            if (full.collected==1) {
+                excluded.add(first.name());
+                excluded.add(SidecarManager.baseName(first.name()));
+                return 0;
+            }
+            return full.collected/2;
+        }
+        void verify(RestoreSidecars.Stamp current) throws Changed {
+            if (!stamp.equals(current)) throw new Changed();
+        }
+    }
+
     private static final String[] COLUMNS = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
             Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_MIME_TYPE};
     final StorageAccess.Ref location;
@@ -61,12 +96,12 @@ final class IntegrityDirectory {
     private final Map<String,Entry> byName = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     private final Set<String> windowStems;
     private final Map<Entry,RestoreSidecars.Stamp> evidence;
-    private int characters;
+    private int characters, collected;
     private RestoreSidecars.Stamp directoryStamp;
     private int fileCount, uniqueCount;
 
     IntegrityDirectory(Context context, Control control, Row row, LongPredicate selected) throws IOException {
-        this(context,control,row,selected,0);
+        this(context,control,row,selected,0,null);
     }
 
     static IntegrityDirectory window(Context context, Control control, Row row, LongPredicate selected,
@@ -77,11 +112,11 @@ final class IntegrityDirectory {
     static IntegrityDirectory window(Context context, Control control, Row row, LongPredicate selected,
                                      int targetCount) throws IOException {
         if (targetCount<1 || targetCount>WINDOW_TARGETS) throw new IllegalArgumentException();
-        return new IntegrityDirectory(context,control,row,selected,targetCount);
+        return new IntegrityDirectory(context,control,row,selected,targetCount,null);
     }
 
-    private IntegrityDirectory(Context context, Control control, Row row, LongPredicate selected,
-                               int targetCount) throws IOException {
+    IntegrityDirectory(Context context,Control control,Row row,LongPredicate selected,
+                       int targetCount,Windows windows) throws IOException {
         this.context=context;
         this.control=control;
         long start=BuildConfig.DEBUG ? System.nanoTime() : 0;
@@ -91,7 +126,8 @@ final class IntegrityDirectory {
         if (location.file!=null) {
             File dir=location.file;
             directoryStamp=RestoreSidecars.stamp(dir,true);
-            if (windowed()) collectTargets(row,selected,targetCount);
+            if (windows!=null) windows.verify(directoryStamp);
+            if (windowed()) collectTargets(row,selected,targetCount,windows);
             try (var paths=Files.newDirectoryStream(dir.toPath())) {
                 for (var path:paths) add(path.getFileName().toString(),null,-1,-1);
             }
@@ -116,7 +152,7 @@ final class IntegrityDirectory {
 
     // The frozen scan is ordered by directory and media ID. Only selected names spend
     // this budget, so a sparse selection can share one pass across many media pages.
-    private void collectTargets(Row first,LongPredicate selected,int count) throws IOException {
+    private void collectTargets(Row first,LongPredicate selected,int count,Windows windows) throws IOException {
         control.check();
         if (!addTarget(first.name())) throw new Limit();
         if (--count==0) return;
@@ -128,7 +164,8 @@ final class IntegrityDirectory {
                 if ((c.getPosition()&127)==0) control.check();
                 if (!selected.test(c.getLong(0))) continue;
                 String name=c.getString(1);
-                if (valid(name) && (!addTarget(name) || --count==0)) break;
+                if (valid(name) && (windows==null || !windows.excluded(name))
+                        && (!addTarget(name) || --count==0)) break;
             }
         }
     }
@@ -139,6 +176,7 @@ final class IntegrityDirectory {
         if (characters+name.length()+stem.length()>MAX_CHARS*2/5) return false;
         if (windowStems.add(name)) characters+=name.length();
         if (windowStems.add(stem)) characters+=stem.length();
+        collected++;
         return true;
     }
 
@@ -261,8 +299,11 @@ final class IntegrityDirectory {
         if (windowed() && !windowStems.contains(SidecarManager.baseName(name))
                 && (ends(name,".xmp") || !windowStems.contains(name))) return;
         characters+=name.length()+(document==null?0:document.length());
-        if (byName.size()+(windowed() ? windowStems.size() : 0)>=MAX_NAMES || characters>MAX_CHARS)
-            throw new Limit(location.file!=null && !windowed());
+        if (byName.size()+(windowed() ? windowStems.size() : 0)>=MAX_NAMES || characters>MAX_CHARS) {
+            // A changed directory or revoked access must never be retried as a capacity failure.
+            checkDirectory();
+            throw new Limit(location.file!=null,collected,directoryStamp);
+        }
         Entry item=new Entry(name,document,size,modified);
         Entry old=byName.putIfAbsent(name,item);
         if (old==null) uniqueCount++;

@@ -108,6 +108,40 @@ public class IntegrityFlowUiTest {
         }
     }
 
+    @Test public void filteredSelectionSurvivesRecreationWhileItsPageIsBeingRead() throws Exception {
+        var f=new LibraryDatabaseTest();
+        f.setup();
+        var session=IntegritySession.get(f.context);
+        try (var host=Robolectric.buildActivity(IntegrityActivity.class).setup()) {
+            long id=f.media("retain.png").id;
+            f.db.setRating(id,4);
+            f.db.getWritableDatabase().execSQL("INSERT INTO albums(name,cover_media_id) VALUES('无关',99999)");
+            var root=host.get().getWindow().getDecorView();
+            var results=list(root);
+            session.start(Scope.all(),false);
+            await("two findings",()->session.progress().phase()==Phase.DONE && results.getCount()==4);
+            click(root,"筛选");
+            var filter=ShadowAlertDialog.getLatestAlertDialog();
+            click(filter.getWindow().getDecorView(),"待保存");
+            filter.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            await("pending only",()->results.getCount()==3 && ((Issue)results.getItemAtPosition(1)).id()==id);
+            results.getOnItemLongClickListener().onItemLongClick(results,results.getChildAt(1),1,0);
+            // Request a new page, detach the original screen before it can be published.
+            session.refresh();
+            host.recreate();
+            var restored=host.get().getWindow().getDecorView();
+            var list=list(restored);
+            await("filtered selection",()->list.getCount()==3 &&
+                    SettingsLayoutTest.text(restored,"核对已选 1")!=null);
+            assertNotNull(SettingsLayoutTest.text(restored,"已筛选"));
+            assertEquals(id,((Issue)list.getItemAtPosition(1)).id());
+            assertEquals(2,session.progress().issues());
+        } finally {
+            session.invalidate();
+            f.close();
+        }
+    }
+
     @Test public void selectedReviewVisitsOnlyNamedTargetsAndRequiresManualNavigation() throws Exception {
         var f = new LibraryDatabaseTest();
         f.setup();

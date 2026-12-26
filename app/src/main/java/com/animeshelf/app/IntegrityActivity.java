@@ -157,7 +157,7 @@ public final class IntegrityActivity extends BaseGalleryActivity {
     // A previous result can report directory-wide discovery, but cannot approve a new one.
     private static Scope selectionAfterExit(Scope scope) {
         Scope s = anonymous(scope);
-        return new Scope(s.kind(), s.key(), s.recursive(), s.ids(), s.label(), s.deep(), false);
+        return new Scope(s.kind(), s.key(), s.recursive(), s.ids(), s.label(), s.deep(), false, s.album());
     }
 
     private static Scope anonymous(Scope scope) {
@@ -167,7 +167,8 @@ public final class IntegrityActivity extends BaseGalleryActivity {
             case FOLDER -> "所选文件夹";
             case ALBUM -> "所选相册";
         };
-        return new Scope(scope.kind(), scope.key(), scope.recursive(), scope.ids(), label, scope.deep(), scope.orphans());
+        return new Scope(scope.kind(), scope.key(), scope.recursive(), scope.ids(), label,
+                scope.deep(), scope.orphans(), scope.album());
     }
 
     @Override protected void onFilesChanged(long source) {
@@ -326,7 +327,7 @@ public final class IntegrityActivity extends BaseGalleryActivity {
                 if (check == current) return;
                 draft.standard = check != CheckMode.QUICK;
                 draft.scope = new Scope(s.kind(), s.key(), s.recursive(), s.ids(), s.label(),
-                        check == CheckMode.DEEP, draft.standard && s.orphans());
+                        check == CheckMode.DEEP, draft.standard && s.orphans(), s.album());
                 refresh();
             });
             ActionStyle.choice(button, current == check);
@@ -371,7 +372,7 @@ public final class IntegrityActivity extends BaseGalleryActivity {
     private void choose(Scope scope) {
         if (!ready()) return;
         draft.scope = new Scope(scope.kind(), scope.key(), scope.recursive(), scope.ids(), scope.label(),
-                draft.scope.deep(), false);
+                draft.scope.deep(), false, scope.album());
         refresh();
     }
 
@@ -478,6 +479,7 @@ public final class IntegrityActivity extends BaseGalleryActivity {
             default -> p.recheck() ? "复查完成" : "检查完成";
         };
         Extras extra=p.extras();
+        if (p.phase()==Phase.DONE && p.total()<0) title+=" · 仅核对关系";
         if (p.phase()==Phase.DONE && (p.blocked()>0 || extra.incomplete()))
             title+=" · 部分未核实";
         heading((p.recheck() ? "仅上次异常 · " : "上一轮 · ") + title);
@@ -513,7 +515,11 @@ public final class IntegrityActivity extends BaseGalleryActivity {
                 SettingsUi.skippedColor(this));
         if (!extra.directoryNote().isEmpty()) notice(extra.directoryNote()+"。请核对目录范围和访问权限后重试。",
                 SettingsUi.skippedColor(this));
-        if (p.issues() <= 0) return;
+        if (p.issues() <= 0) {
+            if (p.phase()==Phase.DONE && (!draft.folder.isEmpty() || !draft.code.isEmpty()))
+                notice("当前筛选下没有剩余问题", ui.muted);
+            return;
+        }
         var row = ui.row();
         var heading = ui.text("问题清单 · " + Ui.integer(p.issues()), 15, ui.ink, true);
         heading.setAccessibilityHeading(true);
@@ -554,25 +560,27 @@ public final class IntegrityActivity extends BaseGalleryActivity {
         pager.removeAllViews();
         message.setVisibility(View.VISIBLE);
         message.setText("正在读取清单…");
-        session.page(draft.code, draft.folder, draft.page, page -> {
+        session.page(draft.code, draft.folder, draft.page, returnRow>=0 ? returnAnchor : 0, page -> {
             if (ticket != generation || !ready()) return;
-            if (returnRow>=0 && page.items().isEmpty() && draft.page>0) {
-                // The last finding on this page was resolved. Go back at most one page.
-                draft.page--;
-                returnRow=-1;
-                loadPage(true);
-                return;
-            }
             bindPage(page, jump);
-            if (draft.review!=null && dialog==null) showReview(draft.review,null);
+            if (!page.failed() && draft.review!=null && dialog==null) showReview(draft.review,null);
         });
     }
 
     void bindPage(Page page, boolean jump) {
         loadingPage = false;
         if (!draft.picks.isEmpty()) actionsFor(session.progress());
+        pager.removeAllViews();
         rows.replace(page.items());
-        message.setText("没有可显示的记录，请更改筛选或复查。");
+        if (page.failed()) {
+            message.setText("清单暂不可用，请重新读取。");
+            message.setVisibility(View.VISIBLE);
+            ui.footerAction(pager,"重新读取",false,()->loadPage(jump));
+            return;
+        }
+        draft.page=page.index();
+        message.setText(!draft.code.isEmpty() || !draft.folder.isEmpty()
+                ? "当前筛选下没有剩余问题" : "没有可显示的记录，请复查。");
         message.setVisibility(page.items().isEmpty() ? View.VISIBLE : View.GONE);
         if (draft.page > 0)
             ui.footerAction(pager, "上一页", false, () -> { draft.page--; loadPage(true); });
@@ -735,7 +743,6 @@ public final class IntegrityActivity extends BaseGalleryActivity {
                 if (queue.solved(i)) draft.picks.remove(queue.items.get(i).id());
         }
         if (!queue.refreshList) return;
-        draft.page=Math.min(draft.page,Math.max(0,session.progress().issues()-1)/IntegrityFindings.PAGE);
         returnRow=queue.firstRow;
         returnTop=queue.top;
         returnAnchor=queue.anchor;

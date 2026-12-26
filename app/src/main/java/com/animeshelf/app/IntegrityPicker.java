@@ -112,7 +112,7 @@ final class IntegrityPicker extends BaseAdapter {
                 boolean descendants = kind == Kind.FOLDER && current.kind() == kind
                         && current.key().equals(item.key()) && current.recursive();
                 String label = kind == Kind.FOLDER ? item.subtitle() : item.subtitle() + " / " + item.label();
-                accept.accept(new Scope(kind, item.key(), descendants, null, label));
+                accept.accept(new Scope(kind, item.key(), descendants, null, label, false, false, item.album()));
             }
         });
         input.addTextChangedListener(new TextWatcher() {

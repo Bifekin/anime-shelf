@@ -83,6 +83,8 @@ public final class TagManagementActivity extends BaseGalleryActivity {
     int groupLoadGeneration;
     int reloadCount;
     private int selfBroadcasts;
+    private int qualityPosition=-1,qualityTop;
+    private long qualityAnchor;
     AbsListViewSelectionDrag<Long> selectionDrag;
 
     private TagSearchIndex.Snapshot searchSnapshot;
@@ -230,6 +232,19 @@ public final class TagManagementActivity extends BaseGalleryActivity {
 
         updateToolbarUi();
         updateEmptyText();
+        long lookup=getIntent().getLongExtra("qualityTag",0);
+        if (!groups && lookup>0 && state==null) {
+            TaskUi.interactionWorker.execute(()->{
+                Models.Tag tag=db.getTag(lookup);
+                runOnUiThread(()->{
+                    if (tag==null || !themeActive() || selectionMode || !currentQuery.isEmpty()) return;
+                    searchExpanded=true;
+                    updateToolbarUi();
+                    searchInput.setText(tag.name);
+                    searchInput.clearFocus();
+                });
+            });
+        }
     }
 
     String sortCategory() {
@@ -385,6 +400,15 @@ public final class TagManagementActivity extends BaseGalleryActivity {
                         });
             }
         }
+        if (!groups) menu.getMenu().add(1, 15, selectionMode ? 4 : 2, "标签质量检查")
+                .setEnabled(!selectionMode || !selected.isEmpty())
+                .setOnMenuItemClickListener(item -> {
+                    qualityPosition=list.getFirstVisiblePosition();
+                    qualityTop=list.getChildCount()==0 ? 0 : list.getChildAt(0).getTop();
+                    qualityAnchor=qualityPosition>=0 && qualityPosition<rows.size() ? rows.get(qualityPosition).id : 0;
+                    TagQualityActivity.open(this,selectedGroupId,selectionMode?new ArrayList<>(selected):List.of());
+                    return true;
+                });
         menu.show();
         return menu;
     }
@@ -466,6 +490,12 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         if (selectionDrag != null) selectionDrag.tapped(firstId);
         updateToolbarUi();
         adapter.notifyDataSetChanged();
+        if (qualityPosition>=0 && !rows.isEmpty()) {
+            int pos=Math.min(qualityPosition,rows.size()-1);
+            for(int i=0;i<rows.size();i++) if (rows.get(i).id==qualityAnchor) { pos=i; break; }
+            list.setSelectionFromTop(pos,qualityTop);
+            qualityPosition=-1;
+        }
     }
 
     void onSelectionUpdated() {

@@ -11,8 +11,13 @@ final class Integrity {
 
     enum Kind { ALL, FOLDER, ALBUM, PICKS }
 
+    record AlbumStamp(long created, boolean smart, long definitionRevision) {}
+
     record Scope(Kind kind, String key, boolean recursive, long[] ids, String label,
-                 boolean deep, boolean orphans) {
+                 boolean deep, boolean orphans, AlbumStamp album) {
+        Scope(Kind kind,String key,boolean recursive,long[] ids,String label,boolean deep,boolean orphans) {
+            this(kind,key,recursive,ids,label,deep,orphans,null);
+        }
         Scope(Kind kind,String key,boolean recursive,long[] ids,String label) {
             this(kind,key,recursive,ids,label,false,false);
         }
@@ -23,7 +28,9 @@ final class Integrity {
         }
     }
 
-    record Choice(String key, String label, String subtitle) {}
+    record Choice(String key, String label, String subtitle, AlbumStamp album) {
+        Choice(String key,String label,String subtitle) { this(key,label,subtitle,null); }
+    }
 
     enum State { BLOCKED, REVIEW, PENDING, VERIFIED, UNCHANGED, UNKNOWN, NORMAL }
     enum Phase { IDLE, PREPARING, RUNNING, PAUSING, PAUSED, STOPPING, STOPPED, DONE, FAILED }
@@ -157,7 +164,11 @@ final class Integrity {
             this(id,code,title,folder,detail,state,flags,List.of(),null);
         }
     }
-    record Page(List<Issue> items, boolean more) {}
+    record Page(List<Issue> items, boolean more, int index) {
+        Page(List<Issue> items,boolean more) { this(items,more,0); }
+        static Page unavailable() { return new Page(List.of(),false,-1); }
+        boolean failed() { return index<0; }
+    }
 
     interface Control {
         void check();

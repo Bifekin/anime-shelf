@@ -294,6 +294,12 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
             summary.setText(session.error);
             return;
         }
+        long qualityTag=getIntent().getLongExtra("qualityTag",0);
+        if (qualityTag>0 && session.snapshot!=null) {
+            getIntent().removeExtra("qualityTag");
+            var tag=session.snapshot.tags.get(qualityTag);
+            if (tag!=null) session.library.text=tag.name();
+        }
         if(session.error!=null){
             Ui.toast(this,session.error);
             session.error=null;

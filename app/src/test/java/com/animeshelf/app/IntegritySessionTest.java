@@ -400,7 +400,10 @@ public class IntegritySessionTest {
             var last=findings.page(lib,control,"","",99);
             assertEquals(100,last.items().size());
             assertFalse(last.more());
-            assertTrue(findings.page(lib,control,"","",100).items().isEmpty());
+            var clamped=findings.page(lib,control,"","",100);
+            assertEquals(99,clamped.index());
+            assertEquals(100,clamped.items().size());
+            assertFalse(clamped.more());
             assertEquals(active,last.items().get(0).id());
             assertFalse(last.toString().contains("sensitive content"));
             assertFalse(row.folder().isEmpty());

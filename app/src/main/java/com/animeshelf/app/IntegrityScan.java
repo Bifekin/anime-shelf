@@ -22,7 +22,7 @@ final class IntegrityScan implements AutoCloseable {
     final IntegrityFindings findings;
     private long[] ids, sorted;
     long epoch = -1;
-    private boolean relationsDone;
+    private boolean relationsDone, relationsOnly;
     private final Set<IntegrityRelations.Target> targets=new LinkedHashSet<>();
     private Set<IntegrityRelations.Target> retryTargets;
     private IntegrityRelationReview relations;
@@ -55,7 +55,12 @@ final class IntegrityScan implements AutoCloseable {
     }
 
     Progress progress(Phase phase, String message) {
-        return new Progress(scope,standard,recheck,phase,ids==null ? -1 : ids.length,processed,
+        if (relationsOnly && phase==Phase.DONE) {
+            boolean invalid=targets.stream().anyMatch(t->t.type()==IntegrityRelations.Type.SMART);
+            message=invalid ? "条件已失效，未检查媒体。请核对所选智能相册的条件。"
+                    : "原条件已变化，未检查媒体。请重新选择相册并开始检查。";
+        }
+        return new Progress(scope,standard,recheck,phase,ids==null || relationsOnly ? -1 : ids.length,processed,
                 count(State.BLOCKED),count(State.REVIEW),count(State.PENDING),count(State.VERIFIED),
                 count(State.UNCHANGED),count(State.UNKNOWN),count(State.NORMAL),findings.count(),
                 files,phase==Phase.DONE || phase==Phase.STOPPED || phase==Phase.FAILED
@@ -88,6 +93,7 @@ final class IntegrityScan implements AutoCloseable {
                 folderReview=new IntegrityFolderReview(context,scope,recheck ? previous.folderReview : null);
             if (recheck) {
                 if (epoch!=previous.epoch || previous.ids==null) throw new Invalid();
+                relationsOnly=previous.relationsOnly;
                 retryTargets=Set.copyOf(previous.targets);
                 relationsDone=retryTargets.isEmpty();
                 ids=previous.findings.subset(previous.ids,control);
@@ -95,13 +101,21 @@ final class IntegrityScan implements AutoCloseable {
                 sorted=previous.sorted;
                 previous.close();
                 previous=null;
-            } else ids=library.freeze(scope,standard);
+            } else {
+                try {
+                    ids=library.freeze(scope,standard);
+                } catch (IntegrityLibrary.InvalidRule invalidRule) {
+                    relationsOnly=true;
+                    ids=new long[0];
+                }
+            }
             if (sorted==null) {
                 sorted=ids.clone();
                 Arrays.sort(sorted);
             }
         }
         valid();
+        if (!recheck) library.verifyScope(scope);
         if (!relationsDone) {
             stage="正在核对图库关系";
             publish(true);
@@ -111,6 +125,7 @@ final class IntegrityScan implements AutoCloseable {
                 if (retryTargets==null || retryTargets.contains(target)) structural.add(target);
             });
             valid();
+            if (!recheck) library.verifyScope(scope);
             for (var target:structural) {
                 findings.add(IntegrityRelationReview.id(targets.size()),null,
                         new Result(State.REVIEW,target.reason(),""),true);
@@ -121,6 +136,7 @@ final class IntegrityScan implements AutoCloseable {
             relationsDone=true;
         }
         valid();
+        if (relationsOnly) return;
         stage=standard ? "正在核对目录与 XMP" : "正在核对图库记录";
         publish(true);
         long previousFiles=files, previousReads=reads, previousBytes=bytes, previousListings=listings;
@@ -256,8 +272,12 @@ final class IntegrityScan implements AutoCloseable {
     }
 
     Page page(IntegrityLibrary current,Control signal,String code,String folder,int page) {
+        return page(current,signal,code,folder,page,0);
+    }
+
+    Page page(IntegrityLibrary current,Control signal,String code,String folder,int page,long anchor) {
         return findings.page(current,signal,code,folder,page,
-                folderReview==null ? null : folderReview.lookup(current,signal),relations);
+                folderReview==null ? null : folderReview.lookup(current,signal),relations,anchor);
     }
 
     android.content.Intent destination(Issue item, IntegrityLibrary current,Control signal) {
