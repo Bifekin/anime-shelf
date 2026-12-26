@@ -103,7 +103,7 @@ public class ShuffleScaleTest {
                         ids=new long[n];
                         for(int i=0;i<n;i++) ids[i]=order.member(0,physical-n+i);
                     } else ids=Arrays.copyOf(order.ids(),Math.min(count,5));
-                    var checked=source.verify(ids,favorites,0,0,signal);
+        var checked=source.verify(ids,favorites,0,ShuffleEdit.NONE,signal);
                     assertEquals(ids.length,checked.size());
                     for(long id:ids) assertTrue(checked.containsKey(id));
                 }

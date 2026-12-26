@@ -54,7 +54,7 @@ public class ShuffleSourceTest {
         var source=source(q);
         var read=source.read(false,0,stop);
         assertArrayEquals(q.mode,expected,read.ids());
-        var page=source.verify(read.ids(),false,0,0,stop);
+        var page=source.verify(read.ids(),false,0,ShuffleEdit.NONE,stop);
         assertArrayEquals(q.mode,expected,page.keySet().stream().mapToLong(Long::longValue).sorted().toArray());
         assertEquals(previous,q.json());
     }
@@ -99,7 +99,7 @@ public class ShuffleSourceTest {
         var session=source(frozen);
         assertArrayEquals(new long[]{b},session.read(false,0,stop).ids());
         GlobalSearch.discardSnapshot(f.db,frozen.rule);
-        assertThrows(IllegalStateException.class,()->session.verify(new long[]{b},false,0,b,stop));
+        assertThrows(IllegalStateException.class,()->session.verify(new long[]{b},false,0,ShuffleEdit.NONE.favorite(b,true),stop));
         assertThrows(IllegalStateException.class,()->session.read(false,0,stop));
     }
 
@@ -112,11 +112,11 @@ public class ShuffleSourceTest {
         var source=source(spec.query());
         assertArrayEquals(new long[]{a},source.read(false,0,stop).ids());
         var all=new long[]{a,b};
-        assertEquals(Set.of(a),source.verify(all,false,0,0,stop).keySet());
+        assertEquals(Set.of(a),source.verify(all,false,0,ShuffleEdit.NONE,stop).keySet());
         f.db.setRating(b,4);
-        assertEquals(Set.of(a),source.verify(all,false,0,0,stop).keySet());
+        assertEquals(Set.of(a),source.verify(all,false,0,ShuffleEdit.NONE,stop).keySet());
         sql.execSQL("UPDATE sidecar_jobs SET status='SAVED' WHERE media_id="+a);
-        assertTrue(source.verify(all,false,0,0,stop).isEmpty());
+        assertTrue(source.verify(all,false,0,ShuffleEdit.NONE,stop).isEmpty());
         assertArrayEquals(new long[]{b},source.fork().read(false,0,stop).ids());
     }
 
@@ -129,8 +129,8 @@ public class ShuffleSourceTest {
         f.db.setRating(id,5);
         assertArrayEquals(new long[]{id},source.read(false,0,stop).ids());
         f.db.setRating(id,4);
-        assertTrue(source.verify(new long[]{id},false,0,0,stop).isEmpty());
-        assertTrue(source.verify(new long[]{id},false,0,id,stop).containsKey(id));
+        assertTrue(source.verify(new long[]{id},false,0,ShuffleEdit.NONE,stop).isEmpty());
+        assertTrue(source.verify(new long[]{id},false,0,ShuffleEdit.NONE.rating(id,5,4),stop).containsKey(id));
     }
 
     @Test public void onlyEligibleStackMembersParticipateAndFrozenRowsCannotBeWidened() throws Exception {
@@ -149,29 +149,29 @@ public class ShuffleSourceTest {
         assertArrayEquals(new long[]{b,c},rows.ids());
         assertArrayEquals(new long[]{stack,stack},rows.stacks());
         var all=new long[]{a,b,c};
-        var visible=source.verify(all,false,0,a,stop);
+        var visible=source.verify(all,false,0,ShuffleEdit.NONE.favorite(a,true),stop);
         assertEquals(Set.of(b,c),visible.keySet());
         assertFalse(visible.get(b).stackPrimary);
         assertEquals(stack,visible.get(b).stackId);
         assertArrayEquals(new long[]{c},source.read(true,5,stop).ids());
-        assertEquals(Set.of(c),source.verify(all,true,5,0,stop).keySet());
+        assertEquals(Set.of(c),source.verify(all,true,5,ShuffleEdit.NONE,stop).keySet());
         f.db.setFavorite(a,true); f.db.setFavorite(c,false);
         assertEquals(0,source.read(true,5,stop).ids().length);
-        assertEquals(Set.of(c),source.verify(all,true,5,c,stop).keySet());
-        assertTrue(source.verify(all,true,5,0,stop).isEmpty());
+        assertEquals(Set.of(c),source.verify(all,true,5,ShuffleEdit.NONE.favorite(c,true),stop).keySet());
+        assertTrue(source.verify(all,true,5,ShuffleEdit.NONE,stop).isEmpty());
         f.db.setFavorite(c,true);
-        assertEquals(Set.of(c),source.verify(all,true,5,0,stop).keySet());
+        assertEquals(Set.of(c),source.verify(all,true,5,ShuffleEdit.NONE,stop).keySet());
         var single=source(query("stack",stack));
         assertTrue(single.stackOnly());
         assertArrayEquals(all,single.read(false,0,stop).ids());
-        assertTrue(single.verify(all,false,0,0,stop).get(a).stackPrimary);
+        assertTrue(single.verify(all,false,0,ShuffleEdit.NONE,stop).get(a).stackPrimary);
         var scope=query("filter",0);
         scope.filter="favorites";
         var clicked=source(scope.stackPage(stack));
         assertTrue(clicked.stackOnly());
         assertArrayEquals(all,clicked.read(false,0,stop).ids());
         sql.execSQL("INSERT OR IGNORE INTO stack_reconcile(stack_id) VALUES("+stack+")");
-        assertTrue(single.verify(all,false,0,0,stop).isEmpty());
+        assertTrue(single.verify(all,false,0,ShuffleEdit.NONE,stop).isEmpty());
         assertArrayEquals(new long[]{0,0,0},source(new LibraryQuery()).read(false,0,stop).stacks());
     }
 
@@ -188,7 +188,7 @@ public class ShuffleSourceTest {
                 long id=f.media(column+".png").id;
                 assertArrayEquals(new long[]{id},source.read(false,0,stop).ids());
                 sql.execSQL("UPDATE media SET "+column+"=1 WHERE id="+id);
-                assertTrue(column,source.verify(new long[]{id},false,0,id,stop).isEmpty());
+                assertTrue(column,source.verify(new long[]{id},false,0,ShuffleEdit.NONE.favorite(id,true),stop).isEmpty());
                 assertEquals(column,0,source.read(false,0,stop).ids().length);
             }
             long inFlight=f.media("moving.png").id;
@@ -196,12 +196,12 @@ public class ShuffleSourceTest {
             sql.execSQL("INSERT INTO hidden_records(media_id,orig_uri,orig_path,orig_dir,orig_name,hidden_path,"
                     +"hidden_sidecar_path,volume_key,hidden_at,state,image_key) VALUES(?,'','','','','','','',1,0,'')",
                     new Object[]{inFlight});
-            assertTrue(source.verify(new long[]{inFlight},false,0,inFlight,stop).isEmpty());
+            assertTrue(source.verify(new long[]{inFlight},false,0,ShuffleEdit.NONE.favorite(inFlight,true),stop).isEmpty());
             assertEquals(0,source.read(false,0,stop).ids().length);
             var lost=f.media("lost.png");
             source.read(false,0,stop);
             Files.delete(new File(lost.path).toPath());
-            assertTrue(source.verify(new long[]{lost.id},false,0,lost.id,stop).isEmpty());
+            assertTrue(source.verify(new long[]{lost.id},false,0,ShuffleEdit.NONE.favorite(lost.id,true),stop).isEmpty());
         } finally { flag.setBoolean(null,before); }
     }
 
@@ -218,11 +218,67 @@ public class ShuffleSourceTest {
         long[] targets={a};
         for(var source:origins) assertArrayEquals(targets,source.read(true,0,stop).ids());
         f.db.setFavorite(a,false);
-        for(var source:origins) assertEquals(Set.of(a),source.verify(targets,true,0,a,stop).keySet());
+        for(var source:origins) assertEquals(Set.of(a),source.verify(targets,true,0,ShuffleEdit.NONE.favorite(a,true),stop).keySet());
         sql.execSQL("UPDATE media SET folder_key='Elsewhere',relative_path='Elsewhere/' WHERE id="+a);
         sql.execSQL("DELETE FROM album_items WHERE media_id="+a);
         sql.execSQL("DELETE FROM global_search_media WHERE media_id="+a);
-        for(var source:origins) assertTrue(source.verify(targets,true,0,a,stop).isEmpty());
+        for(var source:origins) assertTrue(source.verify(targets,true,0,ShuffleEdit.NONE.favorite(a,true),stop).isEmpty());
+    }
+
+    @Test public void editedFavoriteNeverBypassesSmartOrLiveFolderOrAlbum() throws Exception {
+        long id=f.media("edit-sky.png").id;
+        f.media("stays-in-folder.png");
+        f.db.setFavorite(id,true);
+        long album=f.db.createAlbum("Album",null,false,null);
+        f.db.addToAlbum(album,List.of(id));
+        var spec=new SearchSpec();
+        spec.filters.put("folder:primary|Test","Test");
+        spec.filters.put("album:"+album,"Album");
+        spec.filters.put("favorite","1");
+        var smart=query("smart",f.db.createAlbum("Smart",null,true,spec.rule(f.db,true).toJson()));
+        var origins=List.of(source(smart),source(spec.query()));
+        long[] one={id};
+        for(var s:origins) assertArrayEquals(one,s.read(false,0,stop).ids());
+        f.db.setFavorite(id,false);
+        for(var s:origins) {
+            assertFalse(s.verify(one,false,0,ShuffleEdit.NONE.favorite(id,true),stop).get(id).favorite);
+            assertTrue(s.verify(one,false,0,ShuffleEdit.NONE,stop).isEmpty());
+        }
+        sql.execSQL("UPDATE media SET folder_key='Elsewhere',relative_path='Elsewhere/' WHERE id="+id);
+        for(var s:origins) assertTrue("moved out of folder",s.verify(one,false,0,ShuffleEdit.NONE.favorite(id,true),stop).isEmpty());
+        sql.execSQL("UPDATE media SET folder_key='Test',relative_path='Test/' WHERE id="+id);
+        sql.execSQL("DELETE FROM album_items WHERE media_id="+id);
+        for(var s:origins) assertTrue("removed from album",s.verify(one,false,0,ShuffleEdit.NONE.favorite(id,true),stop).isEmpty());
+    }
+
+    @Test public void onlyFieldsActuallyEditedCanPassTheOriginalPredicate() throws Exception {
+        long id=f.media("limited.png").id;
+        f.db.setRating(id,5);
+        f.db.setFavorite(id,true);
+        long tag=f.db.createTag("retain");
+        f.db.addTagToMedia(id,tag,"MANUAL",1);
+        var spec=new SearchSpec();
+        spec.filters.put("tag:"+tag,"retain");
+        spec.filters.put("favorite","1");
+        var smart=query("smart",f.db.createAlbum("By tag",null,true,spec.rule(f.db,true).toJson()));
+        var origins=List.of(source(smart),source(spec.query()),source(query("tag",tag)));
+        long[] one={id};
+        for(var s:origins) assertArrayEquals(one,s.read(true,5,stop).ids());
+        f.db.setFavorite(id,false);
+        f.db.setRating(id,2);
+        var favorite=ShuffleEdit.NONE.favorite(id,true);
+        var both=favorite.rating(id,5,2);
+        for(var s:origins) {
+            assertTrue(s.verify(one,true,5,favorite,stop).isEmpty());
+            assertEquals(2,s.verify(one,true,5,both,stop).get(id).rating);
+        }
+        sql.execSQL("DELETE FROM media_tags WHERE media_id="+id);
+        for(var s:origins) {
+            assertTrue(s.verify(one,true,5,both,stop).isEmpty());
+            assertTrue(s.verify(one,true,5,both.tags(id,List.of(tag)),stop).containsKey(id));
+        }
+        sql.execSQL("UPDATE media SET hidden=1 WHERE id="+id);
+        for(var s:origins) assertTrue(s.verify(one,true,5,both.tags(id,List.of(tag)),stop).isEmpty());
     }
 
     @Test public void settingsForkAndPhysicalLossKeepOriginalRoundIsolated() throws Exception {
@@ -233,12 +289,12 @@ public class ShuffleSourceTest {
         var all=source.read(false,0,stop);
         var candidate=source.fork();
         assertArrayEquals(new long[]{a.id},candidate.read(false,5,stop).ids());
-        assertEquals(Set.of(a.id,b.id),source.verify(all.ids(),false,0,0,stop).keySet());
-        assertTrue(candidate.verify(new long[]{b.id},false,5,b.id,stop).isEmpty());
+        assertEquals(Set.of(a.id,b.id),source.verify(all.ids(),false,0,ShuffleEdit.NONE,stop).keySet());
+        assertTrue(candidate.verify(new long[]{b.id},false,5,ShuffleEdit.NONE.favorite(b.id,true),stop).isEmpty());
         var file=new File(b.path).toPath();
         var raw=Files.readAllBytes(file);
         Files.delete(file);
-        assertEquals(Set.of(a.id),source.verify(all.ids(),false,0,b.id,stop).keySet());
+        assertEquals(Set.of(a.id),source.verify(all.ids(),false,0,ShuffleEdit.NONE.favorite(b.id,true),stop).keySet());
         assertArrayEquals(new long[]{a.id},source.read(false,0,stop).ids());
         Files.write(file,raw);
         assertArrayEquals(all.ids(),source.fork().read(false,0,stop).ids());
@@ -286,12 +342,12 @@ public class ShuffleSourceTest {
         int changes=f.scalar("SELECT total_changes()");
         for(int i=0;i<3;i++) {
             var rows=source.read(false,0,stop);
-            assertEquals(Set.of(image.id),source.verify(rows.ids(),false,0,0,stop).keySet());
+            assertEquals(Set.of(image.id),source.verify(rows.ids(),false,0,ShuffleEdit.NONE,stop).keySet());
         }
         var cancelled=new CancellationSignal();
         cancelled.cancel();
         assertThrows(OperationCanceledException.class,()->source.read(false,0,cancelled));
-        assertThrows(OperationCanceledException.class,()->source.verify(new long[]{image.id},false,0,0,cancelled));
+        assertThrows(OperationCanceledException.class,()->source.verify(new long[]{image.id},false,0,ShuffleEdit.NONE,cancelled));
         assertEquals(changes,f.scalar("SELECT total_changes()"));
         assertFalse(new File(f.directory,"a.xmp").exists());
         try {
@@ -305,7 +361,7 @@ public class ShuffleSourceTest {
         }
         f.db.publishFileEpoch(f.db.fileEpoch()+1);
         assertFalse(source.current());
-        assertThrows(IllegalStateException.class,()->source.verify(new long[]{image.id},false,0,0,stop));
+        assertThrows(IllegalStateException.class,()->source.verify(new long[]{image.id},false,0,ShuffleEdit.NONE,stop));
     }
 
     @Test @Config(sdk=34,shadows=TrashDeletionTest.PermissionEnvironment.class)
@@ -337,12 +393,12 @@ public class ShuffleSourceTest {
         var rows=source.read(false,0,stop);
         assertEquals(257,rows.ids().length);
         assertEquals(3,provider.calls);
-        assertEquals(Set.of(1L,513L),source.verify(new long[]{1,2,513},false,0,0,stop).keySet());
+        assertEquals(Set.of(1L,513L),source.verify(new long[]{1,2,513},false,0,ShuffleEdit.NONE,stop).keySet());
         provider.revoke=true;
-        assertTrue(source.verify(new long[]{1},false,0,1,stop).isEmpty());
+        assertTrue(source.verify(new long[]{1},false,0,ShuffleEdit.NONE.favorite(1,true),stop).isEmpty());
         assertTrue(source.read(false,0,stop).ids().length==0);
         app.denyPermissions(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
         assertFalse(source.current());
-        assertThrows(IllegalStateException.class,()->source.verify(new long[]{1},false,0,1,stop));
+        assertThrows(IllegalStateException.class,()->source.verify(new long[]{1},false,0,ShuffleEdit.NONE.favorite(1,true),stop));
     }
 }

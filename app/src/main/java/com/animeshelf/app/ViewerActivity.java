@@ -308,7 +308,9 @@ public class ViewerActivity extends BaseGalleryActivity {
     Models.MediaItem viewerItem(long id){return shuffle==null?db.getMedia(id):shuffle.checked(id);}
     java.util.List<String> viewerTags(long id){
         java.util.List<String> names=new java.util.ArrayList<>();
-        for(Models.Tag tag:db.getTagsForMedia(id))names.add(tag.name);
+        var tags=db.getTagsForMedia(id);
+        if(shuffle!=null)shuffle.shownTags(id,tags);
+        for(Models.Tag tag:tags)names.add(tag.name);
         return names;
     }
     boolean viewing(long id){return media!=null&&media.id==id;}
@@ -739,7 +741,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(media==null)return;
         media.favorite = !media.favorite;
         db.setFavorite(media.id, media.favorite);
-        if(shuffle!=null)shuffle.edited(media.id);
+        if(shuffle!=null)shuffle.editedFavorite(media.id,!media.favorite);
         fav.setText(media.favorite ? "♥" : "♡");
         if(chrome!=null){chrome.update(media,ids,index);chrome.controls(controlsVisible);}
         export();
@@ -762,7 +764,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(tagSheet==null){
             tagSheet=new ViewerTagSheet(this,db,this::move,this::tag,(mediaId,tagNames)->{
                 if(media!=null&&media.id==mediaId&&chrome!=null){
-                    if(shuffle!=null)shuffle.edited(mediaId);
+                    if(shuffle!=null)shuffle.editedTags();
                     chrome.updateTags(mediaId,tagNames);
                 }
             },this::resetShuffleTimer);
@@ -777,7 +779,6 @@ public class ViewerActivity extends BaseGalleryActivity {
     private void tag() {
         if(blockedViewerAction())return;
         if(media==null)return;
-        if(shuffle!=null)shuffle.edited(media.id);
         TagEditorActivity.open(this,java.util.Collections.singletonList(media.id),index>0?ids[index-1]:0,false);
     }
 
@@ -809,16 +810,24 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(media==null)return;
         TrashUi.confirm(this,java.util.Collections.singletonList(media.id));
     }
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==TagEditorActivity.REQUEST&&result==RESULT_OK){load();if(tagSheet!=null&&tagSheet.isShowing())tagSheet.reloadCatalog();}}
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(request==TagEditorActivity.REQUEST&&result==RESULT_OK){
+            if(shuffle!=null)shuffle.editedTags();
+            load();
+            if(tagSheet!=null&&tagSheet.isShowing())tagSheet.reloadCatalog();
+        }
+    }
 
     private void export(){MetadataQueue.changed(this);}
 
     void quickRating(int value){
         if(media==null||blockedViewerAction())return;
         int stars=Math.max(0,Math.min(5,value));
+        int before=media.rating;
         media.rating=stars;
         db.setRating(media.id,media.rating);
-        if(shuffle!=null)shuffle.edited(media.id);
+        if(shuffle!=null&&before!=stars)shuffle.editedRating(media.id,before,stars);
         rating.setText(media.rating==0?"☆":"★"+media.rating);
         export();
         if(chrome!=null){chrome.update(media,ids,index);chrome.controls(controlsVisible);}

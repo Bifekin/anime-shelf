@@ -67,6 +67,7 @@ final class ShuffleSource {
     // Publish a settings change together with its new order. Cancellation cannot replace
     // the displayed order's membership, grants or stack metadata with an unseen round.
     ShuffleSource fork() { return new ShuffleSource(this); }
+    boolean unavailable(long id) { return unavailable.contains(id); }
 
     private ShuffleSource(ShuffleSource prior) {
         app=prior.app;
@@ -144,6 +145,12 @@ final class ShuffleSource {
     }
 
     Rows read(boolean favorites,int minRating,CancellationSignal signal) {
+        return read(favorites,minRating,signal,null);
+    }
+
+    // A neighbor may have disappeared while the displayed photo still qualifies
+    // for undo. The viewer checks that same photo again before publishing the page.
+    Rows read(boolean favorites,int minRating,CancellationSignal signal,Models.MediaItem verifiedCurrent) {
         var stamp=revision(signal);
         checkScope(signal);
         var q=worker(signal);
@@ -170,7 +177,7 @@ final class ShuffleSource {
         }
         if(q.feature!=null) q.feature.check();
         if(!stamp.equals(revision(signal))) throw stale();
-        Rows next=data.finish();
+        Rows next=data.finish(verifiedCurrent);
         if(next.ids.length>0) {
             features=q.feature;
             round=new Round(next.ids,favorites,minRating);
@@ -261,7 +268,17 @@ final class ShuffleSource {
             start=size;
         }
 
-        Rows finish() { return new Rows(Arrays.copyOf(ids,size),Arrays.copyOf(stacks,size)); }
+        Rows finish(Models.MediaItem current) {
+            int found=current==null?0:Arrays.binarySearch(ids,0,size,current.id);
+            if(found>=0) return new Rows(Arrays.copyOf(ids,size),Arrays.copyOf(stacks,size));
+            int at=~found;
+            long[] media=Arrays.copyOf(ids,size+1),groups=Arrays.copyOf(stacks,size+1);
+            System.arraycopy(ids,at,media,at+1,size-at);
+            System.arraycopy(stacks,at,groups,at+1,size-at);
+            media[at]=current.id;
+            groups[at]=current.stackId;
+            return new Rows(media,groups);
+        }
     }
 
     // Reuse the search detail screen's point predicates. In particular, an update to the
@@ -299,7 +316,7 @@ final class ShuffleSource {
 
     // Even a cached preview passes through a live id, hidden state and URI permission check.
     // The one exception to the user's filter can only be the already displayed member of this round.
-    Map<Long,Models.MediaItem> verify(long[] ids,boolean favorites,int minRating,long allowCurrent,
+    Map<Long,Models.MediaItem> verify(long[] ids,boolean favorites,int minRating,ShuffleEdit edit,
                                       CancellationSignal signal) {
         var stamp=revision(signal);
         Round frozen=round;
@@ -307,49 +324,36 @@ final class ShuffleSource {
         if(frozen.favorites!=favorites || frozen.min!=minRating) throw stale();
         checkScope(signal);
         var q=worker(signal);
-        String filter=extra(favorites,minRating);
-        boolean retainScope=allowCurrent>0 && switch(q.mode) {
-            case "filter","album","folder","stack" -> true;
-            case "globalSearch" -> !q.rule.startsWith("live:");
-            default -> false;
-        };
-        if(retainScope) {
-            // The user may undo a metadata edit in place. Moving a file elsewhere or
-            // losing membership in the entry album/snapshot never receives this grace.
-            switch(q.filter) {
-                case "favorites" -> q.filter="all"; // already included in extra()
-                case "rated" -> { q.filter="all"; filter+=" AND m.rating>0"; }
-                case "untagged" -> { q.filter="all"; filter+=" AND m.tag_count=0"; }
-            }
-        }
         SmartRule.Sql scope=atIds(q,ids,frozen,signal);
-        String condition="("+scope.where+")"+filter;
-        if(retainScope) condition="("+scope.where+") AND (m.id="+allowCurrent+" OR (1"+filter+"))";
-        else if(allowCurrent>0) condition="m.id="+allowCurrent+" OR ("+condition+")";
-        String prefix="SELECT m.*,m.id=owner.cover_media_id AS stack_primary,owner.id AS actual_stack"
+        String condition="("+scope.where+")"+extra(favorites,minRating);
+        String select="SELECT m.*,m.id=owner.cover_media_id AS stack_primary,owner.id AS actual_stack"
                 +" FROM media m NOT INDEXED"+OWNER+" WHERE "+VISIBLE
-                +(stackOnly()?" AND owner.id="+(q.matchedStack>0?q.matchedStack:q.id):"")
-                +" AND ("+condition+") AND m.id IN (";
+                +(stackOnly()?" AND owner.id="+(q.matchedStack>0?q.matchedStack:q.id):"");
+        String prefix=select+" AND ("+condition+") AND m.id IN (";
+        String[] args=scope.args.toArray(new String[0]);
         Map<Long,Models.MediaItem> result=new HashMap<>();
         var guard=new IntegrityLibraryAccess(app);
         for(int start=0;start<ids.length;start+=IntegrityLibrary.BATCH) {
             signal.throwIfCanceled();
             int end=Math.min(start+IntegrityLibrary.BATCH,ids.length);
             StringJoiner wanted=new StringJoiner(",");
+            boolean current=false;
             for(int i=start;i<end;i++) {
                 long id=ids[i];
-                if(id>0 && Arrays.binarySearch(frozen.ids,id)>=0) wanted.add(Long.toString(id));
+                if(id<=0 || Arrays.binarySearch(frozen.ids,id)<0) continue;
+                wanted.add(Long.toString(id));
+                current|=id==edit.id();
             }
             if(wanted.length()==0) continue;
-            try(Cursor c=db.getReadableDatabase().rawQuery(prefix+wanted+")",scope.args.toArray(new String[0]),signal)) {
-                var reader=new AppDatabase.MediaReader(c);
-                while(c.moveToNext()) {
-                    signal.throwIfCanceled();
-                    Models.MediaItem image=reader.read();
-                    image.stackId=c.getLong(c.getColumnCount()-1);
-                    if(!guard.accept(image.id,image.uri,false)) continue;
-                    if(available(image)) result.put(image.id,image);
-                    else unavailable.add(image.id);
+            String[] columns=null;
+            try(Cursor c=db.getReadableDatabase().rawQuery(prefix+wanted+")",args,signal)) {
+                collect(c,guard,result,signal);
+                if(current && !result.containsKey(edit.id()) && !unavailable(edit.id())) columns=c.getColumnNames();
+            }
+            if(columns!=null) {
+                String point=edit.pointQuery(select,condition,columns);
+                try(Cursor c=db.getReadableDatabase().rawQuery(point,args,signal)) {
+                    collect(c,guard,result,signal);
                 }
             }
             guard.filter(result,signal);
@@ -357,6 +361,19 @@ final class ShuffleSource {
         if(q.feature!=null) q.feature.check();
         if(round!=frozen || !stamp.equals(revision(signal))) throw stale();
         return result;
+    }
+
+    private void collect(Cursor c,IntegrityLibraryAccess guard,Map<Long,Models.MediaItem> result,
+                         CancellationSignal signal) {
+        var reader=new AppDatabase.MediaReader(c);
+        while(c.moveToNext()) {
+            signal.throwIfCanceled();
+            Models.MediaItem image=reader.read();
+            image.stackId=c.getLong(c.getColumnCount()-1);
+            if(!guard.accept(image.id,image.uri,false)) continue;
+            if(available(image)) result.put(image.id,image);
+            else unavailable.add(image.id);
+        }
     }
 
     private static boolean available(Models.MediaItem image) {

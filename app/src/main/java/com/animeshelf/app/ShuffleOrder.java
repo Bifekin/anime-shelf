@@ -131,7 +131,25 @@ final class ShuffleOrder {
         }
         shuffleRange(0,fresh,random,check);
         shuffleRange(fresh,size(),random,check);
-        if (length==0 || size()==0 || drawn[0]!=recentIds[0]) return;
+        if (length==0 || size()==0) return;
+        long lastId=recentIds[0],lastStack=recentStacks[0];
+        if (lastStack>0 && stacks.length>1 && (stack(0)==lastStack || drawn[0]==lastId)) {
+            // Pick uniformly within the first eligible tier. Flat rounds can have
+            // fresh versions of only the last stack, so promote one recent draw.
+            int pick=0,count=0;
+            for (int i=1;i<size();i++) {
+                if (i==fresh && pick!=0) break;
+                if ((i&255)==0) check.run();
+                if (stack(i)==lastStack || drawn[i]==lastId) continue;
+                if (random.nextInt(++count)==0) pick=i;
+            }
+            if (pick!=0) {
+                if (fresh>0 && pick>fresh) swap(0,fresh);
+                swap(0,pick);
+                return;
+            }
+        }
+        if (drawn[0]!=lastId) return;
         if (size()>1) swap(0,1+random.nextInt((fresh>1?fresh:size())-1));
         else if (memberCount(0)>1) {
             int at=random.nextInt(memberCount(0)-1);

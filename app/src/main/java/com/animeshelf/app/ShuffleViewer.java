@@ -20,15 +20,19 @@ final class ShuffleViewer {
     private static final Handler main=new Handler(Looper.getMainLooper());
 
     private record Options(boolean favorites,int rating,boolean independent) {}
+    private record Retry(ShuffleOrder order,int at,long version,Options options,boolean fresh) {}
     static final class State {
         final String token=UUID.randomUUID().toString();
         final String label;
         ShuffleSource source;
         final long generation;
         ShuffleOrder order;
+        Retry retry;
         Options options;
         int index;
-        long edited;
+        ShuffleEdit edited=ShuffleEdit.NONE;
+        long tagOwner;
+        List<Long> shownTags=List.of();
         State(Activity host,LibraryQuery query,String label) {
             this.label=label;
             generation=ShuffleHistory.generation(host);
@@ -93,8 +97,7 @@ final class ShuffleViewer {
     void resume() {
         if (closed || active) return;
         active=true;
-        if (!current()) { expire(); return; }
-        request(state.options,state.index,0,state.order==null);
+        resumePage();
     }
 
     void pause() {
@@ -137,10 +140,40 @@ final class ShuffleViewer {
     }
     private void resumePage() {
         if (!current()) { expire(); return; }
-        request(state.options,state.index,0,state.order==null);
+        var retry=state.retry;
+        if (retry==null) {
+            request(state.options,state.index,0,state.order==null);
+            return;
+        }
+        // Backgrounding or rotating the viewer must not automatically skip another window.
+        if (panel!=null && panel.isShowing()) return;
+        panel=new GalleryDialogBuilder(host).setTitle("部分图片暂时无法读取")
+                .setMessage("已暂停浏览，请核对存储和访问权限后重试。")
+                .setNegativeButton("返回",(dialog,which)->host.finish())
+                .setPositiveButton("重试",(dialog,which)->{
+                    if (!active || closed || state.retry!=retry || busy()) return;
+                    if (!current()) { expire(); return; }
+                    panel=null;
+                    request(retry.options,retry.at,retry.version,retry.fresh);
+                })
+                .setOnCancelListener(dialog->host.finish()).show();
     }
-    void edited(long id) {
-        if (id==currentId()) state.edited=id;
+    void editedFavorite(long id,boolean before) {
+        if (id==currentId()) state.edited=state.edited.favorite(id,before);
+    }
+    void editedRating(long id,int before,int after) {
+        if (id==currentId()) state.edited=state.edited.rating(id,before,after);
+    }
+    void shownTags(long id,List<Models.Tag> tags) {
+        if (id!=currentId()) return;
+        state.tagOwner=id;
+        var ids=new ArrayList<Long>(tags.size());
+        for (var tag:tags) ids.add(tag.id);
+        state.shownTags=ids;
+    }
+    void editedTags() {
+        long id=currentId();
+        if (id>0 && id==state.tagOwner) state.edited=state.edited.tags(id,state.shownTags);
     }
     void displayed(long id) {
         if (recorded==id || !ready() || currentId()!=id) return;
@@ -185,25 +218,38 @@ final class ShuffleViewer {
         var signal=new CancellationSignal();
         task=signal;
         var old=state.order;
-        long allow=state.edited;
+        var retry=state.retry;
+        var edit=state.edited;
+        long allow=edit.id();
         int from=state.index;
-        var recent=fresh?ShuffleHistory.snapshot():null;
+        var recent=fresh && retry==null?ShuffleHistory.snapshot():null;
         host.shuffleLoading(fresh);
-        ShuffleSource candidate=fresh && old!=null?source.fork():source;
+        ShuffleSource candidate=retry!=null || fresh && old!=null?source.fork():source;
         Runnable resolvePage=()->{
+            var order=old;
+            int position=at;
+            long member=version;
             try {
                 signal.throwIfCanceled();
-                var order=old;
-                if (fresh) {
+                if (retry!=null) {
+                    // Start with clean physical availability, but never draw a new round.
+                    var data=candidate.read(options.favorites,options.rating,signal);
+                    order=retry.order.reconcile(data.ids(),data.stacks(),at,signal::throwIfCanceled);
+                    position=order.focus();
+                    if (position<0 || order.memberIndex(position,member)<0) member=0;
+                } else if (fresh) {
                     var data=candidate.read(options.favorites,options.rating,signal);
                     order=new ShuffleOrder(data.ids(),data.stacks(),options.independent,random,
                             recent.ids(),recent.stacks(),signal::throwIfCanceled);
                 }
-                Page page=resolve(candidate,order,at,version,options,!fresh && at==from && version==0?allow:0,
+                boolean switching=member!=0;
+                Page page=resolve(candidate,order,position,member,options,
+                        !fresh && position==from && !switching?edit:ShuffleEdit.NONE,
                         fresh?0:allow,signal);
                 main.post(()->{
                     if (!accept(signal)) return;
                     task=null;
+                    state.retry=null;
                     if (page==null) {
                         if (fresh && old!=null) {
                             Ui.toast(host,"当前范围没有符合条件的图片，可调整条件");
@@ -216,7 +262,7 @@ final class ShuffleViewer {
                         return;
                     }
                     if (old!=page.order || from!=page.at || page.id!=currentId()) recorded=0;
-                    if (fresh || page.id!=allow) state.edited=0;
+                    if (fresh || page.id!=allow) state.edited=ShuffleEdit.NONE;
                     state.source=source=candidate;
                     state.order=page.order;
                     state.options=options;
@@ -225,19 +271,17 @@ final class ShuffleViewer {
                     window=page.images;
                     showing=true;
                     tiles.page();
-                    host.displayShuffle(page.order.ids(),page.at,page.images.get(page.id),version!=0);
+                    host.displayShuffle(page.order.ids(),page.at,page.images.get(page.id),switching);
                 });
             } catch (RuntimeException problem) {
+                var pending=new Retry(order,position,member,options,fresh);
                 main.post(()->{
                     if (task!=signal || !active || closed) return;
                     if (problem instanceof Unavailable && current()) {
                         task=null;
+                        state.retry=pending;
                         conceal();
-                        panel=new GalleryDialogBuilder(host).setTitle("部分图片暂时无法读取")
-                                .setMessage("已暂停浏览，请核对存储和访问权限后重试。")
-                                .setNegativeButton("返回",(dialog,which)->host.finish())
-                                .setPositiveButton("重试",(dialog,which)->resumePage())
-                                .setOnCancelListener(dialog->host.finish()).show();
+                        resumePage();
                     } else expire();
                 });
             }
@@ -257,7 +301,7 @@ final class ShuffleViewer {
     }
 
     /** Only an invalidated window warrants intersecting the whole frozen round again. */
-    private Page resolve(ShuffleSource source,ShuffleOrder order,int at,long version,Options opts,long keep,long edited,
+    private Page resolve(ShuffleSource source,ShuffleOrder order,int at,long version,Options opts,ShuffleEdit keep,long edited,
                          CancellationSignal signal) {
         for (int attempt=0;attempt<2;attempt++) {
             if (order.size()==0) return null;
@@ -286,10 +330,17 @@ final class ShuffleViewer {
             for (int i=variants;ok && i<n;i++) ok=matches(checked,targets[i],order.stack(at));
             if (ok) return new Page(order,at,id,checked);
             if (attempt!=0) break;
-            var now=source.read(opts.favorites,opts.rating,signal);
+            boolean retain=keep.id()==id && matches(checked,id,order.stack(at));
+            var now=source.read(opts.favorites,opts.rating,signal,retain?checked.get(id):null);
             order=order.reconcile(now.ids(),now.stacks(),at,signal::throwIfCanceled);
+            if (order.size()==0) {
+                // Small rounds can lose every candidate in a single failed window.
+                for (int i=0;i<n;i++) if (source.unavailable(targets[i])) throw new Unavailable();
+                return null;
+            }
             at=order.focus();
-            edited=keep=0;
+            edited=0;
+            if (!retain || order.ids()[at]!=id) keep=ShuffleEdit.NONE;
             if (at<0 || order.memberIndex(at,version)<0) version=0;
         }
         throw new Unavailable();
@@ -310,6 +361,6 @@ final class ShuffleViewer {
 
     Map<Long,MediaItem> verifyTiles(long[] ids,CancellationSignal signal) {
         var opts=state.options;
-        return source.verify(ids,opts.favorites,opts.rating,0,signal);
+        return source.verify(ids,opts.favorites,opts.rating,ShuffleEdit.NONE,signal);
     }
 }

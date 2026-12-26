@@ -127,6 +127,37 @@ public class ShuffleOrderTest {
         assertEquals(-1,single.reconcile(ids,stacks,0,CHECK).focus());
     }
 
+    @Test public void newRoundAvoidsLastStackEvenWhenEveryStackWasRecent() {
+        long[] ids={1,2,3,4},stacks={10,10,20,20},lastIds={1,3},lastStacks={10,20};
+        var random=new Random(344);
+        int repeated=0;
+        int[] votes=new int[4];
+        for (int i=0;i<10_000;i++) {
+            var round=new ShuffleOrder(ids,stacks,false,random,lastIds,lastStacks,CHECK);
+            assertEquals(2,round.size());
+            assertNotEquals(round.stack(0),round.stack(1));
+            if (round.stack(0)==10) repeated++;
+            for (int j=0;j<2;j++) votes[(int)round.ids()[j]-1]++;
+        }
+        assertEquals(0,repeated);
+        for (int count:votes) assertTrue(Arrays.toString(votes),count>=4700 && count<=5300);
+    }
+
+    @Test public void flatRoundCanLeadWithARecentStandaloneWithoutLosingFreshVersions() {
+        long[] ids={1,2,3,4},stacks={10,10,10,0};
+        var random=new Random(344);
+        for (int i=0;i<100;i++) {
+            var round=new ShuffleOrder(ids,stacks,true,random,new long[]{1,4},new long[]{10,0},CHECK);
+            assertEquals(4,round.size());
+            assertEquals(4,round.ids()[0]);
+            assertEquals(1,round.ids()[3]);
+            assertTrue(round.indexOf(2)>0 && round.indexOf(3)>0);
+            var only=new ShuffleOrder(new long[]{1,2},new long[]{10,10},true,random,
+                    new long[]{1,2},new long[]{10,10},CHECK);
+            assertArrayEquals(new long[]{2,1},only.ids());
+        }
+    }
+
     @Test public void lossOfChosenVersionFallsBackToOldMemberButNewItemsNeverJoin() {
         long[] ids={1,2,3,4,5,6},stacks={0,5,5,5,0,0};
         var old=order(ids,stacks,false);

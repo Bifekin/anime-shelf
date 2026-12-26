@@ -176,6 +176,25 @@ public class ShuffleViewerTest {
         }
     }
 
+    @Test public void graceSurvivesLossOfANeighborButNotTheCurrentImage() throws Exception {
+        make(1,true); make(2,true); make(3,true);
+        try (var host=open(true)) {
+            var a=host.get();
+            long[] ids=a.shuffle.state.order.ids().clone();
+            a.findViewById(R.id.btnFav).performClick();
+            var db=f.db.getWritableDatabase();
+            db.execSQL("UPDATE media SET hidden=1 WHERE id="+ids[1]);
+            a.onFilesChanged();
+            ready(a);
+            assertTrue(a.viewing(ids[0]));
+            assertArrayEquals(new long[]{ids[0],ids[2]},a.shuffle.state.order.ids());
+            db.execSQL("UPDATE media SET hidden=1 WHERE id="+ids[0]);
+            a.onFilesChanged();
+            ready(a);
+            assertTrue(a.viewing(ids[2]));
+        }
+    }
+
     @Test public void lostTicketEmptyFavoritesOrLockDoNotSelectAnUnrelatedPicture() throws Exception {
         make(1,false);
         Intent intent=intent(true);
@@ -214,16 +233,86 @@ public class ShuffleViewerTest {
         }
     }
 
+    private static android.app.AlertDialog pausedForRetry(ViewerActivity a) throws Exception {
+        await(()->!a.shuffle.busy());
+        var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull(dialog);
+        assertTrue(dialog.isShowing());
+        assertFalse(a.hasCurrentMedia());
+        return dialog;
+    }
+
+    private static void retry(android.app.AlertDialog dialog) {
+        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    @Test public void retryAfterTemporaryOutageRecoversEveryCandidate() throws Exception {
+        int created=0;
+        var db=f.db.getWritableDatabase();
+        for(int count:new int[]{1,4,6,10,20}) {
+            while(created<count) make(++created,false);
+            db.execSQL("UPDATE media SET uri=uri||'.missing'");
+            try(var host=Robolectric.buildActivity(ViewerActivity.class,intent(false)).setup()) {
+                var a=host.get();
+                var dialog=pausedForRetry(a);
+                db.execSQL("UPDATE media SET uri=substr(uri,1,length(uri)-8)");
+                make(++created,false);
+                retry(dialog);
+                ready(a);
+                assertEquals(count,a.shuffle.state.order.size());
+            }
+        }
+    }
+
+    @Test public void retryPreservesFrozenOrderAndPositionWithoutAddingNewFiles() throws Exception {
+        for(int i=0;i<12;i++) make(i,false);
+        var db=f.db.getWritableDatabase();
+        try(var host=open(false)) {
+            var a=host.get();
+            move(a,3);
+            long[] ids=a.shuffle.state.order.ids().clone();
+            db.execSQL("UPDATE media SET uri=uri||'.missing'");
+            a.onFilesChanged();
+            var dialog=pausedForRetry(a);
+            db.execSQL("UPDATE media SET uri=substr(uri,1,length(uri)-8)");
+            make(12,false);
+            retry(dialog);
+            ready(a);
+            assertArrayEquals(ids,a.shuffle.state.order.ids());
+            assertTrue(a.viewing(ids[3]));
+        }
+    }
+
+    @Test public void waitingForRetrySurvivesRotationAndNeverSubstitutesHiddenOrNewFiles() throws Exception {
+        make(1,false);
+        var db=f.db.getWritableDatabase();
+        db.execSQL("UPDATE media SET uri=uri||'.missing'");
+        try(var host=Robolectric.buildActivity(ViewerActivity.class,intent(false)).setup()) {
+            var first=pausedForRetry(host.get());
+            db.execSQL("UPDATE media SET uri=substr(uri,1,length(uri)-8),hidden=1");
+            make(2,false);
+            host.recreate();
+            var a=host.get();
+            var dialog=pausedForRetry(a);
+            assertNotSame(first,dialog);
+            retry(dialog);
+            await(()->!a.shuffle.busy());
+            assertTrue(a.isFinishing());
+            assertFalse(a.hasCurrentMedia());
+            assertEquals(0,ShuffleHistory.snapshot().ids().length);
+        }
+    }
+
     @Test public void repeatedPhysicalFailuresPauseRatherThanWalkingTheEntireLibrary() throws Exception {
         for (int i=0;i<10;i++) f.media("lost-"+i+".png");
         f.db.getWritableDatabase().execSQL("UPDATE media SET uri=uri||'.missing'");
         try(var host=Robolectric.buildActivity(ViewerActivity.class,intent(false)).setup()){
             var a=host.get();
-            await(()->!a.shuffle.busy());
-            var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
-            assertNotNull(dialog);
-            assertTrue(dialog.isShowing());
-            assertFalse(a.hasCurrentMedia());
+            var first=pausedForRetry(a);
+            retry(first);
+            var dialog=pausedForRetry(a);
+            assertNotSame(first,dialog);
             assertEquals(0,ShuffleHistory.snapshot().ids().length);
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(30));
             assertFalse(a.shuffle.busy());
