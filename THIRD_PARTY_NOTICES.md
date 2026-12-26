@@ -4,6 +4,7 @@ Selected runtime dependencies of the unified application. Versions refer to the 
 
 | Component | Version | License |
 |---|---|---|
+| Preview pilot only · Google ML Kit Text Recognition v2, bundled Chinese and Japanese models and runtime | 16.0.1 | [ML Kit terms](https://developers.google.com/ml-kit/terms) · [Android data disclosure](https://developers.google.com/ml-kit/android-data-disclosure) · bundled notices in `assets/notices/ocr.txt` |
 | AndroidX ExifInterface, Android Open Source Project | 1.4.1 | [Apache License 2.0](licenses/exifinterface-LICENSE.txt) |
 | AndroidX Media3 ExoPlayer | 1.5.1 | [Apache License 2.0](licenses/Apache-2.0.txt) |
 | AndroidX RecyclerView | 1.4.0 | [Apache License 2.0](licenses/Apache-2.0.txt) |

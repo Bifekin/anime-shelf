@@ -16,8 +16,8 @@ android {
         applicationId 'com.animeshelf.app'
         minSdk 29
         targetSdk 35
-        versionCode 332
-        versionName '3.3.2'
+        versionCode 333
+        versionName '3.4.0-alpha.1'
         ndk { abiFilters targetAbi }
         manifestPlaceholders = [galleryLabel: '@string/app_name']
     }
@@ -88,6 +88,8 @@ android {
             assets.srcDirs += ['src/autoTag/assets', 'src/autoTagGpu/assets', 'src/imageSearch/assets']
         }
         test { java.srcDirs += ['src/testAutoTag/java', 'src/testAutoTagGpu/java'] }
+        // No OCR SDK, UI or startup components outside the isolated preview.
+        [debug, release, benchmark].each { it.java.srcDir 'src/noOcr/java' }
     }
     packaging {
         resources.excludes += 'META-INF/versions/9/OSGI-INF/MANIFEST.MF'
@@ -133,6 +135,13 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
 }
 
 dependencies {
+    ['chinese', 'japanese'].each { script ->
+        previewImplementation("com.google.mlkit:text-recognition-${script}:16.0.1") {
+            // ML Kit common pulls in AppCompat UI transitively. The bundled OCR client
+            // has no dependency on its widgets and our Activities use platform Views.
+            exclude group: 'androidx.appcompat'
+        }
+    }
     implementation project(':core-storage')
     implementation project(':core-media')
     implementation project(':core-ai')
@@ -151,3 +160,40 @@ dependencies {
 if (project.ext.vectorTrialEnabled) {
     apply from: 'src/benchmark/vector/build.gradle'
 }
+
+// The bundled OCR AARs put their third-party notices outside assets/.
+// Keep the supplied texts intact, scoped to Preview and off the startup path.
+def ocrNotices = layout.buildDirectory.dir('generated/assets/ocrNotices')
+def bundleOcrNotices = tasks.register('bundleOcrNotices') {
+    def archives = configurations.previewRuntimeClasspath.incoming.artifactView {
+        componentFilter { id ->
+            id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier &&
+                (id.group == 'com.google.mlkit' ||
+                 (id.group == 'com.google.android.gms' && id.module.contains('mlkit')))
+        }
+    }.files
+    inputs.files(archives)
+    def output = ocrNotices.map { it.file('notices/ocr.txt') }
+    outputs.file(output)
+    doLast {
+        def notices = new LinkedHashMap<String, List<String>>()
+        archives.files.sort { it.name }.each { file ->
+            new java.util.zip.ZipFile(file).withCloseable { zip ->
+                def entry = zip.getEntry('third_party_licenses.txt')
+                if (entry) {
+                    def license = zip.getInputStream(entry).getText('UTF-8')
+                    notices.computeIfAbsent(license) { [] }.add(file.name)
+                }
+            }
+        }
+        if (!notices) throw new GradleException('OCR licenses missing from preview dependencies')
+        output.get().asFile.withWriter('UTF-8') { out ->
+            notices.each { text, packages ->
+                out.println(packages.join(', '))
+                out.println(text)
+            }
+        }
+    }
+}
+android.sourceSets.preview.assets.srcDir(ocrNotices)
+tasks.matching { it.name == 'prePreviewBuild' }.configureEach { dependsOn(bundleOcrNotices) }

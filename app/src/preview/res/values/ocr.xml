@@ -1,0 +1,3 @@
+<resources>
+    <string name="ocr_lines">%1$d 行原文 · 点按定位，长按复制</string>
+</resources>

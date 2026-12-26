@@ -354,6 +354,7 @@ final class MediaDetails {
         DisplayOptions.plain(dialog);
         dialog.show();
         if(activity instanceof ViewerActivity viewer){
+            if(!video)OcrEntry.attach(viewer,mediaId,basicPane,dialog);
             SearchEvidence evidence=SearchEvidence.get(activity.getIntent());
             if(evidence!=null)searchBlock(viewer,basicPane,evidence);
         }

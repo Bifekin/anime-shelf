@@ -264,6 +264,7 @@ public class ViewerActivity extends BaseGalleryActivity {
 
     @Override
     protected void onDestroy() {
+        dismissImageTool();
         super.onDestroy();
         if (stackStrip != null) stackStrip.load(null, -1);
         if (tagSheet != null) tagSheet.release();
@@ -477,6 +478,7 @@ public class ViewerActivity extends BaseGalleryActivity {
 
     private void load(int versionPosition){load(versionPosition,null);}
     private void load(int versionPosition,Models.MediaItem checked){
+        dismissImageTool();
         PerformanceBudget.interaction();
         // A swipe supersedes a slower strip request, even if its preview arrives later.
         if(lastIndex!=index&&!comparisonSwitch)cancelComparison();
@@ -736,6 +738,23 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
 
     boolean showingSearchItem(long id){return media!=null&&media.id==id&&!searchPreview&&!stopped&&!isFinishing()&&!isDestroyed();}
+    private Runnable imageTool;
+    private boolean viewerResumed;
+    Models.MediaItem currentImage(long id){
+        return viewerResumed && showingSearchItem(id) ? media : null;
+    }
+    void setImageTool(Runnable close){
+        dismissImageTool();
+        imageTool=close;
+    }
+    void clearImageTool(Runnable close){
+        if(imageTool==close)imageTool=null;
+    }
+    private void dismissImageTool(){
+        Runnable close=imageTool;
+        imageTool=null;
+        if(close!=null)close.run();
+    }
     private void info(){
         if(media!=null&&!searchPreview)MediaDetails.show(this,media.id);
     }
@@ -964,6 +983,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
 
     @Override protected void onFilesChanged(){
+        dismissImageTool();
         if(searchPreview)refreshSearchPreview();
         else if(media!=null)refreshFiles(false);
     }
@@ -1106,6 +1126,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
 
     private void showEmptyViewer(){
+        dismissImageTool();
         ++loadGeneration;clearPendingFull();if(imageTask!=null){imageTask.cancel(true);io.getQueue().clear();io.purge();}videoPlayer.hide();releaseImage();pager.neighbors(false,false,null,null);previews.retain(java.util.Collections.emptyList());media=null;before=null;after=null;lastIndex=-1;displayedVersion="";fullLoaded=false;previewUpgraded=false;slideshow=false;slideHandler.removeCallbacksAndMessages(null);actionsEnabled(false);
         before2=null;after2=null;
         if(stackStrip!=null)stackStrip.load(null,-1);
@@ -1116,9 +1137,15 @@ public class ViewerActivity extends BaseGalleryActivity {
     @Override protected void onStart(){super.onStart();stopped=false;onFilesChanged();if(isFinishing())return;if(pendingFull!=null)upgrade.run();else if(decodeRequest!=null){slideHandler.removeCallbacks(decodeRequest);slideHandler.postDelayed(decodeRequest,160);}}
     @Override protected void onResume(){
         super.onResume();
+        viewerResumed=true;
         if(videoPlayer!=null&&!isFinishing())videoPlayer.onResume();
     }
-    @Override protected void onPause(){if(videoPlayer!=null)videoPlayer.onPause();super.onPause();}
+    @Override protected void onPause(){
+        viewerResumed=false;
+        dismissImageTool();
+        if(videoPlayer!=null)videoPlayer.onPause();
+        super.onPause();
+    }
     @Override protected void onStop(){
         if(searchPreview){
             if(previewCheck!=null)previewCheck.cancel();
