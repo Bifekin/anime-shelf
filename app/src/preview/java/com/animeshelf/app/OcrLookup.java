@@ -8,7 +8,6 @@ import android.os.CancellationSignal;
 import android.os.OperationCanceledException;
 import com.animeshelf.app.Models.MediaItem;
 import com.animeshelf.app.security.AppLockManager;
-import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -72,7 +71,10 @@ final class OcrLookup {
         });
     }
 
-    static synchronized void drain(Context context) {
+    static void drain(Context context) { drain(context, new CancellationSignal()); }
+
+    static synchronized void drain(Context context, CancellationSignal stop) {
+        stop.throwIfCanceled();
         if (!OcrIndex.exists(context)) return;
         AppDatabase library = AppDatabase.get(context);
         OcrIndex index = OcrIndex.existing(context);
@@ -80,16 +82,29 @@ final class OcrLookup {
         boolean removed = false;
         try {
             for (;;) {
+                stop.throwIfCanceled();
                 long last = 0;
                 Set<Long> ids = new HashSet<>();
-                try (var rows = db.rawQuery("SELECT seq,media_id FROM ocr_revoked ORDER BY seq LIMIT 128", null)) {
+                try (var rows = db.rawQuery("SELECT seq,media_id FROM ocr_revoked ORDER BY seq LIMIT 128", null, stop)) {
                     while (rows.moveToNext()) { last=rows.getLong(0); ids.add(rows.getLong(1)); }
                 }
                 if (ids.isEmpty()) return;
                 long[] page = ids.stream().mapToLong(Long::longValue).toArray();
-                for (var entry : index.entries(page).values()) removed |= index.remove(entry);
-                OcrBatchStore.revoke(index.db(),page);
-                index.generation();
+                // The revocation remains in the gallery until the entire OCR page commits.
+                var cache = index.db();
+                boolean erased = false;
+                cache.beginTransactionNonExclusive();
+                try {
+                    for (var entry : index.entries(page).values()) {
+                        stop.throwIfCanceled();
+                        erased |= index.remove(entry);
+                    }
+                    OcrBatchStore.revoke(cache,page);
+                    index.generation();
+                    stop.throwIfCanceled();
+                    cache.setTransactionSuccessful();
+                } finally { cache.endTransaction(); }
+                removed |= erased;
                 db.delete("ocr_revoked","seq<=?",new String[]{Long.toString(last)});
             }
         } finally { if (removed) changed(context, true); }
@@ -108,13 +123,16 @@ final class OcrLookup {
                 !result.generation.isEmpty() && revision.get()!=result.revision) throw SearchEvidence.changed();
     }
 
-    private static final String VISIBLE = "m.deleted=0 AND m.is_video=0 AND m.hidden=0 AND m.excluded=0 AND m.offline=0"
+    private static final String PERMITTED = "m.deleted=0 AND m.is_video=0 AND m.hidden=0 AND m.excluded=0"
             + " AND NOT EXISTS(SELECT 1 FROM hidden_records WHERE media_id=m.id)"
-            + " AND NOT EXISTS(SELECT 1 FROM file_journal WHERE media_id=m.id AND "+FileOperations.RECOVERABLE+")"
             + " AND NOT EXISTS(SELECT 1 FROM ocr_revoked WHERE media_id=m.id)";
+    private static final String ONLINE = "m.offline=0"
+            + " AND NOT EXISTS(SELECT 1 FROM file_journal WHERE media_id=m.id AND "+FileOperations.RECOVERABLE+")";
+    private static final String VISIBLE = PERMITTED + " AND " + ONLINE;
 
     static OcrMatches search(AppDatabase library, String term, SmartRule.Sql scope, boolean bounded,
                              CancellationSignal stop, Consumer<String> notify) {
+        stop.throwIfCanceled();
         Context context = library.appContext();
         if (!OcrIndex.exists(context)) return OcrMatches.unavailable("",false);
         try {
@@ -130,19 +148,21 @@ final class OcrLookup {
             var versions = new FeatureSearch.Ids();
             // Resolve complex scopes once, never once per candidate page.
             long[] allowed = bounded ? scopeIds(library,scope,stop) : null;
-            Consumer<OcrIndex.Entry> emit = row -> { ids.add(row.id()); versions.add(row.version()); };
+            Consumer<OcrIndex.Entry> emit = row -> {
+                ids.add(row.id());
+                versions.add(row.version());
+                if (notify!=null && ids.n%1024==0) notify.accept("正在核对图片内文字…");
+            };
             index.search(term,allowed,stop,row->{
                 page.add(row);
                 if (page.size()==PAGE) {
                     filter.page(page,emit);
                     page.clear();
-                    if (notify!=null && ids.n>=1024 && ids.n/1024!=(ids.n-PAGE)/1024)
-                        notify.accept("正在核对图片内文字…");
                 }
             });
             filter.page(page,emit);
             OcrMatches result = new OcrMatches(Arrays.copyOf(ids.ids,ids.n),Arrays.copyOf(versions.ids,ids.n),
-                    index.generation(),start,filter.denied?"部分图片未能核实，仅显示可用结果":"",false,filter.denied);
+                    index.generation(),start,filter.notice(),false,filter.denied||filter.changed);
             check(library,result);
             return result;
         } catch (OperationCanceledException cancelled) { throw cancelled; }
@@ -161,30 +181,46 @@ final class OcrLookup {
         return Arrays.copyOf(result.ids,result.n);
     }
 
-    /** One SQL query per candidate page. Partial grants are always resolved against the provider. */
+    /** Verify in bounded pages. Partial grants are always resolved against the provider. */
     private static final class Filter {
         final AppDatabase library;
         final CancellationSignal stop;
         final MappingReadAccess access;
-        boolean denied;
+        boolean denied, changed;
+        String notice() {
+            if (changed && denied) return "请检查文件与权限，已变更图片需重新识别";
+            if (changed) return "图片已变化，请重新识别";
+            return denied ? "暂时无法核实，请检查文件与权限" : "";
+        }
         Filter(AppDatabase library, CancellationSignal stop) {
             this.library=library;
             this.stop=stop;
             access=new MappingReadAccess(library.appContext());
         }
         void page(List<OcrIndex.Entry> page, Consumer<OcrIndex.Entry> emit) {
+            page(page,emit,null);
+        }
+        void page(List<OcrIndex.Entry> page, Consumer<OcrIndex.Entry> emit, Set<Long> invalid) {
             if (page.isEmpty()) return;
             stop.throwIfCanceled();
             Context context = library.appContext();
             if (AppLockManager.needsUnlock(context) || !access.current()) throw new OcrIndex.Stale();
             String[] args=new String[page.size()];
             for (int i=0;i<args.length;i++) args[i]=Long.toString(page.get(i).id());
-            String sql="SELECT m.id,m.uri,m.path,m.name,m.mime,m.size,m.date_modified,m.relative_path FROM media m"
-                    +" WHERE m.id IN ("+BulkMetadataEdit.marks(args.length)+") AND "+VISIBLE;
+            // A missing or revoked gallery row is invalid. For cleanup retain offline and
+            // in-transit rows without opening them. Searches never select these rows.
+            String sql="SELECT m.id,m.uri,m.path,m.name,m.mime,m.size,m.date_modified,m.relative_path"
+                    +(invalid==null?"":",("+ONLINE+")")+" FROM media m"
+                    +" WHERE m.id IN ("+BulkMetadataEdit.marks(args.length)+") AND "+(invalid==null?VISIBLE:PERMITTED);
             Map<Long,MediaItem> items=new HashMap<>();
             Map<Long,String> requested=new HashMap<>();
             try(var c=library.getReadableDatabase().rawQuery(sql,args,stop)){
                 while(c.moveToNext()){
+                    stop.throwIfCanceled();
+                    if(invalid!=null){
+                        invalid.remove(c.getLong(0));
+                        if(c.getInt(8)==0)continue;
+                    }
                     var item=new MediaItem();
                     item.id=c.getLong(0); item.uri=c.getString(1); item.path=c.getString(2); item.name=c.getString(3);
                     item.mime=c.getString(4); item.size=c.getLong(5); item.dateModified=c.getLong(6);
@@ -194,20 +230,68 @@ final class OcrLookup {
                     if (!access.fullyGranted(item.uri)) requested.put(item.id,item.uri);
                 }
             }
-            Set<Long> granted=access.readable(requested,stop);
+            Set<Long> granted=requested.isEmpty()?Set.of():invalid==null
+                    ?access.readable(requested,stop):access.readableStrict(requested,stop);
+            var metadata=OcrAccess.metadata(context,items.values(),access,stop);
+            var verified = new ArrayList<OcrIndex.Entry>(page.size());
             for(var row:page){
                 stop.throwIfCanceled();
                 var item=items.get(row.id());
                 if(item==null)continue;
-                if(requested.containsKey(item.id)&&!granted.contains(item.id)){denied=true;continue;}
-                if(!row.key().equals(OcrIndex.key(item)))continue;
-                if(!OcrAccess.lookupStamp(context,item,row.stamp())){denied=true;continue;}
-                emit.accept(row);
+                if(requested.containsKey(item.id)&&!granted.contains(item.id)){
+                    // canRead() is not a permission revocation. The volume may be unmounted.
+                    if(invalid!=null&&!item.uri.startsWith("file:"))invalid.add(item.id);
+                    denied=true;
+                    continue;
+                }
+                if(!row.key().equals(OcrIndex.key(item))){
+                    changed=true;
+                    if(invalid!=null)invalid.add(item.id);
+                    continue;
+                }
+                var status=OcrAccess.probe(context,item,row.stamp(),metadata.get(item.uri),stop);
+                if(status!=OcrAccess.State.VALID){
+                    if(status==OcrAccess.State.INVALID){
+                        changed=true;
+                        if(invalid!=null)invalid.add(item.id);
+                    }else denied=true;
+                    continue;
+                }
+                if(invalid==null)verified.add(row);
+            }
+            stop.throwIfCanceled();
+            if (AppLockManager.needsUnlock(context) || !access.current()) throw new OcrIndex.Stale();
+            if(!verified.isEmpty()) publish(verified,requested,args,emit);
+        }
+
+        // Provider I/O may outlive the original visibility snapshot. Recheck the
+        // bounded IDs after probing, including a same-size change of selected grants.
+        private void publish(List<OcrIndex.Entry> verified, Map<Long,String> requested,
+                             String[] args, Consumer<OcrIndex.Entry> emit){
+            if (verified.size()!=args.length) {
+                args = new String[verified.size()];
+                for(int i=0;i<args.length;i++)args[i]=Long.toString(verified.get(i).id());
+            }
+            // Reuse the per-page grant map. Direct files already passed the stat check.
+            requested.values().removeIf(uri -> uri.startsWith("file:"));
+            var granted=requested.isEmpty()?Set.<Long>of():access.readable(requested,stop);
+            long[] visible = new long[args.length];
+            int count=0;
+            String sql="SELECT m.id FROM media m WHERE m.id IN ("+BulkMetadataEdit.marks(args.length)+") AND "+VISIBLE+" ORDER BY m.id";
+            try(var c=library.getReadableDatabase().rawQuery(sql,args,stop)){
+                while(c.moveToNext())visible[count++]=c.getLong(0);
+            }
+            for(var entry:verified){
+                stop.throwIfCanceled();
+                if(count!=args.length&&Arrays.binarySearch(visible,0,count,entry.id())<0)continue;
+                if(requested.containsKey(entry.id())&&!granted.contains(entry.id())){denied=true;continue;}
+                emit.accept(entry);
             }
         }
     }
 
     static long[] revokedIds(AppDatabase library,OcrMatches pinned,CancellationSignal stop){
+        stop.throwIfCanceled();
         if(pinned.ids.length==0)return pinned.ids;
         var context=library.appContext();
         if(!OcrIndex.exists(context))return pinned.ids;
@@ -228,21 +312,13 @@ final class OcrLookup {
         return Arrays.copyOf(denied.ids,denied.n);
     }
 
-    static long[] invalid(Context context,long[] ids){
-        AppDatabase library=AppDatabase.get(context);
-        var index=OcrIndex.existing(context);
-        var entries=index.entries(ids);
-        var invalid=new FeatureSearch.Ids();
-        for(long id:ids){
-            var item=library.getMedia(id);
-            if(item!=null&&item.offline)continue;
-            try {
-                var entry=entries.get(id);
-                if(entry!=null&&item!=null&&entry.key().equals(OcrIndex.key(item))
-                        &&entry.stamp().equals(OcrAccess.check(context,item).stamp()))continue;
-            }catch(IOException ignored){}
-            invalid.add(id);
-        }
-        return Arrays.copyOf(invalid.ids,invalid.n);
+    static List<OcrIndex.Entry> invalid(Context context,OcrIndex index,long[] ids,CancellationSignal stop){
+        stop.throwIfCanceled();
+        var entries=new ArrayList<>(index.entries(ids).values());
+        Set<Long> invalid=new HashSet<>();
+        for(var row:entries)invalid.add(row.id());
+        new Filter(AppDatabase.get(context),stop).page(entries,ignored -> {},invalid);
+        entries.removeIf(row->!invalid.contains(row.id()));
+        return entries;
     }
 }

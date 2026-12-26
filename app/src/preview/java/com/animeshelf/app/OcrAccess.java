@@ -1,8 +1,11 @@
 package com.animeshelf.app;
 
 import android.content.Context;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
+import android.os.CancellationSignal;
+import android.os.OperationCanceledException;
 import android.provider.MediaStore;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -16,6 +19,8 @@ import com.animeshelf.app.security.AppLockManager;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.IOException;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.Map;
 
 /** One explicit OCR visit. Never use a stack representative, cached grant or thumbnail as proof. */
@@ -83,17 +88,24 @@ final class OcrAccess {
     }
 
     String stamp() { return encode(initial); }
-    // For direct files the page has already checked the library row and active grants.
-    // Content URIs still need a descriptor: the provider may return a different file.
-    static boolean lookupStamp(Context context, MediaItem item, String expected) {
+    enum State { VALID, INVALID, UNAVAILABLE }
+
+    // The page has checked gallery visibility and grants. A failed read is never
+    // evidence of a different original: hide both failure states, purge only INVALID.
+    static State probe(Context context, MediaItem item, String expected, MediaRow row, CancellationSignal stop) {
+        stop.throwIfCanceled();
         try {
-            if (!item.uri.startsWith("file:")) return expected.equals(check(context,item).stamp());
-            File file = new File(item.path);
-            if (!file.equals(new File(Uri.parse(item.uri).getPath())) || HiddenStorage.isHiddenPath(file)
-                    || HiddenStorage.isHiddenRelativePath(item.relativePath) || TrashPurger.trashPath(item.path)
-                    || new File(file.getParentFile(),VaultRepository.HEADER).exists()) return false;
-            return expected.equals(encode(stamp(Os.lstat(item.path),0)));
-        } catch (Exception denied) { return false; }
+            Stamp actual = inspect(context, item, row, stop);
+            stop.throwIfCanceled();
+            return expected.equals(encode(actual)) ? State.VALID : State.INVALID;
+        } catch (OperationCanceledException cancelled) {
+            throw cancelled;
+        } catch (AccessFailure | StorageAccess.HiddenDestination changed) {
+            return State.INVALID;
+        } catch (Exception unavailable) {
+            stop.throwIfCanceled();
+            return State.UNAVAILABLE;
+        }
     }
     private static String encode(Stamp s) {
         return s.device + ":" + s.inode + ":" + s.bytes + ":" + s.seconds + ":" + s.nanos
@@ -124,34 +136,7 @@ final class OcrAccess {
             // A selected-photo grant can change its subset without changing permission flags.
             if (!grants.readable(Map.of(source.id, source.uri)).contains(source.id))
                 throw new AccessFailure(DENIED);
-            Uri uri = Uri.parse(source.uri);
-            File path = new File(source.path);
-            if (HiddenStorage.isHiddenPath(path) || TrashPurger.trashPath(path.getCanonicalPath())
-                    || HiddenStorage.isHiddenRelativePath(source.relativePath)
-                    || new File(path.getParentFile(), VaultRepository.HEADER).exists())
-                throw new AccessFailure(CHANGED);
-            StructStat file;
-            long generation = 0;
-            if ("file".equals(uri.getScheme())) {
-                if (!path.equals(new File(uri.getPath()))) throw new AccessFailure(CHANGED);
-                file = Os.lstat(path.getPath());
-            } else {
-                if (MediaStore.AUTHORITY.equals(uri.getAuthority())) {
-                    generation = mediaGeneration(context, uri);
-                } else {
-                    new StorageAccess(context).requireOrdinaryLocation(new StorageAccess.Ref(uri, null), CHANGED);
-                }
-                try (var fd = context.getContentResolver().openFileDescriptor(uri, "r")) {
-                    if (fd == null) throw new AccessFailure(READ_FAILED);
-                    file = Os.fstat(fd.getFileDescriptor());
-                }
-            }
-            // MediaStore can round to seconds. Pin the exact descriptor times and inode from here on.
-            if (!OsConstants.S_ISREG(file.st_mode) || file.st_ino == 0 || file.st_size != source.size
-                    || file.st_mtim.tv_sec != source.dateModified / 1000
-                    || source.dateModified % 1000 != 0 && file.st_mtim.tv_nsec / 1_000_000 != source.dateModified % 1000)
-                throw new AccessFailure(CHANGED);
-            return stamp(file, generation);
+            return inspect(context, source, null, null);
         } catch (AccessFailure safe) {
             throw safe;
         } catch (SecurityException denied) {
@@ -160,6 +145,51 @@ final class OcrAccess {
             // Provider errors can contain private document names and paths.
             throw new IOException(READ_FAILED);
         }
+    }
+
+    private static Stamp inspect(Context context, MediaItem source, MediaRow row, CancellationSignal stop)
+            throws Exception {
+        Uri uri = Uri.parse(source.uri);
+        File path = new File(source.path);
+        if (HiddenStorage.isHiddenPath(path) || TrashPurger.trashPath(path.getCanonicalPath())
+                || HiddenStorage.isHiddenRelativePath(source.relativePath)
+                || new File(path.getParentFile(), VaultRepository.HEADER).exists())
+            throw new AccessFailure(CHANGED);
+        StructStat file;
+        long generation = 0;
+        if ("file".equals(uri.getScheme())) {
+            if (!path.equals(new File(uri.getPath()))) throw new AccessFailure(CHANGED);
+            file = Os.lstat(path.getPath());
+        } else {
+            if (MediaStore.AUTHORITY.equals(uri.getAuthority())) {
+                if (row == null) {
+                    var fields = columns();
+                    try (var c = context.getContentResolver().query(uri, fields, null, null, null, stop)) {
+                        if (c == null || !java.util.Arrays.equals(fields,c.getColumnNames()) || !c.moveToFirst())
+                            throw new IOException(READ_FAILED);
+                        row = mediaRow(c);
+                    }
+                }
+                if (row.trashed) throw new AccessFailure(CHANGED);
+                if (row.pending) throw new IOException(READ_FAILED);
+                if (!source.name.equals(row.name) || !source.relativePath.equals(row.folder))
+                    throw new AccessFailure(CHANGED);
+                generation = row.generation;
+            } else {
+                new StorageAccess(context).requireOrdinaryLocation(new StorageAccess.Ref(uri, null), CHANGED);
+            }
+            // Batched MediaStore metadata cannot prove the identity of an opened descriptor.
+            try (var fd = context.getContentResolver().openFileDescriptor(uri, "r", stop)) {
+                if (fd == null) throw new IOException(READ_FAILED);
+                file = Os.fstat(fd.getFileDescriptor());
+            }
+        }
+        if (!OsConstants.S_ISREG(file.st_mode) || file.st_ino == 0) throw new IOException(READ_FAILED);
+        // MediaStore can round to seconds. Pin the exact descriptor times and inode from here on.
+        if (file.st_size != source.size || file.st_mtim.tv_sec != source.dateModified / 1000
+                || source.dateModified % 1000 != 0 && file.st_mtim.tv_nsec / 1_000_000 != source.dateModified % 1000)
+            throw new AccessFailure(CHANGED);
+        return stamp(file, generation);
     }
 
     private boolean live(AppDatabase db) {
@@ -177,17 +207,61 @@ final class OcrAccess {
         }
     }
 
-    private long mediaGeneration(Context context, Uri uri) throws AccessFailure {
-        boolean modern = Build.VERSION.SDK_INT >= 30;
-        String[] columns = modern
+    record MediaRow(String name, String folder, boolean pending, boolean trashed, long generation) {}
+
+    private static String[] columns() {
+        return Build.VERSION.SDK_INT >= 30
                 ? new String[]{"_display_name", "relative_path", "is_pending", "is_trashed", "generation_modified"}
                 : new String[]{"_display_name", "relative_path", "is_pending"};
-        try (var row = context.getContentResolver().query(uri, columns, null, null, null)) {
-            if (row == null || !row.moveToFirst() || !source.name.equals(row.getString(0))
-                    || !source.relativePath.equals(row.isNull(1) ? "" : row.getString(1))
-                    || row.getInt(2) != 0 || modern && row.getInt(3) != 0) throw new AccessFailure(CHANGED);
-            return modern ? row.getLong(4) : 0;
+    }
+
+    private static MediaRow mediaRow(Cursor row) throws IOException {
+        boolean modern = Build.VERSION.SDK_INT >= 30;
+        if (row.isNull(0) || row.isNull(2) || modern && (row.isNull(3) || row.isNull(4)))
+            throw new IOException(READ_FAILED);
+        return new MediaRow(row.getString(0), row.isNull(1) ? "" : row.getString(1),
+                row.getInt(2) != 0, modern && row.getInt(3) != 0, modern ? row.getLong(4) : 0);
+    }
+
+    // Page-local only. Group by collection as _id is a provider ID, not a gallery ID.
+    // Unsupported or incomplete projections fall back to the original point check.
+    static Map<String,MediaRow> metadata(Context context, Collection<MediaItem> items,
+                                         MappingReadAccess grants, CancellationSignal stop) {
+        if (items.size() < 2) return Map.of();
+        Map<String,Map<String,String>> groups = new HashMap<>();
+        for (var item : items) {
+            if (!grants.fullyGranted(item.uri)) continue;
+            int slash = item.uri.lastIndexOf('/');
+            groups.computeIfAbsent(item.uri.substring(0,slash), k -> new HashMap<>())
+                    .put(item.uri.substring(slash+1), item.uri);
         }
+        if (groups.isEmpty()) return Map.of();
+        String[] fields = columns();
+        String[] projection = java.util.Arrays.copyOf(fields,fields.length+1);
+        projection[fields.length] = "_id";
+        Map<String,MediaRow> rows = new HashMap<>();
+        for (var group : groups.entrySet()) {
+            stop.throwIfCanceled();
+            var ids = group.getValue();
+            if (ids.size() < 2) continue;
+            var page = new HashMap<String,MediaRow>();
+            String where = "_id IN (" + BulkMetadataEdit.marks(ids.size()) + ")";
+            try (var c = context.getContentResolver().query(Uri.parse(group.getKey()), projection,
+                    where, ids.keySet().toArray(new String[0]), null, stop)) {
+                if (c == null || !java.util.Arrays.equals(projection,c.getColumnNames())) continue;
+                while (c.moveToNext()) {
+                    stop.throwIfCanceled();
+                    String uri = ids.get(c.getString(fields.length));
+                    if (uri == null || page.put(uri,mediaRow(c)) != null) throw new IOException(READ_FAILED);
+                }
+                rows.putAll(page);
+            } catch (OperationCanceledException cancelled) {
+                throw cancelled;
+            } catch (IOException | RuntimeException unavailable) {
+                stop.throwIfCanceled();
+            }
+        }
+        return rows;
     }
 
     private static final class AccessFailure extends IOException {

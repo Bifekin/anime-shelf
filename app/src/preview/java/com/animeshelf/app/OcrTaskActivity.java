@@ -30,6 +30,7 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
     private CancellationSignal request;
     private long revision;
     private OcrBatch observing;
+    private Job displayedJob;
     private AlertDialog failures;
     private String error = "";
     private final Runnable observe = this::tick;
@@ -128,14 +129,20 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
         var frozen = scope;
         TaskUi.worker.execute(() -> {
             try {
-                if (audit || frozen == null) OcrLookup.drain(getApplicationContext());
+                signal.throwIfCanceled();
+                OcrLookup.drain(getApplicationContext(),signal);
                 if (audit) OcrBatchFiles.audit(getApplicationContext(),signal);
+                signal.throwIfCanceled();
                 var info = OcrBatchFiles.stats(this);
                 Job last = info.history().isEmpty() ? null : info.history().get(0);
                 boolean paused = last != null && last.state()==OcrBatchStore.READY;
-                var draft = frozen == null || paused ? null : OcrBatchPlan.read(getApplicationContext(),frozen,signal);
+                var draft = frozen == null || paused ? null : OcrBatchPlan.readAfterDrain(getApplicationContext(),frozen,signal);
                 runOnUiThread(() -> {
                     if (!visible || signal.isCanceled()) return;
+                    if (revision != OcrBatch.revision || OcrBatch.active != null) {
+                        reload();
+                        return;
+                    }
                     plan = draft; stats = info;
                     auditGrants = false;
                     reading = false;
@@ -195,6 +202,7 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
         if (!visible) return;
         body.removeAllViews();
         status = null;
+        displayedJob = null;
         Job last = latest();
         boolean paused = last != null && last.state()==OcrBatchStore.READY;
         if (waiting || reading && scope == null) {
@@ -244,18 +252,26 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
         var row = actions(box);
         button(row,"文件夹",scope != null && scope.folder()!=null,() -> choose(true));
         button(row,"普通相册",scope != null && scope.album()>0,() -> choose(false));
-        button(row,"全部图片",scope != null && scope.all(),() -> {
-            label="全部符合条件的图片";
-            scope = new OcrBatchPlan.Scope(null,null,0,true);
-            reload();
-        });
+        button(row,"全部图片",scope != null && scope.all(),() ->
+                chooseScope(new OcrBatchPlan.Scope(null,null,0,true),"全部符合条件的图片"));
         if (reading) line(box,"正在核对范围…",13,ui.muted,false);
         else if (plan != null) {
             line(box,Ui.integer(plan.rows.size()) + " 张可用 · 含范围内堆叠成员 · 已排除 " + plan.excluded + " 张",13,ui.muted,false);
             line(box,"有文字 " + plan.text + "    无文字 " + plan.empty + "    待补全 " + plan.missing
-                    + (plan.failed > 0 ? "    可重试 " + plan.failed : "")
                     + (plan.low > 0 ? "\n低负载结果 " + plan.low + " 张，可重新识别" : ""),13,ui.muted,false);
+            if (plan.failed > 0) line(box,"可重试 " + plan.failed + " 张"
+                    + (plan.failedWithCache > 0 ? " · 其中 " + plan.failedWithCache + " 张已有识别结果" : ""),
+                    13,ui.accent,false);
+            if (plan.rows.isEmpty()) line(box,"没有可识别的静态图片，请检查格式和读取权限。",13,ui.muted,false);
         } else line(box,"选择普通图库的静态图片，或从缩略图多选菜单带入选区。",13,ui.muted,false);
+    }
+
+    private void chooseScope(OcrBatchPlan.Scope next,String name) {
+        // Repeating the same tap should not restart a large scope while it is loading.
+        if (reading && next.equals(scope)) return;
+        scope = next;
+        label = name;
+        reload();
     }
 
     private void choose(boolean folders) {
@@ -270,9 +286,7 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
                             Ui.toast(this,"仅支持普通相册");
                             return;
                         }
-                        scope = new OcrBatchPlan.Scope(null,folders ? q.folder : null,folders ? 0 : q.id,false);
-                        label = name;
-                        reload();
+                        chooseScope(new OcrBatchPlan.Scope(null,folders ? q.folder : null,folders ? 0 : q.id,false),name);
                     });
                 });
             } catch (RuntimeException ignored) { runOnUiThread(() -> { if (visible) Ui.toast(this,"无法读取图片范围"); }); }
@@ -287,6 +301,12 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
         };
     }
 
+    static String noWorkMessage(OcrBatchPlan plan, Mode mode) {
+        if (mode == Mode.RETRY) return "当前范围没有可重试的失败项";
+        if (plan.failed > 0) return "暂无待补全，仍有 " + plan.failed + " 张可重试";
+        return "当前范围已补全，不会重复识别";
+    }
+
     private void controls() {
         var box = panel("识别语言");
         var languages = actions(box);
@@ -298,7 +318,7 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
         for (var value : Mode.values()) button(modes,modeLabel(value),mode==value,() -> {mode=value;render();});
         int count = plan.count(mode);
         if (count == 0) {
-            line(section,mode == Mode.RETRY ? "当前范围没有可重试的失败项" : "当前范围已补全，不会重复识别",13,ui.muted,false);
+            line(section,noWorkMessage(plan,mode),13,ui.muted,false);
             return;
         }
         line(section,"本次处理 " + Ui.integer(count) + " 张 · 仅在应用前台运行",13,ui.muted,false);
@@ -320,12 +340,14 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
         var shown = plan;
         String note = mode == Mode.REPLACE ? "将重新识别全部 " + shown.rows.size() + " 张，涉及现有结果 "
                 + (shown.text+shown.empty) + " 张，切换语言 " + (japanese ? shown.text+shown.empty-shown.japanese : shown.japanese)
-                + " 张。识别失败或新结果无文字时保留同版本旧文字。" :
+                + " 张。非空新结果将替换旧文字。识别失败或无文字时保留同版本旧文字。" :
                 (trial ? "从待补全范围抽取 100 张，结果直接保存。确认继续后仅处理剩余图片。" :
                         "本次" + modeLabel(mode) + " " + Ui.integer(shown.count(mode)) + " 张。");
+        if (mode == Mode.RETRY && shown.failedWithCache > 0)
+            note += "其中 " + shown.failedWithCache + " 张已有结果，非空新结果将替换旧文字。";
         Ui.confirm(this,"保存图片文字？",note + "\n\n文字和位置将保存在本机供搜索，可能包含账号或私密信息。"
                 + "不会改写图片、标签或 XMP，可随时清除。只想临时复制时请使用图片详情。",() -> {
-            if (shown == plan) start(trial,null);
+            if (visible && shown == plan) start(trial,null);
             else Ui.toast(this,"范围已变化，请重新确认");
         });
     }
@@ -351,9 +373,10 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
 
     private void drawProgress(Job job, String message) {
         if (status==null) return;
-        status.setText(message);
+        if (!android.text.TextUtils.equals(status.getText(),message)) status.setText(message);
         progress.setIndeterminate(job==null);
-        if (job==null) return;
+        if (job==null || job==displayedJob) return;
+        displayedJob=job;
         progress.setMax(job.total());
         progress.setProgress(job.done());
         String text = summary(job);
@@ -391,7 +414,7 @@ public final class OcrTaskActivity extends BaseGalleryActivity {
         button(row,"调整额度",false,this::quota);
         if (!paused && stats!=null && stats.entries()>0) {
             button(row,"清理失效记录",false,() -> Ui.confirmDanger(this,"清理失效记录？",
-                    "将核对文件和权限，移除失效的图片文字。原图和其他模型数据不受影响。",() -> update(Action.INVALID,null)));
+                    "核对文件和权限，仅清除已确认失效的记录。暂时无法核实的文字保留，恢复访问后才能查看。",() -> update(Action.INVALID,null)));
             if (plan!=null && !plan.rows.isEmpty()) button(row,"清除当前范围",false,() -> {
                 var shown=plan;
                 Ui.confirmDanger(this,"清除选区图片文字？","其他相册引用相同图片也将失去该文字结果。空闲空间可复用，文件大小可能不变。",() -> {

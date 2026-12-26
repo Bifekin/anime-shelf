@@ -23,9 +23,10 @@ import java.io.IOException;
 
 /** Worker-only. Never borrow a bitmap from the viewer or the thumbnail cache. */
 final class OcrDecoder {
-    private static final int MAX_EDGE = 2048;
+    static final int RECOGNITION_EDGE = 2048;
     private static final long MAX_PIXELS = 4_000_000;
     private static final int MIN_SELECTION = 12;
+    private static final int MIN_INPUT = 32;
     private static final String UNSUPPORTED = "仅支持静态 JPEG、PNG 和 WebP 图片";
     private static final String TOO_LARGE = "图片过大，请尝试框选较小的区域";
     private static final String UNREADABLE = "无法读取图片，请检查文件是否完整";
@@ -79,7 +80,7 @@ final class OcrDecoder {
             try (FileInputStream stream = new ParcelFileDescriptor.AutoCloseInputStream(file)) {
                 verify(access, stream);
                 frame = decodeFile(stream, region, edge);
-                frame.low = edge < maxEdge;
+                frame.low = edge < maxEdge && reduced(frame, edge, Math.min(maxEdge, RECOGNITION_EDGE));
                 verify(access, stream);
             }
             Frame result = frame;
@@ -103,18 +104,22 @@ final class OcrDecoder {
 
     /** Only operate on a seekable handle supplied by the validated caller. */
     static Frame decodeFile(FileInputStream stream, RectF region, int maxEdge) throws IOException {
-        int edge = Math.min(maxEdge, MAX_EDGE);
-        if (edge < 32) throw new Failure(TOO_LARGE);
+        int edge = Math.min(maxEdge, RECOGNITION_EDGE);
+        if (edge < MIN_INPUT) throw new Failure(TOO_LARGE);
+        ImageOrientation orientation = inspect(stream);
+        // Apply non-trivial EXIF ourselves so mirrored PNG/WebP match the tiled viewer.
+        return region == null && orientation == ImageOrientation.NORMAL
+                ? whole(stream, edge) : cropped(stream, orientation, region, edge);
+    }
+
+    static ImageOrientation inspect(FileInputStream stream) throws IOException {
         stream.getChannel().position(0);
         checkStatic(new DataInputStream(stream));
         stream.getChannel().position(0);
         ImageOrientation orientation = ImageOrientation.fromExif(new ExifInterface(stream)
                 .getAttributeInt(ExifInterface.TAG_ORIENTATION, 1));
         stream.getChannel().position(0);
-        // ImageDecoder can hit the exact target without creating a full-size intermediate.
-        // Apply non-trivial EXIF ourselves so even mirrored PNG/WebP match the tiled viewer.
-        return region == null && orientation == ImageOrientation.NORMAL
-                ? whole(stream, edge) : cropped(stream, orientation, region, edge);
+        return orientation;
     }
 
     // PNG's animation control must precede the first IDAT. Never scan the compressed image.
@@ -150,7 +155,7 @@ final class OcrDecoder {
         return new Size(Math.max(1, (int) (width * factor)), Math.max(1, (int) (height * factor)));
     }
 
-    private static Frame whole(FileInputStream stream, int edge) throws IOException {
+    static Frame whole(FileInputStream stream, int edge) throws IOException {
         Size[] original = new Size[1];
         ImageDecoder.Source source = ImageDecoder.createSource(() -> new AssetFileDescriptor(
                 ParcelFileDescriptor.dup(stream.getFD()), 0, AssetFileDescriptor.UNKNOWN_LENGTH));
@@ -169,11 +174,11 @@ final class OcrDecoder {
 
     record Crop(int width, int height, Rect raw, RectF bounds, int sample) {}
 
-    static Crop plan(int rawWidth, int rawHeight, ImageOrientation orientation,
-                     RectF region, int edge) throws IOException {
+    static Rect selectedPixels(int rawWidth, int rawHeight, ImageOrientation orientation,
+                               RectF region) throws IOException {
         int width = orientation.swapsAxes() ? rawHeight : rawWidth;
         int height = orientation.swapsAxes() ? rawWidth : rawHeight;
-        if (width < 1 || height < 1 || edge < 1) throw new Failure(UNREADABLE);
+        if (width < 1 || height < 1) throw new Failure(UNREADABLE);
         Rect raw = new Rect(0, 0, rawWidth, rawHeight);
         if (region != null) {
             if (!valid(region, width, height)) throw new Failure("选框过小或超出图片，请重新框选");
@@ -183,27 +188,60 @@ final class OcrDecoder {
             padded.inset(-.08f * padded.width(), -.08f * padded.height());
             padded.roundOut(raw);
             if (!raw.intersect(0, 0, rawWidth, rawHeight)) throw new Failure("请在图片范围内框选");
-            // Keep tiny signatures at native resolution and include enough surrounding pixels.
-            if (raw.width() < 32) {
-                raw.left = Math.max(0, Math.min(rawWidth - 32, raw.centerX() - 16));
-                raw.right = Math.min(rawWidth, raw.left + 32);
+        }
+        return raw;
+    }
+
+    static int sampleSize(int width, int height, int edge) throws IOException {
+        if (edge < MIN_INPUT) throw new Failure(TOO_LARGE);
+        int sample = 1;
+        while (true) {
+            long w = (width + (long) sample - 1) / sample;
+            long h = (height + (long) sample - 1) / sample;
+            if (Math.max(w, h) <= edge && w * h <= MAX_PIXELS) return sample;
+            if (sample >= (1 << 16)) throw new Failure(TOO_LARGE);
+            sample *= 2;
+        }
+    }
+
+    // A lower cap does not always reduce an image. E.g. an oriented 2200 px photo
+    // uses a sample of 2 both at 2048 and 1280. No second decode or EXIF read.
+    static boolean reduced(Frame frame, int edge, int normal) throws IOException {
+        if (edge >= normal) return false;
+        if ("whole".equals(frame.path)) {
+            Size target = targetSize(frame.width, frame.height, normal);
+            return frame.bitmap.getWidth() < target.getWidth() || frame.bitmap.getHeight() < target.getHeight();
+        }
+        int w = Math.round(frame.width * frame.bounds.width());
+        int h = Math.round(frame.height * frame.bounds.height());
+        return sampleSize(w,h,edge) > sampleSize(w,h,normal);
+    }
+
+    static Crop plan(int rawWidth, int rawHeight, ImageOrientation orientation,
+                     RectF region, int edge) throws IOException {
+        Rect raw = selectedPixels(rawWidth, rawHeight, orientation, region);
+        int sample = sampleSize(raw.width(), raw.height(), edge);
+        if (region != null) {
+            // ML Kit checks the decoded short side. Extend the real context, never
+            // stretch pixels. At most 32 x edge decoded pixels after this adjustment.
+            int minimum = MIN_INPUT * sample;
+            if (rawWidth < minimum || rawHeight < minimum)
+                throw new Failure("选区过长，请缩短选框或分段框选");
+            if (raw.width() < minimum) {
+                int center = raw.left + raw.width() / 2;
+                raw.left = Math.max(0, Math.min(rawWidth - minimum, center - minimum / 2));
+                raw.right = raw.left + minimum;
             }
-            if (raw.height() < 32) {
-                raw.top = Math.max(0, Math.min(rawHeight - 32, raw.centerY() - 16));
-                raw.bottom = Math.min(rawHeight, raw.top + 32);
+            if (raw.height() < minimum) {
+                int center = raw.top + raw.height() / 2;
+                raw.top = Math.max(0, Math.min(rawHeight - minimum, center - minimum / 2));
+                raw.bottom = raw.top + minimum;
             }
         }
         RectF bounds = orientation.mapUnit(new RectF((float) raw.left / rawWidth,
                 (float) raw.top / rawHeight, (float) raw.right / rawWidth, (float) raw.bottom / rawHeight));
-        int sample = 1;
-        while (true) {
-            long w = (raw.width() + (long) sample - 1) / sample;
-            long h = (raw.height() + (long) sample - 1) / sample;
-            if (Math.max(w, h) <= edge && w * h <= MAX_PIXELS) break;
-            if (sample >= (1 << 16)) throw new Failure(TOO_LARGE);
-            sample *= 2;
-        }
-        return new Crop(width, height, raw, bounds, sample);
+        return new Crop(orientation.swapsAxes() ? rawHeight : rawWidth,
+                orientation.swapsAxes() ? rawWidth : rawHeight, raw, bounds, sample);
     }
 
     @SuppressWarnings("deprecation") // FileDescriptor overload supports API 29.
@@ -215,18 +253,23 @@ final class OcrDecoder {
         Crop crop;
         try {
             crop = plan(decoder.getWidth(), decoder.getHeight(), orientation, region, edge);
-            BitmapFactory.Options options = new BitmapFactory.Options();
-            options.inPreferredConfig = Bitmap.Config.ARGB_8888;
-            options.inMutable = true;
-            options.inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB);
-            options.inSampleSize = crop.sample;
-            input = decoder.decodeRegion(crop.raw, options);
-            if (input == null) throw new Failure(UNREADABLE);
+            input = regionBitmap(decoder, crop.raw, crop.sample);
         } finally {
             decoder.recycle();
         }
         return new Frame(orient(input, orientation), crop.width, crop.height, crop.bounds,
                 region == null ? "oriented" : "region");
+    }
+
+    static Bitmap regionBitmap(BitmapRegionDecoder decoder, Rect raw, int sample) throws IOException {
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        options.inMutable = true;
+        options.inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB);
+        options.inSampleSize = sample;
+        Bitmap input = decoder.decodeRegion(raw, options);
+        if (input == null) throw new Failure(UNREADABLE);
+        return input;
     }
 
     static Bitmap orient(Bitmap input, ImageOrientation orientation) {

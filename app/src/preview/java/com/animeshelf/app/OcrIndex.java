@@ -26,7 +26,7 @@ import java.util.function.Consumer;
 final class OcrIndex {
     private static final String OWNER = "ocr_library_uuid";
     private static final String FIELDS = "media_id,source_key,stamp,japanese,low,empty,version";
-    private static final int PAGE = 128, PART = 32 * 1024;
+    private static final int PAGE = 128, POSTING_PAGE = 1024, PART = 32 * 1024;
     private static final int RECOGNITION = 1, TOKENIZER = 1;
     private static volatile OcrIndex instance;
 
@@ -187,7 +187,11 @@ final class OcrIndex {
     static int[] match(String text, String term) { return OcrIndexText.match(text, term); }
 
     private Entry read(Cursor c) {
-        return new Entry(c.getLong(0), c.getString(1), c.getString(2), c.getInt(3) != 0, c.getInt(4) != 0,
+        return read(c, c.getLong(0));
+    }
+
+    private Entry read(Cursor c, long id) {
+        return new Entry(id, c.getString(1), c.getString(2), c.getInt(3) != 0, c.getInt(4) != 0,
                 c.getInt(5) != 0, c.getLong(6), generation);
     }
 
@@ -257,11 +261,15 @@ final class OcrIndex {
     }
 
     /** Extraction, normalization and packing are complete before the caller enters its job transaction. */
-    void putPrepared(Models.MediaItem item, String stamp, boolean japanese, boolean low, Prepared prepared) {
+    boolean putPrepared(Models.MediaItem item, String stamp, boolean japanese, boolean low, Prepared prepared) {
         if (item.id <= 0 || stamp == null) throw new IllegalArgumentException("无效的图片身份");
+        boolean[] replaced = {false};
         transaction(() -> {
             Entry existing = entry(item.id);
-            if (existing != null) erase(existing);
+            if (existing != null) {
+                erase(existing);
+                replaced[0] = true;
+            }
             sql.execSQL("INSERT INTO ocr_entry(media_id,source_key,stamp,japanese,low,empty) VALUES(?,?,?,?,?,?)",
                     new Object[]{item.id, key(item), stamp, japanese ? 1 : 0, low ? 1 : 0,
                             prepared.body.length == 0 ? 1 : 0});
@@ -273,6 +281,7 @@ final class OcrIndex {
             }
             postings(item.id, prepared.keys, true);
         });
+        return replaced[0];
     }
 
     private void transaction(Runnable action) {
@@ -427,6 +436,15 @@ final class OcrIndex {
             intersection.append(" AND EXISTS(SELECT 1 FROM ocr_posting p").append(i)
                     .append(" WHERE p").append(i).append(".term=? AND p").append(i).append(".media_id=p.media_id)");
         }
+        // For a large sparse set, intersect the narrow posting rows with the
+        // sorted scope before loading text. Avoid both per-ID binding of an
+        // entire large scope and reading unrelated images' 32 KiB body parts.
+        // A second query did not pay off with every other ID selected.
+        if (allowed != null && allowed.length > POSTING_PAGE
+                && allowed[allowed.length-1] - allowed[0] >= 3L * allowed.length) {
+            sparse(allowed,keys,intersection,ceiling,needle,stop,matched);
+            return;
+        }
         // A small album should only probe its own postings, even for a globally frequent single character.
         int scopePage = allowed != null && allowed.length <= 4096 ? Math.min(allowed.length, PAGE) : 0;
         if (scopePage > 0) intersection.append(" AND p.media_id IN (")
@@ -459,13 +477,17 @@ final class OcrIndex {
             try (Cursor c = sql.rawQuery(statement, args, stop)) {
                 if (c.moveToFirst()) do {
                     stop.throwIfCanceled();
-                    Entry row = read(c);
-                    if (row.id <= after) throw new Stale();
-                    after = row.id;
+                    long id = c.getLong(0);
+                    if (id <= after) throw new Stale();
+                    after = id;
                     count++;
-                    if (allowed != null && scopePage == 0 && Arrays.binarySearch(allowed, row.id) < 0) {
-                        while (c.moveToNext() && c.getLong(0) == row.id) { /* skip entire body */ }
-                    } else if (OcrIndexText.decode(body(c, 0, 7), needle, null)) verified[hits++] = row;
+                    if (allowed != null && scopePage == 0 && Arrays.binarySearch(allowed, id) < 0) {
+                        // Skip before materializing the source key, file stamp and Entry.
+                        while (c.moveToNext() && c.getLong(0) == id) { /* skip entire body */ }
+                    } else {
+                        Entry row = read(c, id);
+                        if (OcrIndexText.decode(body(c, 0, 7), needle, null)) verified[hits++] = row;
+                    }
                 } while (!c.isAfterLast());
             }
             // No cursor held during potentially expensive cross-library permission checks.
@@ -478,5 +500,68 @@ final class OcrIndex {
         }
         check();
         stop.throwIfCanceled();
+    }
+
+    private void sparse(long[] allowed, long[] keys, StringBuilder intersection, long ceiling, String needle,
+                        CancellationSignal stop, Consumer<Entry> matched) {
+        String probe = "SELECT p.media_id FROM ocr_posting p WHERE p.term=? AND p.media_id>=? AND p.media_id<=?"
+                + intersection + " ORDER BY p.media_id LIMIT " + POSTING_PAGE;
+        String[] args = new String[keys.length+2];
+        args[0] = Long.toString(keys[0]);
+        args[2] = Long.toString(allowed[allowed.length-1]);
+        for (int i=1; i<keys.length; i++) args[i+2] = Long.toString(keys[i]);
+        String select = "SELECT e.media_id,e.source_key,e.stamp,e.japanese,e.low,e.empty,e.version,b.part,b.data"
+                + " FROM ocr_entry e LEFT JOIN ocr_body b ON b.media_id=e.media_id"
+                + " WHERE e.version<=? AND e.empty=0 AND e.media_id IN (" + BulkMetadataEdit.marks(PAGE)
+                + ") ORDER BY e.media_id,b.part";
+        String[] page = new String[PAGE+1];
+        page[0] = Long.toString(ceiling);
+        Entry[] accepted = new Entry[PAGE];
+        long[] candidates = new long[POSTING_PAGE];
+        int next=0;
+        while (next<allowed.length) {
+            stop.throwIfCanceled();
+            check();
+            args[1] = Long.toString(allowed[next]);
+            int seen=0, size=0;
+            try (Cursor c=sql.rawQuery(probe,args,stop)) {
+                while (c.moveToNext()) {
+                    seen++;
+                    long id=c.getLong(0);
+                    while (next<allowed.length && allowed[next]<id) {
+                        if ((next&255)==0) stop.throwIfCanceled();
+                        next++;
+                    }
+                    if (next==allowed.length) break;
+                    if (allowed[next]==id) {
+                        candidates[size++]=id;
+                        next++;
+                    }
+                }
+            }
+            for (int offset=0;offset<size;offset+=PAGE) {
+                stop.throwIfCanceled();
+                check();
+                int length=Math.min(PAGE,size-offset);
+                for (int i=0;i<length;i++) page[i+1]=Long.toString(candidates[offset+i]);
+                Arrays.fill(page,1+length,page.length,"0");
+                int hits=0;
+                try (Cursor rows=sql.rawQuery(select,page,stop)) {
+                    if (rows.moveToFirst()) do {
+                        stop.throwIfCanceled();
+                        Entry row=read(rows);
+                        if (OcrIndexText.decode(body(rows,0,7),needle,null)) accepted[hits++]=row;
+                    } while (!rows.isAfterLast());
+                }
+                for (int i=0;i<hits;i++) {
+                    stop.throwIfCanceled();
+                    check();
+                    matched.accept(accepted[i]);
+                }
+            }
+            if (seen<candidates.length) break;
+        }
+        stop.throwIfCanceled();
+        check();
     }
 }

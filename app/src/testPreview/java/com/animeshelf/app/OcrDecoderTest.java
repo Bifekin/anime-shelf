@@ -85,6 +85,90 @@ public class OcrDecoderTest {
         assertEquals(1f, crop.bounds().right, 0);
     }
 
+    @Test public void narrowStripKeepsMinimumDecodedSideAtEveryExifEdge() throws Exception {
+        for (int edge : new int[]{1280, 2048}) {
+            for (ImageOrientation exif : ImageOrientation.values()) {
+                for (boolean vertical : new boolean[]{true, false}) {
+                    int w = vertical ? 512 : 4096;
+                    int h = vertical ? 4096 : 512;
+                    for (float begin : new float[]{0, .5f, 1f - 12f/512}) {
+                        float end = begin + 12f/512;
+                        RectF strip = vertical ? new RectF(begin, 0, end, 1) : new RectF(0, begin, 1, end);
+                        RectF display = exif.mapUnit(strip);
+                        RectF saved = new RectF(display);
+                        OcrDecoder.Crop crop = OcrDecoder.plan(w, h, exif, display, edge);
+                        assertEquals(edge == 1280 ? 4 : 2, crop.sample());
+                        assertEquals(32 * crop.sample(), vertical ? crop.raw().width() : crop.raw().height());
+                        assertTrue(new Rect(0,0,w,h).contains(crop.raw()));
+                        assertTrue(exif.name(), crop.bounds().contains(display));
+                        assertEquals(saved, display);
+                        int longSide = Math.max(crop.raw().width(), crop.raw().height()) / crop.sample();
+                        assertTrue(longSide <= edge);
+                    }
+                }
+            }
+        }
+    }
+
+    @Test public void impossibleStripIsRejectedButWholePreviewIsStillReadable() throws Exception {
+        RectF all = new RectF(0,0,1,1);
+        for (ImageOrientation exif : ImageOrientation.values()) {
+            IOException error = assertThrows(IOException.class, () ->
+                    OcrDecoder.plan(4096, 63, exif, all, 2048));
+            assertTrue(error.getMessage().contains("分段框选"));
+            assertEquals(2, OcrDecoder.plan(4096, 64, exif, all, 2048).sample());
+            assertEquals(4, OcrDecoder.plan(4096, 32, exif, null, 1280).sample());
+        }
+    }
+
+    @Test public void resourceFlagMeansTheInputActuallyLostResolution() throws Exception {
+        // Direct target scaling and power-of-two region sampling behave differently.
+        assertFalse(reduced(800,400,800,400,"whole"));
+        assertFalse(reduced(800,400,800,400,"oriented"));
+        assertTrue(reduced(2200,1100,1280,640,"whole"));
+        assertFalse(reduced(2200,1100,1100,550,"oriented"));
+        assertTrue(reduced(3500,1600,875,400,"oriented"));
+        assertFalse(reduced(4001,4001,1001,1001,"oriented"));
+    }
+
+    private static boolean reduced(int w, int h, int inputW, int inputH, String path) throws IOException {
+        Bitmap image = Bitmap.createBitmap(inputW,inputH,Bitmap.Config.ARGB_8888);
+        try {
+            var frame = new OcrDecoder.Frame(image,w,h,new RectF(0,0,1,1),path);
+            assertFalse(OcrDecoder.reduced(frame,2048,2048));
+            return OcrDecoder.reduced(frame,1280,2048);
+        } finally { image.recycle(); }
+    }
+
+    @Test public void independentTrialsRespectEdgePixelAndBandLimits() throws Exception {
+        assertEquals(2048, OcrDecodeTrial.adaptiveEdge(2048,640));
+        assertEquals(2560, OcrDecodeTrial.adaptiveEdge(640,2049));
+        assertEquals(2560, OcrDecodeTrial.adaptiveEdge(4096,1024));
+        assertEquals(3072, OcrDecodeTrial.adaptiveEdge(1024,4097));
+        assertEquals(new Size(2828,1414), OcrDecoder.targetSize(8192,4096,3072));
+        assertEquals(new Size(512,3072), OcrDecoder.targetSize(1200,7200,3072));
+        assertEquals(2,OcrDecoder.sampleSize(4000,4000,2048));
+        assertEquals(4,OcrDecoder.sampleSize(4001,4001,2048));
+        assertFalse(OcrDecodeTrial.benefits(new Rect(0,0,4000,4000),2,new Size(2000,2000)));
+        assertTrue(OcrDecodeTrial.benefits(new Rect(0,0,4001,4001),4,new Size(2000,2000)));
+        for (int edge : new int[]{1280,2048,2560,3072}) {
+            for (int width : new int[]{edge-1, edge, edge+1, 4001, 8192, 131072}) {
+                int height = width / 2;
+                Size size = OcrDecoder.targetSize(width,height,edge);
+                assertTrue(size.getWidth() <= Math.min(edge,width));
+                assertTrue((long)size.getWidth() * size.getHeight() <= 4_000_000);
+                int sample = OcrDecoder.sampleSize(width,height,edge);
+                assertEquals(1,Integer.bitCount(sample));
+                assertTrue((width + sample - 1) / sample <= edge);
+                if (sample > 1) {
+                    int rows = OcrDecodeTrial.rowsPerBand(width, sample / 2);
+                    int sampledWidth = (width + sample / 2 - 1) / (sample / 2);
+                    assertTrue((long)(rows + 2) * sampledWidth <= 1 << 20);
+                }
+            }
+        }
+    }
+
     @Test public void emptyTinyOrOutOfImageNeverSubmitsTheWholePage() {
         for (RectF bad : new RectF[]{new RectF(), new RectF(0, 0, .011f, 1),
                 new RectF(-.1f, 0, 1, 1), new RectF(0, 1, 1, 0),

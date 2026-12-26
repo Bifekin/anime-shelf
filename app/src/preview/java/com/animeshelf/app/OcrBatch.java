@@ -24,6 +24,7 @@ final class OcrBatch {
     private final ArrayDeque<Pending> window = new ArrayDeque<>();
     private final ArrayList<Write> pending = new ArrayList<>(4);
     private final Runnable locked = this::invalidate;
+    private final CancellationSignal preparation = new CancellationSignal();
     private volatile boolean stopping, invalidated;
     private OcrIndex index;
     private String generation;
@@ -72,7 +73,8 @@ final class OcrBatch {
             grants = new MappingReadAccess(app);
             AppDatabase library = AppDatabase.get(app);
             epoch = library.fileEpoch();
-            OcrLookup.drain(app);
+            OcrLookup.drain(app,preparation);
+            if (!available() || stopping) throw new Pause("准备已停止，请重新核对范围");
             index = OcrIndex.get(app);
             generation = index.generation();
             SQLiteDatabase db = index.db();
@@ -116,13 +118,14 @@ final class OcrBatch {
             recentAttempts = job.attempted();
             schedule(0);
         } catch (RuntimeException | OutOfMemoryError e) {
-            finish(message(e));
+            finish(e instanceof OperationCanceledException ? "准备已停止，请重新核对范围" : message(e));
         }
     }
 
     void pause() {
         stopping = true;
-        progress = "正在结束当前图片…";
+        progress = job == null ? "正在停止准备…" : "正在结束当前图片…";
+        if (job == null) preparation.cancel();
     }
 
     private void invalidate() {
@@ -220,16 +223,18 @@ final class OcrBatch {
         check();
         if (stopping) throw new Pause("已暂停，未提交项将在继续时重新处理");
         try {
-            var frame = OcrDecoder.decode(app, access, null, 2048);
+            var frame = OcrDecoder.decode(app, access, null, OcrDecoder.RECOGNITION_EDGE);
             try {
                 check();
                 if (stopping) throw new Pause("已暂停，未提交项将在继续时重新处理");
                 var lines = engine.read(frame.bitmap, job.japanese());
                 check();
-                var old = index.entry(item.id());
-                if (lines.isEmpty() && old != null && !old.empty() && old.key().equals(item.key())
-                        && old.stamp().equals(access.stamp()))
-                    return new Write(item, Result.KEPT, null, access, null, false);
+                if (lines.isEmpty()) {
+                    var old = index.entry(item.id());
+                    if (old != null && !old.empty() && old.key().equals(item.key())
+                            && old.stamp().equals(access.stamp()))
+                        return new Write(item, Result.KEPT, null, access, null, false);
+                }
                 var prepared = OcrIndex.prepare(lines, frame.bitmap.getWidth(), frame.bitmap.getHeight());
                 return new Write(item, lines.isEmpty()?Result.EMPTY:Result.TEXT, null, access, prepared, frame.low);
             } finally { frame.recycle(); }
@@ -264,8 +269,7 @@ final class OcrBatch {
         try {
             for (Write w : pending) {
                 if (w.prepared()==null) continue;
-                replaced |= index.entry(w.item().id()) != null;
-                index.putPrepared(w.access().source, w.access().stamp(), job.japanese(), w.low(), w.prepared());
+                replaced |= index.putPrepared(w.access().source, w.access().stamp(), job.japanese(), w.low(), w.prepared());
                 changed = true;
             }
             OcrBatchStore.record(db,job,pending,committing-since);

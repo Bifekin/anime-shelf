@@ -113,7 +113,8 @@ final class OcrSession {
                 });
                 return;
             }
-            input = source.prepare(area, preview || source instanceof Original file && file.saved != null ? 1280 : 2048);
+            boolean displayOnly = preview || source instanceof Original file && file.saved != null;
+            input = source.prepare(area, displayOnly ? 1280 : OcrDecoder.RECOGNITION_EDGE);
             if (ticket != generation) return;
             List<Line> lines = preview ? List.of() : reader.read(input.bitmap, japanese);
             if (ticket != generation) return;

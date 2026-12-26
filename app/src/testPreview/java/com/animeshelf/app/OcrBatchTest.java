@@ -227,6 +227,95 @@ public class OcrBatchTest {
         assertNotNull(index.entry(3));
     }
 
+    private SQLiteDatabase pictures(int count, int unsupported) {
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_IMAGES);
+        SQLiteDatabase media = AppDatabase.get(app).getWritableDatabase();
+        // IDs 1..512 in Work, 513 in its subfolder, 514 outside its subtree.
+        media.execSQL("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<" + count + "),"
+                + " sample AS (SELECT n,CASE WHEN n=514 THEN 'Work-1' WHEN n=513 THEN 'Work/Sub' ELSE 'Work' END AS folder,"
+                + " CASE WHEN n>" + unsupported + " THEN 'image/png' WHEN n%2=0 THEN 'video/mp4' ELSE 'image/gif' END AS type FROM seq)"
+                + " INSERT INTO media(id,uri,name,path,relative_path,volume,folder_key,mime,is_video,size,date_modified)"
+                + " SELECT n,'content://media/external/images/media/' || n,n||'.png','/fixture/'||n||'.png',"
+                + " folder||'/', 'local', folder, type, type='video/mp4',1024,2000 FROM sample");
+        return media;
+    }
+
+    @Test public void oneRejectedItemDoesNotCutOffThe257thImageOrDuplicateSelection() throws Exception {
+        pictures(257,1);
+        var all=OcrBatchPlan.read(app,new Scope(null,null,0,true),new CancellationSignal());
+        assertEquals(1,all.excluded);
+        assertEquals(256,all.missing);
+        assertEquals(257,all.rows.get(255).id());
+        long[] ids=new long[260];
+        for (int i=0;i<257;i++) ids[i]=257-i;
+        ids[257]=257;ids[258]=9;ids[259]=1001;
+        var selected=new Scope(SelectionStore.save(app,ids),null,0,false);
+        var picked=OcrBatchPlan.read(app,selected,new CancellationSignal());
+        assertEquals(all.rows,picked.rows);
+        assertEquals(2,picked.excluded);
+    }
+
+    @Test public void emptyFirstPageStillReachesBothFoldersAndTheLastAlbumMember() throws Exception {
+        var media=pictures(514,256);
+        media.execSQL("INSERT INTO albums(id,name) VALUES(42,'OCR')");
+        media.execSQL("INSERT INTO album_items(album_id,media_id,position) SELECT 42,id,514-id FROM media WHERE id<=513");
+        for (var scope : List.of(new Scope(null,"local|Work",0,false),new Scope(null,null,42,false))) {
+            var plan=OcrBatchPlan.read(app,scope,new CancellationSignal());
+            assertEquals(256,plan.excluded);
+            assertEquals(257,plan.count(Mode.FILL));
+            for (int i=0;i<257;i++) assertEquals(257+i,plan.rows.get(i).id());
+            assertEquals(513,plan.rows.get(256).id());
+        }
+    }
+
+    @Test public void partialAccessToLastImageOnlyMustContinuePastAnEmptyPage() throws Exception {
+        pictures(257,0);
+        var photos=org.robolectric.Robolectric.setupContentProvider(SelectedPhotos.class,"media");
+        photos.readable=257;
+        var permissions=Shadows.shadowOf(app);
+        permissions.denyPermissions(Manifest.permission.READ_MEDIA_IMAGES);
+        permissions.grantPermissions(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
+        var plan=OcrBatchPlan.read(app,new Scope(null,null,0,true),new CancellationSignal());
+        assertEquals(256,plan.excluded);
+        assertEquals(1,plan.missing);
+        assertEquals(257,plan.rows.get(0).id());
+    }
+
+    @Test public void noMissingRowsDoesNotMeanNoFailuresAndRetriedRowsAreNotCountedTwice() throws Exception {
+        pictures(100,0);
+        var library=AppDatabase.get(app);
+        var target=library.getMedia(100);
+        var scope=new Scope(null,null,0,true);
+        db.beginTransactionNonExclusive();
+        try {
+            for (int id=1;id<100;id++)
+                index.put(library.getMedia(id),"stamp",false,false,List.of());
+            db.execSQL("INSERT INTO ocr_error VALUES(100,1,?,'retry')",new Object[]{OcrIndex.key(target)});
+            db.execSQL("INSERT INTO ocr_error VALUES(1,1,'outdated','retry')");
+            db.setTransactionSuccessful();
+        } finally {db.endTransaction();}
+        var partial=OcrBatchPlan.read(app,scope,new CancellationSignal());
+        assertEquals(99,partial.empty);
+        assertEquals(1,partial.count(Mode.RETRY));
+        assertEquals(0,partial.count(Mode.FILL));
+        assertEquals(0,partial.failedWithCache);
+        assertEquals("暂无待补全，仍有 1 张可重试",OcrTaskActivity.noWorkMessage(partial,Mode.FILL));
+        var old=OcrIndex.prepare(List.of(OcrIndexTest.line("old")));
+        assertFalse(index.putPrepared(target,"stamp",true,true,old));
+        assertTrue(index.putPrepared(target,"stamp",true,true,old));
+        var retained=OcrBatchPlan.read(app,scope,new CancellationSignal());
+        assertEquals(100,retained.count(Mode.REPLACE));
+        assertEquals(0,retained.count(Mode.FILL));
+        assertEquals(1,retained.count(Mode.RETRY));
+        assertEquals(1,retained.failedWithCache);
+        assertEquals(1,retained.text);
+        assertEquals(1,retained.low);
+        assertEquals(1,retained.japanese);
+        assertFalse(retained.rows.get(99).include(Mode.FILL));
+        assertTrue(retained.rows.get(99).include(Mode.RETRY));
+        assertEquals("old",index.lines(index.entry(target.id)).get(0).text());
+    }
+
     /** No native inference here. Count exactly which IDs the real scope planner would dispatch. */
     @Test public void cachedNinetyNinePercentLeaveOnlyNewIdsForInference() throws Exception {
         Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_IMAGES);
@@ -261,5 +350,39 @@ public class OcrBatchTest {
         for (var row : delta.rows) assertEquals(row.id()%100==0,row.include(Mode.FILL));
         System.out.println("OCR_SCOPE count="+size+" cached="+delta.empty+" pending="+delta.count(Mode.FILL)
                 +" elapsedMs="+elapsed);
+
+        // Complete only the missing 1% in the same fixture. The sparse half-range
+        // exercises the selection path; the full range exercises SQL keyset paging.
+        db.beginTransactionNonExclusive();
+        try (var insert = db.compileStatement("INSERT INTO ocr_entry(media_id,source_key,stamp,japanese,low,empty)"
+                + " VALUES(?,?,'s',0,0,1)")) {
+            for (var row : delta.rows) if (row.include(Mode.FILL)) {
+                insert.bindLong(1,row.id());
+                insert.bindString(2,row.key());
+                insert.executeInsert();
+            }
+            db.setTransactionSuccessful();
+        } finally { db.endTransaction(); }
+        long[] half=new long[size/2];
+        for (int i=0;i<half.length;i++) half[i]=size-i*2L;
+        verifyNoChange(new Scope(SelectionStore.save(app,half),null,0,false),half.length,2);
+        verifyNoChange(all,size,1);
+    }
+
+    private void verifyNoChange(Scope scope,int expected,int step) throws Exception {
+        long start=System.nanoTime();
+        var plan=OcrBatchPlan.read(app,scope,new CancellationSignal());
+        long elapsed=(System.nanoTime()-start)/1_000_000;
+        assertEquals(expected,plan.empty);
+        assertEquals(expected,plan.rows.size());
+        assertEquals(0,plan.count(Mode.FILL));
+        assertEquals(0,plan.count(Mode.RETRY));
+        assertEquals(0,plan.excluded);
+        for (int i=0;i<plan.rows.size();i++) {
+            assertEquals((i+1L)*step,plan.rows.get(i).id());
+            assertFalse(plan.rows.get(i).include(Mode.FILL));
+        }
+        System.out.println("OCR_UNCHANGED count="+expected+" source="+(scope.all()?"all":"selection")
+                +" cached="+plan.empty+" pending="+plan.missing+" elapsedMs="+elapsed);
     }
 }

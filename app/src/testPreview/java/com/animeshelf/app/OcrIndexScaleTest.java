@@ -88,6 +88,73 @@ public class OcrIndexScaleTest {
                 + " queryMs=" + elapsed/1_000_000 + " bytes=" + index.bytes());
     }
 
+    // Keep term frequency fixed and change only the allowed IDs. Include the
+    // former cut-over point and deliberately scatter IDs over the whole library.
+    private static void scoped(OcrIndex index, int total) {
+        for (int size : new int[]{4095,4096,4097,10000,50000}) {
+            if (size > total) continue;
+            long[] allowed = new long[size];
+            long[] expected = new long[size];
+            int count = 0;
+            for (int i = 0; i < size; i++) {
+                long id = allowed[i] = 1 + i * (long)total / size;
+                if ((id - 1) % 100 < 20) expected[count++] = id;
+            }
+            long[] times = new long[3];
+            for (int round = -1; round < times.length; round++) {
+                int[] n = {0};
+                long start = System.nanoTime();
+                index.search("蓝", allowed, new CancellationSignal(), row -> assertEquals(expected[n[0]++], row.id()));
+                if (round >= 0) times[round] = (System.nanoTime() - start) / 1_000_000;
+                assertEquals(count, n[0]);
+            }
+            System.out.println("OCR_SCOPED count=" + total + " scope=" + size + " hits=" + count
+                    + " hotMs=" + java.util.Arrays.toString(times));
+        }
+    }
+
+    // Each group consists of ten interleaved versions. Two match the text;
+    // the cover does not. Verify both temporary cover choice and card order.
+    private static void folded(AppDatabase library,OcrIndex index) {
+        var sql=library.getWritableDatabase();
+        sql.beginTransaction();
+        try {
+            sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
+            sql.execSQL("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<100000)"
+                    +" INSERT INTO media(id,uri,name,date_modified,mime,size)"
+                    +" SELECT n,'content://scale/'||n,'test-'||n||'.png',n,'image/png',512 FROM seq");
+            sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");
+            sql.execSQL("INSERT INTO media_stacks(id,cover_media_id,created_at,updated_at)"
+                    +" SELECT (id-1)/100*10+(id-1)%10+1,id,0,0 FROM media WHERE (id-1)%100>=90");
+            sql.execSQL("INSERT INTO media_stack_items(media_id,stack_id,sort_order)"
+                    +" SELECT id,(id-1)/100*10+(id-1)%10+1,(id-1)%100/10 FROM media");
+            sql.setTransactionSuccessful();
+        } finally { sql.endTransaction(); }
+        var hits = new FeatureSearch.Ids();
+        index.search("蓝",new CancellationSignal(),e->hits.add(e.id()));
+        assertEquals(20000,hits.n);
+        var args=new ArrayList<String>();
+        var filter=new GlobalSearch.IdFilter(GlobalSearch.live()+" AND m.id IN ("+hits.rows(args)+")",args);
+        var q=new LibraryQuery();
+        q.mode="globalSearch";
+        q.foldStacks=true;
+        q.sort="modified";
+        q.ascending=false;
+        var cards=q.browse(filter,true);
+        String statement=q.orderedIndexSql(filter,cards,"m.id,m.date_modified,m.stack_id,cards.visible_count");
+        long start=System.nanoTime();
+        try(var c=sql.rawQuery(statement,cards.args().toArray(new String[0]))){
+            for (int group=9999;group>=0;group--) {
+                assertTrue(c.moveToNext());
+                assertEquals(group/10*100+group%10+1,c.getLong(0));
+                assertEquals(group+1,c.getInt(2));
+                assertEquals(2,c.getInt(3));
+            }
+            assertFalse(c.moveToNext());
+        }
+        System.out.println("OCR_FOLD media=100000 groups=10000 raw=20000 cards=10000 sqlMs="+(System.nanoTime()-start)/1000000);
+    }
+
     @Test public void mixedLoadMatchesLineOracle() throws ReflectiveOperationException {
         var app = OcrIndexTest.cleanApp();
         try {
@@ -108,6 +175,8 @@ public class OcrIndexScaleTest {
                 compare(index,size,"蓝天与星光水印","crossLine");
                 compare(index,size,"00123456","half");
                 compare(index,size,"不存在","absent");
+                if (size >= 50_000) scoped(index, size);
+                if (size == 100_000) folded(AppDatabase.get(app), index);
             }
         } finally { OcrIndexTest.closeApp(app); }
     }

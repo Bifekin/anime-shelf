@@ -28,10 +28,6 @@ final class OcrBatchFiles {
                 new File(path+"-shm").length(), available);
     }
 
-    private static long[] next(SQLiteDatabase db, long previous) {
-        return next(db,previous,"ocr_entry WHERE ",null);
-    }
-
     private static long[] next(SQLiteDatabase db,long previous,String source,CancellationSignal stop) {
         long[] page = new long[OcrBatchPlan.PAGE];
         int count = 0;
@@ -53,7 +49,6 @@ final class OcrBatchFiles {
         var index = OcrIndex.get(context);
         var db = index.db();
         var grants = new MappingReadAccess(context);
-        boolean allFiles = StorageAccess.allFilesAccess();
         var sources = new ArrayList<>(List.of("ocr_entry WHERE ","ocr_error WHERE "));
         var last = OcrBatchStore.latest(db);
         if (last!=null && last.state()==OcrBatchStore.READY) {
@@ -76,7 +71,9 @@ final class OcrBatchFiles {
                             + " AND id IN (" + BulkMetadataEdit.marks(ids.length) + ")",args,stop)) {
                         while (c.moveToNext()) {
                             String uri = c.getString(1);
-                            if (grants.fullyGranted(uri) || allFiles && uri!=null && uri.startsWith("file:")) continue;
+                            // Direct file readability is rechecked before use. A sleeping
+                            // removable volume is not evidence of a revoked URI grant.
+                            if (grants.fullyGranted(uri) || uri!=null && uri.startsWith("file:")) continue;
                             check.put(c.getLong(0),uri);
                         }
                     }
@@ -136,15 +133,17 @@ final class OcrBatchFiles {
                 locked.throwIfCanceled();
                 if (AppLockManager.needsUnlock(context)) throw new IllegalStateException("应用已锁定");
                 long[] remove;
+                List<OcrIndex.Entry> stale = null;
                 if (action == Action.RANGE) {
                     if (offset >= plan.rows.size()) break;
                     remove = new long[Math.min(OcrBatchPlan.PAGE,plan.rows.size()-offset)];
                     for (int i=0;i<remove.length;i++) remove[i] = plan.rows.get(offset+i).id();
                 } else {
-                    long[] page = next(db,after);
+                    long[] page = next(db,after,"ocr_entry WHERE ",locked);
                     if (page.length == 0) break;
                     after = page[page.length-1];
-                    remove = OcrLookup.invalid(context,page);
+                    stale = OcrLookup.invalid(context,index,page,locked);
+                    remove = stale.stream().mapToLong(OcrIndex.Entry::id).toArray();
                     // A lock rejects every verification; it is never proof of stale data.
                     locked.throwIfCanceled();
                     if (AppLockManager.needsUnlock(context)) throw new IllegalStateException("应用已锁定");
@@ -152,8 +151,11 @@ final class OcrBatchFiles {
                 if (remove.length == 0) continue;
                 index.db().beginTransactionNonExclusive();
                 try {
-                    for (long id : remove) {
-                        index.remove(id);
+                    for (int n=0; n<remove.length; n++) {
+                        locked.throwIfCanceled();
+                        long id = remove[n];
+                        if (stale == null) index.remove(id);
+                        else if (!index.remove(stale.get(n))) continue;
                         db.execSQL("DELETE FROM ocr_error WHERE media_id=?",new Object[]{id});
                     }
                     locked.throwIfCanceled();

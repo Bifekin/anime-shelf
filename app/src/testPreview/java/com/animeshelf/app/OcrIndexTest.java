@@ -210,6 +210,31 @@ public class OcrIndexTest {
         assertNull(index.entry(3));
     }
 
+    @Test public void sparseScopeChecksVersionsAcrossPagesAndSkipsOtherBodies() {
+        long[] ids = new long[1500];
+        Arrays.setAll(ids,i -> 1+9L*i);
+        var db=index.db();
+        db.beginTransactionNonExclusive();
+        try {
+            for (int i=0;i<1200;i++) put(ids[i],i%3==0 ? "蓝天很蓝" : "蓝天");
+            put(2,"蓝天很蓝");
+            db.execSQL("UPDATE ocr_body SET data=x'00' WHERE media_id=2");
+            db.setTransactionSuccessful();
+        } finally { db.endTransaction(); }
+        var hits=new ArrayList<Long>();
+        index.search("蓝天很蓝",ids,null,row->{
+            hits.add(row.id());
+            if(hits.size()==1){
+                put(ids[1401],"蓝天很蓝");
+                put(ids[1197],"蓝天很蓝");
+            }
+        });
+        assertEquals(399,hits.size());
+        for(int i=0;i<hits.size();i++)assertEquals(ids[i*3],hits.get(i).longValue());
+        var signal=new CancellationSignal();
+        assertThrows(OperationCanceledException.class,()->index.search("蓝",ids,signal,row->signal.cancel()));
+    }
+
     @Test public void searchPagesAreOrderedCancellableAndNeverIncludeNewCommits() {
         var sql = index.db();
         sql.beginTransactionNonExclusive();

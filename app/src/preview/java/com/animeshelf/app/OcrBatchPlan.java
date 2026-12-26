@@ -1,7 +1,7 @@
 package com.animeshelf.app;
 
 import android.content.Context;
-import android.database.sqlite.SQLiteDatabase;
+import android.database.DatabaseUtils;
 import android.os.CancellationSignal;
 import com.animeshelf.app.Models.MediaItem;
 
@@ -46,7 +46,7 @@ final class OcrBatchPlan {
     final long epoch;
     final String generation;
     final List<Row> rows = new ArrayList<>();
-    int excluded, text, empty, failed, missing, japanese, low;
+    int excluded, text, empty, failed, failedWithCache, missing, japanese, low;
     private OcrBatchPlan(Scope scope, AppDatabase library, OcrIndex cache) {
         this.scope = scope;
         revision = BrowseIndexCache.revision(library);
@@ -68,10 +68,17 @@ final class OcrBatchPlan {
     }
 
     static OcrBatchPlan read(Context context, Scope scope, CancellationSignal signal) throws IOException {
+        signal.throwIfCanceled();
+        OcrLookup.drain(context,signal);
+        return readAfterDrain(context,scope,signal);
+    }
+
+    // The task page already drains before its permission audit and history snapshot.
+    static OcrBatchPlan readAfterDrain(Context context, Scope scope, CancellationSignal signal) throws IOException {
+        signal.throwIfCanceled();
         LibraryQuery query = scope.query();
         AppDatabase library = AppDatabase.get(context);
-        OcrLookup.drain(context);
-        OcrIndex cache = OcrIndex.exists(context) ? OcrIndex.get(context) : null;
+        OcrIndex cache = OcrIndex.exists(context) ? OcrIndex.existing(context) : null;
         OcrBatchPlan plan = new OcrBatchPlan(scope, library, cache);
         if (scope.album > 0) {
             var album = AlbumRules.definition(library, scope.album);
@@ -80,16 +87,19 @@ final class OcrBatchPlan {
         long[] picks = null;
         if (scope.selection != null) {
             long[] selection = SelectionStore.readArray(context, scope.selection);
+            signal.throwIfCanceled();
             Arrays.sort(selection);
             int used = 0;
             for (long id : selection)
                 if (id > 0 && (used == 0 || selection[used-1] != id)) selection[used++] = id;
             if (used == 0) throw new IOException("选择已失效，请返回图库重选");
-            picks = Arrays.copyOf(selection, used);
+            picks = used == selection.length ? selection : Arrays.copyOf(selection, used);
             plan.excluded = used;
         }
         var access = new MappingReadAccess(context);
         var where = query.where(library);
+        boolean hasErrors = cache != null && DatabaseUtils.longForQuery(cache.db(),
+                "SELECT EXISTS(SELECT 1 FROM ocr_error)", null) != 0;
         long last = 0;
         for (int at = 0; picks == null || at < picks.length; at += PAGE) {
             signal.throwIfCanceled();
@@ -124,16 +134,23 @@ final class OcrBatchPlan {
                     batch.add(item);
                 }
             }
-            if (picks == null) plan.excluded += batch.size();
-            if (!batch.isEmpty()) last = batch.get(batch.size()-1).id;
-            plan.accept(batch, access, cache, signal);
-            if (picks == null && batch.size() < PAGE) break;
+            // accept() drops unsupported and denied rows in place. Even an entirely
+            // filtered SQL page must advance to the next ID in the requested scope.
+            int fetched = batch.size();
+            if (picks == null) plan.excluded += fetched;
+            if (fetched > 0) last = batch.get(fetched-1).id;
+            plan.accept(batch, access, cache, hasErrors, signal);
+            if (picks == null && fetched < PAGE) break;
         }
+        signal.throwIfCanceled();
+        if (!access.current()) throw new IllegalStateException("图片权限已变化");
         plan.check(library, cache);
         return plan;
     }
 
-    private void accept(List<MediaItem> batch, MappingReadAccess access, OcrIndex cache, CancellationSignal stop) {
+    private void accept(List<MediaItem> batch, MappingReadAccess access, OcrIndex cache, boolean hasErrors,
+                        CancellationSignal stop) {
+        stop.throwIfCanceled();
         if (!access.current()) throw new IllegalStateException("图片权限已变化");
         batch.removeIf(item -> !OcrAccess.eligible(item));
         Map<Long,String> uris = new HashMap<>();
@@ -143,35 +160,37 @@ final class OcrBatchPlan {
             batch.removeIf(item -> uris.containsKey(item.id) && !allowed.contains(item.id));
         }
         if (batch.isEmpty()) return;
-        long[] ids = new long[batch.size()];
-        for (int i=0; i<ids.length; i++) ids[i] = batch.get(i).id;
-        Map<Long,OcrIndex.Entry> saved = cache == null ? Map.of() : cache.entries(ids);
-        Map<Long,String> errors = cache == null ? Map.of() : failures(cache.db(), ids);
-        for (MediaItem item : batch) {
-            String key = OcrIndex.key(item);
-            var entry = saved.get(item.id);
-            boolean valid = entry != null && key.equals(entry.key());
-            boolean retry = key.equals(errors.get(item.id));
-            if (valid) {
-                if (entry.empty()) empty++; else text++;
-                if (entry.japanese()) japanese++;
-                if (entry.low()) low++;
-            } else if (!retry) missing++;
-            if (retry) failed++;
-            excluded--;
-            rows.add(new Row(item.id, key, valid, retry, Objects.hashCode(item.relativePath), item.size));
+        // All three inputs are ordered by media ID. Planning does not need file
+        // stamps or a separate Entry and hash-map allocation for every hit.
+        String[] args = new String[batch.size()];
+        for (int i=0; i<args.length; i++) args[i] = Long.toString(batch.get(i).id);
+        String window = " WHERE media_id IN (" + BulkMetadataEdit.marks(args.length) + ") ORDER BY media_id";
+        try (var saved = cache == null ? null : cache.db().rawQuery(
+                "SELECT media_id,source_key,japanese,low,empty FROM ocr_entry" + window,args,stop);
+             var errors = !hasErrors ? null : cache.db().rawQuery(
+                     "SELECT media_id,source_key FROM ocr_error" + window,args,stop)) {
+            boolean entry = saved != null && saved.moveToNext();
+            boolean error = errors != null && errors.moveToNext();
+            for (MediaItem item : batch) {
+                stop.throwIfCanceled();
+                String key = OcrIndex.key(item);
+                boolean found = entry && saved.getLong(0) == item.id;
+                boolean issue = error && errors.getLong(0) == item.id;
+                boolean valid = found && key.equals(saved.getString(1));
+                boolean retry = issue && key.equals(errors.getString(1));
+                if (valid) {
+                    if (saved.getInt(4)!=0) empty++; else text++;
+                    if (saved.getInt(2)!=0) japanese++;
+                    if (saved.getInt(3)!=0) low++;
+                    if (retry) failedWithCache++;
+                } else if (!retry) missing++;
+                if (retry) failed++;
+                if (found) entry = saved.moveToNext();
+                if (issue) error = errors.moveToNext();
+                excluded--;
+                rows.add(new Row(item.id, key, valid, retry, Objects.hashCode(item.relativePath), item.size));
+            }
         }
-    }
-
-    private static Map<Long,String> failures(SQLiteDatabase db, long[] ids) {
-        var errors = new HashMap<Long,String>();
-        String[] args = new String[ids.length];
-        for (int i = 0; i < ids.length; i++) args[i] = Long.toString(ids[i]);
-        try (var c = db.rawQuery("SELECT media_id,source_key FROM ocr_error WHERE media_id IN ("
-                + BulkMetadataEdit.marks(ids.length) + ")", args)) {
-            while (c.moveToNext()) errors.put(c.getLong(0), c.getString(1));
-        }
-        return errors;
     }
 
     /** Sample evenly through folders and file sizes. Never sample an already processed item. */
