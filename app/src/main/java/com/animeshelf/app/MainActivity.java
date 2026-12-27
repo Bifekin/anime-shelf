@@ -597,7 +597,7 @@ public class MainActivity extends BaseGalleryActivity {
         return bottomNavAutoHidden;
     }
 
-    @Override public Object onRetainNonConfigurationInstance(){return shuffleState;}
+    @Override public Object onRetainNonConfigurationInstance(){return shuffle==null?shuffleState:shuffle.retained();}
 
     @Override protected void onStop(){
         if(!isChangingConfigurations()&&shuffleState!=null)ShuffleHistory.background();

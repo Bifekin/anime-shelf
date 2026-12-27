@@ -18,6 +18,7 @@ import org.robolectric.*;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.*;
 import org.robolectric.util.ReflectionHelpers;
+import static com.animeshelf.app.ShufflePanelTest.*;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
@@ -127,8 +128,9 @@ public class ShuffleViewerTest {
             session.settings=new ShuffleSettings.Store(f.db,before.source(),false);
             long number=session.number;
             var root=ranges(a);
-            assertTrue(SettingsLayoutTest.text(root,"5 星").performClick());
-            assertTrue(SettingsLayoutTest.text(root,"每张独立").performClick());
+            assertOpen(root,null);
+            selectOption(root,"评级","5 星");
+            selectOption(root,"堆叠","每张独立");
             ShuffleGridTest.choose(root,"相册",album);
             assertNotNull(SettingsLayoutTest.text(root,"已选 1 项"));
             assertSame(before,session.round);
@@ -153,9 +155,12 @@ public class ShuffleViewerTest {
             assertArrayEquals(new long[]{first},restored.round().order().ids());
             assertEquals(first,restored.anchor().member());
             root=ranges(a);
-            assertTrue(SettingsLayoutTest.text(root,"5 星").isSelected());
-            assertTrue(SettingsLayoutTest.text(root,"每张独立").isSelected());
-            assertNotNull(SettingsLayoutTest.text(root,"雨后"));
+            assertOpen(root,null);
+            summary(root,"相册","雨后");
+            toggleRow(root,"评级");
+            assertTrue(option(root,"5 星").isSelected());
+            toggleRow(root,"堆叠");
+            assertTrue(option(root,"每张独立").isSelected());
             SettingsLayoutTest.text(root,"取消").performClick();
             assertFalse(timed(a));
             host.recreate();
@@ -176,13 +181,21 @@ public class ShuffleViewerTest {
             assertTrue(timed(a));
             var form=ranges(a);
             assertFalse(timed(a));
+            var picker=ShuffleGridTest.picker(form,"文件夹");
+            assertFalse(timed(a));
+            assertTrue(picker.close.performClick());
+            assertOpen(form,"文件夹");
+            assertFalse(timed(a));
+            toggleRow(form,"文件夹");
+            assertOpen(form,null);
+            assertFalse(timed(a));
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(12));
             assertEquals(0,a.shuffle.state.index);
             assertFalse(timed(a));
             SettingsLayoutTest.text(form,"取消").performClick();
             assertTrue(timed(a));
             form=ranges(a);
-            SettingsLayoutTest.text(form,"5 星").performClick();
+            selectOption(form,"评级","5 星");
             SettingsLayoutTest.text(form,"应用并重排").performClick();
             ready(a);
             assertTrue(timed(a));
@@ -195,6 +208,43 @@ public class ShuffleViewerTest {
             ready(a);
             assertEquals(number+1,session.number);
             assertFalse(timed(a));
+        }
+    }
+
+    @Test public void recreatingViewerRestoresUnappliedDraftAndOpenRowWithoutStartingSlideshow()throws Exception{
+        for(int i=1;i<=4;i++)make(i,true);
+        try(var host=open(false)){
+            var a=host.get();
+            move(a,1);
+            var session=a.shuffle.state.session;
+            var order=session.round.order();
+            long before=session.number;
+            var old=ranges(a);
+            selectOption(old,"收藏","只看收藏");
+            selectOption(old,"评级","未评级");
+            option(old,"5 星").performClick();
+            assertTrue(option(old,"应用并重排").isEnabled());
+            var oldDialog=latest();
+            host.recreate();
+            var resumed=host.get();
+            ready(resumed);
+            await(()->resumed.shuffle.editing()&&latest()!=oldDialog&&latest().isShowing());
+            assertFalse(oldDialog.isShowing());
+            var form=latest().getWindow().getDecorView();
+            assertOpen(form,"评级");
+            assertTrue(option(form,"未评级").isSelected());
+            assertTrue(option(form,"5 星").isSelected());
+            summary(form,"收藏","只看收藏");
+            assertTrue(option(form,"应用并重排").isEnabled());
+            assertFalse(timed(resumed));
+            assertEquals(before,resumed.shuffle.state.session.number);
+            assertSame(order,resumed.shuffle.state.order);
+            assertTrue(resumed.viewing(order.gridId(1)));
+            option(form,"取消").performClick();
+            assertFalse(timed(resumed));
+            assertFalse(resumed.shuffle.editing());
+            assertEquals(before,resumed.shuffle.state.session.number);
+            assertEquals(new ShuffleSession.Options(false,0,false),resumed.shuffle.state.session.round.options());
         }
     }
 

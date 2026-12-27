@@ -27,10 +27,64 @@ import static org.junit.Assert.*;
 public class ShufflePanelTest {
     private final List<ShuffleSettings> submissions=new ArrayList<>();
 
-    private static TextView choice(AlertDialog dialog,String title){
-        var view=SettingsLayoutTest.text(dialog.getWindow().getDecorView(),title);
+    static View header(View panel,String field){
+        View row=panel.findViewWithTag("shuffle-header-"+field);
+        assertNotNull(field,row);
+        assertNotNull(field,SettingsLayoutTest.text(row,field));
+        return row;
+    }
+    private static final List<String> FIELDS=List.of("文件夹","相册","标签","标签组","收藏","评级","堆叠");
+
+    static void assertOpen(View panel,String field){
+        for(String title:FIELDS){
+            var row=header(panel,title);
+            assertTrue(title,row.isClickable()&&row.isFocusable());
+            String description=String.valueOf(row.getContentDescription());
+            assertTrue(description,description.contains(title));
+            assertEquals(description,title.equals(field),description.contains("已展开"));
+        }
+    }
+
+    static void toggleRow(View panel,String field){
+        var previous=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        assertTrue(field,header(panel,field).performClick());
+        assertSame(field,previous,org.robolectric.shadows.ShadowDialog.getLatestDialog());
+    }
+
+    private static void toggleRow(AlertDialog dialog,String field){
+        toggleRow(dialog.getWindow().getDecorView(),field);
+    }
+
+    // A collapsed summary may have the same text as an option in the expanded editor.
+    static TextView bodyText(View root,String title){
+        if(root.getVisibility()!=View.VISIBLE||String.valueOf(root.getTag()).startsWith("shuffle-header-"))return null;
+        if(root instanceof TextView label&&title.contentEquals(label.getText()))return label;
+        if(root instanceof android.view.ViewGroup group){
+            for(int i=0;i<group.getChildCount();i++){
+                var found=bodyText(group.getChildAt(i),title);
+                if(found!=null)return found;
+            }
+        }
+        return null;
+    }
+
+    static TextView option(View panel,String title){
+        var view=bodyText(panel,title);
         assertNotNull(title,view);
-        return (TextView)view;
+        return view;
+    }
+
+    static void selectOption(View panel,String field,String title){
+        toggleRow(panel,field);
+        assertTrue(title,option(panel,title).performClick());
+    }
+
+    static void summary(View panel,String field,String expected){
+        assertNotNull(field+" · "+expected,SettingsLayoutTest.text(header(panel,field),expected));
+    }
+
+    private static TextView choice(AlertDialog dialog,String title){
+        return option(dialog.getWindow().getDecorView(),title);
     }
 
     static void draw(View view,String name,int width,int limit) throws Exception {
@@ -39,9 +93,11 @@ public class ShufflePanelTest {
                 ?View.MeasureSpec.EXACTLY:View.MeasureSpec.AT_MOST);
         view.measure(w,h);
         view.layout(0,0,width,view.getMeasuredHeight());
+        view.getViewTreeObserver().dispatchOnPreDraw();
         SettingsLayoutTest.settle();
         view.measure(w,h);
         view.layout(0,0,width,view.getMeasuredHeight());
+        view.getViewTreeObserver().dispatchOnPreDraw();
         var image=Bitmap.createBitmap(width,view.getMeasuredHeight(),Bitmap.Config.ARGB_8888);
         var dir=new File("build/reports/shuffle");
         assertTrue(dir.isDirectory()||dir.mkdirs());
@@ -158,10 +214,75 @@ public class ShufflePanelTest {
         return dialog;
     }
 
+    @Test public void headersStartInOrderAndSwitchOneEditorAtATimeWithoutPublishing()throws Exception{
+        try(var host=Robolectric.buildActivity(Host.class).setup()){
+            var s=sample(host.get(),new LibraryQuery(),"全部媒体",0);
+            var original=s.round;
+            var dialog=open(host.get(),s,"");
+            var root=dialog.getWindow().getDecorView();
+            draw(root,"seven-collapsed",360,750);
+            assertOpen(root,null);
+            int last=-1;
+            for(String title:FIELDS){
+                var view=header(root,title);
+                int[] at=new int[2];
+                view.getLocationInWindow(at);
+                assertTrue(title,at[1]>=last);
+                last=at[1]+view.getHeight();
+                summary(root,title,"堆叠".equals(title)?"每叠一张":"不限");
+                assertNull(bodyText(root,"＋ 选择"+title));
+            }
+            for(String label:List.of("未评级","每叠一张","只看收藏","包含子目录"))assertNull(bodyText(root,label));
+            for(String title:FIELDS){
+                toggleRow(root,title);
+                assertOpen(root,title);
+                if(FIELDS.indexOf(title)<4)assertNotNull(bodyText(root,"＋ 选择"+title));
+                assertFalse(choice(dialog,"应用并重排").isEnabled());
+            }
+            toggleRow(root,"堆叠");
+            assertOpen(root,null);
+            SettingsLayoutTest.settle();
+            assertSame(dialog,org.robolectric.shadows.ShadowDialog.getLatestDialog());
+            choice(dialog,"取消").performClick();
+            assertSame(original,s.round);
+            assertTrue(submissions.isEmpty());
+        }
+    }
+
+    @Test public void ratingSummaryDistinguishesUnratedAnyAndSparseStars(){
+        try(var host=Robolectric.buildActivity(Host.class).setup()){
+            var s=sample(host.get(),new LibraryQuery(),"全部媒体",0);
+            var dialog=open(host.get(),s,"");
+            var root=dialog.getWindow().getDecorView();
+            selectOption(root,"评级","未评级");
+            toggleRow(root,"评级");
+            summary(root,"评级","未评级");
+            selectOption(root,"评级","未评级");
+            toggleRow(root,"评级");
+            summary(root,"评级","不限");
+            selectOption(root,"评级","5 星");
+            option(root,"3 星").performClick();
+            option(root,"1 星").performClick();
+            toggleRow(root,"评级");
+            summary(root,"评级","1、3、5 星");
+            toggleRow(root,"评级");
+            for(int n=1;n<=5;n++)assertEquals(n%2==1,option(root,n+" 星").isSelected());
+            option(root,"未评级").performClick();
+            option(root,"2 星").performClick();
+            option(root,"4 星").performClick();
+            toggleRow(root,"评级");
+            summary(root,"评级","不限");
+            assertFalse(option(root,"应用并重排").isEnabled());
+            option(root,"取消").performClick();
+            assertTrue(submissions.isEmpty());
+        }
+    }
+
     @Test public void eachRatingIsIndependentAndClearingTheLastRestoresUnrestricted(){
         try(var host=Robolectric.buildActivity(Host.class).setup()){
             var session=sample(host.get(),new LibraryQuery(),"全部媒体",0);
             var dialog=open(host.get(),session,"");
+            toggleRow(dialog,"评级");
             var accept=choice(dialog,"应用并重排");
             var ratings=List.of("未评级","1 星","2 星","3 星","4 星","5 星");
             for(String name:ratings){
@@ -197,14 +318,18 @@ public class ShufflePanelTest {
             var dialog=open(a,s,"");
             draw(dialog.getWindow().getDecorView(),"options",360,750);
             assertNotNull(choice(dialog,"3 张图片  ·  2 项"));
+            toggleRow(dialog,"堆叠");
             assertTrue(choice(dialog,"每叠一张").isSelected());
             var apply=choice(dialog,"应用并重排");
             assertFalse(apply.isEnabled());
             apply.performClick();
             assertTrue(dialog.isShowing());
+            toggleRow(dialog,"收藏");
             choice(dialog,"只看收藏").performClick();
+            toggleRow(dialog,"评级");
             choice(dialog,"4 星").performClick();
             choice(dialog,"5 星").performClick();
+            toggleRow(dialog,"堆叠");
             choice(dialog,"每张独立").performClick();
             assertTrue(submissions.isEmpty());
             assertFalse(choice(dialog,"每叠一张").isSelected());
@@ -218,9 +343,12 @@ public class ShufflePanelTest {
             assertSame(before,s.round);
 
             dialog=open(a,s,"");
+            toggleRow(dialog,"收藏");
             choice(dialog,"只看收藏").performClick();
+            toggleRow(dialog,"评级");
             choice(dialog,"4 星").performClick();
             choice(dialog,"5 星").performClick();
+            toggleRow(dialog,"堆叠");
             choice(dialog,"每张独立").performClick();
             apply=choice(dialog,"应用并重排");
             apply.performClick();
@@ -232,16 +360,19 @@ public class ShufflePanelTest {
     }
 
     @Test @Config(qualifiers="zh-rCN-w320dp-h640dp-night-mdpi",fontScale=1.35f)
-    public void lockedFavoritesCannotExpandAndLargeLabelsWrap() throws Exception {
+    public void lockedFavoritesCannotBeRelaxedAndLargeLabelsWrap() throws Exception {
         try(var host=Robolectric.buildActivity(Host.class).setup()){
             var q=new LibraryQuery();
             q.filter="favorites";
             var s=sample(host.get(),q,"收藏夹 · 文件名含「夏日花火大会的最后一天」",1<<5);
             var dialog=open(host.get(),s,"");
+            toggleRow(dialog,"收藏");
             draw(dialog.getWindow().getDecorView(),"favorites-narrow",320,580);
             assertFalse(choice(dialog,"只看收藏").isEnabled());
             assertTrue(choice(dialog,"只看收藏").isSelected());
             assertNotNull(choice(dialog,"收藏夹限定"));
+            toggleRow(dialog,"评级");
+            draw(dialog.getWindow().getDecorView(),"ratings-narrow",320,580);
             var mid=choice(dialog,"4 星");
             var high=choice(dialog,"5 星");
             assertTrue(mid.getRight()<=high.getLeft()||mid.getBottom()<=high.getTop());
@@ -250,8 +381,10 @@ public class ShufflePanelTest {
             assertTrue(source.performLongClick());
             assertTrue(source.getMaxLines()>1);
             choice(dialog,"重置").performClick();
+            toggleRow(dialog,"收藏");
             assertTrue(choice(dialog,"只看收藏").isSelected());
-            assertFalse(high.isSelected());
+            toggleRow(dialog,"评级");
+            assertFalse(choice(dialog,"5 星").isSelected());
             choice(dialog,"应用并重排").performClick();
             assertEquals(List.of(ShuffleSettings.defaults(s.round.source())),submissions);
         }
@@ -264,10 +397,12 @@ public class ShufflePanelTest {
             q.mode="stack";q.id=7;
             var s=sample(host.get(),q,"版本组 · 海辺の二人",(1<<4)|(1<<5));
             var dialog=open(host.get(),s,"");
+            toggleRow(dialog,"堆叠");
             draw(dialog.getWindow().getDecorView(),"stack-wide",560,560);
             assertFalse(choice(dialog,"每张独立").isEnabled());
             assertTrue(choice(dialog,"每张独立").isSelected());
             assertNotNull(choice(dialog,"单叠限定"));
+            toggleRow(dialog,"评级");
             choice(dialog,"5 星").performClick();
             assertTrue(choice(dialog,"4 星").isSelected());
             assertFalse(choice(dialog,"5 星").isSelected());
@@ -275,6 +410,7 @@ public class ShufflePanelTest {
             choice(dialog,"5 星").performClick();
             assertFalse(choice(dialog,"应用并重排").isEnabled());
             choice(dialog,"重置").performClick();
+            toggleRow(dialog,"堆叠");
             assertTrue(choice(dialog,"每张独立").isSelected());
             dialog.cancel();
             SettingsLayoutTest.settle();
@@ -289,6 +425,7 @@ public class ShufflePanelTest {
             var dialog=open(host.get(),s,"标签已失效，其他条件已保留");
             var apply=choice(dialog,"应用并重排");
             assertFalse(apply.isEnabled());
+            toggleRow(dialog,"收藏");
             choice(dialog,"只看收藏").performClick();
             assertFalse(apply.isEnabled());
             choice(dialog,"清除失效项").performClick();

@@ -18,36 +18,14 @@ final class SearchFilters {
     private final LinearLayout body,advanced;
     private final Button apply;
     final boolean display;
-    private final Map<String,Header> rows=new LinkedHashMap<>();
+    private final Map<String,SearchSection> rows=new LinkedHashMap<>();
     private final SearchEditors editors;
     private String expanded;
     private boolean more;
     private int layoutVersion;
 
-    private final class Header {
-        final LinearLayout root,bar;
-        final ImageView arrow,icon;
-        final TextView title,value;
-        Header(LinearLayout parent,String key,String glyph){
-            boolean band=key.equals("advanced");
-            root=TagUi.column(host);parent.addView(root);
-            bar=ui.row();bar.setTag("row:"+key);bar.setMinimumHeight(ui.dp(band?41:46));root.addView(bar);
-            bar.setPadding(ui.side,0,ui.side,0);
-            if(band)bar.setBackgroundColor(ui.tone);
-            icon=ui.glyph(glyph,ui.muted,17,17);
-            if(!band)bar.addView(icon);
-            title=ui.text(ui.title(key),band?14:14.5f,ui.ink,band);
-            title.setPadding(band?0:ui.dp(9),ui.dp(6),ui.dp(8),ui.dp(6));
-            title.setMaxWidth(host.getResources().getDisplayMetrics().widthPixels*2/5);
-            bar.addView(title);
-            value=ui.text("",band?12:ui.narrow?12:13,ui.muted,false);
-            value.setPadding(0,ui.dp(7),ui.dp(8),ui.dp(7));value.setGravity(band?Gravity.START:Gravity.END);
-            bar.addView(value,new LinearLayout.LayoutParams(0,-2,1));
-            arrow=ui.glyph("chevron",ui.muted,16,16);bar.addView(arrow);
-            if(!band)ui.line(root,0);else root.addView(new View(host),new LinearLayout.LayoutParams(-1,0));
-            bar.setOnClickListener(v->toggle(key));
-            rows.put(key,this);
-        }
+    private void add(LinearLayout parent,String key,String glyph){
+        rows.put(key,new SearchSection(ui,parent,key,glyph,ui.title(key),"advanced".equals(key),()->toggle(key)));
     }
 
     SearchFilters(GlobalSearchActivity host,SearchSpec committed,String target,Bundle state){
@@ -109,11 +87,11 @@ final class SearchFilters {
         scroll=new ScrollView(host);scroll.setVerticalScrollBarEnabled(false);
         scroll.addOnLayoutChangeListener((v,l,t,right,b,ol,ot,or,ob)->{
             if(b-t>=ob-ot||expanded==null||!(scroll.findFocus() instanceof EditText edit))return;
-            Header current=rows.get(expanded);
+            SearchSection current=rows.get(expanded);
             if(current!=null)scroll.post(()->{
                 if(edit.hasFocus()&&edit.isAttachedToWindow()){
-                    int start=top(current.bar);
-                    scroll.scrollTo(0,Math.max(start,top(edit)+edit.getHeight()+ui.dp(12)-scroll.getHeight()));
+                    int start=SearchSection.top(scroll,current.bar);
+                    scroll.scrollTo(0,Math.max(start,SearchSection.top(scroll,edit)+edit.getHeight()+ui.dp(12)-scroll.getHeight()));
                 }
             });
         });
@@ -121,12 +99,12 @@ final class SearchFilters {
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         if(display)body.setPadding(ui.side,0,ui.side,ui.dp(12));
         else{
-            new Header(body,COMMON,"filter");new Header(body,SCOPE,"folder");new Header(body,FIELDS,"fields");
-            new Header(body,"advanced","settings");
+            add(body,COMMON,"filter");add(body,SCOPE,"folder");add(body,FIELDS,"fields");
+            add(body,"advanced","settings");
         }
         advanced=TagUi.column(host);body.addView(advanced);
         String[] icons={"calendar","disk","dimensions","file","tag"};
-        if(!display)for(int i=0;i<icons.length;i++)new Header(advanced,ADVANCED.get(i),icons[i]);
+        if(!display)for(int i=0;i<icons.length;i++)add(advanced,ADVANCED.get(i),icons[i]);
         ui.line(root,0);
         SearchWrap bottom=ui.footer();
         root.addView(bottom);
@@ -169,8 +147,7 @@ final class SearchFilters {
     private void collapse(){
         editors.cancel();
         if(expanded==null)return;
-        LinearLayout root=rows.get(expanded).root;
-        if(root.getChildCount()>2)root.removeViewAt(2);
+        rows.get(expanded).collapse();
         expanded=null;
     }
     private void reset(){
@@ -182,8 +159,8 @@ final class SearchFilters {
         collapse();draft.reset();more=false;editors.reset();refresh();
     }
     private void toggle(String key){
-        Header header=rows.get(key);
-        int before=top(header.bar)-scroll.getScrollY();
+        SearchSection header=rows.get(key);
+        int before=header.offset(scroll);
         boolean initial=!header.bar.isLaidOut();
         body.setPadding(0,0,0,0);
         boolean closing=key.equals(expanded);
@@ -200,54 +177,28 @@ final class SearchFilters {
         }
         refresh();
         int version=++layoutVersion;
-        body.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){
-            public boolean onPreDraw(){
-                body.getViewTreeObserver().removeOnPreDrawListener(this);
-                if(version!=layoutVersion||!sheet.isShowing())return true;
-                int y=top(header.bar),height=scroll.getHeight();
-                int visible=Math.min(height,header.root.getHeight());
-                int wanted=Math.max(0,Math.min(before,height-visible));
-                boolean direct=initial&&expanded!=null&&ADVANCED.contains(expanded);
-                if(direct||FIELDS.equals(expanded)&&y>wanted){
-                    // Snap to a complete row while keeping the newly opened editor in view.
-                    int limit=Math.max(0,body.getHeight()-height);
-                    int minimum=direct?limit:y-wanted;
-                    int desired=y;
-                    for(Header row:rows.values()){
-                        int rowTop=top(row.bar);
-                        if(rowTop>=minimum&&rowTop<desired)desired=rowTop;
-                    }
-                    if(limit>0&&key.equals("Date")&&height-visible>=ui.dp(47))
-                        desired=top(rows.get("advanced").bar);
-                    if(desired>limit){
-                        int target=desired;
-                        body.setPadding(0,0,0,target-limit);
-                        body.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){
-                            public boolean onPreDraw(){
-                                body.getViewTreeObserver().removeOnPreDrawListener(this);
-                                if(version==layoutVersion)scroll.scrollTo(0,target);
-                                return true;
-                            }
-                        });
-                        return false;
-                    }
-                    wanted=y-desired;
-                }
-                scroll.scrollTo(0,Math.max(0,y-wanted));return true;
+        header.reveal(scroll,before,()->version==layoutVersion&&sheet.isShowing(),(y,height,visible,wanted)->{
+            boolean direct=initial&&expanded!=null&&ADVANCED.contains(expanded);
+            if(!direct&&(!FIELDS.equals(expanded)||y<=wanted))return -1;
+            // Snap to a complete row while keeping the newly opened editor in view.
+            int limit=Math.max(0,body.getHeight()-height);
+            int minimum=direct?limit:y-wanted;
+            int desired=y;
+            for(SearchSection row:rows.values()){
+                int rowTop=SearchSection.top(scroll,row.bar);
+                if(rowTop>=minimum&&rowTop<desired)desired=rowTop;
             }
+            if(limit>0&&key.equals("Date")&&height-visible>=ui.dp(47))
+                desired=SearchSection.top(scroll,rows.get("advanced").bar);
+            return desired;
         });
-    }
-    private int top(View v){
-        int y=0;
-        while(v!=scroll){y+=v.getTop();v=(View)v.getParent();}
-        return y;
     }
     void refresh(){
         Set<String> items=items(draft.spec);
         int count=items.size(),advancedCount=draft.advanced();
         advanced.setVisibility(more?View.VISIBLE:View.GONE);
         for(var pair:rows.entrySet()){
-            String key=pair.getKey();Header h=pair.getValue();
+            String key=pair.getKey();SearchSection h=pair.getValue();
             boolean open=key.equals("advanced")?more:key.equals(expanded);
             String label;
             if(key.equals("advanced"))label=advancedCount==0?"":host.getString(R.string.sf_set,ui.number(advancedCount));
@@ -268,14 +219,8 @@ final class SearchFilters {
             boolean band=key.equals("advanced");
             boolean chosen=key.equals(FIELDS)?items.contains(FIELDS):!label.isEmpty()&&!band;
             if(key.equals(SCOPE)&&label.isEmpty())label=ui.str(R.string.sv_library);
-            h.icon.setColorFilter(chosen?ui.accent:ui.muted);
-            h.title.setTypeface(open||band?android.graphics.Typeface.DEFAULT_BOLD:android.graphics.Typeface.DEFAULT);
-            h.value.setTypeface(chosen?android.graphics.Typeface.DEFAULT_BOLD:android.graphics.Typeface.DEFAULT);
-            h.value.setTextColor(bad?0xffd9473b:chosen||band?ui.accent:ui.muted);
             if(label.isEmpty())label=ui.str(R.string.sf_any);
-            if(!label.contentEquals(h.value.getText()))h.value.setText(label);
-            h.arrow.setRotation(open?180:0);
-            h.bar.setContentDescription(ui.title(key)+" · "+label+" · "+ui.str(open?R.string.sf_expanded:R.string.sf_collapsed));
+            h.bind(label,null,chosen,open,bad,null);
         }
         boolean valid=draft.valid();
         apply.setEnabled(valid);

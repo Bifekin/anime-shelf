@@ -22,6 +22,7 @@ final class ShuffleGridController {
         final boolean home;
         boolean invalidSettings;
         String repairMessage="";
+        ShuffleScopePanel.Saved restorePanel;
         final ShuffleSession session;
         final ShuffleSelection selection=new ShuffleSelection();
         Anchor anchor=Anchor.TOP,parent=Anchor.TOP;
@@ -49,6 +50,7 @@ final class ShuffleGridController {
     private LinearLayout empty,selectionHost;
     private ProgressBar progress;
     private ShuffleScopePanel scopePanel;
+    private ShuffleScopePanel.Saved pausedPanel;
     private AlertDialog dialog;
     private CancellationSignal work;
     private boolean active,blocking,opening;
@@ -166,11 +168,23 @@ final class ShuffleGridController {
         return canSeek()&&!pager.seeking&&!selecting()&&!child()&&session.current(activity);
     }
 
-    private void ranges(){
+    State retained(){
+        state.restorePanel=pausedPanel;
+        return state;
+    }
+
+    private void reopenPanel(){
+        var saved=state.restorePanel;
+        state.restorePanel=null;
+        if(saved!=null&&saved.matches(session,state.repairMessage))ranges(saved);
+    }
+
+    private void ranges(){ranges(null);}
+    private void ranges(ShuffleScopePanel.Saved saved){
         if(scopePanel!=null||!canEditRange())return;
         scopePanel=new ShuffleScopePanel(activity,session,state.repairMessage,this::canEditRange,
                 next->{scopePanel=null;applyRange(next);},()->scopePanel=null);
-        scopePanel.show();
+        scopePanel.show(saved);
     }
 
     void applyRange(ShuffleSettings next){
@@ -207,12 +221,13 @@ final class ShuffleGridController {
     void resume(){
         if(active||detached||activity.isFinishing()||activity.themeRestarting())return;
         active=true;
+        pausedPanel=null;
         opening=false;
         if(!session.current(activity)){expire();return;}
         selection.attach(this);
         if(state.retry){showRetry();return;}
-        if(state.damaged){damaged();return;}
-        if(state.invalidSettings){invalidSettings();return;}
+        if(state.damaged){damaged();reopenPanel();return;}
+        if(state.invalidSettings){invalidSettings();reopenPanel();return;}
         if(session.round.order()==null){draw(session.round.options());return;}
         var r=session.round;
         if(session.viewed>=0 && session.viewed<r.size()){
@@ -234,6 +249,8 @@ final class ShuffleGridController {
         active=false;
         main.removeCallbacks(savePosition);
         if(popup!=null){popup.dismiss();popup=null;}
+        // Only onRetainNonConfigurationInstance transfers a draft to the next host.
+        pausedPanel=scopePanel==null?null:scopePanel.save();
         if(scopePanel!=null){scopePanel.close();scopePanel=null;}
         remember();
         cancel();
@@ -268,6 +285,7 @@ final class ShuffleGridController {
     }
     private void expire(){
         if(detached||activity.isFinishing())return;
+        pausedPanel=state.restorePanel=null;
         if(scopePanel!=null)scopePanel.close();
         cancel();
         pager.clear();
@@ -544,6 +562,7 @@ final class ShuffleGridController {
                     pager.publish(page,to,slide);
                     if(!slide||page.round!=before)session.remember(state.anchor,state.expansion,state.parent);
                     if(!slide || page.round!=before || !selection.picked.isEmpty())mirrorSelection();
+                    if(request==Request.RETURN&&state.restorePanel!=null)reopenPanel();
                 });
             }catch(RuntimeException failed){
                 // Never relax a live query to recover. Prepare a draft on this worker

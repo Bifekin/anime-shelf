@@ -19,6 +19,7 @@ import org.robolectric.*;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.*;
 import org.robolectric.util.ReflectionHelpers;
+import static com.animeshelf.app.ShufflePanelTest.*;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
@@ -93,7 +94,10 @@ public class ShuffleGridTest {
 
     static RulePage picker(View panel,String field)throws Exception{
         var previous=org.robolectric.shadows.ShadowDialog.getLatestDialog();
-        assertTrue(((View)SettingsLayoutTest.text(panel,field).getParent()).performClick());
+        String add="＋ 选择"+field;
+        if(bodyText(panel,add)==null)toggleRow(panel,field);
+        assertOpen(panel,field);
+        assertTrue(option(panel,add).performClick());
         await(()->{
             var dialog=org.robolectric.shadows.ShadowDialog.getLatestDialog();
             return dialog instanceof RulePage&&dialog!=previous&&dialog.isShowing();
@@ -127,6 +131,7 @@ public class ShuffleGridTest {
         assertTrue(page.confirm.performClick());
         assertFalse(page.isShowing());
         assertTrue(panel.isAttachedToWindow());
+        assertOpen(panel,field);
     }
 
     @Test public void bottomRangeIsRememberedAcrossReentryWithoutChangingOrdinaryAllMedia()throws Exception{
@@ -144,9 +149,10 @@ public class ShuffleGridTest {
             long round=a.session.number;
             var root=rangePanel(a);
             assertFalse(SettingsLayoutTest.text(root,"应用并重排").isEnabled());
-            assertTrue(SettingsLayoutTest.text(root,"只看收藏").performClick());
-            assertTrue(SettingsLayoutTest.text(root,"5 星").performClick());
-            assertTrue(SettingsLayoutTest.text(root,"每张独立").performClick());
+            assertOpen(root,null);
+            selectOption(root,"收藏","只看收藏");
+            selectOption(root,"评级","5 星");
+            selectOption(root,"堆叠","每张独立");
             var picker=picker(root,"标签");
             android.widget.ListView rows=picker.findViewById(android.R.id.list);
             assertEquals(1,rows.getCount());
@@ -154,9 +160,10 @@ public class ShuffleGridTest {
             toggleChoice(picker,tag);
             assertNull(SettingsLayoutTest.text(root,"星空"));
             assertTrue(picker.confirm.performClick());
-            assertNotNull(SettingsLayoutTest.text(root,"星空"));
-            assertNotNull(SettingsLayoutTest.text(root,"已选 1 项"));
+            assertOpen(root,"标签");
+            summary(root,"标签","已选 1 项");
             ShufflePanelTest.draw(root,"scope-selected",360,710);
+            assertNotNull(bodyText(root,"星空"));
             assertSame(previous,a.session.round);
             assertEquals(round,a.session.number);
             var apply=SettingsLayoutTest.text(root,"应用并重排");
@@ -173,12 +180,19 @@ public class ShuffleGridTest {
             steady(a);
             assertSame(old,a.session.round);
             root=rangePanel(a);
-            assertTrue(SettingsLayoutTest.text(root,"5 星").isSelected());
-            assertTrue(SettingsLayoutTest.text(root,"每张独立").isSelected());
+            assertOpen(root,null);
+            toggleRow(root,"评级");
+            assertTrue(option(root,"5 星").isSelected());
+            toggleRow(root,"堆叠");
+            assertTrue(option(root,"每张独立").isSelected());
             assertTrue(SettingsLayoutTest.text(root,"重置").performClick());
-            assertTrue(SettingsLayoutTest.text(root,"不限").isSelected());
-            assertTrue(SettingsLayoutTest.text(root,"每叠一张").isSelected());
-            assertFalse(SettingsLayoutTest.text(root,"5 星").isSelected());
+            assertOpen(root,null);
+            toggleRow(root,"收藏");
+            assertTrue(option(root,"不限").isSelected());
+            toggleRow(root,"堆叠");
+            assertTrue(option(root,"每叠一张").isSelected());
+            toggleRow(root,"评级");
+            assertFalse(option(root,"5 星").isSelected());
             assertTrue(SettingsLayoutTest.text(root,"取消").performClick());
             assertSame(old,a.session.round);
             assertEquals(round+1,a.session.number);
@@ -420,8 +434,9 @@ public class ShuffleGridTest {
             steady(a);
             capture(a,"grid");
             var panel=rangePanel(a.controller);
-            assertNotNull(SettingsLayoutTest.text(panel,"收藏夹限定"));
-            assertFalse(SettingsLayoutTest.text(panel,"只看收藏").isClickable());
+            toggleRow(panel,"收藏");
+            assertNotNull(bodyText(panel,"收藏夹限定"));
+            assertFalse(option(panel,"只看收藏").isClickable());
             ShufflePanelTest.draw(panel,"grid-filters",360,720);
             dialog().dismiss();
             p.seek(at);
@@ -657,9 +672,9 @@ public class ShuffleGridTest {
             steady(a);
             var old=a.controller.session.round;
             var noHits=rangePanel(a.controller);
-            SettingsLayoutTest.text(noHits,"只看收藏").performClick();
-            SettingsLayoutTest.text(noHits,"5 星").performClick();
-            SettingsLayoutTest.text(noHits,"每张独立").performClick();
+            selectOption(noHits,"收藏","只看收藏");
+            selectOption(noHits,"评级","5 星");
+            selectOption(noHits,"堆叠","每张独立");
             assertTrue(SettingsLayoutTest.text(noHits,"应用并重排").performClick());
             steady(a);
             assertSame(old,a.controller.session.round);

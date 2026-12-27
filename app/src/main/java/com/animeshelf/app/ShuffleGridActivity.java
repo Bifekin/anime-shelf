@@ -27,7 +27,7 @@ public final class ShuffleGridActivity extends BaseGalleryActivity {
 
     @Override boolean browsingPage(){return true;}
     @Override protected boolean allowsAutoScan(){return false;}
-    @Override public Object onRetainNonConfigurationInstance(){return controller==null?null:controller.state;}
+    @Override public Object onRetainNonConfigurationInstance(){return controller==null?null:controller.retained();}
     @Override protected void onCreate(Bundle saved){
         Ui.prepare(this);
         super.onCreate(saved);

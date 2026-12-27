@@ -37,6 +37,7 @@ final class ShuffleViewer {
         long opening;
         long previous;
         boolean replaced;
+        ShuffleScopePanel.Saved restorePanel;
         State(ShuffleSession session,int at,long member) {
             this.session=session;
             generation=session.generation;
@@ -80,6 +81,7 @@ final class ShuffleViewer {
     private long recorded;
     private AlertDialog panel;
     private ShuffleScopePanel editor;
+    private ShuffleScopePanel.Saved pausedPanel;
     private long editorSerial;
     private Map<Long,MediaItem> window=Map.of();
     private record Page(ShuffleOrder order,int at,long id,Map<Long,MediaItem> images) {}
@@ -100,13 +102,20 @@ final class ShuffleViewer {
     private long currentId() { return state.order==null?0:state.order.ids()[state.index]; }
     boolean editing() { return editor!=null; }
 
+    State retained(){
+        state.restorePanel=pausedPanel;
+        return state;
+    }
+
     void resume() {
         if (closed || active) return;
+        pausedPanel=null;
         active=true;
         resumePage();
     }
 
     void pause() {
+        pausedPanel=editor==null?null:editor.save();
         active=false;
         closeMenus();
         cancel();
@@ -142,6 +151,7 @@ final class ShuffleViewer {
     }
     void expire() {
         if (host.isFinishing() || closed) return;
+        pausedPanel=state.restorePanel=null;
         closeMenus();
         cancel();
         ShuffleHistory.invalidate();
@@ -216,7 +226,8 @@ final class ShuffleViewer {
         state.replaced=false;
         ShuffleHistory.record(state.generation,id,state.order.stack(state.index));
     }
-    void settings() {
+    void settings() { settings(null); }
+    private void settings(ShuffleScopePanel.Saved saved) {
         var session=state.session;
         if(!ready()||editing()||session.child||session.round.order()!=state.order)return;
         host.pauseShuffleTimer();
@@ -236,7 +247,7 @@ final class ShuffleViewer {
             editorSerial++;
             host.resetShuffleTimer();
         });
-        editor.show();
+        editor.show(saved);
     }
     private ShuffleSettings settingsOfPage(){return new ShuffleSettings(source.limits,state.options);}
     void another() {
@@ -352,6 +363,9 @@ final class ShuffleViewer {
                     showing=true;
                     tiles.page();
                     host.displayShuffle(page.order.ids(),page.at,page.images.get(page.id),switching,first);
+                    var saved=state.restorePanel;
+                    state.restorePanel=null;
+                    if(!fresh&&saved!=null&&saved.matches(state.session,""))settings(saved);
                 });
             } catch (RuntimeException problem) {
                 var pending=new Retry(order,position,member,settings,fresh);

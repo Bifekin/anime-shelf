@@ -1249,7 +1249,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     private boolean tracksLibraryScope(LibraryQuery query){return compareGroup||"smart".equals(query.mode)||"trash".equals(query.filter)||"offline".equals(query.filter)||"hidden".equals(query.filter);}
 
     @Override public Object onRetainNonConfigurationInstance(){
-        return shuffle==null?super.onRetainNonConfigurationInstance():shuffle.state;
+        return shuffle==null?super.onRetainNonConfigurationInstance():shuffle.retained();
     }
 
     @Override void onThemePrivacyChanged(){

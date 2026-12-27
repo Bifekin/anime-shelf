@@ -19,7 +19,10 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import com.animeshelf.app.ShuffleSession.Options;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.StringJoiner;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,14 +47,37 @@ final class ShuffleScopePanel {
     private final AlertDialog dialog;
     private final LinearLayout fields;
     private final Button submit;
-    private final SearchWrap favorites,rating,stacks;
-    private final ScopeRow folderRow,albumRow,tagRow,groupRow;
-    private final CheckBox children;
+    private enum Part {
+        FOLDER("文件夹","folder"),ALBUM("相册","album"),TAG("标签","tag"),GROUP("标签组","collection"),
+        FAVORITE("收藏","heart"),RATING("评级","starOutline"),STACK("堆叠","stack");
+        final String title,glyph;
+        Part(String title,String glyph){this.title=title;this.glyph=glyph;}
+    }
+
+    // Kept by the host only across configuration changes. Never parcel UI state or pending requests.
+    record Saved(long number,ShuffleOrder order,String invalid,ShuffleSettings draft,ShuffleScope.Names names,
+                 boolean needsDecision,Part open,boolean all,int scrollY,boolean fullSource){
+        boolean matches(ShuffleSession session,String error){
+            return number==session.number&&order==session.round.order()&&invalid.equals(error);
+        }
+    }
+
+    private final EnumMap<Part,SearchSection> sections=new EnumMap<>(Part.class);
+    private final ScrollView scroll;
+    private final TextView entry;
+    private final String invalid;
+    private Part open;
+    private int layoutVersion;
+    private LinearLayout body;
+    private SearchWrap options;
+    private Button clear;
+    private CheckBox children;
+    private ShuffleChips chips;
     private Map<Long,String> albumNames,tagNames,groupNames;
     private final boolean repairing,unreadable;
     private View warning;
     private boolean needsDecision,finished,reading;
-    private int picker;
+    private volatile int picker;
     private Dialog child;
     private ShuffleSettings draft;
 
@@ -59,6 +85,7 @@ final class ShuffleScopePanel {
                       BooleanSupplier valid,Consumer<ShuffleSettings> apply,Runnable cancel){
         this.host=host;
         this.session=session;
+        this.invalid=invalid;
         this.valid=valid;
         this.apply=apply;
         this.cancel=cancel;
@@ -72,7 +99,10 @@ final class ShuffleScopePanel {
         ui=new SearchStyle(host);
 
         var root=TagUi.column(host);
-        dialog=new GalleryDialogBuilder(host).setView(root).create();
+        dialog=new AlertDialog(host){
+            @Override public void onBackPressed(){back();}
+        };
+        dialog.setView(root);
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.setOnDismissListener(d->close());
         var header=ui.row();
@@ -84,13 +114,24 @@ final class ShuffleScopePanel {
         root.addView(header);
         ui.line(root,0);
 
-        var scroll=new ScrollView(host);
+        scroll=new ScrollView(host);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            if(open==null||finished||b-t>=ob-ot)return;
+            var section=sections.get(open);
+            int before=section.offset(scroll);
+            // A shrinking window must not cover the active controls with the footer.
+            // Leave a user who has scrolled deep into the selection at their current offset.
+            if(before<0)return;
+            int version=layoutVersion;
+            section.reveal(scroll,before,()->version==layoutVersion&&active());
+        });
         fields=TagUi.column(host);
-        fields.setPadding(ui.side,ui.dp(10),ui.side,ui.dp(12));
+        fields.setPadding(ui.side,ui.dp(10),ui.side,0);
         scroll.addView(fields);
         root.addView(scroll,Ui.lp(-1,-2,1));
 
-        var entry=ui.text(session.label,14,ui.ink,true);
+        entry=ui.text(session.label,14,ui.ink,true);
         entry.setMaxLines(1);
         entry.setEllipsize(TextUtils.TruncateAt.END);
         entry.setOnLongClickListener(v->{
@@ -114,38 +155,29 @@ final class ShuffleScopePanel {
         line.topMargin=ui.dp(10);
         fields.addView(divider,line);
 
-        var locked=defaults.options();
-        favorites=choices("收藏",new String[]{"不限","只看收藏"},locked.favorites()?"收藏夹限定":null,
-                i->options(i==1,draft.options().rating(),draft.options().independent()));
-        rating=ratings();
-        stacks=choices("堆叠",new String[]{"每叠一张","每张独立"},locked.independent()?"单叠限定":null,
-                i->options(draft.options().favorites(),draft.options().rating(),i==1));
-
         var names=round.source().names();
         albumNames=names.albums();
         tagNames=names.tags();
         groupNames=names.groups();
-        folderRow=new ScopeRow("folder","文件夹",this::pickFolders,()->folders(Set.of(),draft.scope().children()));
-        children=new CheckBox(host);
-        children.setText("包含子目录");
-        styleOption(children,8);
-        children.setOnClickListener(v->{
-            if(!active()||draft.scope().folders().isEmpty())return;
-            folders(draft.scope().folders(),children.isChecked());
-        });
-        var include=Ui.lp(-2,-2);
-        include.gravity=Gravity.END;
-        include.topMargin=ui.dp(6);
-        fields.addView(children,include);
-        albumRow=new ScopeRow("album","相册",this::pickAlbums,()->albums(Map.of(),Map.of()));
-        tagRow=new ScopeRow("tag","标签",this::pickTag,()->tags(Map.of()));
-        groupRow=new ScopeRow("collection","标签组",this::pickGroup,()->groups(Map.of()));
-
+        for(Part part:Part.values()){
+            var section=new SearchSection(ui,fields,part.name(),part.glyph,part.title,()->toggle(part));
+            section.bar.setTag("shuffle-header-"+part.title);
+            section.bar.setPadding(0,0,0,0);
+            sections.put(part,section);
+        }
+        // The fixed footer supplies the last divider, including while the list scrolls.
+        var last=sections.get(Part.STACK).root;
+        last.getChildAt(last.getChildCount()-1).setVisibility(View.GONE);
         ui.line(root,0);
+        var footer=ui.row();
+        footer.setPadding(ui.side,ui.dp(8),ui.side,ui.dp(10));
+        var reset=ui.action(footer,"重置",this::reset);
+        ActionStyle.outline(reset,false);
+        ActionStyle.compactSize(reset,48,36);
         var actions=ui.footer();
-        actions.setPadding(ui.side,ui.dp(8),ui.side,ui.dp(10));
-        ui.footerAction(actions,"重置",false,this::reset);
-        ui.footerAction(actions,"取消",false,this::close);
+        actions.setPaddingRelative(ui.dp(6),0,0,0);
+        footer.addView(actions,Ui.lp(0,-2,1));
+        var cancelAction=ui.footerAction(actions,"取消",false,this::close);
         submit=ui.footerAction(actions,"应用并重排",true,this::submit);
         // A second alpha over the primary button's disabled state obscures its label.
         int[] disabled={-android.R.attr.state_enabled};
@@ -156,21 +188,62 @@ final class ShuffleScopePanel {
         submit.setPaddingRelative(ui.dp(10),0,ui.dp(10),0);
         submit.setTextColor(new ColorStateList(new int[][]{disabled,{}},new int[]{ui.muted,ui.onFill}));
         if(host.getResources().getConfiguration().screenWidthDp<=360&&ui.large){
-            for(int i=0;i<actions.getChildCount();i++){
-                var button=(Button)actions.getChildAt(i);
+            for(var button:List.of(reset,cancelAction,submit)){
                 button.setTextSize(13);
                 button.setPaddingRelative(ui.dp(6),0,ui.dp(6),0);
             }
         }
-        root.addView(actions);
-        renderScope();
+        root.addView(footer);
+        refreshAll();
     }
 
-    void show(){
+    void show(){show(null);}
+
+    void show(Saved saved){
         if(finished||dialog.isShowing())return;
         if(!current()){close();return;}
+        if(saved!=null){
+            if(!saved.matches(session,invalid)){close();return;}
+            draft=saved.draft();
+            albumNames=saved.names().albums();
+            tagNames=saved.names().tags();
+            groupNames=saved.names().groups();
+            needsDecision=saved.needsDecision();
+            if(saved.fullSource()){
+                entry.setMaxLines(Integer.MAX_VALUE);
+                entry.setEllipsize(null);
+                entry.setText(session.fullLabel);
+            }
+            if(saved.open()!=null)expand(saved.open(),saved.all());
+            refreshAll();
+        }
         dialog.show();
         ui.centeredPanel(dialog);
+        if(android.os.Build.VERSION.SDK_INT>=33){
+            dialog.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY,this::back);
+        }
+        if(saved!=null){
+            int version=layoutVersion;
+            scroll.post(()->{
+                if(version!=layoutVersion||!active())return;
+                scroll.scrollTo(0,saved.scrollY());
+            });
+        }
+    }
+
+    Saved save(){
+        if(finished||!dialog.isShowing()||!session.current(host))return null;
+        var names=new ShuffleScope.Names(albumNames,tagNames,groupNames);
+        return new Saved(number,order,invalid,draft,names,needsDecision,open,
+                chips!=null&&chips.showingAll(),scroll.getScrollY(),entry.getMaxLines()!=1);
+    }
+
+    private void back(){
+        if(!active())return;
+        if(child!=null&&child.isShowing())child.cancel();
+        else if(open!=null)toggle(open);
+        else close();
     }
 
     private boolean current(){
@@ -191,7 +264,7 @@ final class ShuffleScopePanel {
     private void finish(boolean accepted){
         if(finished)return;
         finished=true;
-        if(child!=null)child.dismiss();
+        collapse();
         dialog.dismiss();
         if(accepted)apply.accept(draft);
         else cancel.run();
@@ -221,7 +294,7 @@ final class ShuffleScopePanel {
             var clear=ui.action(box,"清除失效项",()->{
                 if(!active())return;
                 needsDecision=false;
-                render();
+                refreshAll();
             });
             ActionStyle.outline(clear,false);
             ActionStyle.compactSize(clear,0,32);
@@ -241,7 +314,7 @@ final class ShuffleScopePanel {
 
     private SearchWrap choices(String title,String[] labels,String lock,IntConsumer picked){
         var group=new SearchWrap(host,Gravity.START,ui.narrow&&ui.large?4:6);
-        row(title,10).addView(group,Ui.lp(0,-2,1));
+        body.addView(group,Ui.lp(-1,-2));
         if(lock!=null){
             var value=ui.text(labels[1],13,ui.ink,true);
             value.setEnabled(false);
@@ -258,7 +331,7 @@ final class ShuffleScopePanel {
             styleOption(button,ui.narrow&&ui.large?6:9);
             int index=i;
             button.setOnClickListener(v->{
-                if(!button.isSelected()&&active())picked.accept(index);
+                if(group==options&&!button.isSelected()&&active())picked.accept(index);
             });
             group.addView(button,Ui.lp(-2,-2));
         }
@@ -279,14 +352,14 @@ final class ShuffleScopePanel {
 
     private SearchWrap ratings(){
         var group=new SearchWrap(host,Gravity.START,4);
-        row("评级",10).addView(group,Ui.lp(0,-2,1));
+        body.addView(group,Ui.lp(-1,-2));
         for(int n=0;n<=5;n++){
             var button=new CheckBox(host);
             button.setText(n==0?"未评级":n+" 星");
             styleOption(button,6);
             int star=n;
             button.setOnClickListener(v->{
-                if(!active())return;
+                if(group!=options||!active())return;
                 var opts=draft.options();
                 options(opts.favorites(),ShuffleRatings.toggle(opts.rating(),star),opts.independent());
             });
@@ -306,32 +379,220 @@ final class ShuffleScopePanel {
         for(int i=0;i<group.getChildCount();i++)mark((CompoundButton)group.getChildAt(i),i==selected);
     }
 
-    private void render(){
-        var opts=draft.options();
-        mark(favorites,opts.favorites()?1:0);
-        for(int i=0;i<rating.getChildCount();i++)
-            mark((CompoundButton)rating.getChildAt(i),ShuffleRatings.selected(opts.rating(),i));
-        mark(stacks,opts.independent()?1:0);
-        var d=draft.scope();
-        mark(children,d.children());
-        children.setVisibility(d.folders().isEmpty()?View.GONE:View.VISIBLE);
+    private void refreshAll(){
+        for(Part p:Part.values())header(p);
         if(warning!=null)warning.setVisibility(needsDecision?View.VISIBLE:View.GONE);
+        submission();
+    }
+
+    private void submission(){
         submit.setEnabled(!needsDecision&&(repairing||!original.sameFilter(draft)));
+    }
+
+    private static String stars(int mask){
+        if(mask==0)return "不限";
+        var result=new StringJoiner("、");
+        if(ShuffleRatings.selected(mask,0))result.add("未评级");
+        var rated=new StringJoiner("、");
+        for(int n=1;n<=5;n++)if(ShuffleRatings.selected(mask,n))rated.add(Integer.toString(n));
+        if(rated.length()!=0)result.add(rated+" 星");
+        return result.toString();
+    }
+
+    private int count(Part p){
+        var s=draft.scope();
+        return switch(p){
+            case FOLDER -> s.folders().size();
+            case ALBUM -> s.albums().size();
+            case TAG -> s.tags().size();
+            case GROUP -> s.groups().size();
+            default -> 0;
+        };
+    }
+
+    private String firstName(Part p){
+        return switch(p){
+            case FOLDER -> folderLabel(draft.scope().folders().iterator().next());
+            case ALBUM -> {
+                String path=first(albumNames);
+                int at=path.lastIndexOf(" / ");
+                yield at<0?path:path.substring(at+3);
+            }
+            case TAG -> first(tagNames);
+            case GROUP -> first(groupNames);
+            default -> "";
+        };
+    }
+
+    private boolean flagged(Part p){
+        if(!needsDecision||unreadable)return false;
+        // Only the category prefix is relevant, e.g. 标签组 must not flag 标签.
+        for(String item:invalid.split("已失效",2)[0].split("、")){
+            if(item.equals(p.title)||p==Part.ALBUM&&item.equals("智能相册"))return true;
+        }
+        return false;
+    }
+
+    private void header(Part p){
+        var o=draft.options();
+        boolean bad=flagged(p),chosen;
+        String label,small=null,reason=null;
+        switch(p){
+            case FAVORITE -> {
+                chosen=o.favorites();
+                label=chosen?"只看收藏":"不限";
+                if(defaults.options().favorites())reason="收藏夹限定";
+            }
+            case STACK -> {
+                chosen=o.independent();
+                label=chosen?"每张独立":"每叠一张";
+                if(defaults.options().independent())reason="单叠限定";
+            }
+            case RATING -> {
+                chosen=o.rating()!=0;
+                label=stars(o.rating());
+                if(Integer.bitCount(o.rating())>1)small="已选 "+Integer.bitCount(o.rating())+" 档";
+            }
+            default -> {
+                int n=count(p);
+                chosen=n>0;
+                if(!chosen)label="不限";
+                else if(p==open)label="已选 "+n+" 项";
+                else{
+                    String depth=p!=Part.FOLDER?"":draft.scope().children()?" · 含子目录":" · 仅本层";
+                    label=firstName(p)+(n>1?" 等 "+n+" 项":"")+depth;
+                    small=n+" 项"+depth;
+                }
+            }
+        }
+        if(bad){
+            label+=" · 待核对";
+            if(small!=null)small+=" · 待核对";
+        }else if(reason!=null&&p!=open){
+            small=label;
+            label+=" · "+reason;
+            reason=null;
+        }
+        sections.get(p).bind(label,small,chosen,open==p,bad,reason);
+    }
+
+    private void invalidatePicker(){
+        picker++;
+        reading=false;
+        var old=child;
+        child=null;
+        if(old!=null)old.dismiss();
+    }
+
+    private void collapse(){
+        layoutVersion++;
+        invalidatePicker();
+        if(open==null)return;
+        if(chips!=null)chips.dispose();
+        sections.get(open).root.removeView(body);
+        open=null;
+        body=null;
+        chips=null;
+        clear=null;
+        children=null;
+        options=null;
+    }
+
+    private void toggle(Part next){
+        if(!active())return;
+        var section=sections.get(next);
+        int before=section.offset(scroll);
+        Part previous=open;
+        collapse();
+        if(previous!=null)header(previous);
+        if(previous!=next){
+            expand(next,false);
+            header(next);
+        }
+        if(!section.bar.isInTouchMode())section.bar.requestFocus();
+        int version=layoutVersion;
+        section.reveal(scroll,before,()->version==layoutVersion&&active());
+    }
+
+    private void expand(Part part,boolean showAll){
+        open=part;
+        body=TagUi.column(host);
+        body.setPaddingRelative(ui.dp(ui.narrow||ui.large?0:26),ui.dp(3),0,ui.dp(9));
+        sections.get(part).root.addView(body,1,Ui.lp(-1,-2));
+        var locked=defaults.options();
+        switch(part){
+            case FAVORITE -> options=choices(part.title,new String[]{"不限","只看收藏"},
+                    locked.favorites()?"收藏夹限定":null,
+                    i->options(i==1,draft.options().rating(),draft.options().independent()));
+            case RATING -> options=ratings();
+            case STACK -> options=choices(part.title,new String[]{"每叠一张","每张独立"},
+                    locked.independent()?"单叠限定":null,
+                    i->options(draft.options().favorites(),draft.options().rating(),i==1));
+            default -> {
+                var actions=new SearchWrap(host,Gravity.START,6);
+                body.addView(actions,Ui.lp(-1,-2));
+                var select=ui.action(actions,"＋ 选择"+part.title,()->{
+                    if(!active()||open!=part||reading||child!=null||actions.getParent()!=body)return;
+                    switch(part){
+                        case FOLDER -> pickFolders();
+                        case ALBUM -> pickAlbums();
+                        case TAG -> pickTag();
+                        case GROUP -> pickGroup();
+                        default -> throw new IllegalStateException();
+                    }
+                });
+                ActionStyle.outline(select,false);
+                ActionStyle.compactSize(select,0,32);
+                select.setTextSize(13);
+                select.setTextColor(ui.accent);
+                if(part==Part.FOLDER){
+                    children=new CheckBox(host);
+                    children.setText("包含子目录");
+                    styleOption(children,7);
+                    children.setOnClickListener(v->{
+                        if(v==children&&active()&&!draft.scope().folders().isEmpty()){
+                            folders(draft.scope().folders(),children.isChecked());
+                        }
+                    });
+                    actions.addView(children,Ui.lp(-2,-2));
+                }
+                clear=ui.action(actions,"清空本项",()->{
+                    if(active()&&open==part&&actions.getParent()==body)remove(part,null);
+                });
+                clear.setTextSize(13);
+                clear.setTextColor(ui.muted);
+                ActionStyle.compactSize(clear,0,32);
+                clear.setPaddingRelative(ui.dp(3),0,ui.dp(3),0);
+                selection(showAll);
+            }
+        }
+        markOptions();
+    }
+
+    private void markOptions(){
+        if(options==null)return;
+        var o=draft.options();
+        if(open==Part.RATING){
+            for(int i=0;i<options.getChildCount();i++)
+                mark((CompoundButton)options.getChildAt(i),ShuffleRatings.selected(o.rating(),i));
+        }else mark(options,(open==Part.FAVORITE?o.favorites():o.independent())?1:0);
     }
 
     private void options(boolean only,int stars,boolean flat){
         draft=new ShuffleSettings(draft.scope(),new Options(only,stars,flat));
-        render();
+        markOptions();
+        header(open);
+        submission();
     }
 
     private void reset(){
         if(!active())return;
-        picker++;
-        reading=false;
+        collapse();
         needsDecision=false;
         draft=defaults;
         albumNames=tagNames=groupNames=Map.of();
-        renderScope();
+        refreshAll();
+        scroll.scrollTo(0,0);
     }
 
     private static String folderLabel(String key){
@@ -344,24 +605,78 @@ final class ShuffleScopePanel {
         return labels.isEmpty()?"":labels.values().iterator().next();
     }
 
-    private void renderScope(){
+    private Map<String,String> labels(Part part){
+        return switch(part){
+            case FOLDER -> {
+                var folders=new LinkedHashMap<String,String>();
+                for(String key:draft.scope().folders())folders.put(key,key);
+                yield folders;
+            }
+            case ALBUM -> stringIds(albumNames);
+            case TAG -> stringIds(tagNames);
+            case GROUP -> stringIds(groupNames);
+            default -> throw new IllegalStateException();
+        };
+    }
+
+    private void selection(boolean all){
+        boolean any=count(open)>0;
+        clear.setVisibility(any?View.VISIBLE:View.GONE);
+        if(children!=null){
+            mark(children,draft.scope().children());
+            children.setVisibility(any?View.VISIBLE:View.GONE);
+        }
+        if(!any){
+            if(chips!=null){
+                chips.dispose();
+                body.removeView(chips);
+                chips=null;
+            }
+            return;
+        }
+        if(chips!=null){chips.update(labels(open));return;}
+        Part p=open;
+        int version=layoutVersion;
+        chips=new ShuffleChips(ui,p.title,labels(p),all,key->{
+            if(version==layoutVersion&&active()&&open==p)remove(p,key);
+        });
+        var lp=Ui.lp(-1,-2);
+        lp.topMargin=ui.dp(7);
+        body.addView(chips,lp);
+    }
+
+    // A null key clears only the open category. Keys are stable IDs or volume-qualified paths.
+    private void remove(Part part,String key){
         var d=draft.scope();
-        folderRow.update(d.folders().isEmpty()?"":folderLabel(d.folders().iterator().next()),d.folders().size());
-        var album=first(albumNames);
-        int cut=album.lastIndexOf(" / ");
-        albumRow.update(cut<0?album:album.substring(cut+3),d.albums().size());
-        tagRow.update(first(tagNames),d.tags().size());
-        groupRow.update(first(groupNames),d.groups().size());
-        render();
+        if(part==Part.FOLDER){
+            var keep=new LinkedHashSet<>(d.folders());
+            if(key==null)keep.clear();else keep.remove(key);
+            folders(keep,d.children());
+        }else if(part==Part.ALBUM){
+            var keep=new LinkedHashMap<>(d.albums());
+            if(key==null)keep.clear();else keep.remove(Long.valueOf(key));
+            var names=new LinkedHashMap<>(albumNames);
+            names.keySet().retainAll(keep.keySet());
+            albums(keep,names);
+        }else{
+            var keep=new LinkedHashMap<>(part==Part.TAG?tagNames:groupNames);
+            if(key==null)keep.clear();else keep.remove(Long.valueOf(key));
+            if(part==Part.TAG)tags(keep);else groups(keep);
+        }
     }
 
     private void scope(ShuffleScope scope){
         picker++;
         reading=false;
+        boolean depthOnly=open==Part.FOLDER&&draft.scope().folders().equals(scope.folders());
         draft=new ShuffleSettings(scope,draft.options());
-        // Replacing a different filter must not silently clear a missing restriction.
-        if(unreadable)needsDecision=scope.empty();
-        renderScope();
+        if(unreadable){
+            needsDecision=scope.empty();
+            warning.setVisibility(needsDecision?View.VISIBLE:View.GONE);
+        }
+        if(depthOnly)mark(children,scope.children());else selection(false);
+        header(open);
+        submission();
     }
 
     private void folders(Set<String> keys,boolean include){
@@ -385,82 +700,6 @@ final class ShuffleScopePanel {
         var d=draft.scope();
         groupNames=names;
         scope(new ShuffleScope(d.folders(),d.children(),d.albums(),d.tags(),names.keySet()));
-    }
-
-    private final class ScopeRow {
-        final LinearLayout line=ui.row(),target=ui.row();
-        final TextView text=ui.text("",13,ui.muted,false);
-        final TextView count=ui.text("",12,ui.muted,false);
-        final android.widget.ImageView icon,arrow;
-        final View clear;
-        final String label;
-        String shown;
-        int total=-1;
-        boolean expanded;
-
-        ScopeRow(String glyph,String label,Runnable select,Runnable reset){
-            this.label=label;
-            var lp=Ui.lp(-1,-2);
-            lp.topMargin=ui.dp(glyph.equals("folder")?12:6);
-            fields.addView(line,lp);
-            target.setMinimumHeight(ui.dp(44));
-            target.setGravity(Gravity.CENTER_VERTICAL);
-            line.addView(target,Ui.lp(0,-2,1));
-            boolean small=ui.narrow||ui.large;
-            icon=ui.glyph(glyph,ui.muted,17,small?30:38);
-            target.addView(icon);
-            var key=ui.text(label,small?13:14,ui.ink,true);
-            key.setPaddingRelative(0,0,ui.dp(6),0);
-            target.addView(key);
-            text.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
-            text.setSingleLine();
-            text.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-            target.addView(text,Ui.lp(0,-2,1));
-            count.setSingleLine();
-            count.setPaddingRelative(ui.dp(6),0,0,0);
-            target.addView(count,Ui.lp(-2,-2));
-            target.setFocusable(true);
-            target.setOnClickListener(v->{if(active()&&!reading&&(child==null||!child.isShowing()))select.run();});
-            target.setOnLongClickListener(v->{
-                if(!active()||total<=0)return true;
-                expanded=!expanded;
-                text.setSingleLine(!expanded);
-                text.setEllipsize(expanded?null:TextUtils.TruncateAt.MIDDLE);
-                String detail=shown;
-                if(expanded&&this==folderRow)detail=SmartValues.folderLabel(draft.scope().folders().iterator().next());
-                if(expanded&&this==albumRow)detail=first(albumNames);
-                text.setText(detail);
-                count.setVisibility(expanded?View.GONE:View.VISIBLE);
-                return true;
-            });
-            clear=ui.icon(line,"close","清除"+label,ui.muted,16,small?32:38,()->{if(active())reset.run();});
-            arrow=ui.glyph("left",ui.muted,14,28);
-            arrow.setRotation(180);
-            target.addView(arrow);
-        }
-
-        void update(String value,int size){
-            if(value.equals(shown)&&size==total&&!expanded)return;
-            if(expanded){
-                expanded=false;
-                text.setSingleLine();
-                text.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-            }
-            shown=value;
-            total=size;
-            boolean chosen=size>0;
-            ui.surface(line,chosen?ui.tint:ui.field,5,chosen?ui.accent:ui.rule);
-            icon.setColorFilter(chosen?ui.accent:ui.muted);
-            text.setText(chosen?value:"不限");
-            text.setTextColor(chosen?ui.accent:ui.muted);
-            text.setPaddingRelative(0,ui.dp(7),chosen?0:ui.dp(4),ui.dp(7));
-            String summary=chosen?"已选 "+size+" 项":"";
-            count.setText(summary);
-            count.setVisibility(chosen?View.VISIBLE:View.GONE);
-            target.setContentDescription(label+"，"+text.getText()+(chosen?"，"+summary:""));
-            arrow.setVisibility(chosen?View.GONE:View.VISIBLE);
-            clear.setVisibility(chosen?View.VISIBLE:View.GONE);
-        }
     }
 
     private void register(Dialog page){
@@ -533,6 +772,7 @@ final class ShuffleScopePanel {
     private <T> void load(int ticket,java.util.concurrent.Callable<T> task,Consumer<T> use){
         reading=true;
         TaskUi.interactionWorker.execute(()->{
+            if(ticket!=picker)return;
             try{
                 T result=task.call();
                 host.runOnUiThread(()->{

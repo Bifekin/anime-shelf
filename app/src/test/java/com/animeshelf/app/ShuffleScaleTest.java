@@ -303,7 +303,7 @@ public class ShuffleScaleTest {
                         var draft=ShuffleGridTest.rangePanel(c);
                         GalleryInteractionTest.layout(draft,360,700);
                         long opened=System.nanoTime();
-                        SettingsLayoutTest.text(draft,"5 星").performClick();
+                        ShufflePanelTest.selectOption(draft,"评级","5 星");
                         SettingsLayoutTest.text(draft,"重置").performClick();
                         SettingsLayoutTest.text(draft,"取消").performClick();
                         assertSame(old,c.session.round);
@@ -311,7 +311,7 @@ public class ShuffleScaleTest {
                         assertFalse(c.loading());
                         var panel=ShuffleGridTest.rangePanel(c);
                         String mode=old.options().independent()?"每叠一张":"每张独立";
-                        SettingsLayoutTest.text(panel,mode).performClick();
+                        ShufflePanelTest.selectOption(panel,"堆叠",mode);
                         assertSame(old,c.session.round);
                         var button=SettingsLayoutTest.text(panel,"应用并重排");
                         long apply=System.nanoTime();

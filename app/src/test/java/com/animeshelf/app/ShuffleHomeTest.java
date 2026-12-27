@@ -3,7 +3,6 @@ package com.animeshelf.app;
 import android.content.Intent;
 import android.os.Looper;
 import android.view.View;
-import android.widget.TextView;
 import java.time.Duration;
 
 import org.junit.*;
@@ -13,6 +12,7 @@ import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.*;
 
 import static com.animeshelf.app.ShuffleGridTest.*;
+import static com.animeshelf.app.ShufflePanelTest.*;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
@@ -150,11 +150,10 @@ public class ShuffleHomeTest {
             var order=c.session.round.order();
             var panel=rangePanel(c);
             var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
-            SettingsLayoutTest.text(panel,"5 星").performClick();
+            selectOption(panel,"评级","5 星");
             var staleApply=SettingsLayoutTest.text(panel,"应用并重排");
             assertTrue(staleApply.isEnabled());
-            var row=SettingsLayoutTest.text(panel,"文件夹");
-            assertTrue(((View)row.getParent()).performClick());
+            selectOption(panel,"文件夹","＋ 选择文件夹");
             assertTrue(a.findViewById(R.id.navTabAll).performClick());
             assertFalse(dialog.isShowing());
             staleApply.performClick();
@@ -184,16 +183,19 @@ public class ShuffleHomeTest {
         var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
         int actual=dialog.getWindow().getAttributes().width;
         assertEquals(Math.min(width,Ui.dp(c.activity,560)),actual);
-        var all=(TextView)SettingsLayoutTest.text(panel,"不限");
-        var only=SettingsLayoutTest.text(panel,"只看收藏");
+        assertOpen(panel,null);
+        ShufflePanelTest.draw(panel,key+"-initial",actual,height);
+        toggleRow(panel,"收藏");
+        var all=option(panel,"不限");
+        var only=option(panel,"只看收藏");
         var row=SettingsLayoutTest.text(panel,"文件夹");
         var apply=SettingsLayoutTest.text(panel,"应用并重排");
         assertTrue(all.isSelected());
         assertFalse(apply.isEnabled());
         int fg=all.getCurrentTextColor();
         var face=all.getTypeface();
-        ShufflePanelTest.draw(panel,key+"-initial",actual,height);
         only.performClick();
+        assertOpen(panel,"收藏");
         assertTrue(only.isSelected());
         assertFalse(all.isSelected());
         assertTrue(apply.isEnabled());
@@ -203,7 +205,7 @@ public class ShuffleHomeTest {
         for(int i=0;i<2;i++){
             assertTrue(all.performClick());
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50));
-            assertSame(all,SettingsLayoutTest.text(panel,"不限"));
+            assertSame(all,option(panel,"不限"));
             assertSame(row,SettingsLayoutTest.text(panel,"文件夹"));
             assertTrue(all.isSelected());
             assertTrue(all.hasFocus());
@@ -213,14 +215,38 @@ public class ShuffleHomeTest {
             assertFalse(apply.isEnabled());
             ShufflePanelTest.draw(panel,key+"-reverse"+i,actual,height);
         }
-        var unrated=SettingsLayoutTest.text(panel,"未评级");
-        var five=SettingsLayoutTest.text(panel,"5 星");
+        toggleRow(panel,"评级");
+        assertOpen(panel,"评级");
+        assertNull(bodyText(panel,"只看收藏"));
+        var unrated=option(panel,"未评级");
+        var five=option(panel,"5 星");
         assertTrue(unrated.performClick());
         assertTrue(five.performClick());
         assertTrue(unrated.isSelected()&&five.isSelected());
         assertTrue(apply.isEnabled());
         ShufflePanelTest.draw(panel,key+"-ratings",actual,height);
+        if(width==840){
+            var parent=five.getParent();
+            while(parent instanceof View v&&!(v instanceof android.widget.ScrollView))parent=v.getParent();
+            assertTrue(parent instanceof android.widget.ScrollView);
+            var scroll=(android.widget.ScrollView)parent;
+            int[] starAt=new int[2],viewportAt=new int[2];
+            five.getLocationInWindow(starAt);
+            scroll.getLocationInWindow(viewportAt);
+            int top=starAt[1]-viewportAt[1],bottom=top+five.getHeight();
+            assertTrue(five.getHeight()>0&&top>=scroll.getPaddingTop());
+            assertTrue("5 星底边 "+bottom+" / "+scroll.getHeight(),
+                    bottom<=scroll.getHeight()-scroll.getPaddingBottom());
+        }
         assertTrue(apply.getRight()<=((View)apply.getParent()).getWidth());
+        toggleRow(panel,"评级");
+        assertOpen(panel,null);
+        summary(panel,"评级","未评级、5 星");
+        ShufflePanelTest.draw(panel,key+"-summary",actual,height);
+        toggleRow(panel,"评级");
+        unrated=option(panel,"未评级");
+        five=option(panel,"5 星");
+        assertTrue(unrated.isSelected()&&five.isSelected());
         assertTrue(unrated.performClick());
         assertTrue(five.performClick());
         assertFalse(apply.isEnabled());
@@ -246,6 +272,14 @@ public class ShuffleHomeTest {
             a.findViewById(R.id.btnNavigation).performClick();
             assertFalse(c.selecting());
             checkPanel(c,"panel-"+width,width,height-60);
+        }
+    }
+    @Test @Config(qualifiers="zh-rCN-w320dp-h640dp-notnight-mdpi",fontScale=1.5f)
+    public void narrowLightPanel()throws Exception{
+        f.f.context.getSharedPreferences("display",0).edit().putString("theme","light").commit();
+        f.make(1,true);
+        try(var host=home()){
+            checkPanel(host.get().shuffle,"panel-320-light",320,580);
         }
     }
     @Test @Config(qualifiers="zh-rCN-w320dp-h640dp-night-mdpi",fontScale=1.5f)
