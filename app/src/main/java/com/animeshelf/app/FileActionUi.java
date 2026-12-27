@@ -15,7 +15,7 @@ public final class FileActionUi extends Fragment {
     static FileActionUi get(Activity a){Fragment old=a.getFragmentManager().findFragmentByTag(TAG);if(old instanceof FileActionUi)return (FileActionUi)old;FileActionUi next=new FileActionUi();a.getFragmentManager().beginTransaction().add(next,TAG).commitNow();return next;}
     static void show(Activity a,List<Long> selection){List<Long> ids=new ArrayList<>(selection);DisplayOptions.plain(new GalleryDialogBuilder(a).setTitle("文件操作").setItems(new String[]{"复制到其他目录","移动到其他目录","批量重命名","新建文件夹"},(d,n)->perform(a,ids,new String[]{"copy","move","rename","directory"}[n])).setNegativeButton("取消",null).show());}
     static void perform(Activity a,List<Long> selection,String action){
-        List<Long> ids=new ArrayList<>(new LinkedHashSet<>(selection));if(ids.isEmpty()&&!"directory".equals(action)){Ui.toast(a,"请先选择图片");return;}
+        List<Long> ids=selection instanceof ShuffleGrant?selection:new ArrayList<>(new LinkedHashSet<>(selection));if(ids.isEmpty()&&!"directory".equals(action)){Ui.toast(a,"请先选择图片");return;}
         if("rename".equals(action)){RenameDialog.show(a,ids);return;}
         if(!Arrays.asList("copy","move","directory").contains(action))throw new IllegalArgumentException("未知文件操作");get(a).choose(ids,action);
     }
@@ -41,12 +41,14 @@ public final class FileActionUi extends Fragment {
         convergeScope=scope==null?null:scope.json();
         choose(selection,"converge");
     }
-    void choose(List<Long> selection,String operation){if(pending){Ui.toast(getActivity(),"请先完成当前目录选择");return;}ids=new ArrayList<>(selection);action=operation;pending=true;try{
+    void choose(List<Long> selection,String operation){if(pending){Ui.toast(getActivity(),"请先完成当前目录选择");return;}ids=selection instanceof ShuffleGrant?selection:new ArrayList<>(selection);action=operation;pending=true;try{
         startActivityForResult(new Intent(getActivity(),DestinationPickerActivity.class).putExtra("action","converge".equals(operation)?"move":operation),DIRECTORY);
-    }catch(Exception e){pending=false;Ui.toast(getActivity(),"没有可用的目录选择器");
+    }catch(Exception e){pending=false;ids=new ArrayList<>();action="";convergeVersion=null;Ui.toast(getActivity(),"没有可用的目录选择器");
         if(convergeClosed!=null){convergeClosed.run();convergeClosed=null;}}}
     @Override public void onSaveInstanceState(Bundle out){
         super.onSaveInstanceState(out);
+        // A process restart must never restore just the numeric IDs without their grant.
+        if(ids instanceof ShuffleGrant||pending&&"converge".equals(action)&&convergeVersion!=null&&convergeVersion.grant()!=null)return;
         out.putString("action",action);
         out.putString("convergeScope",convergeScope);
         if("converge".equals(action)&&convergeVersion!=null){
@@ -59,23 +61,27 @@ public final class FileActionUi extends Fragment {
         out.putLongArray("ids",saved);
     }
     @Override public void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request!=DIRECTORY||!pending)return;pending=false;
-        List<Long> selection=new ArrayList<>(ids);String operation=action;ids.clear();action="";
+        List<Long> selection=ids;String operation=action;ids=new ArrayList<>();action="";
         Runnable closed=convergeClosed;convergeClosed=null;
+        StackConvergeDialog.SelectionVersion version=convergeVersion;convergeVersion=null;
         Activity a=getActivity();
         if(result!=Activity.RESULT_OK||data==null||a==null){if(closed!=null)closed.run();return;}
         try{String token=data.getStringExtra("directory");if(token==null)throw new IllegalArgumentException("没有选择目标文件夹");StorageAccess.Ref dir=new StorageAccess(a).fromToken(token);
             if("converge".equals(operation)){
-                convergeVersion.check(a);
-                StackConvergeDialog.show(a,selection,LibraryQuery.parse(convergeScope),dir,closed,convergeVersion);
+                version.check(a);
+                StackConvergeDialog.show(a,selection,LibraryQuery.parse(convergeScope),dir,closed,version);
             }else submit(a,selection,operation,dir);
         }catch(Exception e){Toast.makeText(a,"文件操作失败："+SidecarManager.message(e),Toast.LENGTH_LONG).show();if(closed!=null)closed.run();}
     }
     static void submit(Activity a,List<Long> selection,String action,StorageAccess.Ref dir){
         if("directory".equals(action)){Ui.input(a,"新建文件夹","文件夹名","",name->TaskUi.notice(a,"新建文件夹",p->{new FileOperations(a).directory(dir,name);return "新建文件夹成功";},null));return;}
-        List<Long> ids=new ArrayList<>(selection);boolean move="move".equals(action);Context app=a.getApplicationContext();
-        Runnable submit=()->FileWorkUi.submit(a,move?"移动":"复制",()->FileJobs.get(app).create(move?"MOVE":"COPY",ids,dir),
+        List<Long> ids=selection instanceof ShuffleGrant?selection:new ArrayList<>(selection);boolean move="move".equals(action);Context app=a.getApplicationContext();
+        Runnable submit=()->FileWorkUi.submit(a,move?"移动":"复制",()->{
+            ShuffleGrant.require(app,ids);
+            return FileJobs.get(app).create(move?"MOVE":"COPY",ids,dir);
+        },
                 ()->BaseGalleryActivity.clearSubmittedSelection(a,ids));
-        if(!move&&ids.stream().anyMatch(id->{Models.MediaItem m=AppDatabase.get(a).getMedia(id);return m!=null&&m.hidden;}))
+        if(!move&&!(ids instanceof ShuffleGrant)&&ids.stream().anyMatch(id->{Models.MediaItem m=AppDatabase.get(a).getMedia(id);return m!=null&&m.hidden;}))
             Ui.confirm(a,"复制隐藏图片","新副本对外可见，原图保持隐藏。",submit);
         else submit.run();
     }

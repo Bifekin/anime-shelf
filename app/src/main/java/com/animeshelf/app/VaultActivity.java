@@ -58,8 +58,11 @@ public final class VaultActivity extends BaseGalleryActivity {
     };
 
     static void fromGallery(Activity activity, List<Long> ids) {
-        if (!ids.isEmpty()) activity.startActivity(new Intent(activity, VaultActivity.class)
-                .putExtra("selection", SelectionStore.save(activity, ids)));
+        if (ids.isEmpty()) return;
+        Intent intent = new Intent(activity, VaultActivity.class);
+        if (ids instanceof ShuffleGrant) ShuffleGrant.attach(intent.putExtra("selection","shuffle"), ids);
+        else intent.putExtra("selection",SelectionStore.save(activity,ids));
+        activity.startActivity(intent);
     }
 
     static void copyRecoveryCode(Context context, String code) {
@@ -92,6 +95,11 @@ public final class VaultActivity extends BaseGalleryActivity {
 
         controller = new VaultController(this, state);
         dialogs = new VaultDialogHelper(this, state, controller);
+        try { state.shuffleGrant = ShuffleGrant.claim(this); }
+        catch (IllegalStateException stale) {
+            state.gallerySelection = null;
+            Ui.toast(this, stale.getMessage());
+        }
         transfer = new VaultTransferCoordinator(this, state, dialogs);
         dialogs.attachTransfer(transfer);
 

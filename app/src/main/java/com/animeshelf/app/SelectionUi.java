@@ -117,6 +117,10 @@ public final class SelectionUi {
     }
 
     public static LinearLayout bar(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query,Runnable changed){
+        return bar(a,ids,query,changed,null);
+    }
+    static LinearLayout bar(Activity a,java.util.function.Supplier<List<Long>> ids,
+                            java.util.function.Supplier<LibraryQuery> query,Runnable changed,ShuffleActions shuffle){
         LinearLayout row=new SelectionBar(a,ids,query);
         int[] keys={R.id.btnFileTools,R.id.btnViewerSave,R.id.btnTag,R.id.btnFav,R.id.btnAddAlbum,R.id.btnMoreViewer};
         String[] icons={"rename","metadataUpdate","tag","favoriteAction","album","more"};
@@ -130,6 +134,7 @@ public final class SelectionUi {
             row.addView(button,new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));
             button.setOnClickListener(v->{
                 if(!button.isEnabled()||button.getVisibility()!=View.VISIBLE)return;
+                if(shuffle!=null){shuffle.bottom(n,button);return;}
                 LibraryQuery current=query.get();
                 if(button.getId()==R.id.btnMoreViewer){
                     List<Long> selection=ids.get();
@@ -237,6 +242,10 @@ public final class SelectionUi {
 
     public static LinearLayout top(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query){return top(a,ids,query,false);}
     public static LinearLayout top(Activity a,java.util.function.Supplier<List<Long>> ids,java.util.function.Supplier<LibraryQuery> query,boolean trash){
+        return top(a,ids,query,trash,null);
+    }
+    static LinearLayout top(Activity a,java.util.function.Supplier<List<Long>> ids,
+                            java.util.function.Supplier<LibraryQuery> query,boolean trash,ShuffleActions shuffle){
         LinearLayout row=new LinearLayout(a);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -256,24 +265,30 @@ public final class SelectionUi {
             share.setId(R.id.btnShare);delete.setId(R.id.btnDelete);slideshow.setId(R.id.btnSlideshow);
             markDelete(delete);
             for(View b:new View[]{share,slideshow,delete})row.addView(b,new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));
-            share.setOnClickListener(v->StackUi.withScope(a,ids.get(),query.get(),chosen->share(a,chosen)));
-            delete.setOnClickListener(v->{
-                List<Long> selected=ids.get();
-                Boolean whole=StackUi.targets(selected)==null?null:StackUi.wholeGroupEnabled(a);
-                StackUi.withScope(a,selected,query.get(),chosen->TrashUi.confirm(a,chosen,whole));
-            });
-            slideshow.setOnClickListener(v->{
-                LibraryQuery current=query.get();
-                String spec=current.json();
-                StackUi.withScope(a,ids.get(),current,chosen->{
-                    if(chosen.isEmpty()||!row.isAttachedToWindow())return;
-                    Context app=a.getApplicationContext();
-                    TaskUi.loadRead(a,"准备播放",()->SelectionStore.save(app,chosen),token->{
-                        if(row.isAttachedToWindow())a.startActivity(new Intent(a,ViewerActivity.class)
-                                .putExtra("selection",token).putExtra("query",spec).putExtra("slideshow",true));
+            if(shuffle!=null){
+                share.setOnClickListener(v->shuffle.share());
+                delete.setOnClickListener(v->shuffle.delete());
+                slideshow.setOnClickListener(v->shuffle.play());
+            }else{
+                share.setOnClickListener(v->StackUi.withScope(a,ids.get(),query.get(),chosen->share(a,chosen)));
+                delete.setOnClickListener(v->{
+                    List<Long> selected=ids.get();
+                    Boolean whole=StackUi.targets(selected)==null?null:StackUi.wholeGroupEnabled(a);
+                    StackUi.withScope(a,selected,query.get(),chosen->TrashUi.confirm(a,chosen,whole));
+                });
+                slideshow.setOnClickListener(v->{
+                    LibraryQuery current=query.get();
+                    String spec=current.json();
+                    StackUi.withScope(a,ids.get(),current,chosen->{
+                        if(chosen.isEmpty()||!row.isAttachedToWindow())return;
+                        Context app=a.getApplicationContext();
+                        TaskUi.loadRead(a,"准备播放",()->SelectionStore.save(app,chosen),token->{
+                            if(row.isAttachedToWindow())a.startActivity(new Intent(a,ViewerActivity.class)
+                                    .putExtra("selection",token).putExtra("query",spec).putExtra("slideshow",true));
+                        });
                     });
                 });
-            });
+            }
         }
         row.setVisibility(View.GONE);
         return row;
@@ -289,6 +304,17 @@ public final class SelectionUi {
             pill.actions=actions;
             pill.bind(selection);
         }
+    }
+
+    static void shuffleScope(LinearLayout top,ShuffleSelection selected){
+        var pill=(StackScopePill)top.getChildAt(0);
+        if(!selected.hasFolded()){pill.setVisibility(View.GONE);return;}
+        pill.setVisibility(View.VISIBLE);
+        pill.setOnClickListener(v->{if(selected.active()&&!selected.busy())selected.whole(!selected.whole());});
+        pill.bindCounts(selected.whole(),selected.size(),selected.expandedSize());
+        String description=selected.whole()?"范围内成员，已选 ":"仅代表图，已选 ";
+        pill.setContentDescription(description+selected.size()+" 张，点击切换堆叠范围");
+        pill.setTooltipText(pill.getContentDescription());
     }
 
     private static final class StackScopePill extends FrameLayout {
@@ -348,6 +374,10 @@ public final class SelectionUi {
             Context context=getContext();
             boolean whole=StackUi.wholeGroupEnabled((Activity)context);
             int count=whole?selection.expandedSize():selection.size();
+            bindCounts(whole,count,selection.expandedSize());
+        }
+        void bindCounts(boolean whole,int count,int expanded){
+            Context context=getContext();
             if(boundWhole==null||boundWhole!=whole){
                 int color=whole?GalleryPalette.toolbar(context):0xe0ffffff;
                 GradientDrawable shape=new GradientDrawable();
@@ -359,10 +389,10 @@ public final class SelectionUi {
                 label.setPaddingRelative(padding,0,padding,0);
                 label.setTextColor(color);
                 label.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));
-            }else if(count==boundCount&&digits==Integer.toString(selection.expandedSize()).length())return;
+            }else if(count==boundCount&&digits==Integer.toString(expanded).length())return;
             boundWhole=whole;
             boundCount=count;
-            int widthDigits=Integer.toString(selection.expandedSize()).length();
+            int widthDigits=Integer.toString(expanded).length();
             if(widthDigits!=digits){
                 digits=widthDigits;
                 float widest=0;
@@ -386,13 +416,16 @@ public final class SelectionUi {
     }
 
     public static void enabled(LinearLayout row,boolean enabled){
+        enabled(row,enabled,false);
+    }
+    static void enabled(LinearLayout row,boolean enabled,boolean frozen){
         buttonsEnabled(row,enabled);
         if(!(row instanceof SelectionBar bar))return;
         long token=++bar.readGeneration;
         ViewerButton heart=bar.findViewById(R.id.btnFav);
         if(!enabled){bindFavorite(heart,false);return;}
         // All-favorite reads do not need to sort the selection in visual order.
-        List<Long> chosen=bar.selection==null?snapshot(bar.ids.get()):
+        List<Long> chosen=frozen?bar.ids.get():bar.selection==null?snapshot(bar.ids.get()):
                 bar.selection.snapshot(new ArrayList<>(bar.selection));
         if(chosen.isEmpty()){bindFavorite(heart,false);return;}
         StackSelection.Targets cards=StackUi.targets(chosen);
@@ -424,8 +457,8 @@ public final class SelectionUi {
         if(ids.isEmpty())return;
         if(ids.size()>200){Ui.toast(a,"单次分享最多 200 张，请减少选择");return;}
         Context app=a.getApplicationContext();
-        List<Long> chosen=new ArrayList<>(ids);
-        TaskUi.loadRead(a,"准备分享",()->shareUris(app,chosen),uris->{
+        List<Long> chosen=ids instanceof ShuffleGrant?ids:new ArrayList<>(ids);
+        TaskUi.loadRead(a,"准备分享",()->{ShuffleGrant.require(app,chosen);return shareUris(app,chosen);},uris->{
             if(uris.isEmpty()){
                 Ui.toast(a,"所选媒体已隐藏或不可用，请检查后重试");
                 return;

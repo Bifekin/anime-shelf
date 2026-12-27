@@ -27,12 +27,14 @@ public class ShuffleScaleTest {
 
     @Before public void open() throws Exception {
         f.setup();
+        ShuffleMemoryTest.clear(f.db);
         sql=f.db.getWritableDatabase();
         Shadows.shadowOf((Application)f.context).grantPermissions(Manifest.permission.READ_MEDIA_IMAGES);
     }
 
     @After public void close() {
         Shadows.shadowOf((Application)f.context).denyPermissions(Manifest.permission.READ_MEDIA_IMAGES);
+        ShuffleMemoryTest.drain();
         f.close();
     }
 
@@ -143,6 +145,9 @@ public class ShuffleScaleTest {
                         +" indexUs="+(t2-indexed)/1000
                         +" readyMs="+(t2-t0)/1_000_000+" verifyUs="+(t3-t2)/1000
                         +" javaStartKiB="+initial+" javaPeakKiB="+peak+" retainedDeltaKiB="+(steady-initial));
+                if(withGrid)saveAndResume(name,trial,
+                        new ShuffleSession.Round(source,order,new ShuffleSession.Options(favorites,0,independent)),
+                        signal,checkWindow);
             } finally {
                 sampler.interrupt();
                 sampler.join();
@@ -150,6 +155,46 @@ public class ShuffleScaleTest {
         }
         assertEquals(baseline,f.scalar("SELECT total_changes()"));
         assertEquals(0,f.scalar("SELECT COUNT(*) FROM sidecar_jobs"));
+    }
+
+    private void saveAndResume(String name,int trial,ShuffleSession.Round round,CancellationSignal signal,
+                               boolean checkWindow){
+        var source=round.source();
+        var order=round.order();
+        int at=Math.min(order.size()-1,2400);
+        var anchor=new ShuffleGridWindow.Anchor(order.gridId(at),at,-37);
+        var position=new ShuffleRoundStore.Position(anchor,ShuffleGridWindow.Expansion.NONE,ShuffleGridWindow.Anchor.TOP);
+        var store=new ShuffleSettings.Store(f.db,source,true);
+        long start=System.nanoTime();
+        store.remember(round,position,-1,0);
+        ShuffleMemoryTest.drain();
+        long written=System.nanoTime();
+        var reader=new ShuffleSource(f.context,new LibraryQuery());
+        var next=new ShuffleSettings.Store(f.db,reader,true);
+        var base=new ShuffleSession.Round(reader,null,ShuffleSettings.defaults(reader).options());
+        var resume=next.restore(base,signal);
+        long cold=System.nanoTime();
+        var restored=resume.round().order();
+        assertNotNull(restored);
+        assertEquals(round.options(),resume.round().options());
+        assertEquals(anchor,resume.anchor());
+        assertArrayEquals(order.ids(),restored.ids());
+        assertEquals(order.memberTotal(),restored.memberTotal());
+        for(int i=0;i<order.size();i++){
+            if(order.gridId(i)!=restored.gridId(i)||order.stack(i)!=restored.stack(i)
+                    ||order.memberCount(i)!=restored.memberCount(i))fail("changed card "+i);
+        }
+        long begin=System.nanoTime();
+        if(checkWindow){
+            var page=ShuffleGridWindow.read(resume.round(),resume.expansion(),anchor,4,64,null,Set.of(),signal);
+            assertSame(restored,page.round.order());
+            assertEquals(anchor.member(),page.rows.get(page.local(at)).id);
+        }
+        long hotUs=(System.nanoTime()-begin)/1000;
+        System.out.println("SHUFFLE memory="+name+" trial="+trial+" rows="+order.memberTotal()
+                +" writeUs="+(written-start)/1000+" coldUs="+(cold-written)/1000
+                +" hotWindowUs="+(checkWindow?hotUs:-1)+" bytes="+restored.encode().length
+                +" dbKiB="+ShuffleRoundStore.path(f.context).length()/1024);
     }
 
     @Test public void persistedRangeOnLargeLibraryStaysBoundedToAlbumAndTag() throws Exception {
@@ -181,6 +226,7 @@ public class ShuffleScaleTest {
                 assertEquals(Set.of(10L,100000L),page.keySet());
                 System.out.println("SHUFFLE persisted trial="+i+" rows=100000 selected="+round.size()
                         +" readyMs="+(ready-start)/1_000_000);
+                saveAndResume("intersect",i,round,signal,true);
             }
             assertEquals(baseline,f.scalar("SELECT total_changes()"));
         }finally{

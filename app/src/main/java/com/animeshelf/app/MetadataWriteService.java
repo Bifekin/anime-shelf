@@ -79,6 +79,8 @@ public final class MetadataWriteService extends Service {
         if("INVALIDATED".equals(run.status))return "图库已更换，保存已停止";
         if(!"COMPLETED".equals(run.status))return run.active()?"元数据保存已暂停":"元数据保存已停止";
         int failed=run.total-run.saved;
+        if(run.shuffled()&&failed>run.failed)
+            return "已保存 "+run.saved+" 张，共享 XMP 涉及未选图片，跳过 "+(failed-run.failed)+" 张，失败 "+run.failed+" 张";
         if(run.conflictsOnly()){
             if(failed==0)return "冲突处理完成";
             return "处理 "+run.saved+"/"+run.total+" 张，失败 "+failed+" 张";

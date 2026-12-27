@@ -153,11 +153,19 @@ public final class StackUi {
     }
 
     static void confirmDissolve(Activity a,StackSelection.Targets selected,LibraryQuery query,Runnable done){
+        confirmDissolve(a,selected,query,done,null);
+    }
+    static void confirmDissolve(Activity a,StackSelection.Targets selected,LibraryQuery query,Runnable done,ShuffleGrant grant){
         var repo=new StackRepository(AppDatabase.get(a));
         String title=a.getString(R.string.stack_dissolve);
-        TaskUi.loadRead(a,title,()->repo.previewDissolve(selected,query),target->
+        TaskUi.loadRead(a,title,()->{
+            var target=repo.previewDissolve(selected,query);
+            if(grant!=null&&target.total()!=selected.expandedSize)throw ShuffleGrant.incomplete();
+            return target;
+        },target->
                 Ui.confirm(a,title,a.getString(R.string.stack_dissolve_confirm,target.stacks().size(),target.total())+outsideNotice(target.outside()),
                         ()->TaskUi.load(a,title,()->{
+                            if(grant!=null)grant.verify(a);
                             repo.dissolveConfirmed(target);
                             StackRepository.changed(a);
                             return target.cards();
@@ -195,8 +203,13 @@ public final class StackUi {
     }
 
     static void cover(Activity a, long stack, long image, LibraryQuery query, Runnable done) {
+        cover(a,stack,image,query,done,null);
+    }
+
+    static void cover(Activity a,long stack,long image,LibraryQuery query,Runnable done,ShuffleGrant grant) {
         TaskUi.worker.execute(() -> {
             try {
+                if(grant!=null)grant.verify(a);
                 new StackRepository(AppDatabase.get(a)).covers(Map.of(stack, image), query);
                 StackRepository.changed(a);
                 a.runOnUiThread(() -> {
@@ -224,7 +237,13 @@ public final class StackUi {
             if(done!=null)done.run();
         };
         TaskUi.load(a,title,()->{
-            if(manage){
+            if(ids instanceof ShuffleGrant grant){
+                grant.verify(a);
+                grant.requireCompleteStacks(a);
+                var closure=repo.previewMerge(ids,query);
+                if(closure.membership().size()!=ids.size())throw ShuffleGrant.incomplete();
+                repo.groupConfirmed(ids,query,closure);
+            }else if(manage){
                 var scope=repo.previewMerge(ids,query);
                 if(scope.outside()>0)return scope;
                 repo.groupConfirmed(ids,query,scope);
@@ -245,6 +264,7 @@ public final class StackUi {
     static void removeMembers(Activity a,List<Long> ids,LibraryQuery query,
                               StackRepository.MemberTarget target,Runnable done){
         Runnable apply=()->TaskUi.load(a,a.getString(R.string.similar_unstack),()->{
+            ShuffleGrant.require(a,ids);
             new StackRepository(AppDatabase.get(a)).removeMembers(ids,query,target);
             StackRepository.changed(a);
             return ids.size();

@@ -700,6 +700,8 @@ final class StackRepository {
         synchronized(SidecarManager.LOCK){
             var sql=db.getWritableDatabase();
             var picked=new LinkedHashSet<>(ids);
+            if(ids instanceof ShuffleGrant&&target.size()==picked.size()+1)
+                throw ShuffleGrant.incomplete();
             boolean similar=target.run!=null;
             if(query.similarClusters()!=similar||ids.isEmpty()||MOVING.containsKey(target.stack)
                     ||ids instanceof StackSelection.Targets||picked.size()!=ids.size()

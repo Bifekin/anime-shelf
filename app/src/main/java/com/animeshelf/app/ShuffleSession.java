@@ -22,6 +22,7 @@ final class ShuffleSession {
         Round intersect(int focus,CancellationSignal stop){
             var reader=source.fork();
             var data=reader.read(options.favorites,options.rating,stop);
+            if(order.survives(data,stop::throwIfCanceled))return new Round(reader,order,options);
             var sequence=order.reconcile(data.ids(),data.stacks(),focus,stop::throwIfCanceled);
             sequence.indexPositions(stop::throwIfCanceled);
             return new Round(reader,sequence,options);
@@ -31,6 +32,14 @@ final class ShuffleSession {
     final long generation;
     final String label;
     volatile ShuffleSettings.Store settings;
+    private ShuffleRoundStore.Position cursor=ShuffleRoundStore.Position.TOP;
+
+    void remember(ShuffleGridWindow.Anchor anchor,ShuffleGridWindow.Expansion expansion,
+                  ShuffleGridWindow.Anchor parent){
+        if(settings==null||round.order()==null)return;
+        cursor=new ShuffleRoundStore.Position(anchor,expansion,parent);
+        settings.remember(round,cursor,-1,0);
+    }
 
     String scopeLabel(){
         var details=round.source.names().summary();
@@ -57,9 +66,13 @@ final class ShuffleSession {
     // advances the return anchor and hands a replacement round back to the grid.
     void displayed(ShuffleSource source,ShuffleOrder order,Options options,int at,long id,boolean replaced){
         if(replaced)number++;
+        boolean moved=replaced||viewed>=0||round.order()!=order;
         round=new Round(source.window(),order,options);
         viewed=at;
-        if(replaced&&settings!=null)settings.save(round);
         viewedMember=id;
+        if(settings!=null){
+            if(moved)cursor=cursor.view(order,at,id,replaced);
+            settings.remember(round,cursor,at,id);
+        }
     }
 }

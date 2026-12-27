@@ -44,6 +44,10 @@ public class MainActivity extends BaseGalleryActivity {
     private FrameLayout content;
     private TextView title;
     private int tab;
+    static final int SHUFFLE=7;
+    private int beforeShuffle;
+    private ShuffleGridController.State shuffleState;
+    ShuffleGridController shuffle;
     private PagedGrid.Position savedPhotoAnchor;
     private long tagGroup=TagGroups.ALL;
     private TagBrowser tagBrowser;
@@ -96,6 +100,7 @@ public class MainActivity extends BaseGalleryActivity {
         Ui.prepare(this);
         super.onCreate(savedInstanceState);
         db = AppDatabase.get(this);
+        if(getLastNonConfigurationInstance() instanceof ShuffleGridController.State retained)shuffleState=retained;
 
         sidecar = new SidecarManager(this, db);
         setContentView(R.layout.activity_main);
@@ -111,7 +116,7 @@ public class MainActivity extends BaseGalleryActivity {
         title.setAccessibilityHeading(true);
         TextView navBtn = findViewById(R.id.btnNavigation);
         Ui.setVectorIcon(navBtn, R.drawable.ic_nav_menu);
-        navBtn.setOnClickListener(v->{if(tagBrowser!=null&&tagBrowser.isSelecting())tagBrowser.cancelSelection();else if(tab==0&&photosAdapter!=null&&photosAdapter.isSelectionMode()){photosAdapter.setSelectionMode(false);updateSelectionBar();}else navigation();});
+        navBtn.setOnClickListener(v->{if(shuffle!=null&&(shuffle.selecting()||shuffle.child())){shuffle.back();}else if(tagBrowser!=null&&tagBrowser.isSelecting())tagBrowser.cancelSelection();else if(tab==0&&photosAdapter!=null&&photosAdapter.isSelectionMode()){photosAdapter.setSelectionMode(false);updateSelectionBar();}else navigation();});
         toolbarIcon(R.id.btnSearch,"search",getString(R.string.action_search),this::searchCurrent);
         toolbarIcon(R.id.btnSort,"sort",getString(R.string.action_sort),this::sortCurrent);
         toolbarIcon(R.id.btnView,"grid",getString(R.string.action_view_mode),this::viewCurrent);
@@ -122,7 +127,7 @@ public class MainActivity extends BaseGalleryActivity {
         shortcuts=new StudioNavigation(this,()->navigate(NavigationMenu.SEARCH));
         bindBottomNav();
         findViewById(R.id.btnSearch).setOnLongClickListener(v->{
-            if(recoveringStartup||isPhotoSelectionMode())return false;
+            if(shuffle!=null||recoveringStartup||isPhotoSelectionMode())return false;
             navigate(NavigationMenu.SEARCH);
             return true;
         });
@@ -271,7 +276,7 @@ public class MainActivity extends BaseGalleryActivity {
         findViewById(R.id.bottomNavDivider).setVisibility(visibility);
         if(hideShortcuts!=lastHideHomeShortcuts){
             lastHideHomeShortcuts=hideShortcuts;
-            if(!hideShortcuts&&(tab!=0||!isPhotoSelectionMode()))setBottomNavAutoHidden(false,false);
+            if(!hideShortcuts&&!isPhotoSelectionMode())setBottomNavAutoHidden(false,false);
         }
         applyBottomChromePadding();
         boolean showHeaders=DisplayOptions.showGroupHeaders(this);
@@ -285,7 +290,11 @@ public class MainActivity extends BaseGalleryActivity {
     private volatile int libraryGeneration;
     private void resumeLibrary(boolean reloadPhotoOptions){
         int token=++libraryGeneration;
-        StartupView.home(this,selectedNavigation());
+        if(tab!=SHUFFLE)StartupView.home(this,selectedNavigation());
+        else if(shuffle!=null){
+            if(shuffle.session.current(this))shuffle.resume();
+            else restartShuffle(shuffle);
+        }
         checkInterruptedTasks();
         View rootView=((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);
         if(rootView instanceof ViewGroup)FileTaskBanner.refresh(this,(ViewGroup)rootView,1);
@@ -297,9 +306,9 @@ public class MainActivity extends BaseGalleryActivity {
         String before=searchRevision;
         searchRevision=null;
         if(firstResume)com.animeshelf.app.hidden.HiddenRecovery.request(AppDatabase.get(app));
-        else if(reloadPhotoOptions)filterPhotos();
-        else if(before==null)refreshSection();
-        else TaskUi.worker.execute(()->{
+        else if(shuffle==null&&reloadPhotoOptions)filterPhotos();
+        else if(shuffle==null&&before==null)refreshSection();
+        else if(shuffle==null)TaskUi.worker.execute(()->{
             if(token!=libraryGeneration)return;
             boolean changed=true;
             try{changed=!before.equals(BrowseIndexCache.revision(AppDatabase.get(app)));}
@@ -316,7 +325,13 @@ public class MainActivity extends BaseGalleryActivity {
             startActivity(last);
         }
     }
-    @Override protected void onPause(){libraryGeneration++;foreground=false;backMenuOpenedAt=-1;super.onPause();}
+    @Override protected void onPause(){
+        libraryGeneration++;
+        foreground=false;
+        if(shuffle!=null)shuffle.pause();
+        backMenuOpenedAt=-1;
+        super.onPause();
+    }
 
     private void checkInterruptedTasks(){
         FileJobs jobs=FileJobs.get(this);
@@ -342,9 +357,10 @@ public class MainActivity extends BaseGalleryActivity {
     }
 
     @Override protected void clearSubmittedSelection(java.util.Set<Long> ids){
-        if(photosAdapter!=null&&photosAdapter.removeSubmittedSelection(ids))updateSelectionBar();
+        if(shuffle!=null)shuffle.submitted(ids);
+        else if(photosAdapter!=null&&photosAdapter.removeSubmittedSelection(ids))updateSelectionBar();
     }
-    void completeFileSelection(){if(photosAdapter!=null){photosAdapter.setSelectionMode(false);updateSelectionBar();}}
+    void completeFileSelection(){if(shuffle!=null){shuffle.clearSelection();shuffle.reloadAll();}else if(photosAdapter!=null){photosAdapter.setSelectionMode(false);updateSelectionBar();}}
     @Override protected void onFilesChanged(){
         View rootView=((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);
         if(rootView instanceof ViewGroup)FileTaskBanner.refresh(this,(ViewGroup)rootView,1);
@@ -353,7 +369,8 @@ public class MainActivity extends BaseGalleryActivity {
     }
 
     private void refreshSection(){
-        if(tab==0&&photosPager!=null)photosPager.refreshVisible(photosGrid);
+        if(shuffle!=null)shuffle.reload();
+        else if(tab==0&&photosPager!=null)photosPager.refreshVisible(photosGrid);
         else if(albumBrowser!=null)albumBrowser.reload();
         else if(folderBrowser!=null)folderBrowser.reload();
         else if(tagBrowser!=null)tagBrowser.reload();
@@ -363,11 +380,13 @@ public class MainActivity extends BaseGalleryActivity {
     }
 
     @Override protected void onModelStateChanged() {
-        if (!recoveringStartup && tab == 0 && photosPager != null) photosPager.refreshVisible(photosGrid);
+        if(shuffle!=null)shuffle.reload();
+        else if (!recoveringStartup && tab == 0 && photosPager != null) photosPager.refreshVisible(photosGrid);
     }
 
     @Override public void onBackPressed(){
         if(recoveringStartup){super.onBackPressed();return;}
+        if(shuffle!=null&&shuffle.back())return;
         if(folderBrowser!=null&&folderBrowser.selection!=null&&folderBrowser.selection.active())folderBrowser.selection.cancel();
         else if(albumBrowser!=null&&albumBrowser.selection.active())albumBrowser.selection.cancel();
         else if(tagBrowser!=null&&tagBrowser.isSelecting())tagBrowser.cancelSelection();
@@ -401,6 +420,7 @@ public class MainActivity extends BaseGalleryActivity {
     private void sortCurrent(){if(modelRecommendations!=null)modelRecommendations.sort();else if(ratingBrowser!=null)ratingBrowser.sort();else if(tab==0)DisplayOptions.show(this,findViewById(R.id.btnSort),photosQuery(),photosPager!=null&&photosPager.ready()?photosPager.activeQuery():null,this::loadPhotos);else if(albumBrowser!=null)albumBrowser.sort();else if(tagBrowser!=null)tagBrowser.sort();else if(folderBrowser!=null)folderBrowser.sort();}
     private void viewCurrent(){if(modelRecommendations!=null)modelRecommendations.presentation();else if(ratingBrowser!=null)ratingBrowser.presentation();else if(tab==0)DisplayOptions.views(this,findViewById(R.id.btnView),photosGrid::refreshPresentation);else if(albumBrowser!=null)albumBrowser.presentation();else if(tagBrowser!=null)tagBrowser.presentation();else if(folderBrowser!=null)folderBrowser.presentation();}
     private void moreCurrent(){
+        if(shuffle!=null){shuffle.menu();return;}
         if(tab==0&&photosPager!=null){if(photosAdapter.isSelectionMode())SelectionUi.menu(this,findViewById(R.id.topBadge),photosAdapter.getSelectedList(),photosPager.query,this::loadPhotos);else MediaBrowseUi.menu(this,findViewById(R.id.topBadge),photosPager.query,photosGrid::refreshPresentation,()->{
             CustomOrder.show(this,photosPager.query,java.util.Collections.emptyList(),this::loadPhotos);
         },photosPager,null);}
@@ -417,18 +437,14 @@ public class MainActivity extends BaseGalleryActivity {
         if(albums!=null)albums.setOnClickListener(v->showSection(1));
         if(tags!=null)tags.setOnClickListener(v->showSection(2));
         shuffle.setOnClickListener(v->{
-            if(foreground&&!recoveringStartup&&!isPhotoSelectionMode())ShuffleGridActivity.openHome(this);
+            if(tab==SHUFFLE)return;
+            if(foreground&&!recoveringStartup&&!isPhotoSelectionMode())showSection(SHUFFLE);
         });
-        var icon=new ToolbarIcons.Icon("shuffle",getColor(R.color.muted));
-        int side=Ui.dp(this,20);
-        icon.setBounds(0,0,side,side);
-        ((TextView)shuffle).setCompoundDrawablesRelative(null,icon,null,null);
-        shortcuts.mark(shuffle,false);
     }
     private void updateBottomNav(int activeTab){
-        int[] ids={R.id.navTabAll,R.id.navTabFolders,R.id.navTabAlbums,R.id.navTabTags};
-        int[] icons={R.drawable.ic_tab_all,R.drawable.ic_tab_folders,R.drawable.ic_tab_albums,R.drawable.ic_tab_tags};
-        int[] mapped={0,3,1,2};
+        int[] ids={R.id.navTabAll,R.id.navTabFolders,R.id.navTabAlbums,R.id.navTabTags,R.id.navTabShuffle};
+        int[] icons={R.drawable.ic_tab_all,R.drawable.ic_tab_folders,R.drawable.ic_tab_albums,R.drawable.ic_tab_tags,0};
+        int[] mapped={0,3,1,2,SHUFFLE};
         boolean pending=activeTab==0&&"pending".equals(filter);
         int activeColor=GalleryPalette.accent(this);
         int mutedColor=getColor(R.color.muted);
@@ -442,23 +458,30 @@ public class MainActivity extends BaseGalleryActivity {
             tv.setTypeface(null,active?android.graphics.Typeface.BOLD:android.graphics.Typeface.NORMAL);
             shortcuts.mark(tv,active);
             tv.setSelected(active);
-            android.graphics.drawable.Drawable d=getDrawable(icons[i]);
+            android.graphics.drawable.Drawable d=icons[i]==0?new ToolbarIcons.Icon("shuffle",tint):getDrawable(icons[i]);
             if(d!=null){
                 d=d.mutate();
-                d.setTint(tint);
+                if(icons[i]!=0)d.setTint(tint);
                 d.setBounds(0,0,iconSize,iconSize);
                 tv.setCompoundDrawablesRelative(null,d,null,null);
             }
         }
     }
     void showSection(int index){
+        if(index==SHUFFLE&&shuffle!=null)return;
+        if(index==SHUFFLE&&tab!=SHUFFLE){
+            beforeShuffle=tab;
+            if(tab==0&&photosPager!=null)savedPhotoAnchor=photosPager.position();
+        }
+        releaseShuffle(true);
+        photosDrag=null;
         MediaBrowseUi.saveAction(this,false);
         if(browseUi!=null){mediaFilterExpanded=browseUi.expanded();browseUi.close();browseUi=null;}
         toolbarIcon(R.id.btnSearch,"search",getString(R.string.action_search),this::searchCurrent);
         toolbarIcon(R.id.btnSort,"sort",getString(R.string.action_sort),this::sortCurrent);
         toolbarIcon(R.id.btnView,"grid",getString(R.string.action_view_mode),this::viewCurrent);
         if(photoSelectionTop!=null){((ViewGroup)photoSelectionTop.getParent()).removeView(photoSelectionTop);photoSelectionTop=null;}
-        if(index<0||index>6)index=3;
+        if(index<0||index>SHUFFLE)index=3;
         if(albumBrowser!=null){albumSearch=albumBrowser.text;albumSearchExpanded=albumBrowser.header.expanded();albumBrowser.selection.cancel();albumBrowser.header.close();}
         if(folderBrowser!=null){if(folderBrowser.selection!=null)folderBrowser.selection.cancel();folderSearch=folderBrowser.text;if(folderBrowser.header!=null){folderSearchExpanded=folderBrowser.header.expanded();folderBrowser.header.close();}}
         if(tagBrowser!=null){tagSearch=tagBrowser.search.getText().toString();tagSearchVisible=tagBrowser.searchVisible();tagBrowser.detachHeader();}
@@ -483,11 +506,12 @@ public class MainActivity extends BaseGalleryActivity {
             case 4->R.string.nav_dest_nested;
             case 5->R.string.nav_dest_ratings;
             case 6->R.string.nav_dest_model_recommendations;
+            case SHUFFLE->R.string.shuffle_browse;
             default->R.string.nav_dest_all;
         });
         updateBottomNav(index);
-        if(foreground)StartupView.home(this,selectedNavigation());
-        if(index==0)showPhotos();else if(index==1)showAlbums();else if(index==2)showTags();else if(index==3||index==4){folderBrowser=new FolderBrowser(this,index==4,folderSearch);content.addView(folderBrowser);folderBrowser.attachHeader(title,folderSearchExpanded||!folderSearch.isEmpty());folderBrowser.selection.restore(savedFolderSelection);savedFolderSelection=null;}else if(index==5)showRatings();else{
+        if(foreground&&index!=SHUFFLE)StartupView.home(this,selectedNavigation());
+        if(index==SHUFFLE)showShuffle();else if(index==0)showPhotos();else if(index==1)showAlbums();else if(index==2)showTags();else if(index==3||index==4){folderBrowser=new FolderBrowser(this,index==4,folderSearch);content.addView(folderBrowser);folderBrowser.attachHeader(title,folderSearchExpanded||!folderSearch.isEmpty());folderBrowser.selection.restore(savedFolderSelection);savedFolderSelection=null;}else if(index==5)showRatings();else{
             modelRecommendations=new ModelRecommendationBrowser(this);
             content.addView(modelRecommendations,new FrameLayout.LayoutParams(-1,-1));
         }
@@ -495,12 +519,13 @@ public class MainActivity extends BaseGalleryActivity {
     }
 
     @Override public boolean onKeyShortcut(int key,android.view.KeyEvent event){
+        if(shuffle!=null&&shuffle.shortcut(key,event))return true;
         if(event.hasModifiers(android.view.KeyEvent.META_CTRL_ON)&&!recoveringStartup
                 &&!(getCurrentFocus() instanceof EditText)){
             if(key==android.view.KeyEvent.KEYCODE_K&&!isPhotoSelectionMode()){
                 navigate(NavigationMenu.SEARCH);return true;
             }
-            if(key==android.view.KeyEvent.KEYCODE_F&&findViewById(R.id.btnSearch).isShown()&&findViewById(R.id.btnSearch).isEnabled())
+            if(shuffle==null&&key==android.view.KeyEvent.KEYCODE_F&&findViewById(R.id.btnSearch).isShown()&&findViewById(R.id.btnSearch).isEnabled())
                 return findViewById(R.id.btnSearch).performClick();
             if(key==android.view.KeyEvent.KEYCODE_A&&isPhotoSelectionMode()&&photosPager!=null){
                 photosPager.toggleAll();return true;
@@ -514,7 +539,7 @@ public class MainActivity extends BaseGalleryActivity {
     }
 
     private boolean isPhotoSelectionMode(){
-        return tab==0&&photosAdapter!=null&&photosAdapter.isSelectionMode();
+        return shuffle!=null?shuffle.selecting():tab==0&&photosAdapter!=null&&photosAdapter.isSelectionMode();
     }
 
     private float bottomNavHideDistance(){
@@ -527,11 +552,11 @@ public class MainActivity extends BaseGalleryActivity {
         boolean navEnabled=!hideHomeShortcuts();
         shortcuts.present(navEnabled);
         if(shortcuts.rail)navEnabled=false;
-        int nonPhotoBottom=navEnabled&&tab!=0?Ui.dp(this,59):0;
+        int nonPhotoBottom=navEnabled&&tab!=0&&tab!=SHUFFLE?Ui.dp(this,59):0;
         content.setPadding(0,0,0,nonPhotoBottom);
         if(photosGrid!=null){
             int edge=Ui.dp(this,2);
-            int bottomPad=navEnabled?Ui.dp(this,68):edge;
+            int bottomPad=gridInset();
             photosGrid.setPadding(edge,edge,edge,bottomPad);
         }
     }
@@ -572,6 +597,109 @@ public class MainActivity extends BaseGalleryActivity {
         return bottomNavAutoHidden;
     }
 
+    @Override public Object onRetainNonConfigurationInstance(){return shuffleState;}
+
+    @Override protected void onStop(){
+        if(!isChangingConfigurations()&&shuffleState!=null)ShuffleHistory.background();
+        super.onStop();
+    }
+
+    @Override public void onTrimMemory(int level){
+        super.onTrimMemory(level);
+        if(level>=TRIM_MEMORY_RUNNING_LOW&&shuffle==null)shuffleState=null;
+    }
+
+    @Override void onThemePrivacyChanged(){
+        super.onThemePrivacyChanged();
+        if(shuffle!=null)shuffle.checkPrivacy();
+        else if(shuffleState!=null&&!shuffleState.session.current(this))shuffleState=null;
+    }
+
+    private void showShuffle(){
+        if(shuffleState==null||!shuffleState.session.current(this))
+            shuffleState=ShuffleGridController.State.home(this);
+        var body=new FrameLayout(this);
+        body.setClipToPadding(false);
+        Ui.themeContent(body,GalleryTone.of(this).page);
+        getLayoutInflater().inflate(R.layout.gallery_grid,body,true);
+        content.addView(body,new FrameLayout.LayoutParams(-1,-1));
+        findViewById(R.id.btnView).setVisibility(View.GONE);
+        shuffle=new ShuffleGridController(this,shuffleState,body);
+        followNavigation(shuffle.pager.grid);
+        if(foreground)shuffle.resume();
+    }
+    void restartShuffle(ShuffleGridController owner){
+        if(shuffle!=owner||!foreground||isFinishing()||isDestroyed()||
+                com.animeshelf.app.security.AppLockManager.needsUnlock(this))return;
+        releaseShuffle(true);
+        shuffleState=null;
+        showSection(SHUFFLE);
+    }
+    void leaveShuffle(ShuffleGridController owner){
+        if(shuffle==owner)showSection(beforeShuffle);
+    }
+    void shuffleSelectionChanged(boolean selecting){
+        if(!hideHomeShortcuts())setBottomNavAutoHidden(selecting,selecting);
+    }
+    int gridInset(){
+        if(hideHomeShortcuts()||shortcuts.rail)return Ui.dp(this,2);
+        return Math.round(bottomNavHideDistance())+Ui.dp(this,8);
+    }
+    private void releaseShuffle(boolean switching){
+        if(shuffle==null)return;
+        shuffle.detach();
+        if(switching)shuffle.selection.picked.clear();
+        shuffle=null;
+    }
+
+    private void followNavigation(MediaRecyclerView grid){
+        int generation=sectionGeneration;
+        // The preference is refreshed on resume. Keep the frame callback off SharedPreferences.
+        int slop=Ui.dp(this,4);
+        grid.addOnScrollListener(new androidx.recyclerview.widget.RecyclerView.OnScrollListener(){
+            @Override public void onScrollStateChanged(@androidx.annotation.NonNull androidx.recyclerview.widget.RecyclerView rv,int newState){
+                if(generation!=sectionGeneration||shortcuts.rail||lastHideHomeShortcuts||isPhotoSelectionMode()||bottomNavContainer==null)return;
+                if(newState==androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_DRAGGING){
+                    bottomNavDragging=true;
+                    bottomNavRunDy=0;
+                    bottomNavLastDy=0;
+                    cancelBottomNavAnimation();
+                }else if(newState==androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE){
+                    bottomNavDragging=false;
+                    if(!rv.canScrollVertically(-1)&&(shuffle==null||shuffle.pager.firstVisibleIndex()==0)){
+                        setBottomNavAutoHidden(false,true);
+                    }else if(bottomNavLastDy>0){
+                        setBottomNavAutoHidden(true,true);
+                    }else if(bottomNavLastDy<0){
+                        setBottomNavAutoHidden(false,true);
+                    }else{
+                        setBottomNavAutoHidden(bottomNavContainer.getTranslationY()>bottomNavHideDistance()*0.45f,true);
+                    }
+                    bottomNavRunDy=0;
+                    bottomNavLastDy=0;
+                }
+            }
+            @Override public void onScrolled(@androidx.annotation.NonNull androidx.recyclerview.widget.RecyclerView rv,int dx,int dy){
+                if(dy==0||generation!=sectionGeneration||shortcuts.rail||lastHideHomeShortcuts
+                        ||bottomNavContainer==null||isPhotoSelectionMode())return;
+                if(shuffle!=null&&!bottomNavDragging&&rv.getScrollState()==androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE)return;
+                if((dy>0&&bottomNavRunDy<0)||(dy<0&&bottomNavRunDy>0))bottomNavRunDy=0;
+                bottomNavRunDy+=dy;
+                bottomNavLastDy=dy;
+                if(bottomNavDragging){
+                    float dist=bottomNavHideDistance();
+                    float next=Math.max(0f,Math.min(dist,bottomNavContainer.getTranslationY()+dy));
+                    bottomNavContainer.setTranslationY(next);
+                    bottomNavContainer.setAlpha(1f-(next/dist)*0.25f);
+                    bottomNavAutoHidden=next>=dist*0.5f;
+                }else{
+                    if(!bottomNavAutoHidden&&bottomNavRunDy>=slop)setBottomNavAutoHidden(true,true);
+                    else if(bottomNavAutoHidden&&bottomNavRunDy<=-slop)setBottomNavAutoHidden(false,true);
+                }
+            }
+        });
+    }
+
     // ============================================================
     // Photos
     // ============================================================
@@ -609,47 +737,7 @@ public class MainActivity extends BaseGalleryActivity {
             Haptics.perform(headerView,android.view.HapticFeedbackConstants.LONG_PRESS);
             photosPager.selectGroup(groupKey,this::updateSelectionBar);
         });
-        photosGrid.addOnScrollListener(new androidx.recyclerview.widget.RecyclerView.OnScrollListener(){
-            @Override public void onScrollStateChanged(@androidx.annotation.NonNull androidx.recyclerview.widget.RecyclerView rv,int newState){
-                if(shortcuts.rail||hideHomeShortcuts()||isPhotoSelectionMode()||bottomNavContainer==null)return;
-                if(newState==androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_DRAGGING){
-                    bottomNavDragging=true;
-                    bottomNavRunDy=0;
-                    bottomNavLastDy=0;
-                    cancelBottomNavAnimation();
-                }else if(newState==androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE){
-                    bottomNavDragging=false;
-                    if(!rv.canScrollVertically(-1)){
-                        setBottomNavAutoHidden(false,true);
-                    }else if(bottomNavLastDy>0){
-                        setBottomNavAutoHidden(true,true);
-                    }else if(bottomNavLastDy<0){
-                        setBottomNavAutoHidden(false,true);
-                    }else{
-                        setBottomNavAutoHidden(bottomNavContainer.getTranslationY()>bottomNavHideDistance()*0.45f,true);
-                    }
-                    bottomNavRunDy=0;
-                    bottomNavLastDy=0;
-                }
-            }
-            @Override public void onScrolled(@androidx.annotation.NonNull androidx.recyclerview.widget.RecyclerView rv,int dx,int dy){
-                if(shortcuts.rail||hideHomeShortcuts()||isPhotoSelectionMode()||bottomNavContainer==null||dy==0)return;
-                if((dy>0&&bottomNavRunDy<0)||(dy<0&&bottomNavRunDy>0))bottomNavRunDy=0;
-                bottomNavRunDy+=dy;
-                bottomNavLastDy=dy;
-                if(bottomNavDragging){
-                    float dist=bottomNavHideDistance();
-                    float next=Math.max(0f,Math.min(dist,bottomNavContainer.getTranslationY()+dy));
-                    bottomNavContainer.setTranslationY(next);
-                    bottomNavContainer.setAlpha(1f-(next/dist)*0.25f);
-                    bottomNavAutoHidden=next>=dist*0.5f;
-                }else{
-                    int slop=Ui.dp(MainActivity.this,4);
-                    if(bottomNavRunDy>=slop)setBottomNavAutoHidden(true,true);
-                    else if(bottomNavRunDy<=-slop)setBottomNavAutoHidden(false,true);
-                }
-            }
-        });
+        followNavigation(photosGrid);
         photosDrag=new SelectionDrag(photosGrid,photosAdapter,this::updateSelectionBar);
         photosDrag.bindContextMenu(this::loadPhotos);
         frame.bind(this,photosGrid,photosAdapter::isSelectionMode);
@@ -708,6 +796,7 @@ public class MainActivity extends BaseGalleryActivity {
     }
 
     @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);
+        if(shuffle!=null)shuffle.result(request,result);
         if(request==SEARCH_REQUEST){searchRevision=result==RESULT_OK&&data!=null?data.getStringExtra("revision"):null;return;}
         if(request==Bookmarks.OPEN_REQUEST){navigation();return;}if(result!=RESULT_OK)return;if(request==93&&tab==0){photosAdapter.setSelectionMode(false);loadPhotos();}else if(request==BatchRenameActivity.REQUEST&&tab==0)completeFileSelection();else if(request==CategoryOrderEditor.REQUEST){if(tagBrowser!=null)tagBrowser.reload();if(folderBrowser!=null)folderBrowser.reload();}}
     private void loadPhotos() {
@@ -822,6 +911,7 @@ public class MainActivity extends BaseGalleryActivity {
     };tagBrowser.restoreSelection(savedTagSelecting,savedTagSelection);savedTagSelecting=false;savedTagSelection=null;content.addView(tagBrowser);tagBrowser.attachHeader(title);}
 
     private int selectedNavigation(){
+        if(tab==SHUFFLE)return -1;
         if(tab==1)return NavigationMenu.ALBUMS;if(tab==2)return NavigationMenu.TAGS;if(tab==3)return NavigationMenu.FOLDERS;if(tab==4)return NavigationMenu.NESTED;if(tab==5)return NavigationMenu.RATINGS;
         if(tab==6)return NavigationMenu.MODEL_RECOMMENDATIONS;
         switch(filter){case "favorites":return NavigationMenu.FAVORITES;case "videos":return NavigationMenu.VIDEOS;case "untagged":return NavigationMenu.UNTAGGED;case "offline":return NavigationMenu.OFFLINE;case "pending":return NavigationMenu.PENDING;case "trash":return NavigationMenu.TRASH;default:return NavigationMenu.ALL;}
@@ -952,5 +1042,5 @@ public class MainActivity extends BaseGalleryActivity {
             }
         }
         if(recoveringStartup){if(deferredStartupState!=null)out.putAll(deferredStartupState);super.onSaveInstanceState(out);return;}if(folderBrowser!=null&&folderBrowser.selection!=null)out.putStringArray("folderSelection",folderBrowser.selection.selected.toArray(new String[0]));if(albumBrowser!=null)out.putLongArray("albumSelection",albumBrowser.selection.ids());out.putBoolean("albumSearchExpanded",albumBrowser==null?albumSearchExpanded:albumBrowser.header.expanded());out.putBoolean("folderSearchExpanded",folderBrowser!=null&&folderBrowser.header!=null?folderBrowser.header.expanded():folderSearchExpanded);out.putBoolean("mediaFilterExpanded",browseUi==null?mediaFilterExpanded:browseUi.expanded());out.putInt("tab",tab);out.putLong("tagGroup",tagGroup);out.putString("filter",filter);out.putString("query",query);out.putString("albumSearch",albumBrowser==null?albumSearch:albumBrowser.text);out.putString("folderSearch",folderBrowser==null?folderSearch:folderBrowser.text);out.putString("tagSearch",tagBrowser==null?tagSearch:tagBrowser.search.getText().toString());out.putBoolean("tagSearchVisible",tagBrowser==null?tagSearchVisible:tagBrowser.searchVisible());if(tagBrowser!=null){out.putBoolean("tagSelecting",tagBrowser.isSelecting());out.putLongArray("tagSelection",tagBrowser.selectedIds());}super.onSaveInstanceState(out);}
-    @Override protected void onDestroy(){searchHandler.removeCallbacks(refreshSearch);if(showStartupIndicator!=null){searchHandler.removeCallbacks(showStartupIndicator);showStartupIndicator=null;}if(photosPager!=null)photosPager.close();super.onDestroy();}
+    @Override protected void onDestroy(){releaseShuffle(false);searchHandler.removeCallbacks(refreshSearch);if(showStartupIndicator!=null){searchHandler.removeCallbacks(showStartupIndicator);showStartupIndicator=null;}if(photosPager!=null)photosPager.close();super.onDestroy();}
 }

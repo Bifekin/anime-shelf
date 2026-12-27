@@ -49,6 +49,7 @@ public final class HiddenUi {
         if (ids.size() == 1) {
             TaskUi.worker.execute(() -> {
                 try {
+                    com.animeshelf.app.ShuffleGrant.require(context, ids);
                     HiddenRepository.Result result = execute(repository, ids, hide, rule, null, () -> false);
                     if (result.succeeded() > 0) changed(context);
                     a.runOnUiThread(() -> {
@@ -67,6 +68,7 @@ public final class HiddenUi {
             return;
         }
         TaskUi.result(a, title, p -> {
+            com.animeshelf.app.ShuffleGrant.require(context, ids);
             HiddenRepository.Result result = execute(repository, ids, hide, rule,
                     count -> p.set("已处理 " + count + " / " + ids.size() + " 项"), () -> p.cancelled);
             if (result.succeeded() > 0) changed(context);

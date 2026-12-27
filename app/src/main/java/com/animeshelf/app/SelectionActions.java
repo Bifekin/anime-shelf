@@ -9,13 +9,13 @@ import java.util.*;
 final class SelectionActions {
     static String coverLabel(LibraryQuery q){if(q.ratingBucket>=0)return "设置为评级的缩略图";if("modelRecommendations".equals(q.mode))return "设置为模型推荐的缩略图";if("tag".equals(q.mode))return "设置为标签的缩略图";if("album".equals(q.mode)||"smart".equals(q.mode))return "设置为相册的缩略图";return "设置为文件夹的缩略图";}
     private record Options(int archived,boolean canHide,boolean canRestore,boolean sameDirectory,
-                           int images,StackRepository.MemberTarget target) {}
+                           int images,StackRepository.MemberTarget target,Models.MediaItem image) {}
 
-    private static Options inspect(AppDatabase library,List<Long> ids,LibraryQuery q){
+    private static Options inspect(AppDatabase library,List<Long> ids,LibraryQuery q,boolean random){
         boolean smart="smart".equals(q.mode),similar=q.similarClusters();
         long stack=0,leader=0;
         String run=null;
-        boolean removable=!ids.isEmpty()&&StackUi.targets(ids)==null&&!"stack".equals(q.mode)
+        boolean removable=!ids.isEmpty()&&StackUi.targets(ids)==null&&(random||!"stack".equals(q.mode))
                 &&!"trash".equals(q.filter)&&!"offline".equals(q.filter);
         boolean canHide=false,canRestore=false,sameDirectory=ids.size()>1;
         String directory=null;
@@ -58,7 +58,8 @@ final class SelectionActions {
             if(size>=ids.size()&&size>=2)target=new StackRepository.MemberTarget(stack,leader,run,size,
                     FileJobs.epoch(library.context()),com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision());
         }
-        return new Options(archived,canHide,canRestore,sameDirectory,validImages,target);
+        Models.MediaItem image=ids.size()==1?new ImageSearchIndex(library).media(ids.get(0)):null;
+        return new Options(archived,canHide,canRestore,sameDirectory,validImages,target,image);
     }
 
     static PopupMenu show(Activity a,View anchor,List<Long> selection,LibraryQuery source,Runnable done){
@@ -66,18 +67,36 @@ final class SelectionActions {
         List<Long> ids=SelectionUi.snapshot(selection);
         PopupMenu popup=new PopupMenu(a,anchor);
         AppDatabase library=AppDatabase.get(a);
-        SelectionUi.check(a,ids,()->inspect(library,ids,q),options->{
+        SelectionUi.check(a,ids,()->inspect(library,ids,q,false),options->{
             if(ids.size()>=BulkMetadataEdit.PAGE&&!anchor.isAttachedToWindow())return;
-            populate(a,popup,library,ids,q,done,options);
+            populate(a,popup,library,ids,q,done,options,null);
         });
         return popup;
     }
 
+    static void shuffle(Activity a,View anchor,ShuffleGrant selection,LibraryQuery query,
+                        Runnable done,ShuffleActions actions){
+        var library=AppDatabase.get(a);
+        var popup=new PopupMenu(a,anchor);
+        TaskUi.interactionWorker.execute(()->{
+            try{
+                var options=inspect(library,selection,query,true);
+                a.runOnUiThread(()->{
+                    if(actions.ready(anchor,selection))
+                        populate(a,popup,library,selection,query,done,options,actions);
+                });
+            }catch(RuntimeException error){
+                a.runOnUiThread(()->{if(actions.ready(anchor,selection))Ui.toast(a,SidecarManager.message(error));});
+            }
+        });
+    }
+
     private static void populate(Activity a,PopupMenu popup,AppDatabase library,List<Long> ids,
-                                 LibraryQuery q,Runnable done,Options options){
+                                 LibraryQuery q,Runnable done,Options options,ShuffleActions shuffle){
         Menu menu=popup.getMenu();
         menu.setGroupDividerEnabled(true);
         if(options.archived>0){
+            if(shuffle!=null){Ui.toast(a,"选区已变化，请重新选择");return;}
             if(options.archived==ids.size()){
                 menu.add(1,20,1,"恢复所选图片").setOnMenuItemClickListener(item->{TrashUi.restore(a,ids);return true;});
                 menu.add(6,21,50,"永久删除所选图片").setOnMenuItemClickListener(item->{TrashUi.purge(a,ids);return true;});
@@ -92,9 +111,10 @@ final class SelectionActions {
         if(canRestore)menu.add(4,13,32,"取消隐藏（恢复外部可见）");
         boolean groupedMode="duplicates".equals(q.mode)||"similarClusters".equals(q.mode);
         boolean hasCover=!groupedMode&&CategoryCovers.currentAction(q)!=null;
-        Models.MediaItem image=single?new ImageSearchIndex(AppDatabase.get(a)).media(ids.get(0)):null;
+        Models.MediaItem image=options.image;
         menu.add(1,11,1,"以图搜图").setEnabled(image!=null).setOnMenuItemClickListener(item->{
             if (image==null) return false;
+            if (shuffle!=null){shuffle.action((ShuffleGrant)ids,11,options.target);return true;}
             a.startActivity(new Intent(a,com.animeshelf.app.imagesearch.ImageSearchActivity.class)
                     .putExtra("imageSearchSource",image.id));
             return true;
@@ -114,20 +134,22 @@ final class SelectionActions {
             int value=n;
             ratings.add(Menu.NONE,100+value,value,value==0?"清除评级":value+" 星")
                     .setOnMenuItemClickListener(item->{
-                        StackUi.withScope(a,ids,q,chosen->BatchMenu.value(a,chosen,value,null,done));
+                        if(shuffle!=null)shuffle.rating((ShuffleGrant)ids,value);
+                        else StackUi.withScope(a,ids,q,chosen->BatchMenu.value(a,chosen,value,null,done));
                         return true;
                     });
         }
         if("album".equals(q.mode))menu.add(6,44,48,"移出当前相册");
-        if(!groupedMode)menu.add(3,2,22,"设置自定义排序").setEnabled(hasAny);
+        if(!groupedMode&&shuffle==null)menu.add(3,2,22,"设置自定义排序").setEnabled(hasAny);
         if(hasCover)menu.add(3,6,23,coverLabel(q)).setEnabled(single);
         if(!"offline".equals(q.filter)&&!"trash".equals(q.filter)&&!"videos".equals(q.filter)){
             menu.add(4,10,30,"移入加密保险箱").setEnabled(hasAny);
         }
         StackSelection.Targets stacks=StackUi.targets(ids);
-        boolean stackGrid="stack".equals(q.mode);
+        boolean stackGrid=shuffle==null&&"stack".equals(q.mode);
         long viewedStack=0;
-        if(single&&!stackGrid&&q.canFoldStacks()){
+        if(single&&ids instanceof ShuffleGrant grant)viewedStack=grant.stack(ids.get(0));
+        else if(single&&!stackGrid&&q.canFoldStacks()){
             Models.MediaItem selected=library.getMedia(ids.get(0));
             if(selected!=null)viewedStack=selected.stackId;
         }
@@ -135,8 +157,8 @@ final class SelectionActions {
             if(single)menu.add(5,45,5,"设为主图");
             menu.add(5,46,6,"移出此版本组");
         }else{
-            if(options.target!=null)menu.add(5,50,8,R.string.similar_unstack);
-            else if(options.images>=2){
+            if(options.target!=null&&(shuffle==null||!shuffle.folded()))menu.add(5,50,8,R.string.similar_unstack);
+            else if(options.target==null&&options.images>=2){
                 boolean similar="similarClusters".equals(q.mode);
                 if(options.sameDirectory)menu.add(5,40,4,similar?"合并为版本堆叠":"堆叠为版本组");
                 else if(!"hidden".equals(q.filter)&&!options.canRestore&&options.images==ids.size())
@@ -144,9 +166,9 @@ final class SelectionActions {
             }
             if(viewedStack>0){
                 menu.add(5,45,5,"设为主图");
-                menu.add(5,41,6,"查看版本组");
+                if(shuffle==null||!"stack".equals(q.mode))menu.add(5,41,6,"查看版本组");
             }
-            if(stacks!=null&&!q.similarClusters()){
+            if((stacks!=null&&!q.similarClusters())||(shuffle!=null&&shuffle.folded())){
                 menu.add(5,42,7,"逐组快选主图");
                 menu.add(6,43,47,R.string.stack_dissolve);
             }
@@ -155,6 +177,7 @@ final class SelectionActions {
         popup.setOnMenuItemClickListener(item->{
             if(item.hasSubMenu())return false;
             int n=item.getItemId();
+            if(shuffle!=null){shuffle.action((ShuffleGrant)ids,n,options.target);return true;}
             switch(n){
                 case 50:StackUi.removeMembers(a,ids,q,options.target,done);break;
                 case 48:OriginUi.batch(a,ids,q,done);break;
@@ -166,16 +189,7 @@ final class SelectionActions {
                 case 45:StackUi.cover(a,stackGrid?q.id:openStack,ids.get(0),q,done);break;
                 case 46:StackUi.remove(a,ids,q,done);break;
                 case 2:CustomOrder.show(a,q,ids,done);break;
-                case 6:CategoryCovers.current(a,q,ids.get(0),done);break;
-                case 7:if(single)MediaDetails.show(a,ids.get(0),q);else details(a,ids);break;
-                case 8:
-                    Models.MediaItem media=library.getMedia(ids.get(0));
-                    if(media!=null){
-                        LibraryQuery folder=new LibraryQuery();
-                        folder.mode="folder";folder.folder=media.volume+"|"+FolderUtils.normalize(media.relativePath);
-                        a.startActivity(new Intent(a,GalleryActivity.class).putExtra("query",folder.json()).putExtra("title",media.relativePath));
-                    }
-                    break;
+                case 6:case 7:case 8:direct(a,q,n,ids,done);break;
                 case 9:a.startActivity(new Intent(a,EditorActivity.class).putExtra("id",ids.get(0)));break;
                 case 1:
                     if(stacks==null)FileActionUi.perform(a,ids,"move");
@@ -187,28 +201,38 @@ final class SelectionActions {
                                 }));
                     }
                     break;
-                default:StackUi.withScope(a,ids,q,chosen->scopedAction(a,q,n,chosen,done));
+                default:StackUi.withScope(a,ids,q,chosen->direct(a,q,n,chosen,done));
             }
             return true;
         });popup.show();
     }
 
-    private static void scopedAction(Activity a,LibraryQuery q,int action,List<Long> ids,Runnable done){
+    static void direct(Activity a,LibraryQuery q,int action,List<Long> ids,Runnable done){
         switch(action){
+            case 6:CategoryCovers.current(a,q,ids.get(0),done);break;
+            case 7:if(ids.size()==1)MediaDetails.show(a,ids.get(0),q);else details(a,ids);break;
+            case 8:
+                Models.MediaItem media=AppDatabase.get(a).getMedia(ids.get(0));
+                if(media!=null){
+                    LibraryQuery folder=new LibraryQuery();
+                    folder.mode="folder";folder.folder=media.volume+"|"+FolderUtils.normalize(media.relativePath);
+                    a.startActivity(new Intent(a,GalleryActivity.class).putExtra("query",folder.json()).putExtra("title",media.relativePath));
+                }
+                break;
             case 0:FileActionUi.perform(a,ids,"copy");break;
             case 4:case 5:metadata(a,ids,action==5,done);break;
             case 10:VaultActivity.fromGallery(a,ids);break;
             case 12:case 13:com.animeshelf.app.hidden.HiddenUi.gallery(a,ids,action==12,done);break;
             case 14:RotateSheet.batch(a,ids,done);break;
             case 44:Ui.confirm(a,"移出当前相册","将解除所选图片与当前相册的关联。",()->
-                    TaskUi.notice(a,"移出相册",p->{AppDatabase.get(a).removeFromAlbum(q.id,ids);return "已移出 "+ids.size()+" 张";},done));
+                    TaskUi.notice(a,"移出相册",p->{ShuffleGrant.require(a,ids);AppDatabase.get(a).removeFromAlbum(q.id,ids);return "已移出 "+ids.size()+" 张";},done));
                 break;
         }
     }
 
     static void metadata(Activity a,List<Long> ids,boolean restore,Runnable done){
         if(!restore){Ui.confirm(a,"保存元数据","将所选图片的图库标注写入 XMP。外部冲突保留供核对。",()->MetadataSave.start(a,ids,false));return;}
-        List<Long> approved=List.copyOf(new LinkedHashSet<>(ids));
+        List<Long> approved=ids instanceof ShuffleGrant?ids:List.copyOf(new LinkedHashSet<>(ids));
         long epoch=AppDatabase.get(a).fileEpoch();
         Ui.confirmDanger(a,"还原磁盘上的元数据","将按磁盘 XMP 还原所选 "+approved.size()+" 项的标签、评分和收藏。"
                 +"\n\n没有外部 XMP 的项目会清空这三项，未保存的修改将丢失。读取失败的项目保留原标注。暂停后可在「元数据任务」继续还原。",()->{
@@ -222,6 +246,7 @@ final class SelectionActions {
                 try{
                     synchronized(SidecarManager.LOCK){
                         if(batch.db.fileEpoch()!=epoch)throw new IllegalStateException("图库已更换，请重新选择图片");
+                        ShuffleGrant.require(context,approved);
                         run=batch.createRestore(approved);
                     }
                     run=batch.run(run.id,new MetadataWriteBatch.Progress(){
@@ -245,8 +270,16 @@ final class SelectionActions {
             },ignored->done.run());
         });
     }
-    static void details(Activity a,List<Long> ids){if(ids.size()==1){MediaDetails.show(a,ids.get(0));return;}TaskUi.load(a,"详情",()->{AppDatabase db=AppDatabase.get(a);List<Models.MediaItem> rows=new ArrayList<>();for(long id:ids){Models.MediaItem m=db.getMedia(id);if(m!=null)rows.add(m);}return rows;},rows->{
+    static void details(Activity a,List<Long> ids){if(ids.size()==1){MediaDetails.show(a,ids.get(0));return;}
+        if(ids instanceof ShuffleGrant grant){
+            TaskUi.loadRead(a,"详情",grant::totalBytes,bytes->showDetails(a,"所选图片："+grant.size()+" 张\n总大小："+Ui.size(bytes)));
+            return;
+        }
+        TaskUi.load(a,"详情",()->{AppDatabase db=AppDatabase.get(a);List<Models.MediaItem> rows=new ArrayList<>();for(long id:ids){Models.MediaItem m=db.getMedia(id);if(m!=null)rows.add(m);}return rows;},rows->{
         long size=0;for(Models.MediaItem m:rows)size+=m.size;String message="所选图片："+rows.size()+" 张\n总大小："+Ui.size(size);if(rows.size()==1){Models.MediaItem m=rows.get(0);message="文件："+m.name+"\n尺寸："+m.width+" × "+m.height+"\n大小："+Ui.size(m.size)+"\n修改时间："+Ui.date(m.dateModified)+"\n路径："+m.path+"\n评分："+m.rating+" · 收藏："+(m.favorite?"是":"否");}
-        AlertDialog dialog=new GalleryDialogBuilder(a).setTitle("详情").setMessage(message).setPositiveButton("关闭",null).show();TextView text=dialog.findViewById(android.R.id.message);if(text!=null){text.setLineSpacing(Ui.dp(a,3),1.08f);text.setTextIsSelectable(true);}
+        showDetails(a,message);
     });}
+    private static void showDetails(Activity a,String message){
+        AlertDialog dialog=new GalleryDialogBuilder(a).setTitle("详情").setMessage(message).setPositiveButton("关闭",null).show();TextView text=dialog.findViewById(android.R.id.message);if(text!=null){text.setLineSpacing(Ui.dp(a,3),1.08f);text.setTextIsSelectable(true);}
+    }
 }

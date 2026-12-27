@@ -34,10 +34,12 @@ public final class RenameDialog {
     }
 
     public static void show(Activity a, List<Long> selected) {
-        List<Long> ids = new ArrayList<>(new LinkedHashSet<>(selected));
+        List<Long> ids = selected instanceof com.animeshelf.app.ShuffleGrant ? selected : new ArrayList<>(new LinkedHashSet<>(selected));
         if (ids.size() != 1) {
-            a.startActivityForResult(new Intent(a, BatchRenameActivity.class)
-                    .putExtra("selection", SelectionStore.save(a, ids)), BatchRenameActivity.REQUEST);
+            Intent intent = new Intent(a, BatchRenameActivity.class);
+            if (ids instanceof com.animeshelf.app.ShuffleGrant) com.animeshelf.app.ShuffleGrant.attach(intent, ids);
+            else intent.putExtra("selection", SelectionStore.save(a, ids));
+            a.startActivityForResult(intent, BatchRenameActivity.REQUEST);
             return;
         }
         TaskUi.load(a, "读取文件名", () -> AppDatabase.get(a).getMedia(ids.get(0)), m -> {
@@ -66,7 +68,10 @@ public final class RenameDialog {
                         a.runOnUiThread(() -> {
                             if (a.isDestroyed()) return;
                             d.dismiss();
-                            FileWorkUi.submit(a, "重命名", () -> FileJobs.get(a).createRename(plan), null);
+                            FileWorkUi.submit(a, "重命名", () -> {
+                                com.animeshelf.app.ShuffleGrant.require(a, ids);
+                                return FileJobs.get(a).createRename(plan);
+                            }, null);
                         });
                     } catch (Exception e) {
                         a.runOnUiThread(() -> {

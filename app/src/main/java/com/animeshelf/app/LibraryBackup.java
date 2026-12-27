@@ -1324,6 +1324,7 @@ public final class LibraryBackup {
                     TagCatalogCache.invalidate();
                     FolderStatsCache.invalidate();
                     AlbumRules.invalidateCache();
+                    ShuffleSettings.bindLegacy(library);
                     nextEpoch=library.stageFileEpoch(db);
                     db.setTransactionSuccessful();
                 }finally{db.endTransaction();}
@@ -1336,6 +1337,7 @@ public final class LibraryBackup {
             restorePreferences(c,backup,"viewer");
             c.getSharedPreferences("folderPositions",0).edit().clear().apply();
             c.getSharedPreferences("browseState",0).edit().clear().apply();
+            ShuffleSettings.libraryReplaced(library);
             if(backup.has("assistPreferences"))restorePreferences(c,backup,"assistPreferences","assist");
             if(backup.has("recommendationSort")){
                 int sort=backup.optInt("recommendationSort",AssistRank.SORT_CONFIDENCE);

@@ -15,7 +15,8 @@ import java.util.function.Consumer;
 
 /** Draft-only range editor. The grid owns the single publication point for a new draw. */
 final class ShuffleScopePanel {
-    private final ShuffleGridActivity host;
+    private final BaseGalleryActivity host;
+    private final ShuffleGridController owner;
     private final SearchStyle ui;
     private final ShuffleSettings original;
     private final boolean home,locked,invalid;
@@ -28,12 +29,13 @@ final class ShuffleScopePanel {
     private long album,tag,group;
     private boolean smart;
 
-    ShuffleScopePanel(ShuffleGridActivity host,boolean home,boolean invalid){
-        this.host=host;
+    ShuffleScopePanel(ShuffleGridController owner,boolean home,boolean invalid){
+        this.owner=owner;
+        host=owner.activity;
         this.home=home;
         this.invalid=invalid;
         ui=new SearchStyle(host);
-        var session=host.session;
+        var session=owner.session;
         var source=session.round.source();
         original=ShuffleSettings.of(session.round);
         locked=source.favoritesOnly();
@@ -89,10 +91,18 @@ final class ShuffleScopePanel {
             if(!active())return;
             var next=draft();
             close();
-            host.applyRange(next);
+            owner.applyRange(next);
         });
+        if(host.getResources().getConfiguration().screenWidthDp<=360
+                &&host.getResources().getConfiguration().fontScale>1.2f){
+            for(int i=0;i<actions.getChildCount();i++){
+                var button=(Button)actions.getChildAt(i);
+                button.setTextSize(13);
+                button.setPaddingRelative(ui.dp(6),0,ui.dp(6),0);
+            }
+        }
         root.addView(actions);
-        render();
+        buildFields();
     }
 
     void show(){dialog.show();ui.centeredPanel(dialog);}
@@ -100,7 +110,7 @@ final class ShuffleScopePanel {
         dialog.dismiss();
         if(child!=null)child.dismiss();
     }
-    private boolean active(){return dialog.isShowing()&&host.canSeek()&&host.session.current(host);}
+    private boolean active(){return dialog.isShowing()&&owner.canSeek()&&owner.session.current(host);}
 
     private ShuffleSettings draft(){
         var opts=original.options();
@@ -115,58 +125,91 @@ final class ShuffleScopePanel {
         render();
     }
 
-    private void render(){
-        fields.removeAllViews();
+    private android.widget.RadioButton all,only;
+    private ScopeRow folderRow,albumRow,tagRow,groupRow;
+    private void buildFields(){
         var modes=new SearchWrap(host);
         modes.setPadding(0,0,0,ui.dp(5));
         fields.addView(modes);
-        if(!locked)mode(modes,home?"全部媒体":"原范围",false);
-        mode(modes,locked?"仅收藏夹":"只看收藏",true);
-        row("folder","文件夹",folderName.isEmpty()?"":folderName+"（含子目录）",
-                ()->pickTree(true),()->folder=folderName="");
-        row("album","相册",albumName,()->pickTree(false),()->{album=0;smart=false;albumName="";});
-        row("tag","标签",tagName,this::pickTag,()->{tag=0;tagName="";});
-        row("collection","标签组",groupName,this::pickGroup,()->{group=0;groupName="";});
+        if(!locked)all=mode(modes,home?"全部媒体":"原范围",false);
+        only=mode(modes,locked?"仅收藏夹":"只看收藏",true);
+        SearchStyle.radioGroup(modes,"收藏范围");
+        folderRow=new ScopeRow("folder","文件夹",()->pickTree(true),()->folder=folderName="");
+        albumRow=new ScopeRow("album","相册",()->pickTree(false),()->{album=0;smart=false;albumName="";});
+        tagRow=new ScopeRow("tag","标签",this::pickTag,()->{tag=0;tagName="";});
+        groupRow=new ScopeRow("collection","标签组",this::pickGroup,()->{group=0;groupName="";});
+        render();
+    }
+    private void render(){
+        if(all!=null&&all.isSelected()==favorites)ActionStyle.similarFilter(all,!favorites);
+        if(only.isSelected()!=favorites)ActionStyle.similarFilter(only,favorites);
+        folderRow.update(folderName.isEmpty()?"":folderName+"（含子目录）");
+        albumRow.update(albumName);
+        tagRow.update(tagName);
+        groupRow.update(groupName);
         submit.setEnabled(invalid||!original.equals(draft()));
         submit.setAlpha(submit.isEnabled()?1f:.45f);
     }
-    private void mode(SearchWrap parent,String title,boolean value){
-        var chip=ui.action(parent,title,()->{favorites=value;render();});
-        ui.tool(chip,value?"heart":"photos",value==favorites);
-        chip.setSelected(value==favorites);
+    private android.widget.RadioButton mode(SearchWrap parent,String title,boolean value){
+        var chip=new android.widget.RadioButton(host);
+        chip.setText(title);
+        ActionStyle.similarFilter(chip,value==favorites);
+        chip.setOnClickListener(v->{
+            if(locked||value==favorites)return;
+            favorites=value;
+            render();
+        });
         if(locked)chip.setClickable(false);
+        parent.addView(chip,Ui.lp(-2,-2));
+        return chip;
     }
 
-    private void row(String glyph,String label,String value,Runnable select,Runnable clear){
-        boolean chosen=!value.isEmpty();
-        var line=ui.row();
-        var lp=Ui.lp(-1,-2);
-        lp.topMargin=ui.dp(6);
-        fields.addView(line,lp);
-        ui.surface(line,chosen?ui.tint:ui.field,5,chosen?ui.accent:ui.rule);
-        var target=ui.row();
-        target.setMinimumHeight(ui.dp(44));
-        target.setGravity(Gravity.CENTER_VERTICAL);
-        line.addView(target,Ui.lp(0,-2,1));
-        target.addView(ui.glyph(glyph,chosen?ui.accent:ui.muted,17,38));
-        var key=ui.text(label,14,ui.ink,true);
-        key.setMinWidth(Math.round(key.getPaint().measureText("文件夹"))+ui.dp(10));
-        target.addView(key);
-        var text=ui.text(chosen?value:"不限",13,chosen?ui.accent:ui.muted,false);
-        text.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
-        text.setPaddingRelative(0,ui.dp(7),chosen?0:ui.dp(4),ui.dp(7));
-        text.setSingleLine();
-        text.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        target.addView(text,Ui.lp(0,-2,1));
-        target.setContentDescription(label+"，"+text.getText());
-        target.setFocusable(true);
-        target.setOnClickListener(v->{if(active()&&!reading)select.run();});
-        target.setOnLongClickListener(v->{Ui.toast(host,label+" · "+text.getText());return true;});
-        if(chosen)ui.icon(line,"close","清除"+label,ui.muted,16,38,()->{clear.run();render();});
-        else {
-            var arrow=ui.glyph("left",ui.muted,14,28);
+    private final class ScopeRow {
+        final LinearLayout line=ui.row(),target=ui.row();
+        final TextView text=ui.text("",13,ui.muted,false);
+        final android.widget.ImageView icon,arrow;
+        final View clear;
+        final String label;
+        String shown;
+
+        ScopeRow(String glyph,String label,Runnable select,Runnable reset){
+            this.label=label;
+            var lp=Ui.lp(-1,-2);
+            lp.topMargin=ui.dp(6);
+            fields.addView(line,lp);
+            target.setMinimumHeight(ui.dp(44));
+            target.setGravity(Gravity.CENTER_VERTICAL);
+            line.addView(target,Ui.lp(0,-2,1));
+            icon=ui.glyph(glyph,ui.muted,17,38);
+            target.addView(icon);
+            var key=ui.text(label,14,ui.ink,true);
+            key.setMinWidth(Math.round(key.getPaint().measureText("文件夹"))+ui.dp(10));
+            target.addView(key);
+            text.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+            text.setSingleLine();
+            text.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            target.addView(text,Ui.lp(0,-2,1));
+            target.setFocusable(true);
+            target.setOnClickListener(v->{if(active()&&!reading)select.run();});
+            target.setOnLongClickListener(v->{Ui.toast(host,label+" · "+text.getText());return true;});
+            clear=ui.icon(line,"close","清除"+label,ui.muted,16,38,()->{reset.run();render();});
+            arrow=ui.glyph("left",ui.muted,14,28);
             arrow.setRotation(180);
             target.addView(arrow);
+        }
+
+        void update(String value){
+            if(value.equals(shown))return;
+            shown=value;
+            boolean chosen=!value.isEmpty();
+            ui.surface(line,chosen?ui.tint:ui.field,5,chosen?ui.accent:ui.rule);
+            icon.setColorFilter(chosen?ui.accent:ui.muted);
+            text.setText(chosen?value:"不限");
+            text.setTextColor(chosen?ui.accent:ui.muted);
+            text.setPaddingRelative(0,ui.dp(7),chosen?0:ui.dp(4),ui.dp(7));
+            target.setContentDescription(label+"，"+text.getText());
+            arrow.setVisibility(chosen?View.GONE:View.VISIBLE);
+            clear.setVisibility(chosen?View.VISIBLE:View.GONE);
         }
     }
 

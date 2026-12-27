@@ -13,7 +13,7 @@ public final class TrashUi {
     }
 
     static void confirm(Activity activity,List<Long> selection,Boolean whole){
-        List<Long> ids=new ArrayList<>(new LinkedHashSet<>(selection));if(ids.isEmpty()){Ui.toast(activity,"请先选择图片");return;}
+        List<Long> ids=selection instanceof ShuffleGrant?selection:new ArrayList<>(new LinkedHashSet<>(selection));if(ids.isEmpty()){Ui.toast(activity,"请先选择图片");return;}
         AppDatabase db=AppDatabase.get(activity);
         SelectionUi.check(activity,ids,()->inspect(db,ids),state->confirmChecked(activity,db,ids,state,whole));
     }
@@ -33,6 +33,10 @@ public final class TrashUi {
     }
 
     private static void confirmChecked(Activity activity,AppDatabase db,List<Long> ids,State state,Boolean whole){
+        if(ids instanceof ShuffleGrant&&(state.offline>0||state.trashed>0)){
+            Ui.toast(activity,"所选图片已变化，请重新选择");
+            return;
+        }
         int offline=state.offline,trashed=state.trashed;
         if(offline>0&&offline<ids.size()){Ui.toast(activity,"请分别处理离线记录和可用媒体");return;}
         if(offline==ids.size()){
@@ -73,7 +77,10 @@ public final class TrashUi {
         FileWorkUi.StartNotice notice=ids.size()>=FileJobs.BULK_THRESHOLD
                 ?FileWorkUi.StartNotice.SUBMITTED:FileWorkUi.StartNotice.NONE;
         FileWorkUi.submit(activity,"删除",notice,
-                ()->FileJobs.get(activity).create(operation,ids,null),
+                () -> {
+                    ShuffleGrant.require(activity,ids);
+                    return FileJobs.get(activity).create(operation,ids,null);
+                },
                 ()->BaseGalleryActivity.clearSubmittedSelection(activity,ids));
     }
     public static void restore(Activity a,List<Long> selection){List<Long> ids=new ArrayList<>(selection);if(ids.isEmpty())return;Ui.confirm(a,"恢复所选图片","将恢复 "+ids.size()+" 张图片及其 XMP 到原文件夹，同名冲突不会覆盖。",()->FileWorkUi.submit(a,"恢复",()->FileJobs.get(a).create("RESTORE",ids,null),()->BaseGalleryActivity.clearSubmittedSelection(a,ids)));}

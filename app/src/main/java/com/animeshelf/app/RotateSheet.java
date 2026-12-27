@@ -199,8 +199,11 @@ final class RotateSheet {
 
     private static void rotateBatch(Activity activity, List<Long> ids, ImageOrientation operation, Runnable updated) {
         Context context = activity.getApplicationContext();
-        List<Long> selected = new ArrayList<>(ids);
+        List<Long> selected = ids instanceof ShuffleGrant ? ids : new ArrayList<>(ids);
         TaskUi.run(activity, "批量旋转",
-                progress -> ImageTransformEngine.rotateBatch(context, selected, operation, progress), updated);
+                progress -> {
+                    ShuffleGrant.require(context, selected);
+                    return ImageTransformEngine.rotateBatch(context, selected, operation, progress);
+                }, updated);
     }
 }

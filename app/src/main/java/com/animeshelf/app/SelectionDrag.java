@@ -6,6 +6,12 @@ import com.animeshelf.app.grid.MediaRecyclerView;
 import java.util.*;
 
 public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler {
+    /** The same pointer/edge-scroll gesture can target a grid with its own ordered index. */
+    interface Positions {
+        boolean begin(int position,long previous);
+        boolean extend(int position);
+        void finish();
+    }
     static final int EDGE_ZONE_DP = 96;
     static final float MIN_SPEED_DP_PER_SEC = 180f;
     static final float MAX_SPEED_DP_PER_SEC = 1720f;
@@ -17,6 +23,7 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
     final MediaRecyclerView grid;
     final MediaAdapter adapter;
     final Runnable changed;
+    private final Positions positions;
     final Handler handler = new Handler(Looper.getMainLooper());
     RangeSelection<Long> range;
     private PagedGrid.IndexedRange indexedRange;
@@ -29,6 +36,11 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
     private float scrollRemainderPx;
 
     public SelectionDrag(MediaRecyclerView view, MediaAdapter data, Runnable onChange) {
+        this(view,data,onChange,null);
+    }
+
+    SelectionDrag(MediaRecyclerView view,MediaAdapter data,Runnable onChange,Positions positions) {
+        this.positions=positions;
         grid = view;
         adapter = data;
         changed = onChange;
@@ -85,7 +97,7 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
         if (event.getActionMasked() == MotionEvent.ACTION_UP || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
             if (lastId > 0) anchor = lastId;
             finishDrag();
-            if (adapter.getSelected().isEmpty()) {
+            if (positions==null && adapter.getSelected().isEmpty()) {
                 adapter.setSelectionMode(false);
                 changed.run();
             }
@@ -94,6 +106,7 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
     }
 
     private void finishDrag() {
+        if (active && positions!=null) positions.finish();
         if (active && grid.getParent() != null) grid.getParent().requestDisallowInterceptTouchEvent(false);
         if (active) grid.setPressed(false);
         active = false;
@@ -140,7 +153,13 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
     public void begin(int position) {
         if (position < 0 || position >= adapter.getCount()) return;
         long id = adapter.getItem(position).id;
-        long previous = adapter.isSelectionMode() && !adapter.getSelected().isEmpty() ? anchor : -1;
+        long previous = adapter.isSelectionMode() && (positions!=null||!adapter.getSelected().isEmpty()) ? anchor : -1;
+        if(positions!=null){
+            if(!positions.begin(position,previous))return;
+            startDrag();
+            move(position);
+            return;
+        }
         boolean select = !adapter.isSelected(id);
         PagedGrid pager = pagedGrid();
         indexedRange = pager == null ? null : pager.startRange(id, previous, adapter.getSelected(), select);
@@ -150,12 +169,16 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
             range = new RangeSelection<>(visible, adapter.getSelected(), start < 0 ? position : start, select);
         }
         adapter.setSelectionMode(true);
+        startDrag();
+        move(position);
+    }
+
+    private void startDrag(){
         active = true;
         lastId = -1;
         stopAutoScroll();
         if (grid.getParent() != null) grid.getParent().requestDisallowInterceptTouchEvent(true);
         Haptics.perform(grid, HapticFeedbackConstants.LONG_PRESS);
-        move(position);
     }
 
     public void tapped(int position) {
@@ -210,6 +233,12 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
         if (position < 0 || position >= adapter.getCount()) return;
         long id = adapter.getItem(position).id;
         if (id == lastId && lastId > 0) return;
+        if(positions!=null){
+            if(!positions.extend(position)){ finishDrag();return; }
+            lastId=id;
+            changed.run();
+            return;
+        }
         if (indexedRange != null) {
             PagedGrid pager = pagedGrid();
             if (pager == null || !pager.currentRange(indexedRange)) {

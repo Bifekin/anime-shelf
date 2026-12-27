@@ -195,9 +195,9 @@ public class SettingsLayoutTest {
                 settle();
                 View shortcut=home.get().findViewById(R.id.navTabShuffle);
                 shortcut.performClick();
-                var intent=Shadows.shadowOf(home.get()).getNextStartedActivity();
-                assertEquals(ShuffleGridActivity.class.getName(),intent.getComponent().getClassName());
-                assertFalse(shortcut.isSelected());
+                assertNull(Shadows.shadowOf(home.get()).getNextStartedActivity());
+                assertTrue(shortcut.isSelected());
+                assertNotNull(home.get().shuffle);
                 assertEquals(1,LibraryQuery.pendingHomeCount(f.db));
                 ActivitySmokeTest.choose(home.get(),R.id.navigationPending);
                 assertEquals("pending",org.robolectric.util.ReflectionHelpers.getField(home.get(),"filter"));

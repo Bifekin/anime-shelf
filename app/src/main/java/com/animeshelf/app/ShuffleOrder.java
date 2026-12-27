@@ -2,6 +2,9 @@ package com.animeshelf.app;
 
 import java.util.Arrays;
 import java.util.Random;
+import java.nio.ByteBuffer;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * One in-memory round. Each position has a stable draw and a separately remembered
@@ -16,6 +19,17 @@ final class ShuffleOrder {
     private long[] drawn, shown;
     private int focus;
     private volatile int[] positionByMember;
+    // Only reconciliation/cold decoding can create a non-empty initial overlay.
+    // A viewer may still change shown[] before the frame actually reaches the screen.
+    private Map<Integer,Long> initial=Map.of();
+
+    Map<Integer,Long> initialVersions() { return initial; }
+
+    private void initialVersion(int at,long id) {
+        if (id==drawn[at]) return;
+        if (initial.isEmpty()) initial=new HashMap<>();
+        initial.put(at,id);
+    }
 
     ShuffleOrder(long[] ids,long[] stacks,boolean independent,Random random,
                  long[] recentIds,long[] recentStacks,Runnable check) {
@@ -65,7 +79,7 @@ final class ShuffleOrder {
             owner[i]=g+1;
             total++;
             int k=++counts[g];
-            if (picks!=null && (k==1 || random.nextInt(k)==0)) picks[g]=id;
+            if (picks!=null && (k==1 || random!=null && random.nextInt(k)==0)) picks[g]=id;
         }
         stacks=groups==n ? stackKeys : Arrays.copyOf(stackKeys,groups);
         start=groups==n ? counts : Arrays.copyOf(counts,groups+1);
@@ -170,6 +184,126 @@ final class ShuffleOrder {
         if (a==b) return;
         long id=drawn[a]; drawn[a]=drawn[b]; drawn[b]=id;
         int g=group[a]; group[a]=group[b]; group[b]=g;
+    }
+
+    // New matches wait for the next explicit draw. Existing legal members
+    // retain their exact order, even if the catalog now contains extra rows.
+    boolean survives(ShuffleSource.Rows live,Runnable check){
+        int remaining=members.length;
+        for(int i=0;i<live.ids().length&&remaining>0;i++){
+            if((i&255)==0)check.run();
+            int at=position(live.ids()[i]);
+            if(at>=0){
+                if(stack(at)!=live.stacks()[i])return false;
+                remaining--;
+            }
+        }
+        return remaining==0;
+    }
+
+    // A singleton is exactly one positive long. A negative draw introduces a
+    // stack ID. Collapsed cards also carry their still-reachable siblings once.
+    // The ordering arrays and member tables are immutable after publication.
+    static final int MAX_MEMBERS=500_000;
+    static final int MAX_BYTES=8+20*MAX_MEMBERS;
+
+    byte[] encode(){
+        long length=8;
+        int live=0;
+        for(int i=0;i<size();i++){
+            int count=independent?1:memberCount(i);
+            live+=count;
+            length+=8L*count+(stack(i)==0?0:independent?8:12);
+        }
+        if(live>MAX_MEMBERS||length>MAX_BYTES)throw new IllegalStateException("顺序过大");
+        ByteBuffer data=ByteBuffer.allocate((int)length);
+        data.putInt(size()).putInt(live);
+        for(int i=0;i<size();i++){
+            long stack=stack(i),id=drawn[i];
+            if(stack==0)data.putLong(id);
+            else{
+                data.putLong(-id).putLong(stack);
+                if(independent)continue;
+                data.putInt(memberCount(i));
+                for(int k=0;k<memberCount(i);k++){
+                    long sibling=member(i,k);
+                    if(sibling!=id)data.putLong(sibling);
+                }
+            }
+        }
+        return data.array();
+    }
+
+    private static void require(boolean ok){
+        if(!ok)throw new IllegalArgumentException("随机顺序记录不完整");
+    }
+
+    static ShuffleOrder decode(byte[] bytes,boolean independent,Runnable check){
+        ByteBuffer data=ByteBuffer.wrap(bytes);
+        require(bytes.length>=8&&bytes.length<=MAX_BYTES);
+        int count=data.getInt(),n=data.getInt();
+        require(n>=0&&n<=MAX_MEMBERS&&count>=0&&count<=n&&(!independent||count==n));
+        require(data.remaining()>=n*8&&data.remaining()<=n*20);
+        long[] ids=new long[n],stacks=new long[n];
+        int next=0;
+        for(int i=0;i<count;i++){
+            if((i&255)==0)check.run();
+            require(next<n&&data.remaining()>=8);
+            long id=data.getLong();
+            require(id!=0&&id!=Long.MIN_VALUE);
+            if(id>0)ids[next++]=id;
+            else{
+                require(data.remaining()>=(independent?8:12));
+                long stack=data.getLong();
+                int size=independent?1:data.getInt();
+                require(stack>0&&size>=1&&size<=n-next&&data.remaining()>=(size-1)*8);
+                ids[next]=-id;
+                stacks[next++]=stack;
+                for(int k=1;k<size;k++){
+                    if((k&255)==0)check.run();
+                    long sibling=data.getLong();
+                    require(sibling>0);
+                    ids[next]=sibling;
+                    stacks[next++]=stack;
+                }
+            }
+        }
+        require(next==n&&!data.hasRemaining());
+        // No RNG. In collapsed mode the first input for a stack is its original
+        // draw. Flat mode must undo grouping before restoring the card order.
+        var result=new ShuffleOrder(ids,stacks,independent,null,null,0,check);
+        require(result.memberTotal()==n&&result.size()==count);
+        if(independent){
+            int[] owners=new int[n];
+            for(int g=0;g<result.stacks.length;g++)
+                Arrays.fill(owners,result.start[g],result.start[g+1],g);
+            for(int i=0;i<n;i++){
+                if((i&255)==0)check.run();
+                result.group[i]=owners[result.slot(ids[i])];
+                result.drawn[i]=ids[i];
+            }
+        }
+        // Membership order follows the ascending ID scan, independent of the
+        // sampled representative or a shuffled set of flat positions.
+        Arrays.fill(result.byId,0);
+        for(int g=0;g<result.stacks.length;g++){
+            if((g&255)==0)check.run();
+            if(result.start[g+1]-result.start[g]>1)
+                Arrays.sort(result.members,result.start[g],result.start[g+1]);
+        }
+        for(int i=0;i<n;i++){
+            if((i&255)==0)check.run();
+            result.byId[probe(result.byId,result.members,result.members[i])]=i+1;
+        }
+        result.shown=result.drawn.clone();
+        result.indexPositions(check);
+        return result;
+    }
+
+    void restoreVersion(int at,long id){
+        require(at>=0&&at<size()&&id>0&&memberIndex(at,id)>=0);
+        initialVersion(at,id);
+        shown[at]=id;
     }
 
     int size() { return drawn.length; }
@@ -313,6 +447,7 @@ final class ShuffleOrder {
             if (i>=chosen && focus<0) focus=count;
             drawn[count]=memberIndex(count,old.drawn[i])>=0 ? old.drawn[i] : members[next];
             shown[count]=memberIndex(count,old.shown[i])>=0 ? old.shown[i] : drawn[count];
+            initialVersion(count,shown[count]);
             count++;
         }
         if (focus<0) focus=count-1;

@@ -73,6 +73,7 @@ final class ShuffleSource {
     ShuffleSource scoped(ShuffleScope range){return new ShuffleSource(this,range);}
     ShuffleScope.Names names(){return names;}
     String preferenceKey(boolean home){return ShuffleSettings.key(query,home);}
+    LibraryQuery entryQuery(){return LibraryQuery.parse(query.json());}
     boolean unavailable(long id) { return unavailable.contains(id); }
 
     // A window, a write preflight and the full-screen viewer get private failure sets.
@@ -138,10 +139,16 @@ final class ShuffleSource {
         return rev;
     }
 
+    static final class EntryGone extends IllegalStateException {
+        EntryGone(){super("原浏览范围已失效，请返回重新选择");}
+    }
+
     private void checkScope(CancellationSignal signal) {
         String key=Long.toString(query.id);
         String sql=switch(query.mode) {
             case "album" -> "SELECT 1 FROM albums WHERE id=? AND is_smart=0";
+            case "smart" -> query.id>0?"SELECT 1 FROM albums WHERE id=? AND is_smart=1":null;
+            case "stack" -> "SELECT 1 FROM media_stacks WHERE id=?";
             case "tag" -> "SELECT 1 FROM tags WHERE id=?";
             case "tagGroup" -> "SELECT 1 FROM tag_groups WHERE id=?";
             case "globalSearch" -> query.rule.startsWith("live:")?null:
@@ -151,7 +158,7 @@ final class ShuffleSource {
         if(sql!=null) {
             if("globalSearch".equals(query.mode)) key=query.rule;
             try(Cursor c=db.getReadableDatabase().rawQuery(sql,new String[]{key},signal)) {
-                if(!c.moveToFirst()) throw stale();
+                if(!c.moveToFirst()) throw new EntryGone();
             }
         }
     }
@@ -167,6 +174,11 @@ final class ShuffleSource {
         return (favorites || favoritesOnly()?" AND m.favorite=1":"")+(min>0?" AND m.rating>="+min:"");
     }
 
+    void describe(CancellationSignal signal){
+        checkScope(signal);
+        names=limits.describe(db,signal);
+    }
+
     Rows read(boolean favorites,int minRating,CancellationSignal signal) {
         return read(favorites,minRating,signal,null);
     }
@@ -175,11 +187,10 @@ final class ShuffleSource {
     // for undo. The viewer checks that same photo again before publishing the page.
     Rows read(boolean favorites,int minRating,CancellationSignal signal,Models.MediaItem verifiedCurrent) {
         var stamp=revision(signal);
-        checkScope(signal);
+        describe(signal);
         var q=worker(signal);
         // Compile the actual scope once. No GROUP BY cover, view sort, pager token or LIMIT on the sample.
         q.foldStacks=true;
-        names=limits.describe(db,signal);
         SmartRule.Sql scope=limits.and(db,q.where(db),false,signal);
         boolean simple=limits.empty() && "filter".equals(q.mode) && q.text.isEmpty() && q.filename.isEmpty();
         String from="album".equals(q.mode) || "tag".equals(q.mode)?"media m NOT INDEXED":GlobalSearch.mediaSource(scope);

@@ -43,44 +43,7 @@
         android:clipChildren="false"
         android:clipToPadding="false">
 
-        <com.animeshelf.app.PullScanLayout
-            android:layout_width="match_parent"
-            android:layout_height="match_parent">
-
-            <com.animeshelf.app.grid.MediaRecyclerView
-                android:id="@+id/grid"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:clipToPadding="false"
-                android:padding="2dp" />
-
-            <LinearLayout
-                android:id="@+id/empty"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:gravity="center"
-                android:orientation="vertical"
-                android:padding="32dp"
-                android:visibility="gone">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:textColor="@color/text"
-                    android:textSize="18sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/emptyHint"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:gravity="center"
-                    android:text="@string/gallery_empty_scan_hint"
-                    android:textColor="@color/muted"
-                    android:textSize="13sp" />
-            </LinearLayout>
-        </com.animeshelf.app.PullScanLayout>
+        <include layout="@layout/gallery_grid" />
 
         <LinearLayout
             android:id="@+id/selectionBar"

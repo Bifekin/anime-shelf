@@ -210,7 +210,11 @@ final class VaultTransferCoordinator {
         if (state.gallerySelection != null && !opened.fallback()) {
             String token = state.gallerySelection;
             state.gallerySelection = null;
-            work(() -> VaultSources.gallery(activity, SelectionStore.read(activity, token)), dialogs::review);
+            var grant=state.shuffleGrant;
+            work(() -> {
+                if(grant!=null)grant.verify(activity);
+                return VaultSources.gallery(activity,grant!=null?grant:SelectionStore.read(activity,token));
+            }, dialogs::review);
         }
     }
 
@@ -218,6 +222,7 @@ final class VaultTransferCoordinator {
         VaultRepository current = activity.currentVault();
         if(current!=null)work(progress->{
             try{
+                verifyGallerySelection(sources);
                 int imported=current.importSources(sources,count->progress.accept("已验证并保存 "+count+" / "+sources.size()+" 项"));
                 return "已提交并验证 "+imported+" 项，原文件已保留。";
             }catch(Exception interrupted){
@@ -232,10 +237,18 @@ final class VaultTransferCoordinator {
         });
     }
 
+    private void verifyGallerySelection(List<VaultRepository.Source> sources){
+        if(sources.stream().anyMatch(s->s.galleryUri!=null)&&state.shuffleGrant!=null)
+            state.shuffleGrant.verify(activity);
+    }
+
     void moveSources(List<VaultRepository.Source> sources) {
         VaultRepository current = activity.currentVault();
         if (current == null) return;
-        work(() -> FileJobs.get(activity).createVault(current, sources), task -> {
+        work(() -> {
+            verifyGallerySelection(sources);
+            return FileJobs.get(activity).createVault(current, sources);
+        }, task -> {
             try { launchMove(task, current); }
             catch (RuntimeException failure) {
                 dialogs.message("无法启动移入任务", "可到文件任务中选择继续，再次解锁保险箱。");

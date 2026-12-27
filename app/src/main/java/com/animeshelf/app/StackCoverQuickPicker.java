@@ -41,6 +41,23 @@ final class StackCoverQuickPicker {
                 });
     }
 
+    private ShuffleGrant grant;
+    static void show(Activity owner,List<Long> stacks,LibraryQuery query,ShuffleGrant grant){
+        TaskUi.loadRead(owner,"读取版本组",()->{
+            var groups=new StackRepository(AppDatabase.get(owner)).groups(stacks,query);
+            if(groups.size()!=stacks.size())throw ShuffleSelection.Batch.changed();
+            var approved=new java.util.HashSet<>(grant);
+            for(var group:groups)for(var item:group.images())
+                if(!approved.contains(item.id))throw ShuffleGrant.incomplete();
+            grant.verify(owner);
+            return groups;
+        },groups->{
+            var picker=new StackCoverQuickPicker(owner,query,groups);
+            picker.grant=grant;
+            picker.show();
+        });
+    }
+
     private StackCoverQuickPicker(Activity owner,LibraryQuery query,List<StackRepository.VersionGroup> groups){
         this.owner=owner;
         this.query=query;
@@ -226,6 +243,7 @@ final class StackCoverQuickPicker {
         if(pending.isEmpty())return;
         Map<Long,Long> changes=Map.copyOf(pending);
         TaskUi.load(owner,"保存主图",()->{
+            if(grant!=null)grant.verify(owner);
             new StackRepository(AppDatabase.get(owner)).covers(changes,query);
             StackRepository.changed(owner);
             return changes.size();

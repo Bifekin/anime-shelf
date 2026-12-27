@@ -56,7 +56,8 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
         Ui.prepare(this);
         super.onCreate(state);
         try {
-            ids = SelectionStore.read(this, getIntent().getStringExtra("selection"));
+            var grant = com.animeshelf.app.ShuffleGrant.claim(this);
+            ids = grant != null ? grant : SelectionStore.read(this, getIntent().getStringExtra("selection"));
             if (ids.isEmpty()) throw new Exception("请先选择图片");
         } catch (Exception e) {
             Ui.toast(this, SidecarManager.message(e));
@@ -470,7 +471,10 @@ public final class BatchRenameActivity extends BaseGalleryActivity {
                 .setTitle("重命名预览 · " + plan.entries.size() + " 张")
                 .setView(container)
                 .setPositiveButton("确认重命名", (d, n) -> FileWorkUi.submit(this, "重命名",
-                        () -> FileJobs.get(this).createRename(plan), () -> {
+                        () -> {
+                            com.animeshelf.app.ShuffleGrant.require(this, ids);
+                            return FileJobs.get(this).createRename(plan);
+                        }, () -> {
                             setResult(RESULT_OK);
                             finish();
                         }))

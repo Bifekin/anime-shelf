@@ -26,27 +26,40 @@ import static org.junit.Assert.*;
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class ShuffleGridTest {
-    private final LibraryDatabaseTest f=new LibraryDatabaseTest();
+    final LibraryDatabaseTest f=new LibraryDatabaseTest();
 
     @Before public void init() throws Exception {
         f.setup();
         ShuffleHistory.invalidate();
         f.context.getSharedPreferences("browseState",0).edit().clear().commit();
+        ShuffleMemoryTest.clear(f.db);
         f.context.getSharedPreferences("viewer",0).edit().clear().putBoolean("filmstrip",true).commit();
         f.context.getSharedPreferences("display",0).edit().putBoolean("advanceRating",false).commit();
     }
-    @After public void cleanup() { ShuffleHistory.invalidate(); f.close(); }
+    @After public void cleanup() { ShuffleHistory.invalidate(); ShuffleMemoryTest.drain(); f.close(); }
     private ActivityController<ShuffleGridActivity> openScope(LibraryQuery source){
         try(var entry=Robolectric.buildActivity(Activity.class).setup()){
-            if(source==null)ShuffleGridActivity.openHome(entry.get());
-            else ShuffleGridActivity.open(entry.get(),source,"原相册");
+            assertNotNull(source);
+            ShuffleGridActivity.open(entry.get(),source,"原相册");
             Intent launch=Shadows.shadowOf(entry.get()).getNextStartedActivity();
             assertEquals(source==null,(launch.getFlags()&Intent.FLAG_ACTIVITY_NO_ANIMATION)!=0);
             return Robolectric.buildActivity(ShuffleGridActivity.class,launch).setup();
         }
     }
-    private static View rangePanel(ShuffleGridActivity a){
-        assertTrue(a.findViewById(R.id.btnSelect).performClick());
+    private ActivityController<MainActivity> home(){
+        var host=Robolectric.buildActivity(MainActivity.class,new Intent(f.context,MainActivity.class).putExtra("section",3)).setup();
+        assertTrue(host.get().findViewById(R.id.navTabShuffle).performClick());
+        assertNull(Shadows.shadowOf(host.get()).getNextStartedActivity());
+        return host;
+    }
+    static void steady(ShuffleGridController c)throws Exception{
+        await(()->!c.loading()&&c.interactive());
+        GalleryInteractionTest.layout(c.activity.findViewById(android.R.id.content),360,800);
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50));
+        await(()->!c.loading()&&c.interactive());
+    }
+    static View rangePanel(ShuffleGridController c){
+        assertTrue(c.activity.findViewById(c.state.home?R.id.topBadge:R.id.btnSelect).performClick());
         var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
         var menu=popup.getMenu();
         var item=menu.getItem(0);
@@ -64,8 +77,8 @@ public class ShuffleGridTest {
         long tag=f.db.createTag("星空");
         f.db.addTagToMedia(one,tag,"MANUAL",1);
         f.db.setRating(one,5);
-        try(var host=openScope(null)){
-            var a=host.get();
+        try(var host=home()){
+            var a=host.get().shuffle;
             steady(a);
             assertEquals(3,a.session.round.size());
             var root=rangePanel(a);
@@ -95,11 +108,11 @@ public class ShuffleGridTest {
             assertTrue(SettingsLayoutTest.text(root,"取消").performClick());
         }
         try(var other=grid(false)){
-            assertEquals(3,other.get().session.round.size());
+            assertEquals(3,other.get().controller.session.round.size());
         }
         f.db.getWritableDatabase().execSQL("UPDATE tags SET name='星空改名' WHERE id="+tag);
-        try(var host=openScope(null)){
-            var a=host.get();
+        try(var host=home()){
+            var a=host.get().shuffle;
             steady(a);
             assertEquals(new ShuffleSession.Options(true,5,true),a.session.round.options());
             assertEquals(tag,a.session.round.source().limits.tag());
@@ -125,42 +138,42 @@ public class ShuffleGridTest {
         try(var host=openScope(q)){
             var a=host.get();
             steady(a);
-            assertEquals(2,a.pager.totalItems());
-            a.applyRange(prefs);
+            assertEquals(2,a.controller.pager.totalItems());
+            a.controller.applyRange(prefs);
             steady(a);
-            assertEquals(1,a.pager.totalItems());
-            assertEquals(first,a.session.round.order().gridId(0));
+            assertEquals(1,a.controller.pager.totalItems());
+            assertEquals(first,a.controller.session.round.order().gridId(0));
         }
         q.id=other;
         try(var host=openScope(q)){
             steady(host.get());
-            assertEquals(2,host.get().pager.totalItems());
+            assertEquals(2,host.get().controller.pager.totalItems());
         }
         q.id=album;
         q.sort="name";
         try(var host=openScope(q)){
             steady(host.get());
-            assertEquals(prefs,ShuffleSettings.of(host.get().session.round));
-            assertEquals(1,host.get().pager.totalItems());
-            assertEquals(first,host.get().session.round.order().gridId(0));
+            assertEquals(prefs,ShuffleSettings.of(host.get().controller.session.round));
+            assertEquals(1,host.get().controller.pager.totalItems());
+            assertEquals(first,host.get().controller.session.round.order().gridId(0));
         }
         f.db.getWritableDatabase().execSQL("DELETE FROM tags WHERE id="+tag);
         try(var host=openScope(q)){
             var a=host.get();
-            await(()->!a.loading()&&a.canSeek());
-            assertNull(a.pager.page);
+            await(()->!a.controller.loading()&&a.controller.canSeek());
+            assertNull(a.controller.pager.page);
             assertNotNull(SettingsLayoutTest.text(a.findViewById(R.id.empty),"上次的浏览范围已失效"));
             assertTrue(SettingsLayoutTest.text(a.findViewById(R.id.empty),"调整浏览范围").performClick());
             var root=dialog().getWindow().getDecorView();
             assertTrue(SettingsLayoutTest.text(root,"应用并重排").performClick());
             steady(a);
-            assertEquals(2,a.pager.totalItems());
-            assertEquals(-1,a.session.round.order().position(outside));
-            assertFalse(a.session.settings.hasSaved());
+            assertEquals(2,a.controller.pager.totalItems());
+            assertEquals(-1,a.controller.session.round.order().position(outside));
+            assertFalse(a.controller.session.settings.hasSaved());
         }
     }
 
-    private long make(int n,boolean favorite) throws Exception {
+    long make(int n,boolean favorite) throws Exception {
         var m=f.media("sample-"+n+".png");
         Bitmap image=Bitmap.createBitmap(120,148,Bitmap.Config.ARGB_8888);
         int[] colors={0xff527883,0xff656488,0xffb77762,0xff356071,0xff5f748d,0xff7c576c,0xff838159};
@@ -191,7 +204,7 @@ public class ShuffleGridTest {
             return Shadows.shadowOf(a).getNextStartedActivity();
         }
     }
-    private static void await(BooleanSupplier test) throws Exception {
+    static void await(BooleanSupplier test) throws Exception {
         var main=Shadows.shadowOf(Looper.getMainLooper());
         for (int i=0;i<500;i++) {
             main.idleFor(Duration.ofMillis(10));
@@ -208,27 +221,27 @@ public class ShuffleGridTest {
         await(()->((PhotoPager)a.findViewById(R.id.photoPager)).image.getDrawable()!=null);
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40));
     }
-    private static void steady(ShuffleGridActivity a) throws Exception {
-        await(()->a.isFinishing()||!a.loading()&&a.interactive());
+    static void steady(ShuffleGridActivity a) throws Exception {
+        await(()->a.isFinishing()||!a.controller.loading()&&a.controller.interactive());
         assertFalse(a.isFinishing());
         GalleryInteractionTest.layout(a.findViewById(android.R.id.content),360,800);
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40));
-        await(()->!a.loading()&&a.interactive());
+        await(()->!a.controller.loading()&&a.controller.interactive());
         GalleryInteractionTest.layout(a.findViewById(android.R.id.content),360,800);
     }
-    private ActivityController<ShuffleGridActivity> grid(boolean favorites) throws Exception {
+    ActivityController<ShuffleGridActivity> grid(boolean favorites) throws Exception {
         var host=Robolectric.buildActivity(ShuffleGridActivity.class,intent(favorites)).setup();
         steady(host.get());
         return host;
     }
     private static Intent enter(ActivityController<ShuffleGridActivity> host,int index){
         var a=host.get();
-        a.tap(a.pager.page.local(index),false);
+        a.controller.tap(a.controller.pager.page.local(index),false);
         var launch=Shadows.shadowOf(a).getNextStartedActivity();
         assertNotNull(launch);
         assertEquals(ViewerActivity.class.getName(),launch.getComponent().getClassName());
         host.pause().stop();
-        assertNull(a.pager.page);
+        assertNull(a.controller.pager.page);
         return launch;
     }
     private static ActivityController<ViewerActivity> view(ActivityController<ShuffleGridActivity> host,int position)
@@ -256,8 +269,8 @@ public class ShuffleGridTest {
         for(int i=1;i<=360;i++)make(i,false);
         try(var host=grid(false)){
             var a=host.get();
-            var p=a.pager;
-            var o=a.session.round.order();
+            var p=a.controller.pager;
+            var o=a.controller.session.round.order();
             assertEquals(360,p.totalItems());
             assertTrue(p.loadedItems()<300);
             assertEquals(0,ShuffleHistory.snapshot().ids().length);
@@ -268,7 +281,7 @@ public class ShuffleGridTest {
                         +" focus="+p.page.focus+" first="+p.firstVisibleIndex()+" last="+p.lastVisible(),
                         target>=p.firstVisibleIndex()&&target<=p.lastVisible());
                 assertEquals(o.gridId(target),p.adapter.getItem(p.page.local(target)).id);
-                assertSame(o,a.session.round.order());
+                assertSame(o,a.controller.session.round.order());
             }
             var old=p.anchor();
             assertEquals(0,ShuffleHistory.snapshot().ids().length);
@@ -290,7 +303,7 @@ public class ShuffleGridTest {
                 v.finish();
             }
             resume(host);
-            assertSame(o,a.session.round.order());
+            assertSame(o,a.controller.session.round.order());
             assertTrue(p.firstVisibleIndex()<=244&&p.lastVisible()>=244);
             assertEquals(o.gridId(244),ShuffleHistory.snapshot().ids()[0]);
             try(var viewer=view(host,244)){
@@ -300,8 +313,8 @@ public class ShuffleGridTest {
             resume(host);
             host.recreate();
             steady(host.get());
-            assertSame(o,host.get().session.round.order());
-            assertTrue(host.get().pager.lastVisible()>=244);
+            assertSame(o,host.get().controller.session.round.order());
+            assertTrue(host.get().controller.pager.lastVisible()>=244);
         }
     }
 
@@ -312,8 +325,8 @@ public class ShuffleGridTest {
         for(int i=4;i<=26;i++)make(i,true);
         try(var host=grid(true)){
             var a=host.get();
-            var p=a.pager;
-            var order=a.session.round.order();
+            var p=a.controller.pager;
+            var order=a.controller.session.round.order();
             int at=order.position(b);
             p.seek(at);
             steady(a);
@@ -332,7 +345,7 @@ public class ShuffleGridTest {
             panel.dismiss();
             p.seek(at);
             steady(a);
-            a.toggleStack(row);
+            a.controller.toggleStack(row);
             steady(a);
             assertEquals(24,p.totalItems());
             assertEquals(25,p.page.layout.size);
@@ -346,15 +359,15 @@ public class ShuffleGridTest {
                 v.finish();
             }
             resume(host);
-            assertEquals(next,a.session.round.order().gridId(at));
+            assertEquals(next,a.controller.session.round.order().gridId(at));
             assertEquals(at,p.page.layout.expanded);
             a.onBackPressed();
             steady(a);
             assertEquals(next,p.adapter.getItem(p.page.local(at)).id);
-            a.draw(new ShuffleSession.Options(true,0,true));
+            a.controller.draw(new ShuffleSession.Options(true,0,true));
             steady(a);
             assertEquals(25,p.totalItems());
-            var flat=a.session.round.order();
+            var flat=a.controller.session.round.order();
             try(var viewer=view(host,flat.position(b))){
                 var v=viewer.get();
                 assertTrue(v.viewing(b));
@@ -378,22 +391,22 @@ public class ShuffleGridTest {
         for(int i=3;i<=180;i++)make(i,false);
         try(var host=grid(false)){
             var a=host.get();
-            var p=a.pager;
-            var order=a.session.round.order();
+            var p=a.controller.pager;
+            var order=a.controller.session.round.order();
             int pos=order.position(b);
             int far=pos<90?178:0;
             long selected=order.gridId(pos),sibling=selected==b?c:b;
             p.seek(pos);
             steady(a);
-            a.tap(p.page.local(pos),true);
+            a.controller.tap(p.page.local(pos),true);
             assertEquals(View.GONE,a.findViewById(R.id.btnSort).getVisibility());
             assertEquals(View.VISIBLE,a.findViewById(R.id.selectionBar).getVisibility());
             p.seek(far);
             steady(a);
             int adjacent=far==0?1:177;
-            a.tap(p.page.local(far),false);
-            a.tap(p.page.local(adjacent),false);
-            assertEquals("已选 3 张",((TextView)a.findViewById(R.id.title)).getText().toString());
+            a.controller.tap(p.page.local(far),false);
+            a.controller.tap(p.page.local(adjacent),false);
+            assertEquals("3 / 179 ▾",((TextView)a.findViewById(R.id.title)).getText().toString());
             capture(a,"grid-selection");
             f.db.getWritableDatabase().execSQL("UPDATE media SET hidden=1 WHERE id="+selected);
             a.findViewById(R.id.btnFav).performClick();
@@ -415,8 +428,8 @@ public class ShuffleGridTest {
         long tag=f.db.createTag("核对样本");
         try(var host=grid(false)){
             var grid=host.get();
-            grid.tap(0,true);
-            grid.tap(1,false);
+            grid.controller.tap(0,true);
+            grid.controller.tap(1,false);
             grid.findViewById(R.id.btnTag).performClick();
             var owner=Shadows.shadowOf(grid);
             await(()->owner.peekNextStartedActivity()!=null);
@@ -455,17 +468,17 @@ public class ShuffleGridTest {
         new StackRepository(f.db).group(List.of(a,b),null);
         try(var host=grid(true)){
             var grid=host.get();
-            long shown=grid.pager.adapter.getItem(0).id;
+            long shown=grid.controller.pager.adapter.getItem(0).id;
             long other=shown==a?b:a;
-            grid.tap(0,true);
+            grid.controller.tap(0,true);
             grid.findViewById(R.id.btnFav).performClick();
-            await(()->grid.interactive()&&grid.pager.adapter.getItem(0).id==other);
+            await(()->grid.controller.interactive()&&grid.controller.pager.adapter.getItem(0).id==other);
             assertTrue(f.db.getMedia(other).favorite);
             assertFalse(f.db.getMedia(shown).favorite);
-            assertEquals(1,grid.pager.totalItems());
-            assertEquals(1,grid.pager.adapter.getItem(0).stackVisibleCount);
-            assertEquals(-1,grid.session.round.order().position(shown));
-            assertEquals(1,grid.session.number);
+            assertEquals(1,grid.controller.pager.totalItems());
+            assertEquals(1,grid.controller.pager.adapter.getItem(0).stackVisibleCount);
+            assertEquals(-1,grid.controller.session.round.order().position(shown));
+            assertEquals(1,grid.controller.session.number);
         }
     }
 
@@ -475,21 +488,21 @@ public class ShuffleGridTest {
         long album=f.db.createAlbum("收藏集",null,false,null);
         try(var host=grid(false)){
             var a=host.get();
-            long shown=a.pager.adapter.getItem(0).id;
-            a.tap(0,true);
-            a.findViewById(R.id.btnRating).performClick();
-            var ratings=dialog().getListView();
-            ratings.performItemClick(null,5,5);
-            await(()->a.interactive()&&a.pager.adapter.getItem(0).rating==5);
+            long shown=a.controller.pager.adapter.getItem(0).id;
+            a.controller.tap(0,true);
+            assertNotNull(a.findViewById(R.id.btnMoreViewer));
+            assertNull(a.findViewById(R.id.btnRating));
+            a.controller.selection.rating(5);
+            await(()->a.controller.interactive()&&a.controller.pager.adapter.getItem(0).rating==5);
             assertEquals(5,f.db.getMedia(shown).rating);
             assertEquals(0,f.db.getMedia(shown==one?two:one).rating);
-            a.tap(0,true);
+            a.controller.tap(0,true);
             a.findViewById(R.id.btnAddAlbum).performClick();
             await(()->dialog()!=null&&dialog().isShowing()&&dialog().getListView()!=null
                     && dialog().getListView().getCount()==2);
             var albums=dialog().getListView();
             albums.performItemClick(null,0,0);
-            await(()->a.interactive()&&a.findViewById(R.id.selectionBar).getVisibility()==View.GONE);
+            await(()->a.controller.interactive()&&a.findViewById(R.id.selectionBar).getVisibility()==View.GONE);
             assertEquals(1,f.scalar("SELECT count(*) FROM album_items WHERE album_id="+album));
             assertEquals(shown,f.scalar("SELECT media_id FROM album_items WHERE album_id="+album));
             assertEquals(1,f.scalar("SELECT count(*) FROM sidecar_jobs WHERE status='PENDING'"));
@@ -500,23 +513,23 @@ public class ShuffleGridTest {
         for(int i=0;i<12;i++)make(i,i<3);
         try(var host=grid(false)){
             var a=host.get();
-            long before=a.session.number;
+            long before=a.controller.session.number;
             try(var viewer=view(host,1)){
                 var v=viewer.get();
                 v.shuffle.restart(true,0,true);
-                await(()->v.shuffle.ready()&&a.session.number==before+1);
-                assertEquals(3,a.session.round.size());
-                assertTrue(a.session.round.options().favorites());
+                await(()->v.shuffle.ready()&&a.controller.session.number==before+1);
+                assertEquals(3,a.controller.session.round.size());
+                assertTrue(a.controller.session.round.options().favorites());
                 v.finish();
             }
             resume(host);
-            assertEquals(3,a.pager.totalItems());
-            assertEquals(0,a.pager.firstVisibleIndex());
-            assertTrue(a.pager.adapter.getItems().stream().allMatch(m->m.favorite));
+            assertEquals(3,a.controller.pager.totalItems());
+            assertEquals(0,a.controller.pager.firstVisibleIndex());
+            assertTrue(a.controller.pager.adapter.getItems().stream().allMatch(m->m.favorite));
         }
         try(var again=grid(false)){
-            assertEquals(3,again.get().pager.totalItems());
-            assertEquals(new ShuffleSession.Options(true,0,true),again.get().session.round.options());
+            assertEquals(3,again.get().controller.pager.totalItems());
+            assertEquals(new ShuffleSession.Options(true,0,true),again.get().controller.session.round.options());
         }
     }
 
@@ -526,20 +539,21 @@ public class ShuffleGridTest {
         for(int n:new int[]{1,4,6,10,20}){
             while(made<n)make(++made,false);
             db.execSQL("UPDATE media SET uri=uri||'.missing'");
+            ShuffleMemoryTest.clear(f.db);
             try(var host=Robolectric.buildActivity(ShuffleGridActivity.class,intent(false)).setup()){
                 await(()->dialog()!=null&&dialog().isShowing());
-                var order=host.get().session.round.order();
+                var order=host.get().controller.session.round.order();
                 assertEquals(n,order.size());
-                assertNull(host.get().pager.page);
+                assertNull(host.get().controller.pager.page);
                 db.execSQL("UPDATE media SET uri=substr(uri,1,length(uri)-8)");
                 long extra=make(++made,false);
                 host.recreate();
-                assertNull(host.get().pager.page);
+                assertNull(host.get().controller.pager.page);
                 assertTrue(dialog().isShowing());
                 dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
                 steady(host.get());
-                assertSame(order,host.get().session.round.order());
-                assertEquals(n,host.get().pager.page.rows.size());
+                assertSame(order,host.get().controller.session.round.order());
+                assertEquals(n,host.get().controller.pager.page.rows.size());
                 assertEquals(-1,order.position(extra));
             }
         }
@@ -547,7 +561,7 @@ public class ShuffleGridTest {
 
     @Test public void emptyFiltersAndInterruptedRedrawKeepPreviousRoundAndExpiredTicketsClose()throws Exception{
         try(var empty=grid(false)){
-            assertEquals(0,empty.get().pager.totalItems());
+            assertEquals(0,empty.get().controller.pager.totalItems());
             assertEquals(View.VISIBLE,empty.get().findViewById(R.id.empty).getVisibility());
         }
         for(int i=0;i<12;i++)make(i,false);
@@ -555,30 +569,30 @@ public class ShuffleGridTest {
         try(var host=Robolectric.buildActivity(ShuffleGridActivity.class,entry).setup()){
             var a=host.get();
             steady(a);
-            var old=a.session.round;
-            a.draw(new ShuffleSession.Options(true,5,true));
+            var old=a.controller.session.round;
+            a.controller.draw(new ShuffleSession.Options(true,5,true));
             steady(a);
-            assertSame(old,a.session.round);
-            a.draw(old.options());
+            assertSame(old,a.controller.session.round);
+            a.controller.draw(old.options());
             a.onBackPressed();
             steady(a);
-            assertSame(old,a.session.round);
+            assertSame(old,a.controller.session.round);
             for(int i=0;i<20;i++){
-                long prior=a.session.number;
-                long first=a.pager.adapter.getItem(0).id;
+                long prior=a.controller.session.number;
+                long first=a.controller.pager.adapter.getItem(0).id;
                 a.findViewById(R.id.btnSearch).performClick();
                 a.findViewById(R.id.btnSearch).performClick();
                 steady(a);
-                assertEquals(prior+1,a.session.number);
-                assertNotEquals(first,a.pager.adapter.getItem(0).id);
-                assertEquals(0,a.pager.firstVisibleIndex());
+                assertEquals(prior+1,a.controller.session.number);
+                assertNotEquals(first,a.controller.pager.adapter.getItem(0).id);
+                assertEquals(0,a.controller.pager.firstVisibleIndex());
             }
             assertEquals(0,ShuffleHistory.snapshot().ids().length);
             host.pause().stop();
             ShuffleHistory.invalidate();
             host.restart().start().resume();
             assertTrue(a.isFinishing());
-            assertNull(a.pager.page);
+            assertNull(a.controller.pager.page);
         }
         try(var stale=Robolectric.buildActivity(ShuffleGridActivity.class,entry).create()){
             assertTrue(stale.get().isFinishing());

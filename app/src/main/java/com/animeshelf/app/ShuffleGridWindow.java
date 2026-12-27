@@ -20,7 +20,7 @@ final class ShuffleGridWindow {
         Layout(ShuffleOrder order,Expansion requested) {
             this.order=order;
             int at=requested.stack==0?-1:order.position(requested.member);
-            if(at>=0 && (order.independent() || order.stack(at)!=requested.stack || order.memberCount(at)<2))at=-1;
+            if(at>=0 && (order.independent()&&!requested.child || order.stack(at)!=requested.stack || order.memberCount(at)<2))at=-1;
             expanded=at;
             count=at<0?1:order.memberCount(at);
             expansion=at<0?Expansion.NONE:requested;
@@ -41,7 +41,8 @@ final class ShuffleGridWindow {
         }
         int locate(long member) {
             int at=order.position(member);
-            if(at<0 || expansion.child && at!=expanded)return -1;
+            if(at<0)return -1;
+            if(expansion.child)return order.memberIndex(expanded,member);
             return start(at)+(at==expanded?order.memberIndex(at,member):0);
         }
         int total(){return expansion.child?size:order.size();}

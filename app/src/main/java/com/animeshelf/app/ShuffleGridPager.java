@@ -9,7 +9,7 @@ import java.util.*;
 
 /** Viewport-only state. Database work and publishing a new round belong to the owner. */
 final class ShuffleGridPager implements MediaFastScroll.Target {
-    private final ShuffleGridActivity host;
+    private final ShuffleGridController host;
     final MediaRecyclerView grid;
     final MediaAdapter adapter;
     final MediaFastScroll fast;
@@ -17,10 +17,10 @@ final class ShuffleGridPager implements MediaFastScroll.Target {
     boolean seeking;
     private final Runnable fill=this::prefetch;
 
-    ShuffleGridPager(ShuffleGridActivity host) {
+    ShuffleGridPager(ShuffleGridController host,MediaRecyclerView grid) {
         this.host=host;
-        grid=host.findViewById(R.id.grid);
-        adapter=new MediaAdapter(host);
+        this.grid=grid;
+        adapter=new MediaAdapter(host.activity);
         var q=new LibraryQuery();
         q.grouping="none";
         grid.prepareWindow(q,Map.of(),true);
@@ -31,7 +31,7 @@ final class ShuffleGridPager implements MediaFastScroll.Target {
         grid.setOnMediaClickListener(i->host.tap(i,false));
         grid.setOnMediaLongClickListener(i->host.tap(i,true));
         grid.setOnMediaContextRequest((v,i)->host.tap(i,true));
-        grid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(host));
+        grid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(host.activity));
         grid.recyclerAdapter().setOnStackClick(host::toggleStack);
         fast=new MediaFastScroll(grid,this);
         grid.setTouchOverlay(fast);
@@ -41,9 +41,10 @@ final class ShuffleGridPager implements MediaFastScroll.Target {
                 if(dy!=0)fast.scrolled();
                 else fast.syncPosition();
                 schedule();
+                if(dy!=0&&v.getScrollState()==RecyclerView.SCROLL_STATE_IDLE)host.settled();
             }
             @Override public void onScrollStateChanged(RecyclerView v,int state){
-                if(state==RecyclerView.SCROLL_STATE_IDLE)schedule();
+                if(state==RecyclerView.SCROLL_STATE_IDLE){schedule();host.settled();}
             }
         });
         grid.addOnLayoutChangeListener((v,l,t,r,b,pl,pt,pr,pb)->schedule());
@@ -59,7 +60,9 @@ final class ShuffleGridPager implements MediaFastScroll.Target {
         // A row ending exactly at the padded top can be chosen again on each
         // relayout. Keep the side gaps but no preceding row above y=0.
         int edge=grid.getPaddingLeft();
-        grid.setPadding(edge,0,grid.getPaddingRight(),edge+(selecting?Ui.dp(host,64):0));
+        int inset=host.activity instanceof MainActivity home?home.gridInset():edge;
+        int bottom=selecting?Ui.dp(host.activity,68):inset;
+        grid.setPadding(edge,0,grid.getPaddingRight(),bottom);
     }
 
     void schedule(){
@@ -69,7 +72,7 @@ final class ShuffleGridPager implements MediaFastScroll.Target {
 
     int screen(){
         int cols=grid.mediaColumns();
-        int height=grid.getHeight()>0?grid.getHeight():host.getResources().getDisplayMetrics().heightPixels;
+        int height=grid.getHeight()>0?grid.getHeight():host.activity.getResources().getDisplayMetrics().heightPixels;
         int side=Math.max(1,grid.mediaSide());
         return Math.min(128,Math.max(8,cols*(height/side+2)));
     }
@@ -148,7 +151,7 @@ final class ShuffleGridPager implements MediaFastScroll.Target {
             }else if(inline)base.add(item);
         }
         grid.setInlineWindow(base,inline?Map.of(layout.expansion.stack(),group):Map.of(),next.start==0);
-        grid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(host));
+        grid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(host.activity));
         adapter.replaceWindow(rows);
         grid.setVisibility(rows.isEmpty()?View.INVISIBLE:View.VISIBLE);
         if(rows.isEmpty())return;

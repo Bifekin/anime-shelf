@@ -79,11 +79,19 @@ public class ShuffleEntryTest {
             assertNotNull(drawer.findViewById(R.id.navigationPending));
             drawer.dismiss();
             assertTrue(a.findViewById(R.id.navTabShuffle).performClick());
-            assertNotEquals(0,viewer(a).getFlags()&Intent.FLAG_ACTIVITY_NO_ANIMATION);
-            assertEquals("abc",field.getText().toString());
-            assertEquals(View.VISIBLE,field.getVisibility());
+            assertNull(Shadows.shadowOf(a).getNextStartedActivity());
+            assertTrue(a.findViewById(R.id.navTabShuffle).isSelected());
             assertEquals(oldQuery,pager.query.json());
             assertEquals(token,pager.selectionToken);
+            assertEquals("abc",f.field(a,"query"));
+            a.findViewById(R.id.navTabAll).performClick();
+            var restored=(PagedGrid)f.field(a,"photosPager");
+            f.drain(restored);
+            field=a.findViewById(R.id.mediaFilenameFilter);
+            assertEquals("abc",field.getText().toString());
+            assertEquals(View.VISIBLE,field.getVisibility());
+            assertEquals(1,restored.total);
+            assertEquals(oldQuery,restored.query.json());
         }
     }
 

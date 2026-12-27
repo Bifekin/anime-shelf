@@ -50,6 +50,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     private TextView counter;
     private android.widget.CheckBox reviewCheck;
     private String reviewSelection;
+    private ShuffleGrant playlist;
     static final String SEARCH_PREVIEW="searchSinglePreview";
     private boolean searchPreview;
     private android.os.CancellationSignal previewCheck;
@@ -96,6 +97,8 @@ public class ViewerActivity extends BaseGalleryActivity {
         Ui.prepareViewer(this);
         super.onCreate(savedInstanceState);
         db = AppDatabase.get(this);
+        try { playlist=ShuffleGrant.claim(this); }
+        catch(IllegalStateException revoked){Ui.toast(this,revoked.getMessage());finish();return;}
         sidecar = new SidecarManager(this, db);
         if (!getIntent().getBooleanExtra("readOnlyReview", false)) {
             TaskUi.interactionWorker.execute(() -> TagCatalogCache.warmUp(db));
@@ -190,7 +193,10 @@ public class ViewerActivity extends BaseGalleryActivity {
             io.execute(()->{
                 try{long[] selected;
                     try{
-                        if(getIntent().getBooleanExtra("fromSearch",false)&&
+                        if(playlist!=null){
+                            playlist.verify(this);
+                            selected=playlist.stream().mapToLong(Long::longValue).toArray();
+                        }else if(getIntent().getBooleanExtra("fromSearch",false)&&
                                 (savedInstanceState!=null||!java.util.Objects.equals(getIntent().getStringExtra("searchRevision"),BrowseIndexCache.revision(db)))){
                             selected=stackScope.ids(db).stream().mapToLong(Long::longValue).toArray();
                         }else if(stackGrid&&savedInstanceState!=null){
@@ -198,7 +204,7 @@ public class ViewerActivity extends BaseGalleryActivity {
                         }else selected=SelectionStore.readArray(this,getIntent().getStringExtra("selection"));
                     }
                     catch(Exception missing){
-                        if(reviewSelection!=null)throw missing;
+                        if(playlist!=null||reviewSelection!=null)throw missing;
                         java.util.List<Long> found=LibraryQuery.parse(getIntent().getStringExtra("query")).ids(db);
                         selected=new long[found.size()];
                         for(int i=0;i<selected.length;i++)selected[i]=found.get(i);
@@ -305,7 +311,11 @@ public class ViewerActivity extends BaseGalleryActivity {
         }else if(reviewSelection!=null)finish();
         else super.onBackPressed();
     }
-    Models.MediaItem viewerItem(long id){return shuffle==null?db.getMedia(id):shuffle.checked(id);}
+    Models.MediaItem viewerItem(long id){
+        Models.MediaItem item=shuffle==null?db.getMedia(id):shuffle.checked(id);
+        if(playlist==null)return item;
+        return playlist.allows(item)&&playlist.current(this)&&db.mediaState(id)==0?item:null;
+    }
     java.util.List<String> viewerTags(long id){
         java.util.List<String> names=new java.util.ArrayList<>();
         var tags=db.getTagsForMedia(id);
@@ -1061,6 +1071,18 @@ public class ViewerActivity extends BaseGalleryActivity {
         String query=getIntent().getStringExtra("query");
         fileRefresh=filesWorker.submit(()->{
             try{
+                if(playlist!=null){
+                    // A selected slideshow is bounded to the exact verified identities. Never fall
+                    // through to the unfiltered gallery query after a file change or app switch.
+                    playlist.batch().require(this,List.of(requestedId));
+                    runOnUiThread(()->{
+                        if(stopped||!currentFileRefresh(token,snapshot))return;
+                        if(media==null||media.id!=requestedId){onFilesChanged();return;}
+                        findViewById(android.R.id.content).setVisibility(View.VISIBLE);
+                        load();
+                    });
+                    return;
+                }
                 LibraryQuery source=LibraryQuery.parse(query);
                 boolean scoped=tracksLibraryScope(source);
                 if(compareGroup){applyLiveSelection(token,snapshot,source);return;}
@@ -1078,7 +1100,10 @@ public class ViewerActivity extends BaseGalleryActivity {
                 applyLiveSelection(token,snapshot,scoped?source:null);
             }catch(Exception error){
                 if(!Thread.currentThread().isInterrupted())runOnUiThread(()->{
-                    if(currentFileRefresh(token,snapshot))Ui.toast(this,SidecarManager.message(error));
+                    if(currentFileRefresh(token,snapshot)){
+                        Ui.toast(this,SidecarManager.message(error));
+                        if(playlist!=null)finish();
+                    }
                 });
             }
         });
@@ -1303,7 +1328,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
     @Override protected void onStop(){
         if(shuffle!=null&&!isChangingConfigurations())ShuffleHistory.background();
-        if(searchPreview){
+        if(searchPreview||(playlist!=null&&media!=null)){
             if(previewCheck!=null)previewCheck.cancel();
             findViewById(android.R.id.content).setVisibility(View.INVISIBLE);
         }

@@ -16,12 +16,13 @@ import java.util.List;
 
 public final class StackConvergeDialog {
     /** Keep the original library and visibility scope across directory picker round trips. */
-    record SelectionVersion(long epoch,long visibility){
+    record SelectionVersion(long epoch,long visibility,ShuffleGrant grant){
+        SelectionVersion(long epoch,long visibility){this(epoch,visibility,null);}
         static SelectionVersion capture(Context context){
             return new SelectionVersion(FileJobs.epoch(context),com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision());
         }
         void check(Context context)throws java.io.IOException{
-            if(!equals(capture(context)))throw new java.io.IOException("图库或显隐范围已变化，请重新选择图片");
+            if(epoch!=FileJobs.epoch(context)||visibility!=com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision())throw new java.io.IOException("图库或显隐范围已变化，请重新选择图片");
         }
     }
 
@@ -47,16 +48,22 @@ public final class StackConvergeDialog {
     }
 
     static void show(Activity activity,List<Long> ids,LibraryQuery scope,StorageAccess.Ref chosen,Runnable closed){
-        show(activity,ids,scope,chosen,closed,SelectionVersion.capture(activity));
+        var version=SelectionVersion.capture(activity);
+        if(ids instanceof ShuffleGrant grant)version=new SelectionVersion(version.epoch(),version.visibility(),grant);
+        show(activity,ids,scope,chosen,closed,version);
     }
 
     static void show(Activity activity,List<Long> selection,LibraryQuery scope,StorageAccess.Ref chosen,
                      Runnable closed,SelectionVersion version){
         Context app=activity.getApplicationContext();
-        List<Long> ids=List.copyOf(selection);
+        List<Long> ids=selection instanceof ShuffleGrant?selection:List.copyOf(selection);
         TaskUi.interactionWorker.execute(()->{
             try{
                 version.check(app);
+                if(version.grant()!=null){
+                    version.grant().verify(app);
+                    version.grant().requireCompleteStacks(app);
+                }
                 var plan=StackConvergeCoordinator.plan(app,ids,scope);
                 if(plan.ids().size()!=ids.size()||!java.util.Set.copyOf(ids).equals(java.util.Set.copyOf(plan.ids())))
                     throw new java.io.IOException("所选图片已变化，请重新核对");
@@ -159,8 +166,12 @@ public final class StackConvergeDialog {
                     ()->{
                         synchronized(SidecarManager.LOCK){
                             version.check(app);
+                            if(version.grant()!=null){
+                                version.grant().verify(app);
+                                version.grant().requireCompleteStacks(app);
+                            }
                             verify(app,plan.ids(),scope,confirmed);
-                            return StackConvergeCoordinator.submit(app,plan.ids(),scope,destination.ref(),numberConflicts);
+                            return StackConvergeCoordinator.submit(app,version.grant()==null?plan.ids():version.grant(),scope,destination.ref(),numberConflicts);
                         }
                     },
                     ()->{

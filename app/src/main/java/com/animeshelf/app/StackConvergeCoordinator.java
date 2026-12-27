@@ -114,6 +114,7 @@ final class StackConvergeCoordinator {
         members.sort(Long::compare);
         JSONObject post=new JSONObject().put("action","CONVERGE_STACK").put("ids",new JSONArray(members))
                 .put("directory",dir.token()).put("similarLeader",scope!=null&&scope.similarClusters()?scope.id:0);
+        if(ids instanceof ShuffleGrant)post.put("shuffleSelection",true);
         if(primary!=null){
             post.put("primaryId",primary.id).put("signature",signature)
                     .put("primaryProof",new FileOperations(context).sourceSnapshot(primary));
@@ -254,6 +255,11 @@ final class StackConvergeCoordinator {
         var sql=AppDatabase.get(context).getWritableDatabase();
         sql.beginTransactionNonExclusive();
         try{
+            if(action.optBoolean("shuffleSelection")){
+                if(readyIds.size()!=ids.size())throw BatchStore.changed();
+                var target=repository.previewMerge(readyIds,null);
+                if(target.membership().size()!=readyIds.size())throw ShuffleGrant.incomplete();
+            }
             stack=leader>0?repository.groupSimilar(readyIds,leader):repository.group(readyIds,null);
             // The anchor in a quick batch determines only the destination directory.
             if(primary>0&&!action.has("batchUnit"))repository.covers(Map.of(stack,primary),null);

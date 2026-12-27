@@ -137,10 +137,10 @@ final class OriginUi {
     static void batch(Activity a,List<Long> ids,LibraryQuery scope,Runnable changed){
         long epoch=FileJobs.epoch(a);
         StackUi.withScope(a,ids,scope,expanded->{
-            Set<Long> combined=new LinkedHashSet<>(ids);
-            combined.addAll(expanded);
-            Set<Long> effective=new HashSet<>(expanded);
             async(a,()->{
+                Set<Long> combined=new LinkedHashSet<>(ids);
+                combined.addAll(expanded);
+                Set<Long> effective=new HashSet<>(expanded);
                 OriginStore store=new OriginStore(AppDatabase.get(a));
                 if(store.epoch!=epoch)throw new IllegalStateException();
                 List<OriginStore.Row> rows=store.rows(new ArrayList<>(combined));
@@ -168,11 +168,14 @@ final class OriginUi {
                                     selection.protectedCount-selection.manualCounts.getOrDefault(key,0),
                                     selection.videos,selection.unavailable))
                             .setNegativeButton(android.R.string.cancel,null)
-                            .setPositiveButton(android.R.string.ok,(dialog,w)->async(a,()->
-                                    selection.store.manual(config,selection.rows,key),n->{
+                            .setPositiveButton(android.R.string.ok,(dialog,w)->async(a,()->{
+                                ShuffleGrant.require(a,ids);
+                                return selection.store.manual(config,selection.rows,key);
+                            },n->{
                                 Ui.toast(a,a.getString(R.string.origin_saved,n));
                                 BaseGalleryActivity.clearSubmittedSelection(a,ids);
-                                if(n>0&&"smart".equals(scope.mode)&&changed!=null)
+                                if(n>0&&ids instanceof ShuffleGrant&&changed!=null)changed.run();
+                                else if(n>0&&"smart".equals(scope.mode)&&changed!=null)
                                     refreshIfAffected(a,scope,changed);
                             })).show();
                 });

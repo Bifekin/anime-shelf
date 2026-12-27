@@ -35,9 +35,12 @@ public class EditorActivity extends BaseGalleryActivity {
 
     private record Preview(ImageTransformEngine.Source source, Bitmap bitmap) {}
 
+    private ShuffleGrant shuffleGrant;
     @Override public void onCreate(Bundle saved) {
         Ui.prepare(this);
         super.onCreate(saved);
+        try { shuffleGrant = ShuffleGrant.claim(this); }
+        catch (IllegalStateException stale) { Ui.toast(this, stale.getMessage()); finish(); return; }
         Models.MediaItem item = AppDatabase.get(this).getMedia(getIntent().getLongExtra("id", 0));
         if (item == null || item.video || item.offline) {
             finish();
@@ -90,6 +93,7 @@ public class EditorActivity extends BaseGalleryActivity {
 
         Context context = getApplicationContext();
         TaskUi.load(this,"读取图片",() -> {
+            if (shuffleGrant != null) shuffleGrant.verify(context);
             ImageTransformEngine.Source opened = ImageTransformEngine.inspect(context, item);
             return new Preview(opened, ImageTransformEngine.preview(context, opened));
         }, loaded -> {
@@ -225,6 +229,10 @@ public class EditorActivity extends BaseGalleryActivity {
         ImageTransformEngine.Source opened = source;
         TaskUi.result(this, "保存裁剪", progress -> {
             try {
+                if (shuffleGrant != null) {
+                    shuffleGrant.verify(context);
+                    if (stack) shuffleGrant.requireCompleteStacks(context);
+                }
                 ImageTransformEngine.Result result = ImageTransformEngine.save(context, opened, rectangle, transform, format, overwrite,
                         privateCopy, false, "crop", progress);
                 if(stack)StackUi.groupEditedCopy(context,opened.item(),result.media());

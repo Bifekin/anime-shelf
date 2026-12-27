@@ -28,6 +28,7 @@ final class VaultStateHolder {
 
     VaultRepository retainedVault;
     String gallerySelection;
+    ShuffleGrant shuffleGrant;
     int picker;
     String resumeMove;
     String shownMove;

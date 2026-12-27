@@ -12,13 +12,14 @@ final class MetadataWriteBatch {
     static final int BULK_THRESHOLD=16;
     static final int COMMIT_CHUNK=24;
     static final int CONFLICT_LIBRARY=2, CONFLICT_EXTERNAL=3, CONFLICT_MERGE=4, CONFLICT_EXTERNAL_SKIP_DELETED=5;
-    private static final int RESTORE_DISK=6;
+    private static final int RESTORE_DISK=6, SHUFFLE_SAVE=7;
     static final class Run {
         long id,epoch,updated;String status,error;int total,processed,saved,failed,policy;boolean force;
         boolean conflictsOnly(){return policy==CONFLICT_LIBRARY||policy==CONFLICT_EXTERNAL||policy==CONFLICT_MERGE||policy==CONFLICT_EXTERNAL_SKIP_DELETED;}
         boolean external(){return policy==CONFLICT_EXTERNAL||policy==CONFLICT_EXTERNAL_SKIP_DELETED;}
         boolean merge(){return policy==CONFLICT_MERGE;}
         boolean restoring(){return policy==RESTORE_DISK;}
+        boolean shuffled(){return policy==SHUFFLE_SAVE;}
         boolean active(){return "READY".equals(status)||"RUNNING".equals(status)||"PAUSED".equals(status);}
     }
     static final class MergePreview {
@@ -34,7 +35,15 @@ final class MetadataWriteBatch {
     Run latest(){try(Cursor q=sql.rawQuery("SELECT * FROM metadata_save_runs ORDER BY id DESC LIMIT 1",null)){return q.moveToFirst()?read(q):null;}}
     Run get(long id){try(Cursor q=sql.rawQuery("SELECT * FROM metadata_save_runs WHERE id=?",new String[]{""+id})){return q.moveToFirst()?read(q):null;}}
     private Run read(Cursor c){Run r=new Run();r.id=c.getLong(c.getColumnIndexOrThrow("id"));r.epoch=c.getLong(c.getColumnIndexOrThrow("epoch"));r.updated=c.getLong(c.getColumnIndexOrThrow("updated_at"));r.status=c.getString(c.getColumnIndexOrThrow("status"));r.error=c.getString(c.getColumnIndexOrThrow("error"));r.total=c.getInt(c.getColumnIndexOrThrow("total"));r.processed=c.getInt(c.getColumnIndexOrThrow("processed"));r.saved=c.getInt(c.getColumnIndexOrThrow("saved"));r.failed=c.getInt(c.getColumnIndexOrThrow("failed"));r.policy=c.getInt(c.getColumnIndexOrThrow("force_write"));r.force=r.policy==1||r.policy==CONFLICT_LIBRARY;return r;}
-    Run create(List<Long> selection,boolean force){return create(selection,force?1:0);}
+    Run create(List<Long> selection,boolean force){
+        if(selection instanceof ShuffleGrant grant){
+            synchronized(SidecarManager.LOCK){
+                grant.verify(context);
+                return create(selection,SHUFFLE_SAVE);
+            }
+        }
+        return create(selection,force?1:0);
+    }
     Run createRestore(List<Long> selection){
         if(selection==null||selection.isEmpty())throw new IllegalArgumentException("请选择要还原的图片");
         return create(new ArrayList<>(new LinkedHashSet<>(selection)),RESTORE_DISK);
@@ -63,6 +72,7 @@ final class MetadataWriteBatch {
             Run run=get(id);
             if(conflictsOnly&&run.total==0)throw new IllegalStateException("没有需要批量处理的元数据冲突");
             if(run.restoring()&&run.total!=selection.size())throw new IllegalStateException("未能完整记录还原选区");
+            if(run.shuffled()&&run.total!=selection.size())throw ShuffleSelection.Batch.changed();
             sql.setTransactionSuccessful();return run;
         }finally{sql.endTransaction();}}
     }
@@ -162,6 +172,7 @@ final class MetadataWriteBatch {
             }
         }
         writer=writer==null?new SidecarManager(context,db,true):writer;
+        writer.requiredSelection=initial.shuffled()?id:0;
         finish(id,"RUNNING",null);long[] lastUpdate={0};
         try{
             while(true){
@@ -209,6 +220,9 @@ final class MetadataWriteBatch {
                                     if(current.policy==CONFLICT_LIBRARY)writer.checkBatchLibraryChoice(media);
                                     success=writer.exportById(media,current.force);
                                 }
+                            }catch(SidecarManager.OutsideSelection skipped){
+                                skippedDeleted=true;
+                                error=skipped.getMessage();
                             }catch(Exception failed){
                                 // A failed database commit must remain retryable. Do not turn
                                 // a rolled-back adoption into a terminal item failure.
@@ -357,11 +371,14 @@ final class MetadataWriteBatch {
                             new String[]{""+runId,""+item.mediaId})){
                         if(q.moveToFirst())already="SAVED".equals(q.getString(0))&&q.getLong(1)>q.getLong(2);
                     }
-                    boolean success=already;
+                    boolean success=already,skipped=false;
                     String error=null;
                     if(!already){
                         try{
                             success=writer.exportById(item.mediaId,current.force);
+                        }catch(SidecarManager.OutsideSelection outside){
+                            skipped=true;
+                            error=outside.getMessage();
                         }catch(Exception failed){
                             error=SidecarManager.message(failed);
                         }
@@ -373,10 +390,7 @@ final class MetadataWriteBatch {
                         }
                     }
                     sql.beginTransaction();try{
-                        sql.execSQL("UPDATE metadata_save_items SET status=?,error=? WHERE run_id=? AND media_id=? AND status='PENDING'",
-                                new Object[]{success?"SAVED":"FAILED",error,runId,item.mediaId});
-                        sql.execSQL("UPDATE metadata_save_runs SET processed=processed+1,saved=saved+?,failed=failed+?,updated_at=? WHERE id=?",
-                                new Object[]{success?1:0,success?0:1,System.currentTimeMillis(),runId});
+                        recordItem(sql,runId,item.mediaId,success,skipped,error);
                         sql.setTransactionSuccessful();
                     }finally{sql.endTransaction();}
                 }

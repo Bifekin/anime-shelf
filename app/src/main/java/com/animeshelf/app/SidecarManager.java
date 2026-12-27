@@ -16,6 +16,21 @@ public final class SidecarManager {
 
     final AppDatabase db; final StorageAccess access;
     Runnable afterWrite=()->{};
+    // Bound to one durable save run, including after service/process restart.
+    long requiredSelection;
+    static final class OutsideSelection extends IllegalStateException {
+        OutsideSelection(){super("共享 XMP 涉及未选图片，已跳过");}
+    }
+    private void checkSharedTarget(Models.MediaItem m,String name){
+        if(requiredSelection==0||!name.equalsIgnoreCase(canonicalName(m)))return;
+        try(Cursor peers=db.getReadableDatabase().rawQuery("SELECT 1 FROM media p WHERE p.sidecar_key=?"
+                +" AND p.deleted=0 AND p.hidden=0 AND p.id<>? AND NOT EXISTS"
+                +" (SELECT 1 FROM metadata_save_items i WHERE i.run_id=? AND i.media_id=p.id) LIMIT 1",
+                new String[]{LibrarySchema.key(m.volume,m.relativePath,m.name),
+                        Long.toString(m.id),Long.toString(requiredSelection)})){
+            if(peers.moveToFirst())throw new OutsideSelection();
+        }
+    }
     private final Map<String,StorageAccess.Ref> scanDirectories=new LinkedHashMap<String,StorageAccess.Ref>(16,.75f,true){protected boolean removeEldestEntry(Map.Entry<String,StorageAccess.Ref> entry){return size()>8;}};
     private StorageAccess.Ref directory(Models.MediaItem m)throws Exception{if(!scanSnapshot)return access.directory(m);String key=m.volume+"|"+m.relativePath+"|"+m.documentParent+"|"+new java.io.File(m.path).getParent();StorageAccess.Ref dir=scanDirectories.get(key);if(dir==null){dir=access.directory(m);scanDirectories.put(key,dir);}return dir;}
 
@@ -949,6 +964,7 @@ public final class SidecarManager {
             Models.MediaItem current=db.getMedia(id);
             if(current==null||db.mediaState(id)!=0||fileTaskPending(id)||!Objects.equals(current.uri,staged.item.media.uri))
                 throw new java.io.IOException("图片位置已变化，请重新保存");
+            checkSharedTarget(current,staged.writeName);
             StorageAccess.Ref written=access.saveChecked(staged.dir,staged.writeName,staged.existingRef,
                     staged.data,staged.original);
             Map<String,StorageAccess.Ref> cached=listing.get(staged.dir.token());
@@ -957,6 +973,9 @@ public final class SidecarManager {
             long mod=written.file==null?0:written.modified();
             return new BulkOutcome(id,true,false,staged.item.job.revision,staged.hash,mod,staged.data.length,
                     null,null,staged.needsReceipt,staged.item.hasSharedSiblings,staged.item.media,staged.item.tagNames);
+        }catch(OutsideSelection skipped){
+            return new BulkOutcome(id,false,false,staged.item.job.revision,null,0,0,null,skipped.getMessage(),
+                    staged.needsReceipt,false,staged.item.media,staged.item.tagNames);
         }catch(Conflict e){
             return new BulkOutcome(id,false,false,staged.item.job.revision,null,0,0,"CONFLICT",e.getMessage(),
                     staged.needsReceipt,false,staged.item.media,staged.item.tagNames);
@@ -1170,6 +1189,7 @@ public final class SidecarManager {
                     writeName=ref!=null&&fullRef!=null&&ref.token().equals(fullRef.token())?fullName:canonicalName;
                 }
 
+                checkSharedTarget(m,writeName);
                 byte[] original=ref==null?null:access.read(ref,16*1024*1024);
                 if(expected!=null&&!Objects.equals(expected.primary()!=null?expected.primary():expected.secondary(),
                         original==null?null:StorageAccess.hash(original)))
@@ -1213,9 +1233,11 @@ public final class SidecarManager {
                     sidecarJobWriteTransactions++;
                 }finally{sql.endTransaction();}
                 // Refresh saved siblings; preserve unsaved sibling edits as explicit conflicts.
-                refreshSharedSiblings(m,names);
+                if(requiredSelection==0||canonicalName.equalsIgnoreCase(writeName))
+                    refreshSharedSiblings(m,names);
                 return "SAVED".equals(job(id).status);
-            }catch(Conflict e){state(id,"CONFLICT",e.getMessage());}
+            }catch(OutsideSelection skipped){throw skipped;}
+            catch(Conflict e){state(id,"CONFLICT",e.getMessage());}
             catch(Exception e){state(id,"FAILED",message(e));}return false;
         }
     }

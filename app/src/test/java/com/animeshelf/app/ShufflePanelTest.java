@@ -92,9 +92,11 @@ public class ShufflePanelTest {
             assertTrue(action.getBottom()<=shortcuts.getHeight());
             assertNotNull(action.getCompoundDrawablesRelative()[1]);
             assertTrue(action.performClick());
-            var next=org.robolectric.Shadows.shadowOf(a).getNextStartedActivity();
-            assertEquals(ShuffleGridActivity.class.getName(),next.getComponent().getClassName());
+            assertNull(org.robolectric.Shadows.shadowOf(a).getNextStartedActivity());
+            assertTrue(action.isSelected());
+            assertNotNull(a.shuffle);
             assertEquals(NavigationMenu.PENDING,StartupView.destination(a));
+            draw(root,rail?"tablet-shuffle":"narrow-shuffle",width,height);
         }finally{fixture.cleanup();}
     }
 
