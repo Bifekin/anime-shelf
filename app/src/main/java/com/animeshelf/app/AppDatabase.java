@@ -218,6 +218,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             openedOnce=true;
             LibrarySchema.ensureCacheCoverColumns(db);
             LibrarySchema.ensureBrowseIndexes(db);
+            VideoDimensions.ensureIndex(db);
             db.execSQL("CREATE INDEX IF NOT EXISTS media_missing_folder_key ON media(folder_key) WHERE folder_key IS NULL OR folder_key=''");
             DuplicateFiles.ensure(db);
             GlobalSearch.ensure(db);
@@ -490,7 +491,7 @@ public class AppDatabase extends SQLiteOpenHelper {
 
         long id = db.insertWithOnConflict("media", null, v, SQLiteDatabase.CONFLICT_IGNORE);
         if (id == -1) {
-            Cursor c = db.query("media", new String[]{"id", "date_modified", "analyzed", "size"},
+            Cursor c = db.query("media", new String[]{"id", "date_modified", "analyzed", "size", "is_video", "metadata_done", "width", "height", "duration"},
                     "uri=?", new String[]{m.uri}, null, null, null);
             if (c.moveToFirst()) {
                 id = c.getLong(0);
@@ -503,6 +504,15 @@ public class AppDatabase extends SQLiteOpenHelper {
                 u.put("sidecar_key",LibrarySchema.key(m.volume,m.relativePath,m.name));
                 u.put("offline",0);
                 if (excluded != null) u.put("excluded", excluded);
+                boolean sameType = (c.getInt(4) != 0) == m.video;
+                boolean sameRevision = sameType && oldModified == m.dateModified && c.getLong(3) == m.size;
+                if (m.video && sameRevision && c.getInt(5) == VideoDimensions.VERIFIED) {
+                    // Renames, restored aliases and provider refreshes can carry raw track dimensions.
+                    m.width = c.getInt(6);
+                    m.height = c.getInt(7);
+                    if (m.duration <= 0) m.duration = c.getLong(8);
+                }
+                if (!sameType || (m.video && !sameRevision)) u.put("metadata_done", 0);
                 u.put("duration",m.duration);
                 u.put("date_taken",m.dateTaken);
                 u.put("folder_key", FolderUtils.normalize(m.relativePath));
@@ -1345,7 +1355,6 @@ public class AppDatabase extends SQLiteOpenHelper {
             m.stackPrimary = primary >= 0 && c.getInt(primary) != 0;
             if (visibleCount >= 0) m.stackVisibleCount = Math.max(1, c.getInt(visibleCount));
             m.hidden = hidden >= 0 && c.getInt(hidden) != 0;
-            m.metadataRead = c.getInt(metadataRead) != 0;
             String filePath = c.getString(path);
             m.path = filePath == null ? "" : filePath;
             m.name = c.getString(name);
@@ -1357,6 +1366,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             m.width = c.getInt(width);
             m.height = c.getInt(height);
             m.video = c.getInt(video) == 1;
+            m.metadataRead = VideoDimensions.complete(m.video, c.getInt(metadataRead));
             m.favorite = c.getInt(favorite) == 1;
             m.rating = c.getInt(rating);
             m.analyzed = c.getInt(analyzed) == 1;

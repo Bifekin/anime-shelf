@@ -191,7 +191,7 @@ public class MediaViewPanelRenderTest {
                 layout(decor,width,limit);
                 capture(decor,name);
                 Map<String,TextView> choices=options(panel);
-                for (String label:new String[]{"网格","等宽画廊","等高画廊","信息列表","自动","1","2","3","4","5","6",
+                for (String label:new String[]{"网格","原比例网格","等高画廊","信息列表","自动","1","2","3","4","5","6",
                         "裁切填充","完整显示","无间距","紧凑","标准","纯净浏览","恢复默认"})
                     assertTrue(label,choices.containsKey(label));
                 ScrollView scroll=findScroll(panel);
@@ -199,9 +199,9 @@ public class MediaViewPanelRenderTest {
                 if (shortWindow && a.getResources().getConfiguration().fontScale <= 1.2f) {
                     assertFalse(scroll.canScrollVertically(1));
                     int[] left=new int[2],right=new int[2];
-                    choices.get("等宽画廊").getLocationInWindow(left);
+                    choices.get("原比例网格").getLocationInWindow(left);
                     choices.get("自动").getLocationInWindow(right);
-                    assertTrue(left[0]+choices.get("等宽画廊").getWidth()<=right[0]);
+                    assertTrue(left[0]+choices.get("原比例网格").getWidth()<=right[0]);
                 } else if (shortWindow) assertTrue(scroll.canScrollVertically(1));
                 if (scroll.canScrollVertically(1)) {
                     scroll.scrollTo(0,scroll.getChildAt(0).getHeight());
@@ -225,7 +225,7 @@ public class MediaViewPanelRenderTest {
                 assertEquals(0,reloads[0]);
                 assertTrue(filename.performClick());
                 assertTrue(choices.get("无间距").performClick());
-                assertTrue(choices.get("等宽画廊").performClick());
+                assertTrue(choices.get("原比例网格").performClick());
                 assertTrue(dialog.isShowing());
                 scroll.scrollTo(0,0);
                 layout(decor,width,limit);
@@ -233,7 +233,7 @@ public class MediaViewPanelRenderTest {
                 choices=options(panel);
                 assertFalse(choices.containsKey("裁切填充"));
                 assertFalse(choices.containsKey("完整显示"));
-                for (String label:new String[]{"等宽画廊","无间距","文件名"})
+                for (String label:new String[]{"原比例网格","无间距","文件名"})
                     assertTrue(label,((CompoundButton)choices.get(label)).isChecked());
                 assertEquals(3,reloads[0]);
                 assertTrue(choices.get("恢复默认").performClick());
@@ -416,7 +416,7 @@ public class MediaViewPanelRenderTest {
     }
 
     private static void capture(View decor,String name) throws Exception {
-        File folder=new File("build/reports/gallery358");
+        File folder=new File("build/reports/gallery359");
         assertTrue(folder.isDirectory() || folder.mkdirs());
         var bitmap=Bitmap.createBitmap(decor.getWidth(),decor.getHeight(),Bitmap.Config.ARGB_8888);
         try (var out=new FileOutputStream(new File(folder,name+".png"))) {

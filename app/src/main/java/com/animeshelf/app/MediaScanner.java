@@ -142,7 +142,8 @@ public final class MediaScanner {
                 if(!q.moveToFirst()||!state.version.equals(q.getString(0))||state.generation!=q.getLong(1))return true;
             }
         }
-        return !volumes.isEmpty()&&Build.VERSION.SDK_INT<30&&notified;
+        return (!volumes.isEmpty()&&Build.VERSION.SDK_INT<30&&notified)
+                ||VideoDimensions.pending(db.getReadableDatabase());
     }
     public void scan(Callback cb){
         scan(true,Collections.emptySet(),cb);
@@ -196,6 +197,7 @@ public final class MediaScanner {
                 affected.addAll(current);
                 found+=directories.quick(affected,cb);
                 scanScopedMetadata(affected,current,cb);
+                repairVideoDimensions(cb);
             }
             check();
             phase="核对还原的模型推荐标签";
@@ -272,6 +274,24 @@ public final class MediaScanner {
         metadataWriteTransactions=sidecar.sidecarJobWriteTransactions;
     }
     /** Only reads presence flags; never imports sidecars or edits media annotations. */
+    // Quick scans normally visit only changed folders. Upgrade old, visible videos even if
+    // the provider generation has not advanced. No XMP, thumbnail or model work here.
+    void repairVideoDimensions(Callback cb)throws Exception{
+        long after=0;
+        int processed=0;
+        boolean gps=GpsPresence.allowed(context);
+        while(true){
+            check();
+            List<Models.MediaItem> rows=db.rawMedia("SELECT *"+VideoDimensions.LEGACY_ROWS
+                    +" AND id>? ORDER BY id LIMIT 64",new String[]{""+after},false);
+            if(rows.isEmpty())return;
+            phase="校正视频显示尺寸";
+            processMetadataBatch(rows,gps);
+            after=rows.get(rows.size()-1).id;
+            processed+=rows.size();
+            cb.onProgress(processed,processed);
+        }
+    }
     public void scanGps(Callback cb){
         try{
             if(!GpsPresence.allowed(context))throw new IOException("尚未允许读取原始位置元数据；GPS 状态保持未知");
@@ -916,6 +936,10 @@ public final class MediaScanner {
                 m.size=r.repairedSize;
             }
         }
+        if(m.video&&r.exifValues!=null){
+            VideoDimensions.apply(sql,m,r.exifValues,r.gpsPresent);
+            return;
+        }
         boolean gpsApplied=false;
         if(r.exifValues!=null){
             boolean dimensions=!m.video
@@ -959,7 +983,6 @@ public final class MediaScanner {
 
     private static final java.util.regex.Pattern JPEG_NAME =
             java.util.regex.Pattern.compile(".*\\.jpe?g$",java.util.regex.Pattern.CASE_INSENSITIVE);
-    private static final String[][] VIDEO_FIELDS={{"width","18"},{"height","19"},{"duration","9"}};
     // Existing camera searches depend on these fields. Extract them from the already-open EXIF only.
     private static final String[][] PHOTO_FIELDS={{"iso",ExifInterface.TAG_ISO_SPEED_RATINGS},
             {"aperture",ExifInterface.TAG_F_NUMBER},{"exposure",ExifInterface.TAG_EXPOSURE_TIME},
@@ -974,35 +997,25 @@ public final class MediaScanner {
         if(!needExif)return out;
 
         if(m.video){
-            boolean needDims=m.width==0||m.height==0||m.duration==0;
+            // Even complete-looking system dimensions may be encoded, not displayed.
+            // Failure keeps the prior size and permits a retry on the next scoped/full scan.
             ContentValues v=new ContentValues();
-            v.put("metadata_done",1);
-            if(needDims){
-                android.media.MediaMetadataRetriever retriever=new android.media.MediaMetadataRetriever();
+            v.put("metadata_done",0);
+            Uri source=Uri.parse(m.uri);
+            boolean gpsEligible=false;
+            if(needGps){
                 try{
-                    Uri source=null;
-                    boolean gpsEligible=false;
-                    if(needGps){
-                        try{
-                            source=GpsPresence.original(context,Uri.parse(m.uri));
-                            gpsEligible=true;
-                        }catch(Exception ignored){}
-                    }
-                    if(source==null&&needDims)source=Uri.parse(m.uri);
-                    if(source!=null){
-                        mediaOpenCount.incrementAndGet();
-                        retriever.setDataSource(context,source);
-                        for(String[] field:VIDEO_FIELDS){
-                            String value=retriever.extractMetadata(Integer.parseInt(field[1]));
-                            if(value!=null)v.put(field[0],Long.parseLong(value));
-                        }
-                        if(needGps&&gpsEligible){
-                            out.gpsPresent=GpsPresence.video(retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_LOCATION));
-                        }
-                    }
-                }catch(Exception ignored){
-                }finally{try{retriever.release();}catch(Exception ignored){}}
+                    source=GpsPresence.original(context,source);
+                    gpsEligible=true;
+                }catch(Exception ignored){}
             }
+            try(android.media.MediaMetadataRetriever reader=new android.media.MediaMetadataRetriever()){
+                mediaOpenCount.incrementAndGet();
+                reader.setDataSource(context,source);
+                VideoDimensions.read(reader,m,v);
+                if(gpsEligible)
+                    out.gpsPresent=GpsPresence.video(reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_LOCATION));
+            }catch(Exception ignored){ /* Keep pending when the provider or track is unavailable. */ }
             out.exifValues=v;
             return out;
         }
@@ -1118,7 +1131,7 @@ public final class MediaScanner {
     void readExif(Models.MediaItem m){
         if(m.metadataRead)return;
         try(Cursor q=db.getReadableDatabase().rawQuery("SELECT metadata_done FROM media WHERE id=?",new String[]{""+m.id})){
-            if(q.moveToFirst()&&q.getInt(0)==1){m.metadataRead=true;return;}
+            if(q.moveToFirst()&&VideoDimensions.complete(m.video,q.getInt(0))){m.metadataRead=true;return;}
         }
         ParsedMetadata parsed=parseMediaMetadata(m,false,true,false);
         SQLiteDatabase sql=db.getWritableDatabase();
