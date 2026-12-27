@@ -109,6 +109,22 @@ public class ThemeBrowseTest {
         spec.save(app);
     }
 
+    @Test public void masonrySmartAlbumUsesWallpaperButHiddenGalleryRetainsPlainLayout() throws Exception {
+        new MediaPresentation("masonry",3,true,true,2,false).save(app);
+        for (boolean hidden : new boolean[]{false,true}) {
+            var query=new LibraryQuery();
+            if(hidden)query.filter="hidden";
+            else query.mode="smart";
+            var intent=new Intent(app,GalleryActivity.class).putExtra("query",query.json());
+            try (var host=Robolectric.buildActivity(GalleryActivity.class,intent).setup()){
+                assertEquals(!hidden,redWallpaper(page(host.get())));
+                MediaRecyclerView grid=host.get().findViewById(R.id.grid);
+                assertEquals(!hidden,grid.isMasonry());
+                assertEquals("masonry",MediaPresentation.read(app).layout());
+            }
+        }
+    }
+
     @Test public void smartAlbumViewingAndRuleEditingHaveDifferentDefaults() throws Exception {
         LibraryQuery query=new LibraryQuery();
         query.mode="smart";

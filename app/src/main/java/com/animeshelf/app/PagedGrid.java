@@ -251,8 +251,9 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     }
 
     static final class IndexedRange {
-        final IdOrder order;
-        private final int start;
+        private IdOrder order;
+        private int inlineGeneration=-1;
+        private int start;
         private final Set<Long> before;
         private final boolean select;
         private int end=-1;
@@ -263,6 +264,19 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
             this.start=start;
             before=new HashSet<>(selected);
             this.select=select;
+        }
+
+        // Inline expansion only keeps the current page's member IDs. Translate the drag
+        // origin by the retained endpoint's displacement; it may be outside this window.
+        // move() visits only the delta from the previous endpoint, never unloaded rows.
+        private boolean rebase(IdOrder next,long previous){
+            if(end<0||order.idAt(end)!=previous)return false;
+            int now=next.position(previous);
+            if(now<0)return false;
+            start+=now-end;
+            end=now;
+            order=next;
+            return true;
         }
 
         boolean move(Set<Long> selected,long id){
@@ -302,10 +316,26 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         int tapped=order.position(id);
         if(tapped<0)return null;
         int anchor=order.position(prior);
-        return new IndexedRange(order,anchor<0?tapped:anchor,selected,select);
+        boolean windowed=inlineExpandAll&&grid.isMasonry();
+        if(windowed&&anchor>=0){
+            // A previous tap outside this window no longer has its expanded siblings.
+            // Do not extend a new gesture across partially represented stacks.
+            int card=index.position(representativeId(prior));
+            if(card<windowStart||card>=windowEnd)anchor=-1;
+        }
+        IndexedRange range=new IndexedRange(order,anchor<0?tapped:anchor,selected,select);
+        if(windowed)range.inlineGeneration=generation;
+        return range;
     }
 
-    boolean currentRange(IndexedRange range){return range.order==displayOrder();}
+    boolean currentRange(IndexedRange range,long previous){
+        if(!initialized||closed)return false;
+        IdOrder current=displayOrder();
+        if(range.order==current)return true;
+        if(!inlineExpandAll||range.inlineGeneration!=generation||!grid.isMasonry())return false;
+        int card=index.position(representativeId(previous));
+        return card>=windowStart&&card<windowEnd&&range.rebase(current,previous);
+    }
     private IdOrder displayOrder(){return expandedOrder==null?index:expandedOrder;}
     int displayedTotal(){
         if(!inlineExpandAll)return displayOrder().size();
@@ -331,7 +361,14 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     private List<Long> orderedSelection(Set<Long> selection){
         List<Long> result=new ArrayList<>(selection.size());
         IdOrder order=displayOrder();
-        if(selection.size()<order.size()/8){
+        if(inlineExpandAll && adapter.selected.hasInlineRanks()){
+            result.addAll(selection);
+            result.sort(Comparator.comparingLong(id->{
+                Long saved=adapter.selected.inlineRank(id);
+                if(saved!=null)return saved;
+                return expandedOrder==null?InlineStackOrder.rank(index.position(id),0):expandedOrder.currentRank(id);
+            }));
+        }else if(selection.size()<order.size()/8){
             result.addAll(selection);
             result.sort(Comparator.comparingInt(id->{
                 int pos=order.position(id);
@@ -500,11 +537,16 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
 
     public void returnToImage(long id){
         if(id<=0||!initialized||(!query.similarClusters()&&query.searchSignal==null))return;
-        int at=index.position(id);
+        int at=index.position(grid.isMasonry()?representativeId(id):id);
         if(at<0)return;
+        if(grid.isMasonry()){
+            if(grid.isMediaVisible(id))return;
+            if(at>=windowStart&&at<windowEnd)grid.restoreAnchor(new long[]{id,0});
+            else seek(at);
+            return;
+        }
         int local=at-windowStart;
-        if(local>=0&&local<adapter.getCount()&&(grid.isMasonry()?grid.isMediaVisible(id)
-                :local>=grid.firstMediaPosition()&&local<=grid.lastMediaPosition()))return;
+        if(local>=0&&local<adapter.getCount()&&local>=grid.firstMediaPosition()&&local<=grid.lastMediaPosition())return;
         if(local>=0&&local<adapter.getCount())grid.restoreAnchor(new long[]{id,0});
         else seek(at);
     }
@@ -778,6 +820,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         expandedCovers.clear();
         inlineCollapsed.clear();
         selectedInlineCovers.clear();
+        adapter.selected.resetInlineRanks();
         loadingStacks.clear();
         expandedOrder=null;
         adapter.selected.setExpandedStacks(expandedStacks);
@@ -787,6 +830,17 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         long[] anchor=grid.scrollAnchor();
         if(anchor!=null)anchor[0]=representativeId(anchor[0]);
         return anchor;
+    }
+
+    // A custom stack order can place the cover last. Keep the tapped card under
+    // the finger unless the user has scrolled it out while the members were loading.
+    private long[] stackAnchor(long cover){
+        if(grid.isMasonry()&&grid.isMediaVisible(cover)){
+            android.view.View tile=grid.findViewWithTag(cover);
+            if(tile!=null&&tile.getParent()==grid)
+                return new long[]{cover,tile.getTop()-grid.getPaddingTop()};
+        }
+        return grid.scrollAnchor();
     }
 
     void toggleStackExpand(Models.MediaItem cover){
@@ -819,7 +873,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
             activity.runOnUiThread(()->{
                 if(closed||token!=generation||!loadingStacks.remove(stack)||members.size()<2)return;
                 if(inlineExpandAll&&baseWindow.stream().noneMatch(item->item.id==cover.id))return;
-                long[] anchor=grid.scrollAnchor();
+                long[] anchor=stackAnchor(cover.id);
                 inlineCollapsed.remove(stack);
                 expandedMembers.put(stack,members);
                 expandedCovers.put(stack,cover.id);
@@ -833,11 +887,11 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         if(!expandedStacks.remove(stack))return;
         if(inlineExpandAll)inlineCollapsed.add(stack);
         selectedInlineCovers.remove(stack);
-        long[] anchor=grid.scrollAnchor();
+        long cover=expandedCovers.remove(stack);
+        long[] anchor=stackAnchor(cover);
         if(anchor!=null&&expandedOrder!=null
                 &&expandedMembers.get(stack).stream().anyMatch(m->m.id==anchor[0]))
             anchor[0]=representativeId(anchor[0]);
-        long cover=expandedCovers.remove(stack);
         for(Models.MediaItem member:expandedMembers.remove(stack))
             if(member.id!=cover)adapter.getSelected().remove(member.id);
         renderInline(anchor);
@@ -870,6 +924,8 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     private void applyInlineWindow(List<Models.MediaItem> window,Map<Long,List<Models.MediaItem>> members,boolean replace){
         if(!adapter.getSelected().isEmpty())for(var cover:expandedCovers.entrySet())
             if(adapter.getSelected().contains(cover.getValue()))selectedInlineCovers.put(cover.getKey(),cover.getValue());
+        if(expandedOrder!=null && (grid.isMasonry() || adapter.selected.hasInlineRanks()))
+            expandedOrder.rememberLeaving(index,windowStart,windowEnd,adapter.selected);
         if(replace)expandedMembers.clear();
         expandedMembers.putAll(members);
         expandedCovers.clear();

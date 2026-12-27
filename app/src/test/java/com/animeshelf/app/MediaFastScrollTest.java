@@ -122,6 +122,48 @@ public class MediaFastScrollTest {
         }
     }
 
+    @Test public void masonryBubbleKeepsRequestedLabelWhenAnotherColumnStartsEarlier() {
+        try (var host=Robolectric.buildActivity(Activity.class).setup()) {
+            var grid=new MediaRecyclerView(host.get());
+            grid.setMasonrySupported(true);
+            grid.setLayoutMode("masonry");
+            host.get().setContentView(grid,new ViewGroup.LayoutParams(360,720));
+            host.visible();
+            layout(grid,360,720);
+            class Columns implements MediaFastScroll.Target {
+                int index;
+                public int totalItems(){return 101;}
+                public int loadedItems(){return 80;}
+                public int firstVisibleIndex(){return Math.max(0,index-4);}
+                public float scrollFraction(){return firstVisibleIndex()/100f;}
+                public int seek(int position){return index=position;}
+                public boolean waitingForSeek(){return false;}
+                public void cancelPendingSeek(){}
+                public String label(int position){return "tag-"+position;}
+            }
+            var columns=new Columns();
+            var bar=new MediaFastScroll(grid,columns);
+            bar.setSectionLabelProvider(()->"earlier-section");
+            grid.setTouchOverlay(bar);
+            bar.scrolled();
+            var loop=Shadows.shadowOf(Looper.getMainLooper());
+            long down=SystemClock.uptimeMillis();
+            touch(grid,down,MotionEvent.ACTION_DOWN,24);
+            loop.idleFor(120,TimeUnit.MILLISECONDS);
+            touch(grid,down,MotionEvent.ACTION_MOVE,352);
+            loop.idleFor(60,TimeUnit.MILLISECONDS);
+            assertEquals(50,columns.index);
+            bar.syncPosition();
+            assertEquals("tag-50",ReflectionHelpers.getField(bar,"preview"));
+            touch(grid,down,MotionEvent.ACTION_MOVE,188);
+            loop.idleFor(60,TimeUnit.MILLISECONDS);
+            bar.syncPosition();
+            assertEquals("tag-25",ReflectionHelpers.getField(bar,"preview"));
+            touch(grid,down,MotionEvent.ACTION_UP,188);
+            assertFalse(bar.dragging());
+        }
+    }
+
     @Test public void reversedDragDropsOldWindowAndCancellationPreventsLateJumps() throws Exception {
         new ActivitySmokeTest().setup();
         try (var host = Robolectric.buildActivity(Activity.class).setup()) {

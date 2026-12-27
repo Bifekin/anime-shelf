@@ -248,7 +248,7 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
         }
         if (indexedRange != null) {
             PagedGrid pager = pagedGrid();
-            if (pager == null || !pager.currentRange(indexedRange)) {
+            if (pager == null || !pager.currentRange(indexedRange, lastId)) {
                 finishDrag();
                 return;
             }

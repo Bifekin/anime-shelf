@@ -530,7 +530,9 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     }
 
     void syncPosition() {
-        if (dragging() && !scheduled && !pager.waitingForSeek()) {
+        // In masonry a tall tile in another column may still be first-visible after a
+        // seek. Keep the requested section under the finger until the gesture ends.
+        if (dragging() && !scheduled && !pager.waitingForSeek() && !(moved && grid.isMasonry())) {
             preview = resolvePreview(pager.firstVisibleIndex(), false);
         }
         // draw() samples the final viewport once, even if multiple scroll/layout

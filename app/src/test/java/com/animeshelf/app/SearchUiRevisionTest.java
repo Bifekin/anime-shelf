@@ -241,12 +241,22 @@ public class SearchUiRevisionTest {
     }
 
     @Test public void managementKeepsSnapshotAndPicksAcrossEverySortAndRotation()throws Exception{
+        checkManagedRotation(false);
+    }
+
+    @Test public void masonryKeepsSearchSnapshotAndSelectionAfterSortAndRotation()throws Exception{
+        new MediaPresentation("masonry",3,true,true,2,false).save(db.context());
+        checkManagedRotation(true);
+    }
+
+    private void checkManagedRotation(boolean masonry)throws Exception{
         long a=add("A.jpg"),b=add("B.jpg"),c=add("C.jpg");
         var scope=GlobalSearch.snapshotIds(db,List.of(a,b));scope.sort="modified";scope.grouping="none";scope.foldStacks=false;
         var intent=new android.content.Intent(db.context(),GalleryActivity.class).putExtra("query",scope.json()).putExtra("searchManage",true);
         var prefs=db.context().getSharedPreferences("display",0);
         try(var host=Robolectric.buildActivity(GalleryActivity.class,intent).setup()){
             var screen=host.get();PagedGrid pager=field(screen,"pager");drain(pager);
+            assertEquals(masonry,pager.grid.isMasonry());
             var before=prefs.getAll();MediaAdapter adapter=field(screen,"adapter");
             adapter.setSelectionMode(true);adapter.toggleFromTap(b);
             screen.findViewById(R.id.btnSort).performClick();
@@ -269,6 +279,7 @@ public class SearchUiRevisionTest {
             }
             assertEquals(before,prefs.getAll());assertEquals(scope.json(),intent.getStringExtra("query"));
             host.recreate();pager=field(host.get(),"pager");drain(pager);adapter=field(host.get(),"adapter");
+            assertEquals(masonry,pager.grid.isMasonry());
             assertEquals("takenModified",pager.query.sort);assertEquals(Set.of(b),adapter.getSelected());
             CustomOrder.save(db,pager.query,List.of(b,a));
             host.get().onActivityResult(93,android.app.Activity.RESULT_OK,null);drain(pager);

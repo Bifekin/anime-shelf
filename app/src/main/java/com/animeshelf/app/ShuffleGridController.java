@@ -25,7 +25,7 @@ final class ShuffleGridController {
         ShuffleScopePanel.Saved restorePanel;
         final ShuffleSession session;
         final ShuffleSelection selection=new ShuffleSelection();
-        Anchor anchor=Anchor.TOP,parent=Anchor.TOP;
+        Anchor anchor=Anchor.TOP,parent=Anchor.TOP,masonryTap=Anchor.TOP;
         Expansion expansion=Expansion.NONE;
         long launchedRound;
         int lastVisible;
@@ -224,18 +224,24 @@ final class ShuffleGridController {
         if(state.invalidSettings){invalidSettings();reopenPanel();return;}
         if(session.round.order()==null){draw(session.round.options());return;}
         var r=session.round;
+        pager.refresh(!selection.picked.isEmpty());
         if(session.viewed>=0 && session.viewed<r.size()){
             boolean replaced=state.launchedRound!=session.number;
             boolean fromChild=state.expansion.child();
             if(replaced||state.expansion.stack()!=r.order().stack(session.viewed))state.expansion=Expansion.NONE;
             var layout=new ShuffleGridWindow.Layout(r.order(),state.expansion);
-            long target=r.order().independent()?r.order().representative(session.viewed):session.viewedMember;
+            long target=r.order().independent()&&!state.expansion.child()?r.order().representative(session.viewed):session.viewedMember;
             int pos=layout.locate(target);
-            if(replaced||fromChild&&!state.expansion.child()||pos<state.anchor.resolve(layout)||pos>state.lastVisible)
+            if(pager.grid.isMasonry()&&pos>=0){
+                // Visible extrema can enclose a fully offscreen tile in another column.
+                long id=layout.id(pos);
+                int y=!replaced&&id==state.masonryTap.member()?state.masonryTap.offset():pager.grid.getHeight()/4;
+                state.anchor=new Anchor(id,pos,y);
+            }else if(replaced||fromChild&&!state.expansion.child()||pos<state.anchor.resolve(layout)||pos>state.lastVisible)
                 state.anchor=new Anchor(target,Math.max(0,pos),pager.grid.getHeight()/4);
             session.viewed=-1;
         }
-        pager.refresh(!selection.picked.isEmpty());
+        state.masonryTap=Anchor.TOP;
         load(Request.RETURN,state.anchor,state.expansion,null);
     }
     void pause(){
@@ -319,7 +325,7 @@ final class ShuffleGridController {
     }
     private void remember(){
         if(pager.page!=null&&!pager.page.rows.isEmpty()&&pager.page.round==session.round){
-            if(pager.grid.firstMediaPosition()>=0&&!pager.grid.hasPendingAdapterUpdates()){
+            if(pager.grid.firstMediaPosition()>=0&&!pager.grid.hasPendingAdapterUpdates()&&!pager.grid.hasPendingPosition()){
                 state.anchor=pager.anchor();
                 state.lastVisible=pager.lastVisible();
             }
@@ -377,9 +383,7 @@ final class ShuffleGridController {
         boolean large=cover.stackVisibleCount>ShuffleGridWindow.INLINE;
         state.parent=pager.anchor();
         int index=pager.page.local(pager.page.layout.locate(cover.id));
-        View tile=pager.grid.gridLayoutManager().findViewByPosition(index);
-        int y=tile==null?0:tile.getTop()-pager.grid.getPaddingTop();
-        load(Request.EXPAND,large?Anchor.TOP:new Anchor(cover.id,at,y),
+        load(Request.EXPAND,large?Anchor.TOP:pager.tileAnchor(index),
                 new Expansion(cover.stackId,cover.id,large),null);
     }
     void tap(int local,boolean longPress){
@@ -394,6 +398,7 @@ final class ShuffleGridController {
         int at=session.round.order().position(image.id);
         if(at<0)return;
         remember();
+        state.masonryTap=pager.grid.isMasonry()?pager.tileAnchor(local):Anchor.TOP;
         state.launchedRound=session.number;
         session.viewed=-1;
         session.child=child();
@@ -464,6 +469,7 @@ final class ShuffleGridController {
         work=signal;
         boolean slide=request==Request.SLIDE;
         boolean draw=request==Request.DRAW;
+        boolean masonry=pager.grid.isMasonry();
         pager.seeking=request==Request.SEEK;
         blocking=!slide&&!pager.seeking;
         if(blocking)main.postDelayed(showWait,200);
@@ -516,7 +522,7 @@ final class ShuffleGridController {
                         return;
                     }
                     Anchor to=slide?pager.anchor():origin;
-                    if(slide && (overlap!=pager.page || page.round==before &&
+                    if(slide && (overlap!=pager.page || masonry!=pager.grid.isMasonry() || page.round==before &&
                             (to.position()<page.start || to.position()>=page.end))){
                         if(overlap==pager.page)pager.schedule();
                         return;
@@ -558,7 +564,7 @@ final class ShuffleGridController {
                         state.anchor=page.layout.size==0?Anchor.TOP:new Anchor(page.layout.id(pos),pos,to.offset());
                     }
                     if(request==Request.SEEK)pager.grid.recyclerAdapter().replaceNextWindow();
-                    pager.publish(page,to,slide);
+                    pager.publish(page,to,slide,request==Request.SEEK);
                     if(!slide||page.round!=before)session.remember(state.anchor,state.expansion,state.parent);
                     if(!slide || page.round!=before || !selection.picked.isEmpty())mirrorSelection();
                     if(request==Request.RETURN&&state.restorePanel!=null)reopenPanel();

@@ -16,6 +16,16 @@ final class StackSelection extends AbstractSet<Long> {
     private Map<Long, Card> visibleStacks = Map.of();
     private java.util.Set<Long> expanded = java.util.Set.of();
     private int extra;
+    private Map<Long, Long> inlineRanks;
+
+    void rememberInlineRank(long id, long rank) {
+        if (inlineRanks == null) inlineRanks = new java.util.HashMap<>();
+        inlineRanks.put(id, rank);
+    }
+
+    boolean hasInlineRanks() { return inlineRanks != null && !inlineRanks.isEmpty(); }
+    Long inlineRank(long id) { return inlineRanks == null ? null : inlineRanks.get(id); }
+    void resetInlineRanks() { inlineRanks = null; }
 
     int stacks() { return selectedStacks.size(); }
     int expandedSize() { return size() + extra; }
@@ -23,6 +33,7 @@ final class StackSelection extends AbstractSet<Long> {
     @Override public boolean contains(Object id) { return ids.contains(id); }
 
     void use(Map<Long, Card> badges) {
+        if (visibleStacks != badges) resetInlineRanks();
         visibleStacks = badges;
         selectedStacks.clear();
         extra = 0;
@@ -44,6 +55,7 @@ final class StackSelection extends AbstractSet<Long> {
     }
 
     private void untrack(Object id) {
+        if (inlineRanks != null) inlineRanks.remove(id);
         Card card = selectedStacks.remove(id);
         if (card != null) extra -= card.count - 1;
     }
@@ -61,6 +73,7 @@ final class StackSelection extends AbstractSet<Long> {
     }
 
     @Override public void clear() {
+        resetInlineRanks();
         ids.clear();
         selectedStacks.clear();
         extra = 0;

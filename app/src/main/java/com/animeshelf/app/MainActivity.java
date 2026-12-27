@@ -727,7 +727,7 @@ public class MainActivity extends BaseGalleryActivity {
         PullScanLayout frame = new PullScanLayout(this);
 
         photosGrid = new MediaRecyclerView(this);
-        photosGrid.setMasonrySupported("all".equals(filter));
+        photosGrid.setMasonrySupported(!managementFilter(filter) && !"hidden".equals(filter));
         photosGrid.setAdaptiveThumbnails(true);
         photosGrid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(this));
         photosGrid.setClipToPadding(false);
@@ -816,7 +816,7 @@ public class MainActivity extends BaseGalleryActivity {
 
     private void filterPhotos() {
         if(photosGrid==null)return;
-        photosGrid.setMasonrySupported("all".equals(filter));
+        photosGrid.setMasonrySupported(!managementFilter(filter) && !"hidden".equals(filter));
         if(photosPager==null){
             photosPager=new PagedGrid(this,photosGrid,photosAdapter,count->{
                 photoTotal=count;

@@ -20,6 +20,7 @@ final class ShuffleGridPager implements MediaFastScroll.Target {
     ShuffleGridPager(ShuffleGridController host,MediaRecyclerView grid) {
         this.host=host;
         this.grid=grid;
+        grid.setMasonrySupported(true);
         adapter=new MediaAdapter(host.activity);
         var q=new LibraryQuery();
         q.grouping="none";
@@ -71,13 +72,14 @@ final class ShuffleGridPager implements MediaFastScroll.Target {
         grid.postOnAnimation(fill);
     }
 
-    // A justified row has no global modulus. Keep its slice independent of saved grid columns.
+    // Variable rows and masonry lanes have no global modulus in the random order.
     int windowAlignment(){
-        return grid.isJustified()?1:grid.mediaColumns();
+        return grid.isJustified()||grid.isMasonry()?1:grid.mediaColumns();
     }
 
     int screen(){
-        if(grid.isJustified())return Math.min(128,Math.max(8,grid.estimatedScreenItems()+2*grid.estimatedColumns()));
+        if(grid.isJustified()||grid.isMasonry())
+            return Math.min(128,Math.max(8,grid.estimatedScreenItems()+2*grid.estimatedColumns()));
         int cols=grid.mediaColumns();
         int height=grid.getHeight()>0?grid.getHeight():host.activity.getResources().getDisplayMetrics().heightPixels;
         int side=Math.max(1,grid.mediaSide());
@@ -86,14 +88,16 @@ final class ShuffleGridPager implements MediaFastScroll.Target {
 
     private void prefetch(){
         if(!host.interactive() || host.loading() || fast.dragging() || page.rows.isEmpty())return;
-        if(grid.isLayoutRequested()||grid.hasPendingAdapterUpdates()){
+        if(grid.isLayoutRequested()||grid.hasPendingAdapterUpdates()||grid.hasPendingPosition()){
             schedule();
             return;
         }
         int first=grid.firstMediaPosition(),last=grid.lastMediaPosition();
-        if(last<0)return;
+        if(first<0||last<0)return;
         int edge=Math.max(3,screen()/2);
-        if((page.start>0 && first<edge) || (page.end<page.layout.size && last+edge>=page.rows.size())){
+        boolean before=page.start>0&&first<edge;
+        boolean after=page.end<page.layout.size&&last+edge>=page.rows.size();
+        if(before||after){
             var visible=anchor();
             // A partially unreadable window can have fewer visible tiles than one
             // screen. Do not repeatedly ask for the exact same slice while idle.
@@ -103,6 +107,7 @@ final class ShuffleGridPager implements MediaFastScroll.Target {
             int end=Math.min(start+capacity+cols-1,page.layout.size);
             // A new mix of aspect ratios can lower the estimate without exposing any new item.
             if(grid.isJustified()&&start>=page.start&&end<=page.end)return;
+            if(grid.isMasonry()&&!(before&&start<page.start||after&&end>page.end))return;
             if(start!=page.start||end!=page.end)host.slide(visible);
         }
     }
@@ -122,6 +127,14 @@ final class ShuffleGridPager implements MediaFastScroll.Target {
         return page==null?0:page.position(Math.max(0,grid.lastMediaPosition()));
     }
 
+    // The shuffle adapter has only media, including the individual versions of an open stack.
+    Anchor tileAnchor(int local){
+        var item=page.rows.get(local);
+        View tile=grid.getLayoutManager().findViewByPosition(local);
+        int y=tile!=null&&tile.getTag() instanceof Long id&&id==item.id?tile.getTop()-grid.getPaddingTop():0;
+        return new Anchor(item.id,page.position(local),y);
+    }
+
     void clear(){
         grid.removeCallbacks(fill);
         fast.reset();
@@ -133,7 +146,7 @@ final class ShuffleGridPager implements MediaFastScroll.Target {
         adapter.replaceWindow(List.of());
     }
 
-    void publish(ShuffleGridWindow next,Anchor anchor,boolean slide){
+    void publish(ShuffleGridWindow next,Anchor anchor,boolean slide,boolean seek){
         page=next;
         seeking=false;
         var layout=next.layout;
@@ -167,7 +180,9 @@ final class ShuffleGridPager implements MediaFastScroll.Target {
         int pos=slide?anchor.resolve(layout):next.focus;
         if(!slide||pos>=next.start&&pos<next.end) {
             int local=next.local(pos);
-            if(slide)grid.gridLayoutManager().scrollToPositionWithOffset(local,anchor.offset());
+            if(slide)grid.restoreWindowAnchor(new long[]{rows.get(local).id,anchor.offset()});
+            else if(grid.isMasonry()&&seek)grid.scrollToMedia(local,pos==0,pos==layout.size-1);
+            else if(grid.isMasonry())grid.restoreAnchor(new long[]{rows.get(local).id,anchor.offset()});
             else grid.setSelectionFromTop(local,anchor.offset());
         }
         fast.syncPosition();

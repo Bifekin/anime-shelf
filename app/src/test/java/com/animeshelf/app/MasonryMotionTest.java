@@ -183,6 +183,29 @@ public class MasonryMotionTest {
         assertFalse(grid.canScrollVertically(-1));
     }
 
+    @Test public void changingInsetsAndWindowWidthPreservesFocusAndDoesNotRebuildUnchangedLanes() {
+        grid.setSelectionFromTop(264,-19);
+        layout();
+        long id = grid.scrollAnchor()[0];
+        var layout = grid.getLayoutManager();
+        grid.setPadding(18,4,18,8);
+        layout();
+        assertSame(layout,grid.getLayoutManager());
+        assertEquals(161,grid.recyclerAdapter().cellSide());
+        assertTrue(grid.isMediaVisible(id));
+        GalleryInteractionTest.layout(grid,480,560);
+        assertSame(layout,grid.getLayoutManager());
+        assertEquals(221,grid.recyclerAdapter().cellSide());
+        assertTrue(grid.isMediaVisible(id));
+        GalleryInteractionTest.layout(grid,860,380);
+        assertEquals(4,grid.mediaColumns());
+        assertTrue(grid.isMediaVisible(id));
+        layout();
+        assertEquals(2,grid.mediaColumns());
+        assertTrue(grid.isMediaVisible(id));
+        assertEquals(0,MediaPresentation.masonrySelection(context));
+    }
+
     @Test public void spreadUsesTouchedTileRatherThanTheTallNeighbour() {
         int target=grid.mediaPositionAt(267,270);
         assertTrue(target>0);

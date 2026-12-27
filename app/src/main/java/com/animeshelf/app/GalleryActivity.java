@@ -150,12 +150,10 @@ public class GalleryActivity extends BaseGalleryActivity {
             }
         }
         if(getIntent().hasExtra("query")){mode=original.mode;id=original.id;folderPath=original.folder;ruleJson=original.rule;filter=original.filter;}
-        grid.setMasonrySupported(!managing() && switch (mode) {
-            case "folder", "album", "tag", "tagGroup" -> true;
-            case "filter" -> "all".equals(filter);
-            default -> false;
-        });
-        if(grid.isMasonry()&&savedInstanceState!=null){
+        // Browsing search results must keep the session's selection, order and restore token.
+        // Dedicated management screens and hidden media retain their regular layout.
+        grid.setMasonrySupported(browsingPage() && !"hidden".equals(filter) && !"trash".equals(filter));
+        if(!managing() && grid.isMasonry() && savedInstanceState!=null){
             long[] ids=savedInstanceState.getLongArray("masonryIds");
             if(ids!=null)masonryAnchor=new PagedGrid.Position(ids,savedInstanceState.getInt("masonryIndex"),
                     savedInstanceState.getInt("masonryPrefix",-1),savedInstanceState.getInt("masonryOffset"),
@@ -852,7 +850,7 @@ public class GalleryActivity extends BaseGalleryActivity {
     private void export(List<Long> ids) {MetadataQueue.changed(this);}
 
     @Override protected void onSaveInstanceState(Bundle out){
-        if(grid!=null&&grid.isMasonry()&&pager!=null){
+        if(!managing() && grid!=null && grid.isMasonry() && pager!=null){
             PagedGrid.Position pos=pager.position();
             if(pos!=null){
                 out.putLongArray("masonryIds",pos.ids());

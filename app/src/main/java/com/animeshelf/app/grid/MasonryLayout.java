@@ -3,6 +3,7 @@ package com.animeshelf.app.grid;
 import android.graphics.PointF;
 import android.view.View;
 import android.view.ViewGroup;
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
 import androidx.recyclerview.widget.RecyclerView;
 import java.util.Arrays;
 import java.util.List;
@@ -37,11 +38,47 @@ final class MasonryLayout extends RecyclerView.LayoutManager
     }
 
     @Override public boolean canScrollVertically() { return true; }
+
+    @Override public void onDetachedFromWindow(RecyclerView view, RecyclerView.Recycler recycler) {
+        super.onDetachedFromWindow(view, recycler);
+        // Match the grid's recycle-on-detach policy. Keep the window and scroll offset
+        // so the same gallery can be reattached without choosing new column positions.
+        removeAndRecycleAllViews(recycler);
+        recycler.clear();
+    }
+
+    @Override public void onAttachedToWindow(RecyclerView view) {
+        super.onAttachedToWindow(view);
+        if (window != null) requestLayout();
+    }
+
+    @Override public void onItemsUpdated(RecyclerView view, int start, int count, Object payload) {
+        // A review-mode change also resizes headings that are not attached. Ordinary
+        // checkmarks and badge payloads need no change to the column plan.
+        if (window != null && window.reviewing != adapter.isGroupReviewActive()) requestLayout();
+    }
+
     @Override public int getColumnCountForAccessibility(RecyclerView.Recycler recycler, RecyclerView.State state) {
         return columns;
     }
 
+    @Override public void onInitializeAccessibilityNodeInfoForItem(RecyclerView.Recycler recycler,
+            RecyclerView.State state, View child, AccessibilityNodeInfoCompat info) {
+        super.onInitializeAccessibilityNodeInfoForItem(recycler, state, child, info);
+        int pos = getPosition(child);
+        if (window == null || pos < 0 || pos >= window.size) return;
+        int lane = window.lane[pos];
+        // There are no shared rows. Keep logical reading order but announce the real
+        // column and let headings and folder prefixes occupy the entire collection.
+        info.setCollectionItemInfo(AccessibilityNodeInfoCompat.CollectionItemInfoCompat.obtain(
+                pos, 1, Math.max(0, lane), lane < 0 ? columns : 1,
+                window.entries.get(pos).header || child.isAccessibilityHeading(), child.isSelected()));
+    }
+
     @Override public PointF computeScrollVectorForPosition(int position) {
+        // A short tile may be above the viewport while a preceding portrait is still visible.
+        if (window != null && position >= 0 && position < window.size)
+            return new PointF(0, window.top[position] < scroll ? -1 : 1);
         int first = getChildCount() == 0 ? 0 : getPosition(getChildAt(0));
         return new PointF(0, position < first ? -1 : 1);
     }
@@ -75,6 +112,7 @@ final class MasonryLayout extends RecyclerView.LayoutManager
         final int[] top, height, maxBottom, minTop;
         final byte[] lane;
         final int size, side;
+        final boolean reviewing;
 
         Window(MediaRecyclerAdapter adapter, Window old, int anchor) {
             entries = adapter.getCurrentList();
@@ -85,6 +123,7 @@ final class MasonryLayout extends RecyclerView.LayoutManager
             lane = new byte[size];
             maxBottom = new int[size];
             minTop = new int[size];
+            reviewing = adapter.isGroupReviewActive();
             int header = adapter.groupHeaderHeight();
             for (int i = 0; i < size; i++) {
                 var e = entries.get(i);
@@ -109,6 +148,20 @@ final class MasonryLayout extends RecyclerView.LayoutManager
         }
 
         private boolean retain(Window old, int anchor) {
+            // An inline stack inserts or removes cards inside a paged window. Its prefix
+            // may start midway down several columns, not at a common baseline. Preserve
+            // those coordinates up to the splice, then lay out only the changed suffix.
+            int common = 0;
+            boolean hasMedia = false;
+            while (common < size && matches(common, old, common)) {
+                hasMedia |= entries.get(common).isMedia();
+                common++;
+            }
+            if (hasMedia) {
+                reuse(old, 0, common, 0);
+                return true;
+            }
+
             if (anchor < 0 || anchor >= size || !entries.get(anchor).isMedia()) return false;
             int prior = 0;
             while (prior < old.size && !matches(anchor, old, prior)) prior++;
@@ -116,19 +169,36 @@ final class MasonryLayout extends RecyclerView.LayoutManager
             int delta = prior - anchor, lo = anchor, hi = anchor + 1;
             while (lo > 0 && matches(lo - 1, old, lo - 1 + delta)) lo--;
             while (hi < size && matches(hi, old, hi + delta)) hi++;
-            // Edits/reorders should reflow naturally. Only preserve an adjacent page overlap.
-            if (hi - lo < columns || (lo != 0 && lo + delta != 0 && !entries.get(0).header)
+            // A slide can add or drop a folder prefix and split the first group header.
+            if (hi - lo < columns || (lo != 0 && lo + delta != 0
+                    && entries.get(0).isMedia() && old.entries.get(0).isMedia())
                     || (hi != size && hi + delta != old.size)) return false;
+            reuse(old, lo, hi, delta);
+            return true;
+        }
+
+        private void reuse(Window old, int lo, int hi, int delta) {
             System.arraycopy(old.lane, lo + delta, lane, lo, hi - lo);
-            System.arraycopy(old.height, lo + delta, height, lo, hi - lo);
             System.arraycopy(old.top, lo + delta, top, lo, hi - lo);
+            // Measured prefix heights are reusable. The fixed heading height, however,
+            // changes for every group together when toggling quick review.
+            for (int i = lo; i < hi && entries.get(i).isPrefix(); i++) height[i] = old.height[i + delta];
+            if (reviewing != old.reviewing) {
+                int shift = 0;
+                for (int i = lo; i < hi; i++) {
+                    top[i] += shift;
+                    if (entries.get(i).header) shift += height[i] - old.height[i + delta];
+                }
+            }
             if (hi < size) {
                 Arrays.fill(lines, top[lo]);
                 for (int i = lo; i < hi; i++) updateLine(i, top[i] + height[i] + gap);
                 for (int i = hi; i < size; i++) place(i, true);
             }
             if (lo > 0) {
-                Arrays.fill(lines, top[hi - 1] + height[hi - 1]);
+                // A short overlap may contain no tile in one lane. If both ends changed,
+                // its backward and forward fills must begin at the same dividing line.
+                Arrays.fill(lines, hi < size ? top[lo] : top[hi - 1] + height[hi - 1]);
                 for (int i = hi - 1; i >= lo; i--) updateLine(i, top[i]);
                 for (int i = lo - 1; i >= 0; i--) place(i, false);
             }
@@ -136,7 +206,6 @@ final class MasonryLayout extends RecyclerView.LayoutManager
             int start = top[0];
             for (int i = 1; i < size; i++) start = Math.min(start, top[i]);
             for (int i = 0; i < size; i++) top[i] -= start;
-            return true;
         }
 
         private void updateLine(int i, int y) {
@@ -205,13 +274,23 @@ final class MasonryLayout extends RecyclerView.LayoutManager
         int focus = target;
         int y = offset;
         target = RecyclerView.NO_POSITION;
+        boolean headingChange = window != null && window.reviewing != adapter.isGroupReviewActive();
         if (focus < 0 && getChildCount() > 0) {
             View child = getChildAt(0);
+            if (headingChange && scroll > 0) {
+                for (int i = 0; i < getChildCount(); i++) {
+                    View card = getChildAt(i);
+                    if (card.getTag() instanceof Long && getPosition(card) >= 0 && intersects(card)) {
+                        child = card;
+                        break;
+                    }
+                }
+            }
             focus = getPosition(child);
             y = child.getTop() - getPaddingTop();
         }
         if (focus >= state.getItemCount()) focus = RecyclerView.NO_POSITION;
-        if (window == null || window.entries != adapter.getCurrentList() || window.side != adapter.cellSide())
+        if (window == null || headingChange || window.entries != adapter.getCurrentList() || window.side != adapter.cellSide())
             window = new Window(adapter, window, focus);
         if (requestedEdge != 0) scroll = requestedEdge < 0 ? 0 : Integer.MAX_VALUE;
         else if (focus >= 0) {
@@ -295,16 +374,19 @@ final class MasonryLayout extends RecyclerView.LayoutManager
                 && child.getRight() > getPaddingLeft() && child.getLeft() < getWidth() - getPaddingRight();
     }
 
-    // A tall tile in one column can remain on screen past many offscreen tiles in another.
-    // Take the extrema of actual intersecting children, without allocating arrays on scroll.
+    // fill() inserts visible children by increasing index. Disappearing animation views
+    // are hidden from LayoutManager. Only a pending list replacement needs a full scan.
     int edge(boolean first, boolean mediaOnly) {
+        boolean ordered = window != null && window.entries == adapter.getCurrentList();
         int found = RecyclerView.NO_POSITION;
-        for (int i = 0; i < getChildCount(); i++) {
-            View child = getChildAt(first ? i : getChildCount() - 1 - i);
+        int count = getChildCount();
+        for (int i = 0; i < count; i++) {
+            View child = getChildAt(first ? i : count - 1 - i);
             if (child == null || !intersects(child)) continue;
             if (mediaOnly && !(child.getTag() instanceof Long)) continue;
             int pos = getPosition(child);
             if (pos < 0) continue;
+            if (ordered) return pos;
             if (found < 0 || (first ? pos < found : pos > found)) found = pos;
         }
         return found;

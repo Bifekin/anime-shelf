@@ -88,7 +88,7 @@ public class SimilarReviewScrollTest {
         int inset = Ui.dp(activity, 8);
         grid.setSelectionFromTop(target, -inset);
         GalleryInteractionTest.layout(grid, 360, 540);
-        var heading = grid.gridLayoutManager().findViewByPosition(target);
+        var heading = grid.getLayoutManager().findViewByPosition(target);
         assertNotNull(heading);
         grid.scrollBy(0, heading.getTop() - grid.getPaddingTop() + inset);
         GalleryInteractionTest.layout(grid, 360, 540);
@@ -108,7 +108,7 @@ public class SimilarReviewScrollTest {
     }
 
     private void assertVisibleHeader(int position) {
-        var heading = grid.gridLayoutManager().findViewByPosition(position);
+        var heading = grid.getLayoutManager().findViewByPosition(position);
         assertTrue(heading instanceof MediaGroupHeader);
         assertTrue(heading.getBottom() > grid.getPaddingTop());
         assertTrue(heading.getTop() < grid.getHeight() - grid.getPaddingBottom());
@@ -161,8 +161,22 @@ public class SimilarReviewScrollTest {
     }
 
     @Test public void filterSurvivesRotationAtThirteenthGroup() throws Exception {
+        checkFilterRotation(false);
+    }
+
+    @Test public void masonryReviewKeepsHeadingAndFilterWithAsymmetricPairs() throws Exception {
+        new MediaPresentation("masonry",3,true,true,2,false).save(db.context());
+        // Keep the seeded model features valid for the dimensions of each fixture.
+        var sql=db.getWritableDatabase();
+        sql.execSQL("UPDATE media SET width=320,height=CASE id%2 WHEN 1 THEN 620 ELSE 160 END");
+        sql.execSQL("UPDATE image_search_features SET width=320,height=CASE media_id%2 WHEN 1 THEN 620 ELSE 160 END");
+        checkFilterRotation(true);
+    }
+
+    private void checkFilterRotation(boolean masonry) throws Exception {
         try (var host=Robolectric.buildActivity(SimilarImagesActivity.class).setup().visible()) {
             enterReview(host.get());
+            assertEquals(masonry,grid.isMasonry());
             long[] anchor=grid.scrollAnchor();
             ReflectionHelpers.callInstanceMethod(host.get(),"applyFilters",
                     ReflectionHelpers.ClassParameter.from(int.class,LibraryQuery.SAME),

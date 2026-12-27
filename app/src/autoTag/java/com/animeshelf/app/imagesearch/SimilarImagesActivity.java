@@ -217,6 +217,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         root.addView(summary,1,new LinearLayout.LayoutParams(-1,-2));
 
         grid = findViewById(R.id.grid);
+        grid.setMasonrySupported(true);
         empty = findViewById(R.id.empty);
         emptyTitle = (TextView) empty.getChildAt(0);
         emptyHint = findViewById(R.id.emptyHint);

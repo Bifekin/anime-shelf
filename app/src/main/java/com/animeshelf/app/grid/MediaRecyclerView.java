@@ -705,7 +705,8 @@ public final class MediaRecyclerView extends RecyclerView {
             setPadding(edge, getPaddingTop() == oldGap ? edge : getPaddingTop(),
                     edge, getPaddingBottom() == oldGap ? edge : getPaddingBottom());
         }
-        if (columns != count || masonryChange || isMasonry() || listChange || galleryChange
+        // A width-only resize just changes cell geometry. Keep attached views and the pending seek.
+        if (columns != count || masonryChange || (isMasonry() && oldGap != effectiveGapPx()) || listChange || galleryChange
                 || (gallery != null && !LAYOUT_JUSTIFIED.equals(layout))) {
             columns = count;
             configureSpans();
@@ -970,7 +971,8 @@ public final class MediaRecyclerView extends RecyclerView {
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
         syncOptions();
-        if (gallery != null && getWidth() > 0 && gallery.width != availableWidth()) {
+        if (getWidth() > 0 && ((gallery != null && gallery.width != availableWidth())
+                || (masonry != null && recyclerAdapter.cellSide() != computeCellSide()))) {
             // A parent may change horizontal insets without changing the window width.
             applyGeometry(columns, layoutMode, gapPx, true);
         }

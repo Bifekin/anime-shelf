@@ -52,6 +52,32 @@ final class InlineStackOrder implements PagedGrid.IdOrder {
         extraCount=offset;
     }
 
+    // An evicted page no longer has the non-cover IDs in its display index. Only
+    // keep numeric sort keys for selected members, never their media or thumbnails.
+    void rememberLeaving(PagedGrid.IdOrder source, int from, int end, StackSelection selected) {
+        if (source != base || selected.isEmpty()) return;
+        for (Span span : byBase.values()) {
+            if (span.start >= from && span.start < end) continue;
+            for (int i = 0; i < span.members.length; i++) {
+                long id = span.members[i];
+                if (selected.contains(id)) selected.rememberInlineRank(id, rank(span.start, i));
+            }
+        }
+    }
+
+    // Compare the representative's query position first, then its custom member order.
+    static long rank(int card, int member) {
+        return card < 0 ? Long.MAX_VALUE : ((long)card << 32) | (member & 0xffffffffL);
+    }
+
+    long currentRank(long id) {
+        int card = base.position(representative(id));
+        Integer position = extraPositions.get(id);
+        if (position == null) return rank(card, 0);
+        Span span = byBase.get(card);
+        return rank(card, position - span.start - span.extraBefore);
+    }
+
     long representative(long id) { return representatives.getOrDefault(id,id); }
 
     @Override public int size() { return base.size()+extraCount; }
