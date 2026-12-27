@@ -28,6 +28,7 @@ public final class ThumbnailLoader {
     static ThumbnailLoader INSTANCE;
     final Context context;
     final LruCache<String,Bitmap> memory;
+    public final ThumbnailDetails details;
     private final Map<String, UriMove> movingCache = new LinkedHashMap<>() {
         @Override protected boolean removeEldestEntry(Map.Entry<String, UriMove> entry) {
             return size() > 2048;
@@ -75,6 +76,7 @@ public final class ThumbnailLoader {
         memory=new LruCache<String,Bitmap>(memCap){
             @Override protected int sizeOf(String k,Bitmap b){return b.getAllocationByteCount();}
         };
+        details=new ThumbnailDetails(this);
         int cpus=Math.max(2,Runtime.getRuntime().availableProcessors());
         int decodeThreads=Math.max(3,Math.min(6,cpus-2));
         workers=newBoundedPool(decodeThreads,128,"AnimeShelf-ThumbDecode");
@@ -183,6 +185,7 @@ public final class ThumbnailLoader {
     }
 
     private void shutdownPools(){
+        details.shutdown();
         workers.shutdownNow();
         diskWorkers.shutdownNow();
         diskWriteWorkers.shutdownNow();
@@ -286,6 +289,12 @@ public final class ThumbnailLoader {
         synchronized (loader.movingCache) {
             for (UriMove move : moves) loader.movingCache.put(move.newUri, move);
         }
+        Set<String> changed = new HashSet<>();
+        for (UriMove move : moves) {
+            changed.add(move.oldUri);
+            changed.add(move.newUri);
+        }
+        loader.details.clear(changed);
         for (UriMove move : moves) {
             for (int edge : RELOCATION_BUCKETS) {
                 String oldKey = key(move.oldUri, edge, move.version(), move.video);
@@ -632,6 +641,7 @@ public final class ThumbnailLoader {
     public void cancel(ImageView view){
         if(view==null)return;
         synchronized(requests){
+            details.forget(view);
             Object previous=view.getTag();
             view.setTag(null);
             detach(view,previous);
@@ -649,6 +659,7 @@ public final class ThumbnailLoader {
         boolean versionless=version==null||version.isEmpty();
         String key=key(uri,size,version,video);
         synchronized(requests){
+            details.forget(view);
             Object previous=view.getTag();
             if(!key.equals(previous))detach(view,previous);
             view.setTag(key);
@@ -1044,7 +1055,10 @@ public final class ThumbnailLoader {
         }
     }
 
-    public void clearMemory(){memory.evictAll();}
+    public void clearMemory(){
+        details.clear(null);
+        memory.evictAll();
+    }
 
     public void clearDisk(){
         diskWorkers.execute(()->{
@@ -1086,6 +1100,7 @@ public final class ThumbnailLoader {
                 ||(level>=ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW&&level<ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)){
             loader.clearMemory();
         }else if(level>=ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN){
+            loader.details.clear(null);
             loader.memory.trimToSize(Math.max(1,loader.memory.maxSize()/2));
         }
     }
@@ -1109,6 +1124,7 @@ public final class ThumbnailLoader {
             prefixes.add(hash+"-");
         }
         synchronized(loader.requests){
+            loader.details.clear(targets);
             Iterator<Request> pending=loader.requests.values().iterator();
             while(pending.hasNext()){
                 Request request=pending.next();

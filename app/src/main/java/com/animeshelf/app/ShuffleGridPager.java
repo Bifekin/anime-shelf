@@ -25,6 +25,7 @@ final class ShuffleGridPager implements MediaFastScroll.Target {
         q.grouping="none";
         grid.prepareWindow(q,Map.of(),true);
         grid.setMediaAdapter(adapter);
+        grid.setAdaptiveThumbnails(true);
         grid.setItemAnimator(null);
         insets(false);
         grid.setSelectOnLongPress(false);

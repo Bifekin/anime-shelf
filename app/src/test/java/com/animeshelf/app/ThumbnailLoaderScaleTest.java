@@ -48,6 +48,7 @@ public class ThumbnailLoaderScaleTest {
 
     private void resetLoader() {
         if (ThumbnailLoader.INSTANCE != null) {
+            ThumbnailLoader.INSTANCE.details.shutdown();
             ThumbnailLoader.INSTANCE.workers.shutdownNow();
             ThumbnailLoader.INSTANCE.diskWorkers.shutdownNow();
             ThumbnailLoader.INSTANCE.diskWriteWorkers.shutdownNow();

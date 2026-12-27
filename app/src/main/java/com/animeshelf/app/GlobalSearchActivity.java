@@ -225,6 +225,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         Ui.themeOverlay(list,ui.bg);
         page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         grid=new MediaRecyclerView(this);adapter=new MediaAdapter(this);grid.setMediaAdapter(adapter);
+        grid.setAdaptiveThumbnails(true);
         grid.setMediaColumns(MediaRecyclerView.adaptiveColumns(this,getSharedPreferences("display",0).getInt("columns",3)));
         grid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(this));
         page.addView(grid,new LinearLayout.LayoutParams(-1,0,1));

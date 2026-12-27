@@ -150,6 +150,7 @@ public class GalleryActivity extends BaseGalleryActivity {
             }
         }
         if(getIntent().hasExtra("query")){mode=original.mode;id=original.id;folderPath=original.folder;ruleJson=original.rule;filter=original.filter;}
+        grid.setAdaptiveThumbnails(browsingPage() && !"hidden".equals(filter) && !"trash".equals(filter));
         if("hidden".equals(filter))com.animeshelf.app.hidden.HiddenRecovery.request(db,()->runOnUiThread(()->{
             if(!isFinishing()&&!isDestroyed()&&pager!=null)load();
         }));

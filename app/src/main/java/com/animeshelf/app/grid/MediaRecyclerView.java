@@ -153,6 +153,104 @@ public final class MediaRecyclerView extends RecyclerView {
     private int lastPrefetchStart = -1;
     private int lastPrefetchEnd = -1;
 
+    // Only full media browsers opt in. Dedicated pickers, review grids and vault covers
+    // keep their existing load path. Do not change layout, paging or the selected IDs.
+    private static final int SETTLE_MS = 150;
+    private boolean adaptiveThumbnails, detailPosted, detailActive;
+    private final Rect detailBounds = new Rect();
+    private final Runnable refineVisible = this::refineVisible;
+
+    public void setAdaptiveThumbnails(boolean enabled) {
+        if (adaptiveThumbnails == enabled) return;
+        if (!enabled) pauseDetails(true);
+        adaptiveThumbnails = enabled;
+        if (enabled) scheduleDetails();
+    }
+
+    private boolean readyForDetails() {
+        return adaptiveThumbnails && isAttachedToWindow() && isShown() && hasWindowFocus()
+                && getWindowVisibility() == VISIBLE && !pinching && !dragSelecting
+                && (dragSelectHandler == null || !dragSelectHandler.isActive())
+                && (touchOverlay == null || !touchOverlay.isDragging())
+                && getScrollState() == SCROLL_STATE_IDLE;
+    }
+
+    private void scheduleDetails() {
+        if (!readyForDetails() || detailPosted) return;
+        detailPosted = postDelayed(refineVisible, SETTLE_MS);
+    }
+
+    private void pauseDetails(boolean release) {
+        if (detailPosted) {
+            removeCallbacks(refineVisible);
+            detailPosted = false;
+        }
+        if (!detailActive || (!release && loader.details.idle())) return;
+        for (int i = 0; i < getChildCount(); i++) {
+            View child = getChildAt(i);
+            if (child.getId() != R.id.mediaTile) continue;
+            android.widget.ImageView image = child.findViewById(R.id.image);
+            if (release) loader.details.release(image);
+            else loader.details.cancelPending(image);
+        }
+        if (release) detailActive = false;
+    }
+
+    private void refineVisible() {
+        detailPosted = false;
+        if (!readyForDetails()) return;
+        // A pending layout will schedule another pass itself.
+        if (isLayoutRequested() || hasPendingAdapterUpdates()) return;
+        if (PerformanceBudget.prefetchRows() == 0 || (columns >= 5 && computeCellSide() <= 320)) {
+            pauseDetails(true);
+            return;
+        }
+        int count = getChildCount();
+        if (count == 0 || !getLocalVisibleRect(detailBounds)) return;
+        int budget = loader.details.pixelLimit(count);
+        boolean waiting = false;
+        detailActive = true;
+        for (int i = 0; i < count; i++) {
+            View child = getChildAt(i);
+            if (child.getId() != R.id.mediaTile
+                    || !(getChildViewHolder(child) instanceof MediaRecyclerAdapter.MediaHolder holder)) continue;
+            int pos = holder.getBindingAdapterPosition();
+            var image = holder.image;
+            if (pos < 0 || pos >= recyclerAdapter.getItemCount() || holder.owner != recyclerAdapter
+                    || !detailBounds.intersects(child.getLeft(), child.getTop(), child.getRight(), child.getBottom())
+                    || image.getWidth() == 0 || image.getHeight() == 0) {
+                loader.details.release(image);
+                continue;
+            }
+            var entry = recyclerAdapter.getItem(pos);
+            if (entry.media == null || !(child.getTag() instanceof Long id) || id != entry.media.id) continue;
+            waiting |= loader.details.request(entry.media, image, budget);
+        }
+        if (waiting) scheduleDetails();
+    }
+
+    @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        super.onLayout(changed, l, t, r, b);
+        if (adaptiveThumbnails) scheduleDetails();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) scheduleDetails();
+        else pauseDetails(false);
+    }
+
+    @Override public void onVisibilityAggregated(boolean visible) {
+        super.onVisibilityAggregated(visible);
+        if (visible) scheduleDetails();
+        else pauseDetails(true);
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        pauseDetails(true);
+        super.onDetachedFromWindow();
+    }
+
     private boolean dragSelecting;
     private boolean selectOnLongPress = true;
 
@@ -215,6 +313,13 @@ public final class MediaRecyclerView extends RecyclerView {
                 if (newState == SCROLL_STATE_IDLE && !layoutManager.isSmoothScrolling()) {
                     locatingSmoothScroll = false;
                 }
+                if (!adaptiveThumbnails) return;
+                if (newState == SCROLL_STATE_IDLE) scheduleDetails();
+                else pauseDetails(false);
+            }
+
+            @Override public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
+                if (adaptiveThumbnails && getScrollState() == SCROLL_STATE_IDLE) scheduleDetails();
             }
         });
 
@@ -226,6 +331,7 @@ public final class MediaRecyclerView extends RecyclerView {
             public boolean onScaleBegin(@NonNull ScaleGestureDetector detector) {
                 pinchAccumulator = 1f;
                 pinching = true;
+                pauseDetails(false);
                 return true;
             }
 
@@ -246,6 +352,7 @@ public final class MediaRecyclerView extends RecyclerView {
             public void onScaleEnd(@NonNull ScaleGestureDetector detector) {
                 pinching = false;
                 pinchAccumulator = 1f;
+                scheduleDetails();
             }
         });
     }
@@ -326,6 +433,7 @@ public final class MediaRecyclerView extends RecyclerView {
     public void setLayoutMode(String mode) {
         String normalized = normalizeLayoutMode(mode);
         if (normalized.equals(layoutMode)) return;
+        pauseDetails(false);
         layoutMode = normalized;
         int pad = LAYOUT_BORDERLESS.equals(layoutMode) ? 0 : gapPx;
         setPadding(pad, pad, pad, pad);
@@ -339,6 +447,7 @@ public final class MediaRecyclerView extends RecyclerView {
     public void setMediaColumns(int value) {
         int clamped = Math.max(1, Math.min(MAX_PINCH_COLUMNS, value));
         if (clamped == columns) return;
+        pauseDetails(false);
         long[] anchor = scrollAnchor();
         columns = clamped;
         layoutManager.setSpanCount(columns);
@@ -574,6 +683,7 @@ public final class MediaRecyclerView extends RecyclerView {
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
         if (w != oldw) {
+            pauseDetails(false);
             recyclerAdapter.setCellSide(computeCellSide());
             invalidatePrefixViews();
         }
@@ -895,6 +1005,8 @@ public final class MediaRecyclerView extends RecyclerView {
 
     @Override public void onChildDetachedFromWindow(@NonNull View child) {
         if (child == hoveredTile) hoveredTile = null;
+        if (detailActive && child.getId() == R.id.mediaTile)
+            loader.details.release(child.findViewById(R.id.image));
         super.onChildDetachedFromWindow(child);
     }
 
@@ -1012,9 +1124,16 @@ public final class MediaRecyclerView extends RecyclerView {
         }
         if (pinching && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
             pinching = false;
+            scheduleDetails();
             return true;
         }
-        if (touchOverlay != null && touchOverlay.onTouch(event)) return true;
+        if (touchOverlay != null && touchOverlay.onTouch(event)) {
+            if (adaptiveThumbnails) {
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) scheduleDetails();
+                else if (!overlayDragging && touchOverlay.isDragging()) pauseDetails(false);
+            }
+            return true;
+        }
         if (action == MotionEvent.ACTION_DOWN) {
             dragCancelDispatched = false;
         }
@@ -1027,6 +1146,7 @@ public final class MediaRecyclerView extends RecyclerView {
                 cancel.recycle();
             }
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                scheduleDetails();
                 dragCancelDispatched = false;
             }
             return true;
@@ -1044,6 +1164,7 @@ public final class MediaRecyclerView extends RecyclerView {
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 dragSelecting = false;
                 dragSnapshot.clear();
+                scheduleDetails();
                 return true;
             }
         }

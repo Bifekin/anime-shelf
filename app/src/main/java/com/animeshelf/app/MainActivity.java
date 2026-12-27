@@ -717,6 +717,7 @@ public class MainActivity extends BaseGalleryActivity {
         PullScanLayout frame = new PullScanLayout(this);
 
         photosGrid = new MediaRecyclerView(this);
+        photosGrid.setAdaptiveThumbnails(true);
         photosGrid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(this));
         photosGrid.setClipToPadding(false);
         applyBottomChromePadding();

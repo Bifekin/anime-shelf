@@ -36,20 +36,21 @@ public class BrowseRefreshTest {
         f.drain((PagedGrid)f.field(screen,"pager"));
     }
 
-    @Test public void filenameEditsSkipPendingCountAndHeaderChangesOnlyReloadOnce()throws Exception{
+    @Test public void filenameEditsSkipLibraryRefreshAndHeaderChangesOnlyReloadOnce()throws Exception{
         Intent home=new Intent(f.c,MainActivity.class).putExtra("section",0);
         try(var host=Robolectric.buildActivity(MainActivity.class,home).setup()){
             MainActivity screen=host.get();
             PagedGrid pager=(PagedGrid)f.field(screen,"photosPager");
             f.drain(pager);
-            int countRequests=(int)f.field(screen,"metadataGeneration");
+            // The home bar now hosts Shuffle. File events advance the library generation.
+            int libraryBeforeEdit=(int)f.field(screen,"libraryGeneration");
             MediaBrowseUi ui=(MediaBrowseUi)f.field(screen,"browseUi");
             ui.input.setText("oth");
             ui.input.setText("other");
             f.drain(pager);
             assertEquals(1,pager.total);
             assertEquals(f.second,pager.adapter.getItem(0).id);
-            assertEquals(countRequests,(int)f.field(screen,"metadataGeneration"));
+            assertEquals(libraryBeforeEdit,(int)f.field(screen,"libraryGeneration"));
             host.pause().stop();
             screen.getSharedPreferences("display",0).edit().putBoolean("showMediaGroupHeaders",false).commit();
             int before=generation(pager);
@@ -57,11 +58,11 @@ public class BrowseRefreshTest {
             assertEquals(before+1,generation(pager));
             f.drain(pager);
             assertEquals("none",pager.query.grouping);
-            int previous=(int)f.field(screen,"metadataGeneration");
+            int previous=(int)f.field(screen,"libraryGeneration");
             f.db.getWritableDatabase().execSQL("UPDATE media SET hidden=1 WHERE id="+f.second);
             screen.onFilesChanged();
             f.drain(pager);
-            assertTrue((int)f.field(screen,"metadataGeneration")>previous);
+            assertTrue((int)f.field(screen,"libraryGeneration")>previous);
             assertEquals(0,pager.total);
         }
     }
