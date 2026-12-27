@@ -109,7 +109,7 @@ public class MediaViewPanelRenderTest {
         }
     }
 
-    @Test public void galleryModeRemembersDensityAndRestoresGridColumnAndFit() {
+    @Test public void galleryModeRemembersImageSizeAndRestoresGridColumnAndFit() {
         try (var host=Robolectric.buildActivity(Activity.class).setup().visible()) {
             Activity a=host.get();
             a.getSharedPreferences("display",0).edit().clear().commit();
@@ -127,12 +127,17 @@ public class MediaViewPanelRenderTest {
                 assertTrue(options(panel).get("等高画廊").performClick());
                 layout(decor,360,752);
                 var choices=options(panel);
-                assertTrue(choices.get("标准").isSelected());
-                assertTrue(choices.get("舒适").performClick());
-                assertTrue(choices.get("4 dp").performClick());
+                assertTrue(choices.get("中图").isSelected());
+                assertTrue(choices.get("紧凑").isSelected());
+                assertTrue(choices.get("小图").performClick());
+                assertEquals(100,MediaPresentation.galleryHeightDp(a));
+                assertTrue(choices.get("无间距").performClick());
+                assertEquals(0,MediaPresentation.read(a).gapDp());
+                assertTrue(choices.get("大图").performClick());
+                assertTrue(choices.get("标准").performClick());
                 assertEquals(new MediaPresentation("justified",5,false,true,4,true), MediaPresentation.read(a));
                 assertEquals(208,MediaPresentation.galleryHeightDp(a));
-                assertEquals(3,reloads[0]);
+                assertEquals(5,reloads[0]);
             } finally {
                 dialog.dismiss();
             }
@@ -143,8 +148,8 @@ public class MediaViewPanelRenderTest {
                 layout(decor,360,752);
                 var choices=options(panel);
                 assertTrue(choices.get("等高画廊").isSelected());
-                assertTrue(choices.get("舒适").isSelected());
-                assertTrue(choices.get("4 dp").isSelected());
+                assertTrue(choices.get("大图").isSelected());
+                assertTrue(choices.get("标准").isSelected());
                 assertTrue(choices.get("网格").performClick());
                 layout(decor,360,752);
                 choices=options(panel);
@@ -156,7 +161,7 @@ public class MediaViewPanelRenderTest {
                 assertTrue(choices.get("恢复默认").performClick());
                 assertEquals(MediaPresentation.DEFAULT,MediaPresentation.read(a));
                 assertEquals(148,MediaPresentation.galleryHeightDp(a));
-                assertEquals(5,reloads[0]);
+                assertEquals(7,reloads[0]);
             } finally {
                 dialog.dismiss();
             }
@@ -337,15 +342,41 @@ public class MediaViewPanelRenderTest {
                 choices=options(panel);
                 for (String label:new String[]{"自动","1","6","裁切填充","完整显示"})
                     assertFalse(label,choices.containsKey(label));
-                for (String label:new String[]{"紧凑","标准","舒适","大图","无间距","2 dp","4 dp","纯净浏览"})
+                for (String label:new String[]{"图片大小","图片间距"}) {
+                    var headings=new ArrayList<View>();
+                    panel.findViewsWithText(headings,label,View.FIND_VIEWS_WITH_TEXT);
+                    assertEquals(label,1,headings.size());
+                    TextView heading=(TextView)headings.get(0);
+                    assertTrue(heading.isAccessibilityHeading());
+                    assertEquals(label,heading.getText().toString());
+                    assertEquals(1,heading.getLineCount());
+                    assertEquals(0,heading.getLayout().getEllipsisCount(0));
+                }
+                for (String label:new String[]{"小图","中图","大图","超大图","无间距","紧凑","标准","纯净浏览"})
                     assertTrue(label,choices.containsKey(label));
-                assertTrue(choices.get("标准").isSelected());
-                assertTrue(choices.get("2 dp").isSelected());
+                assertTrue(choices.get("中图").isSelected());
+                assertTrue(choices.get("紧凑").isSelected());
+                assertEquals(2,MediaPresentation.read(a).gapDp());
                 assertTrue(choices.get("等高画廊").isSelected());
-                assertTrue(choices.get("大图").performClick());
+                assertTrue(choices.get("超大图").performClick());
+                layout(decor,width,limit);
+                assertTrue(options(panel).get("超大图").isSelected());
                 assertEquals(280,MediaPresentation.galleryHeightDp(a));
                 assertEquals(16,reloads[0]);
+                if (shortWindow && scroll.canScrollVertically(1)) {
+                    View first=choices.get("小图");
+                    first.getDrawingRect(visible);
+                    scroll.offsetDescendantRectToMyCoords(first,visible);
+                    scroll.scrollTo(0,visible.top-Ui.dp(a,40));
+                }
+                for (String label:new String[]{"小图","中图","大图","超大图","无间距","紧凑","标准"}) {
+                    View button=choices.get(label);
+                    assertTrue(label,button.getLocalVisibleRect(visible));
+                    assertEquals(label,button.getWidth(),visible.width());
+                    assertEquals(label,button.getHeight(),visible.height());
+                }
                 capture(decor,name+"-justified");
+                scroll.scrollTo(0,0);
                 assertTrue(choices.get("恢复默认").performClick());
                 assertEquals(148,MediaPresentation.galleryHeightDp(a));
                 assertEquals(MediaPresentation.DEFAULT,MediaPresentation.read(a));
@@ -367,7 +398,7 @@ public class MediaViewPanelRenderTest {
                 assertTrue(choices.get("信息列表").performClick());
                 layout(decor,width,limit);
                 choices=options(panel);
-                for (String label:new String[]{"1","纯净浏览","图片间距","无间距","裁切填充","舒适","文件名优先"})
+                for (String label:new String[]{"1","纯净浏览","图片间距","无间距","裁切填充","超大图","文件名优先"})
                     assertFalse(label,choices.containsKey(label));
                 assertTrue(choices.get("信息列表").isSelected());
                 assertFalse(choices.get("最后修改日期").isSelected());

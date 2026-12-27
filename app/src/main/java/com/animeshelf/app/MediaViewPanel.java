@@ -28,7 +28,6 @@ final class MediaViewPanel {
             MediaRecyclerView.LAYOUT_JUSTIFIED, MediaRecyclerView.LAYOUT_MASONRY,
             MediaRecyclerView.LAYOUT_INFO);
     private static final String[] GRID_GAPS = {"无间距", "紧凑", "标准"};
-    private static final String[] GALLERY_GAPS = {"无间距", "2 dp", "4 dp"};
     private int galleryHeight, masonryColumns;
     private final boolean supportsMasonry;
     private SearchWrap galleryDensity;
@@ -449,16 +448,10 @@ final class MediaViewPanel {
         }
         if (gallery) {
             if (galleryDensity == null) {
-                galleryDensity = choices(gallerySection, "画廊密度", new String[]{"紧凑", "标准", "舒适", "大图"},
+                galleryDensity = choices(gallerySection, "图片大小", new String[]{"小图", "中图", "大图", "超大图"},
                         i -> apply(value, overlay, MediaPresentation.galleryHeightAt(i)));
             }
             mark(galleryDensity, MediaPresentation.galleryHeightIndex(galleryHeight));
-        }
-        // In gallery mode "紧凑" and "标准" are density options. Show the actual gap instead.
-        String[] gaps = gallery ? GALLERY_GAPS : GRID_GAPS;
-        for (int i = 1; i < gaps.length; i++) {
-            RadioButton button = (RadioButton) spacing.getChildAt(i);
-            if (!gaps[i].contentEquals(button.getText())) button.setText(gaps[i]);
         }
         int selected = masonry ? masonryColumns : value.automatic() ? 0 : value.columns();
         mark(counts, selected);
