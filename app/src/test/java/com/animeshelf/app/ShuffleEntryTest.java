@@ -81,6 +81,8 @@ public class ShuffleEntryTest {
             assertTrue(a.findViewById(R.id.navTabShuffle).performClick());
             assertNull(Shadows.shadowOf(a).getNextStartedActivity());
             assertTrue(a.findViewById(R.id.navTabShuffle).isSelected());
+            ShuffleGridTest.plainTitle(a);
+            assertFalse(a.findViewById(R.id.btnSort).performClick());
             assertEquals(oldQuery,pager.query.json());
             assertEquals(token,pager.selectionToken);
             assertEquals("abc",f.field(a,"query"));
@@ -92,6 +94,15 @@ public class ShuffleEntryTest {
             assertEquals(View.VISIBLE,field.getVisibility());
             assertEquals(1,restored.total);
             assertEquals(oldQuery,restored.query.json());
+            var sort=a.findViewById(R.id.btnSort);
+            assertTrue(sort.isShown());
+            assertTrue(sort.isFocusable());
+            assertEquals(a.getString(R.string.action_sort),sort.getContentDescription());
+            assertTrue(sort.performClick());
+            var sorting=Shadows.shadowOf(org.robolectric.RuntimeEnvironment.getApplication()).getLatestPopupWindow();
+            assertNotNull(sorting);
+            assertTrue(sorting.isShowing());
+            sorting.dismiss();
         }
     }
 

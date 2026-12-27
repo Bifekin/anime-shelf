@@ -1,6 +1,5 @@
 package com.animeshelf.app;
 
-import android.app.Activity;
 import android.app.AlertDialog;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -26,10 +25,7 @@ import static org.junit.Assert.*;
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class ShufflePanelTest {
-    private final List<String> submissions=new ArrayList<>();
-    private void pick(boolean fav,int stars,boolean independent){
-        submissions.add(fav+"/"+stars+"/"+independent);
-    }
+    private final List<ShuffleSettings> submissions=new ArrayList<>();
 
     private static TextView choice(AlertDialog dialog,String title){
         var view=SettingsLayoutTest.text(dialog.getWindow().getDecorView(),title);
@@ -138,64 +134,142 @@ public class ShufflePanelTest {
         }finally{fixture.cleanup();}
     }
 
+    public static class Host extends BaseGalleryActivity {}
+
+    private int dismissed;
+    private ShuffleSession sample(BaseGalleryActivity host,LibraryQuery query,String name,int rating){
+        var session=new ShuffleSession(host,query,name);
+        var source=session.round.source();
+        var opts=new ShuffleSession.Options(source.favoritesOnly(),rating,source.stackOnly());
+        var order=new ShuffleOrder(new long[]{1,2,3},new long[]{7,7,source.stackOnly()?7:0},
+                opts.independent(),new java.util.Random(42),new long[0],new long[0],()->{});
+        session.round=new ShuffleSession.Round(source,order,opts);
+        return session;
+    }
+
+    private AlertDialog open(BaseGalleryActivity host,ShuffleSession session,String error){
+        var panel=new ShuffleScopePanel(host,session,error,()->true,submissions::add,()->dismissed++);
+        panel.show();
+        var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        assertTrue(dialog.isShowing());
+        assertNotNull(choice(dialog,"范围筛选"));
+        assertEquals(Gravity.CENTER,dialog.getWindow().getAttributes().gravity);
+        assertTrue((dialog.getWindow().getAttributes().flags&android.view.WindowManager.LayoutParams.FLAG_SECURE)!=0);
+        return dialog;
+    }
+
     @Test public void draftAndCancelNeverRestartAndConfirmDispatchesOnce() throws Exception {
-        try(var host=Robolectric.buildActivity(Activity.class).setup()){
+        try(var host=Robolectric.buildActivity(Host.class).setup()){
             var a=host.get();
-            var dialog=ShufflePanel.show(a,"全部图片",false,false,false,0,false,386,this::pick);
-            assertEquals(Gravity.CENTER,dialog.getWindow().getAttributes().gravity);
+            var s=sample(a,new LibraryQuery(),"全部媒体",0);
+            var before=s.round;
+            var dialog=open(a,s,"");
             draw(dialog.getWindow().getDecorView(),"options",360,750);
+            assertNotNull(choice(dialog,"3 张图片  ·  2 项"));
             assertTrue(choice(dialog,"每叠一张").isSelected());
+            var apply=choice(dialog,"应用并重排");
+            assertFalse(apply.isEnabled());
+            apply.performClick();
+            assertTrue(dialog.isShowing());
             choice(dialog,"只看收藏").performClick();
             choice(dialog,"4 星及以上").performClick();
             choice(dialog,"每张独立").performClick();
             assertTrue(submissions.isEmpty());
             assertFalse(choice(dialog,"每叠一张").isSelected());
             assertTrue(((RadioButton)choice(dialog,"每张独立")).isChecked());
-            assertNotNull(choice(dialog,"应用并重排"));
+            assertTrue(apply.isEnabled());
+            assertNotNull(choice(dialog,"3 张图片  ·  2 项"));
             choice(dialog,"取消").performClick();
             assertFalse(dialog.isShowing());
+            assertEquals(1,dismissed);
             assertTrue(submissions.isEmpty());
+            assertSame(before,s.round);
 
-            dialog=ShufflePanel.show(a,"全部图片",false,false,false,0,false,386,this::pick);
-            assertNotNull(choice(dialog,"再来一轮"));
+            dialog=open(a,s,"");
             choice(dialog,"只看收藏").performClick();
             choice(dialog,"4 星及以上").performClick();
             choice(dialog,"每张独立").performClick();
-            var apply=choice(dialog,"应用并重排");
+            apply=choice(dialog,"应用并重排");
             apply.performClick();
             apply.performClick();
-            assertEquals(List.of("true/4/true"),submissions);
+            SettingsLayoutTest.settle();
+            assertEquals(List.of(new ShuffleSettings(ShuffleScope.NONE,new ShuffleSession.Options(true,4,true))),submissions);
+            assertEquals(1,dismissed);
         }
     }
 
     @Test @Config(qualifiers="zh-rCN-w320dp-h640dp-night-mdpi",fontScale=1.35f)
     public void lockedFavoritesCannotExpandAndLargeLabelsWrap() throws Exception {
-        try(var host=Robolectric.buildActivity(Activity.class).setup()){
-            var dialog=ShufflePanel.show(host.get(),"收藏夹 · 文件名含「夏日花火大会的最后一天」",
-                    true,false,false,5,false,12,this::pick);
+        try(var host=Robolectric.buildActivity(Host.class).setup()){
+            var q=new LibraryQuery();
+            q.filter="favorites";
+            var s=sample(host.get(),q,"收藏夹 · 文件名含「夏日花火大会的最后一天」",5);
+            var dialog=open(host.get(),s,"");
             draw(dialog.getWindow().getDecorView(),"favorites-narrow",320,580);
-            assertFalse(choice(dialog,"当前范围").isEnabled());
+            assertFalse(choice(dialog,"只看收藏").isEnabled());
             assertTrue(choice(dialog,"只看收藏").isSelected());
+            assertNotNull(choice(dialog,"收藏夹限定"));
             var mid=choice(dialog,"4 星及以上");
             var high=choice(dialog,"5 星");
             assertTrue(mid.getRight()<=high.getLeft()||mid.getBottom()<=high.getTop());
-            assertTrue(choice(dialog,"再来一轮").performClick());
-            assertEquals(List.of("true/5/false"),submissions);
+            var source=choice(dialog,s.label);
+            assertEquals(1,source.getMaxLines());
+            assertTrue(source.performLongClick());
+            assertTrue(source.getMaxLines()>1);
+            choice(dialog,"重置").performClick();
+            assertTrue(choice(dialog,"只看收藏").isSelected());
+            assertFalse(high.isSelected());
+            choice(dialog,"应用并重排").performClick();
+            assertEquals(List.of(ShuffleSettings.defaults(s.round.source())),submissions);
         }
     }
 
     @Test @Config(qualifiers="zh-rCN-w1024dp-h600dp-land-night-mdpi")
     public void stackOnlyForcesIndependentPositionsAndPreservesCancel() throws Exception {
-        try(var host=Robolectric.buildActivity(Activity.class).setup()){
-            var dialog=ShufflePanel.show(host.get(),"版本组 · 海辺の二人",false,true,false,4,false,610,this::pick);
+        try(var host=Robolectric.buildActivity(Host.class).setup()){
+            var q=new LibraryQuery();
+            q.mode="stack";q.id=7;
+            var s=sample(host.get(),q,"版本组 · 海辺の二人",4);
+            var dialog=open(host.get(),s,"");
             draw(dialog.getWindow().getDecorView(),"stack-wide",560,560);
-            assertFalse(choice(dialog,"每叠一张").isEnabled());
+            assertFalse(choice(dialog,"每张独立").isEnabled());
             assertTrue(choice(dialog,"每张独立").isSelected());
+            assertNotNull(choice(dialog,"单叠限定"));
             choice(dialog,"5 星").performClick();
             choice(dialog,"4 星及以上").performClick();
-            assertNotNull(choice(dialog,"再来一轮"));
+            assertFalse(choice(dialog,"应用并重排").isEnabled());
+            choice(dialog,"重置").performClick();
+            assertTrue(choice(dialog,"每张独立").isSelected());
             dialog.cancel();
+            SettingsLayoutTest.settle();
             assertTrue(submissions.isEmpty());
+            assertEquals(1,dismissed);
+        }
+    }
+
+    @Test public void missingScopeRequiresExplicitRemovalAndLateApplyCannotReplaceAnotherRound(){
+        try(var host=Robolectric.buildActivity(Host.class).setup()){
+            var s=sample(host.get(),new LibraryQuery(),"全部媒体",5);
+            var dialog=open(host.get(),s,"标签已失效，其他条件已保留");
+            var apply=choice(dialog,"应用并重排");
+            assertFalse(apply.isEnabled());
+            choice(dialog,"只看收藏").performClick();
+            assertFalse(apply.isEnabled());
+            choice(dialog,"清除失效项").performClick();
+            assertTrue(apply.isEnabled());
+            apply.performClick();
+            assertEquals(List.of(new ShuffleSettings(ShuffleScope.NONE,new ShuffleSession.Options(true,5,false))),submissions);
+            dialog=open(host.get(),s,ShuffleScopePanel.UNREADABLE);
+            apply=choice(dialog,"应用并重排");
+            assertFalse(apply.isEnabled());
+            assertNull(SettingsLayoutTest.text(dialog.getWindow().getDecorView(),"清除失效项"));
+            choice(dialog,"重置").performClick();
+            assertTrue(apply.isEnabled());
+            s.number++;
+            apply.performClick();
+            assertFalse(dialog.isShowing());
+            assertEquals(1,submissions.size());
+            assertEquals(1,dismissed);
         }
     }
 }

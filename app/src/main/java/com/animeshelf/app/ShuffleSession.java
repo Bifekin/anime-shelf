@@ -30,7 +30,9 @@ final class ShuffleSession {
     }
 
     final long generation;
-    final String label;
+    final String label,fullLabel;
+    // A temporary members page shares a parent draw. It cannot replace that draw.
+    boolean child;
     volatile ShuffleSettings.Store settings;
     private ShuffleRoundStore.Position cursor=ShuffleRoundStore.Position.TOP;
 
@@ -41,10 +43,6 @@ final class ShuffleSession {
         settings.remember(round,cursor,-1,0);
     }
 
-    String scopeLabel(){
-        var details=round.source.names().summary();
-        return details.isEmpty()?label:label+" · "+details;
-    }
     Round round;
     long number;
     int viewed=-1;
@@ -52,7 +50,19 @@ final class ShuffleSession {
     final java.util.Set<Long> dirty=new java.util.HashSet<>();
 
     ShuffleSession(Context context,LibraryQuery query,String label){
-        this.label=label;
+        if("folder".equals(query.mode)&&!query.folder.isEmpty()){
+            String key=query.folder;
+            int divider=key.indexOf('|');
+            String folder=key.substring(divider+1);
+            String volume=divider<0?"":key.substring(0,divider);
+            if("primary".equals(volume)||"external_primary".equals(volume))volume="内部存储";
+            String suffix=query.filename.isEmpty()?"":" · 文件名含「"+query.filename+"」";
+            String leaf=new java.io.File(folder).getName();
+            this.label=(leaf.isEmpty()?volume:leaf)+suffix;
+            fullLabel=(volume.isEmpty()?"":volume+"/")+folder+suffix;
+        }else{
+            this.label=fullLabel="globalSearch".equals(query.mode)?"搜索结果":label;
+        }
         generation=ShuffleHistory.generation(context);
         var source=new ShuffleSource(context,query);
         round=new Round(source,null,new Options(source.favoritesOnly(),0,source.stackOnly()));

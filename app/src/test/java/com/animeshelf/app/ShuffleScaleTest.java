@@ -234,6 +234,65 @@ public class ShuffleScaleTest {
         }
     }
 
+    @Test @Config(sdk=34,qualifiers="zh-rCN-w360dp-h800dp-night-mdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    public void largeGridEditsOnlyDrawAfterExplicitApply()throws Exception{
+        var grid=new ShuffleGridTest();
+        ShuffleHistory.invalidate();
+        try{
+            for(int n:new int[]{50_000,100_000}){
+                int first=n==50_000?1:50_001;
+                seed(first,n,0,1);
+                // Any ID can be drawn. Register bounded batches outside the timed section.
+                for(int start=first;start<=n;start+=1000){
+                    String[] uris=new String[Math.min(1000,n-start+1)];
+                    for(int j=0;j<uris.length;j++)uris[j]=STORE+(start+j);
+                    ThumbnailInputs.register(f.context,uris);
+                }
+                ShuffleMemoryTest.clear(f.db);
+                f.context.getSharedPreferences("browseState",0).edit().clear().commit();
+                try(var host=grid.openScope(new LibraryQuery())){
+                    var c=host.get().controller;
+                    ShuffleGridTest.steady(c);
+                    assertEquals(n,c.session.round.size());
+                    for(int i=0;i<6;i++){
+                        var old=c.session.round;
+                        long generation=c.session.number;
+                        ShuffleMemoryTest.drain();
+                        long start=System.nanoTime();
+                        var draft=ShuffleGridTest.rangePanel(c);
+                        GalleryInteractionTest.layout(draft,360,700);
+                        long opened=System.nanoTime();
+                        SettingsLayoutTest.text(draft,"5 星").performClick();
+                        SettingsLayoutTest.text(draft,"重置").performClick();
+                        SettingsLayoutTest.text(draft,"取消").performClick();
+                        assertSame(old,c.session.round);
+                        assertEquals(generation,c.session.number);
+                        assertFalse(c.loading());
+                        var panel=ShuffleGridTest.rangePanel(c);
+                        String mode=old.options().independent()?"每叠一张":"每张独立";
+                        SettingsLayoutTest.text(panel,mode).performClick();
+                        assertSame(old,c.session.round);
+                        var button=SettingsLayoutTest.text(panel,"应用并重排");
+                        long apply=System.nanoTime();
+                        assertTrue(button.performClick());
+                        ShuffleGridTest.steady(c);
+                        long published=System.nanoTime();
+                        assertEquals(generation+1,c.session.number);
+                        assertEquals(n,c.session.round.size());
+                        assertNotEquals(old.options().independent(),c.session.round.options().independent());
+                        assertFalse(c.pager.page.rows.isEmpty());
+                        System.out.println("SHUFFLE panel="+n+" trial="+i+" openUs="+(opened-start)/1000
+                                +" firstWindowUs="+(published-apply)/1000);
+                    }
+                }
+            }
+        }finally{
+            ShuffleHistory.invalidate();
+            ShuffleMemoryTest.drain();
+        }
+    }
+
     @Test public void singlesAndLocalPaths() throws Exception {
         int last=0;
         for(int end:new int[]{10_000,50_000,100_000}) {

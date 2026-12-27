@@ -496,7 +496,7 @@ public class MainActivity extends BaseGalleryActivity {
         applyBottomChromePadding();
         TextView nav=findViewById(R.id.btnNavigation);Ui.setVectorIcon(nav,R.drawable.ic_nav_menu);nav.setContentDescription(getString(R.string.nav_drawer_desc));nav.setTooltipText(nav.getContentDescription());
         findViewById(R.id.btnAlbumAdd).setVisibility(index==1?View.VISIBLE:View.GONE);
-        findViewById(R.id.btnSearch).setVisibility(index>=5?View.GONE:View.VISIBLE);findViewById(R.id.btnSort).setVisibility(View.VISIBLE);findViewById(R.id.btnView).setVisibility(index<=3?View.GONE:View.VISIBLE);findViewById(R.id.topBadge).setVisibility(index>=4?View.GONE:View.VISIBLE);
+        findViewById(R.id.btnSearch).setVisibility(index>=5?View.GONE:View.VISIBLE);findViewById(R.id.btnSort).setVisibility(index==SHUFFLE?View.GONE:View.VISIBLE);findViewById(R.id.btnView).setVisibility(index<=3||index==SHUFFLE?View.GONE:View.VISIBLE);findViewById(R.id.topBadge).setVisibility(index>=4?View.GONE:View.VISIBLE);
         title.setOnClickListener(null);title.setOnLongClickListener(null);
         MarqueeTitleUi.enable(title);
         title.setText(switch(index){

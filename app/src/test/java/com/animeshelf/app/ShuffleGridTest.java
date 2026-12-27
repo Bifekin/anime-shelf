@@ -37,7 +37,7 @@ public class ShuffleGridTest {
         f.context.getSharedPreferences("display",0).edit().putBoolean("advanceRating",false).commit();
     }
     @After public void cleanup() { ShuffleHistory.invalidate(); ShuffleMemoryTest.drain(); f.close(); }
-    private ActivityController<ShuffleGridActivity> openScope(LibraryQuery source){
+    ActivityController<ShuffleGridActivity> openScope(LibraryQuery source){
         try(var entry=Robolectric.buildActivity(Activity.class).setup()){
             assertNotNull(source);
             ShuffleGridActivity.open(entry.get(),source,"原相册");
@@ -58,16 +58,37 @@ public class ShuffleGridTest {
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50));
         await(()->!c.loading()&&c.interactive());
     }
+    static void plainTitle(Activity activity){
+        TextView title=activity.findViewById(R.id.title);
+        assertEquals("随机浏览",title.getText().toString());
+        assertFalse(MarqueeTitleUi.isEnabled(title));
+        assertFalse(title.isClickable());
+        assertFalse(title.isLongClickable());
+        var counter=activity.findViewById(R.id.titleCount);
+        assertTrue(counter==null||counter.getVisibility()==View.GONE);
+        var filter=activity.findViewById(R.id.btnSort);
+        if(filter!=null){
+            assertEquals(View.GONE,filter.getVisibility());
+            assertFalse(filter.hasOnClickListeners());
+            assertFalse(filter.isFocusable());
+        }
+    }
     static View rangePanel(ShuffleGridController c){
+        plainTitle(c.activity);
         assertTrue(c.activity.findViewById(c.state.home?R.id.topBadge:R.id.btnSelect).performClick());
         var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
         var menu=popup.getMenu();
         var item=menu.getItem(0);
-        assertEquals("浏览范围",item.getTitle());
+        assertEquals("范围筛选",item.getTitle());
+        for(int i=1;i<menu.size();i++)
+            assertFalse(Set.of("浏览范围","筛选","范围筛选").contains(menu.getItem(i).getTitle().toString()));
         assertTrue(menu.performIdentifierAction(item.getItemId(),0));
         popup.dismiss();
         assertTrue(dialog().isShowing());
-        return dialog().getWindow().getDecorView();
+        var root=dialog().getWindow().getDecorView();
+        assertNotNull(SettingsLayoutTest.text(root,"范围筛选"));
+        assertTrue((dialog().getWindow().getAttributes().flags&android.view.WindowManager.LayoutParams.FLAG_SECURE)!=0);
+        return root;
     }
 
     @Test public void bottomRangeIsRememberedAcrossReentryWithoutChangingOrdinaryAllMedia()throws Exception{
@@ -81,9 +102,13 @@ public class ShuffleGridTest {
             var a=host.get().shuffle;
             steady(a);
             assertEquals(3,a.session.round.size());
+            var previous=a.session.round;
+            long round=a.session.number;
             var root=rangePanel(a);
             assertFalse(SettingsLayoutTest.text(root,"应用并重排").isEnabled());
             assertTrue(SettingsLayoutTest.text(root,"只看收藏").performClick());
+            assertTrue(SettingsLayoutTest.text(root,"5 星").performClick());
+            assertTrue(SettingsLayoutTest.text(root,"每张独立").performClick());
             assertTrue(((View)SettingsLayoutTest.text(root,"标签").getParent()).performClick());
             var picker=dialog();
             android.widget.ListView rows=picker.findViewById(android.R.id.list);
@@ -92,20 +117,31 @@ public class ShuffleGridTest {
             assertTrue(rows.performItemClick(null,0,tag));
             assertNotNull(SettingsLayoutTest.text(root,"星空"));
             ShufflePanelTest.draw(root,"scope-selected",360,710);
-            assertTrue(SettingsLayoutTest.text(root,"应用并重排").performClick());
+            assertSame(previous,a.session.round);
+            assertEquals(round,a.session.number);
+            var apply=SettingsLayoutTest.text(root,"应用并重排");
+            assertTrue(apply.performClick());
+            apply.performClick(); // A queued second tap must not start another draw.
             steady(a);
+            assertEquals(round+1,a.session.number);
             assertEquals(1,a.session.round.size());
             assertEquals(one,a.session.round.order().gridId(0));
-            a.draw(new ShuffleSession.Options(true,5,true));
-            steady(a);
+            assertEquals(new ShuffleSession.Options(true,5,true),a.session.round.options());
             var old=a.session.round;
             var noHits=new ShuffleScope("primary|Elsewhere",0,false,0,0);
             a.applyRange(new ShuffleSettings(noHits,old.options()));
             steady(a);
             assertSame(old,a.session.round);
             root=rangePanel(a);
+            assertTrue(SettingsLayoutTest.text(root,"5 星").isSelected());
+            assertTrue(SettingsLayoutTest.text(root,"每张独立").isSelected());
             assertTrue(SettingsLayoutTest.text(root,"重置").performClick());
+            assertTrue(SettingsLayoutTest.text(root,"不限").isSelected());
+            assertTrue(SettingsLayoutTest.text(root,"每叠一张").isSelected());
+            assertFalse(SettingsLayoutTest.text(root,"5 星").isSelected());
             assertTrue(SettingsLayoutTest.text(root,"取消").performClick());
+            assertSame(old,a.session.round);
+            assertEquals(round+1,a.session.number);
         }
         try(var other=grid(false)){
             assertEquals(3,other.get().controller.session.round.size());
@@ -163,8 +199,13 @@ public class ShuffleGridTest {
             await(()->!a.controller.loading()&&a.controller.canSeek());
             assertNull(a.controller.pager.page);
             assertNotNull(SettingsLayoutTest.text(a.findViewById(R.id.empty),"上次的浏览范围已失效"));
-            assertTrue(SettingsLayoutTest.text(a.findViewById(R.id.empty),"调整浏览范围").performClick());
-            var root=dialog().getWindow().getDecorView();
+            assertNull(SettingsLayoutTest.text(a.findViewById(R.id.empty),"调整浏览范围"));
+            assertEquals("primary|Test",a.controller.session.round.source().limits.folder());
+            assertEquals(0,a.controller.session.round.source().limits.tag());
+            var root=rangePanel(a.controller);
+            assertNotNull(SettingsLayoutTest.text(root,"清除失效项"));
+            assertFalse(SettingsLayoutTest.text(root,"应用并重排").isEnabled());
+            assertTrue(SettingsLayoutTest.text(root,"重置").performClick());
             assertTrue(SettingsLayoutTest.text(root,"应用并重排").performClick());
             steady(a);
             assertEquals(2,a.controller.pager.totalItems());
@@ -338,11 +379,11 @@ public class ShuffleGridTest {
             p.seek(0);
             steady(a);
             capture(a,"grid");
-            a.findViewById(R.id.btnSort).performClick();
-            var panel=dialog();
-            assertTrue(panel.isShowing());
-            ShufflePanelTest.draw(panel.getWindow().getDecorView(),"grid-filters",360,720);
-            panel.dismiss();
+            var panel=rangePanel(a.controller);
+            assertNotNull(SettingsLayoutTest.text(panel,"收藏夹限定"));
+            assertFalse(SettingsLayoutTest.text(panel,"只看收藏").isClickable());
+            ShufflePanelTest.draw(panel,"grid-filters",360,720);
+            dialog().dismiss();
             p.seek(at);
             steady(a);
             a.controller.toggleStack(row);
@@ -516,7 +557,8 @@ public class ShuffleGridTest {
             long before=a.controller.session.number;
             try(var viewer=view(host,1)){
                 var v=viewer.get();
-                v.shuffle.restart(true,0,true);
+                v.shuffle.restart(new ShuffleSettings(v.shuffle.state.source.limits,
+                        new ShuffleSession.Options(true,0,true)));
                 await(()->v.shuffle.ready()&&a.controller.session.number==before+1);
                 assertEquals(3,a.controller.session.round.size());
                 assertTrue(a.controller.session.round.options().favorites());
@@ -562,7 +604,11 @@ public class ShuffleGridTest {
     @Test public void emptyFiltersAndInterruptedRedrawKeepPreviousRoundAndExpiredTicketsClose()throws Exception{
         try(var empty=grid(false)){
             assertEquals(0,empty.get().controller.pager.totalItems());
-            assertEquals(View.VISIBLE,empty.get().findViewById(R.id.empty).getVisibility());
+            var area=empty.get().findViewById(R.id.empty);
+            assertEquals(View.VISIBLE,area.getVisibility());
+            assertNull(SettingsLayoutTest.text(area,"调整浏览范围"));
+            assertTrue(SettingsLayoutTest.actions(area).stream().noneMatch(v->v.isShown()));
+            plainTitle(empty.get());
         }
         for(int i=0;i<12;i++)make(i,false);
         var entry=intent(false);
@@ -570,7 +616,11 @@ public class ShuffleGridTest {
             var a=host.get();
             steady(a);
             var old=a.controller.session.round;
-            a.controller.draw(new ShuffleSession.Options(true,5,true));
+            var noHits=rangePanel(a.controller);
+            SettingsLayoutTest.text(noHits,"只看收藏").performClick();
+            SettingsLayoutTest.text(noHits,"5 星").performClick();
+            SettingsLayoutTest.text(noHits,"每张独立").performClick();
+            assertTrue(SettingsLayoutTest.text(noHits,"应用并重排").performClick());
             steady(a);
             assertSame(old,a.controller.session.round);
             a.controller.draw(old.options());

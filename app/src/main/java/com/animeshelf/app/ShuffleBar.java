@@ -10,7 +10,6 @@ final class ShuffleBar {
     private final ViewerActivity owner;
     private final TextView source,progress;
     private final LinearLayout end;
-    private final ViewerButton action;
 
     ShuffleBar(ViewerActivity host) {
         owner=host;
@@ -33,17 +32,9 @@ final class ShuffleBar {
         progress.setAutoSizeTextTypeUniformWithConfiguration(9,13,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         caption.addView(source,Ui.lp(-1,-2));
         caption.addView(progress,Ui.lp(-1,Ui.dp(host,20)));
-        caption.setOnClickListener(v->host.shuffle.settings());
-        source.setOnClickListener(v->host.shuffle.settings());
-        progress.setOnClickListener(v->host.shuffle.settings());
+        source.setText("随机浏览");
+        MarqueeTitleUi.disable(source);
         bar.addView(caption,pos,Ui.lp(0,-2,1));
-        action=new ViewerButton(host);
-        ActionStyle.icon(action,ink);
-        action.glyph("shuffle",false,ink);
-        action.setContentDescription("随机浏览设置");
-        action.setTooltipText("随机浏览设置");
-        action.setOnClickListener(v->host.shuffle.settings());
-        bar.addView(action,pos+1,Ui.lp(Ui.dp(host,44),Ui.dp(host,48)));
 
         var bottom=(LinearLayout)host.findViewById(R.id.viewerBottom);
         end=new LinearLayout(host);
@@ -56,7 +47,7 @@ final class ShuffleBar {
         label.setTextColor(Ui.alpha(ink,215));
         end.addView(label,Ui.lp(0,-2,1));
         button("返回",ink,host::finish);
-        button("再来一轮",ink,host.shuffle::another);
+        if(!host.shuffle.state.session.child)button("再来一轮",ink,host.shuffle::another);
         end.setVisibility(View.GONE);
         bottom.addView(end,bottom.indexOfChild(host.findViewById(R.id.viewerActionBar)),Ui.lp(-1,-2));
     }
@@ -78,16 +69,11 @@ final class ShuffleBar {
     }
 
     void loading(boolean fresh) {
-        action.setEnabled(false);
         end.setVisibility(View.GONE);
-        if (fresh) {
-            source.setText(owner.shuffle.label());
-            progress.setText("正在准备图片…");
-        }
+        if (fresh) progress.setText("正在准备图片…");
     }
     void position(int index,int count) {
-        action.setEnabled(true);
-        source.setText(owner.shuffle.label());
+        source.setText("随机浏览");
         progress.setText(String.format(java.util.Locale.ROOT,"%d / %d",index+1,count));
     }
     void visible(boolean controls,boolean finished) {

@@ -37,6 +37,7 @@ public class ShuffleHomeTest {
         assertTrue(a.findViewById(R.id.navTabShuffle).isSelected());
         assertNotNull(a.shuffle);
         steady(a.shuffle);
+        plainTitle(a);
     }
 
     @Test public void repeatedSwitchesReuseOrderAndColdStartRestoresTheLastCommittedPosition()throws Exception{
@@ -72,8 +73,14 @@ public class ShuffleHomeTest {
             assertFalse(a.isBottomNavAutoHidden());
             c.tap(0,true);
             assertTrue(a.isBottomNavAutoHidden());
+            assertFalse(a.findViewById(R.id.topBadge).isShown());
+            assertFalse(a.findViewById(R.id.btnSearch).isShown());
+            c.applyRange(new ShuffleSettings(ShuffleScope.NONE,new ShuffleSession.Options(true,5,true)));
+            assertFalse(c.loading());
+            assertSame(first,c.session.round.order());
             a.onBackPressed();
             assertFalse(c.selecting());
+            plainTitle(a);
             assertFalse(a.isBottomNavAutoHidden());
             a.findViewById(R.id.btnSearch).performClick();
             steady(c);
@@ -122,27 +129,62 @@ public class ShuffleHomeTest {
             assertNull(c.pager.page);
             assertFalse(c.selecting());
             assertTrue(c.canSeek());
-            assertTrue(SettingsLayoutTest.text(a.findViewById(R.id.empty),"调整浏览范围").performClick());
-            var panel=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getWindow().getDecorView();
+            assertNull(SettingsLayoutTest.text(a.findViewById(R.id.empty),"调整浏览范围"));
+            var panel=rangePanel(c);
+            assertFalse(SettingsLayoutTest.text(panel,"应用并重排").isEnabled());
+            assertTrue(SettingsLayoutTest.text(panel,"重置").performClick());
             assertTrue(SettingsLayoutTest.text(panel,"应用并重排").performClick());
             steady(c);
             assertEquals(2,c.session.round.size());
         }
     }
 
+    @Test public void latePickerAndApplyCannotPublishAfterLeavingShuffle()throws Exception{
+        long id=f.make(1,true);
+        f.make(2,false);
+        f.f.db.setRating(id,5);
+        try(var host=home()){
+            var a=host.get();
+            var c=a.shuffle;
+            long before=c.session.number;
+            var order=c.session.round.order();
+            var panel=rangePanel(c);
+            var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            SettingsLayoutTest.text(panel,"5 星").performClick();
+            var staleApply=SettingsLayoutTest.text(panel,"应用并重排");
+            assertTrue(staleApply.isEnabled());
+            var row=SettingsLayoutTest.text(panel,"文件夹");
+            assertTrue(((View)row.getParent()).performClick());
+            assertTrue(a.findViewById(R.id.navTabAll).performClick());
+            assertFalse(dialog.isShowing());
+            staleApply.performClick();
+            TaskUi.interactionWorker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            var latest=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(latest==null||!latest.isShowing());
+            open(a);
+            assertEquals(before,a.shuffle.session.number);
+            assertSame(order,a.shuffle.session.round.order());
+            assertEquals(0,a.shuffle.session.round.options().rating());
+        }
+    }
+
     @Test public void originalRangeAndReverseTogglesKeepViewsFocusAndDraft()throws Exception{
         f.make(1,true);
         try(var standalone=f.grid(false)){
-            checkPanel(standalone.get().controller,"原范围","source",360,710);
+            checkPanel(standalone.get().controller,"source",360,710);
         }
         try(var h=home()){
-            checkPanel(h.get().shuffle,"全部媒体","home",360,710);
+            checkPanel(h.get().shuffle,"home",360,710);
         }
     }
-    private static void checkPanel(ShuffleGridController c,String original,String key,int width,int height)throws Exception{
+    private static void checkPanel(ShuffleGridController c,String key,int width,int height)throws Exception{
         var previous=c.session.round;
         var panel=rangePanel(c);
-        var all=(TextView)SettingsLayoutTest.text(panel,original);
+        var dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        int actual=dialog.getWindow().getAttributes().width;
+        assertEquals(Math.min(width,Ui.dp(c.activity,560)),actual);
+        var all=(TextView)SettingsLayoutTest.text(panel,"不限");
         var only=SettingsLayoutTest.text(panel,"只看收藏");
         var row=SettingsLayoutTest.text(panel,"文件夹");
         var apply=SettingsLayoutTest.text(panel,"应用并重排");
@@ -150,18 +192,18 @@ public class ShuffleHomeTest {
         assertFalse(apply.isEnabled());
         int fg=all.getCurrentTextColor();
         var face=all.getTypeface();
-        ShufflePanelTest.draw(panel,key+"-initial",width,height);
+        ShufflePanelTest.draw(panel,key+"-initial",actual,height);
         only.performClick();
         assertTrue(only.isSelected());
         assertFalse(all.isSelected());
         assertTrue(apply.isEnabled());
-        ShufflePanelTest.draw(panel,key+"-favorites",width,height);
+        ShufflePanelTest.draw(panel,key+"-favorites",actual,height);
         all.setFocusableInTouchMode(true);
         all.requestFocus();
         for(int i=0;i<2;i++){
             assertTrue(all.performClick());
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50));
-            assertSame(all,SettingsLayoutTest.text(panel,original));
+            assertSame(all,SettingsLayoutTest.text(panel,"不限"));
             assertSame(row,SettingsLayoutTest.text(panel,"文件夹"));
             assertTrue(all.isSelected());
             assertTrue(all.hasFocus());
@@ -169,7 +211,7 @@ public class ShuffleHomeTest {
             assertEquals(fg,all.getCurrentTextColor());
             assertEquals(face,all.getTypeface());
             assertFalse(apply.isEnabled());
-            ShufflePanelTest.draw(panel,key+"-reverse"+i,width,height);
+            ShufflePanelTest.draw(panel,key+"-reverse"+i,actual,height);
         }
         SettingsLayoutTest.text(panel,"取消").performClick();
         assertSame(previous,c.session.round);
@@ -192,7 +234,7 @@ public class ShuffleHomeTest {
             }
             a.findViewById(R.id.btnNavigation).performClick();
             assertFalse(c.selecting());
-            checkPanel(c,"全部媒体","panel-"+width,width,height-60);
+            checkPanel(c,"panel-"+width,width,height-60);
         }
     }
     @Test @Config(qualifiers="zh-rCN-w320dp-h640dp-night-mdpi",fontScale=1.5f)

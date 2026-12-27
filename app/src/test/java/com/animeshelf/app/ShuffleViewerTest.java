@@ -89,6 +89,178 @@ public class ShuffleViewerTest {
         ready(a);
     }
 
+    private static android.app.AlertDialog latest(){
+        return org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+    }
+    private static View ranges(ViewerActivity a){
+        a.more();
+        var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+        var menu=popup.getMenu();
+        var entry=menu.getItem(0);
+        assertEquals("范围筛选",entry.getTitle());
+        assertTrue(menu.performIdentifierAction(entry.getItemId(),0));
+        popup.dismiss();
+        assertTrue(a.shuffle.editing());
+        return latest().getWindow().getDecorView();
+    }
+    private static boolean timed(ViewerActivity a){
+        android.os.Handler timer=ReflectionHelpers.getField(a,"slideHandler");
+        return timer.hasCallbacks(ReflectionHelpers.getField(a,"advance"));
+    }
+
+    @Test public void viewerMergesAlbumAndRatingOnceWithoutStartingAnInactiveSlideshow()throws Exception{
+        long first=make(1,true),second=make(2,true),other=make(3,true);
+        long album=f.db.createAlbum("雨后",null,false,null);
+        f.db.addToAlbum(album,List.of(first,second));
+        f.db.setRating(first,5);
+        f.db.setRating(other,5);
+        ShuffleMemoryTest.clear(f.db);
+        try(var host=open(false)){
+            var a=host.get();
+            TextView title=a.findViewById(R.id.title);
+            TextView counter=a.findViewById(R.id.counter);
+            assertEquals("随机浏览",title.getText().toString());
+            assertFalse(MarqueeTitleUi.isEnabled(title));
+            assertFalse(title.isClickable()||title.isLongClickable()||counter.isClickable()||counter.isLongClickable());
+            var session=a.shuffle.state.session;
+            var before=session.round;
+            session.settings=new ShuffleSettings.Store(f.db,before.source(),false);
+            long number=session.number;
+            var root=ranges(a);
+            var editor=latest();
+            assertTrue(SettingsLayoutTest.text(root,"5 星").performClick());
+            assertTrue(SettingsLayoutTest.text(root,"每张独立").performClick());
+            assertTrue(((View)SettingsLayoutTest.text(root,"相册").getParent()).performClick());
+            await(()->latest()!=editor&&latest().isShowing());
+            android.widget.ListView rows=latest().findViewById(android.R.id.list);
+            int i=0;
+            while(i<rows.getCount()&&rows.getItemIdAtPosition(i)!=album)i++;
+            assertTrue(i<rows.getCount());
+            assertTrue(rows.performItemClick(null,i,album));
+            assertSame(before,session.round);
+            assertEquals(number,session.number);
+            ShufflePanelTest.draw(root,"viewer-filter-album",360,710);
+            var confirm=SettingsLayoutTest.text(root,"应用并重排");
+            assertTrue(confirm.performClick());
+            confirm.performClick();
+            await(()->session.number>number);
+            ready(a);
+            assertEquals(number+1,session.number);
+            assertEquals(album,session.round.source().limits.album());
+            assertEquals(new ShuffleSession.Options(false,5,true),session.round.options());
+            assertArrayEquals(new long[]{first},session.round.order().ids());
+            assertTrue(a.viewing(first));
+            assertFalse(timed(a));
+            ShuffleMemoryTest.drain();
+            var cold=new ShuffleSession(a,before.source().entryQuery(),session.label);
+            var store=new ShuffleSettings.Store(f.db,cold.round.source(),false);
+            var restored=store.restore(cold.round,new android.os.CancellationSignal());
+            assertEquals(ShuffleSettings.of(session.round),ShuffleSettings.of(restored.round()));
+            assertArrayEquals(new long[]{first},restored.round().order().ids());
+            assertEquals(first,restored.anchor().member());
+            root=ranges(a);
+            assertTrue(SettingsLayoutTest.text(root,"5 星").isSelected());
+            assertTrue(SettingsLayoutTest.text(root,"每张独立").isSelected());
+            assertNotNull(SettingsLayoutTest.text(root,"雨后"));
+            SettingsLayoutTest.text(root,"取消").performClick();
+            assertFalse(timed(a));
+            host.recreate();
+            ready(host.get());
+            assertTrue(host.get().viewing(first));
+            assertEquals(number+1,session.number);
+        }finally{ShuffleMemoryTest.drain();}
+    }
+
+    @Test public void scopePausesSlideshowAndEmptyDraftRetainsRoundAndTimer()throws Exception{
+        for(int i=0;i<5;i++)make(i,false);
+        try(var host=open(false)){
+            var a=host.get();
+            var session=a.shuffle.state.session;
+            var order=session.round.order();
+            long number=session.number;
+            a.toggleSlideshow();
+            assertTrue(timed(a));
+            var form=ranges(a);
+            assertFalse(timed(a));
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(12));
+            assertEquals(0,a.shuffle.state.index);
+            assertFalse(timed(a));
+            SettingsLayoutTest.text(form,"取消").performClick();
+            assertTrue(timed(a));
+            form=ranges(a);
+            SettingsLayoutTest.text(form,"5 星").performClick();
+            SettingsLayoutTest.text(form,"应用并重排").performClick();
+            ready(a);
+            assertTrue(timed(a));
+            assertSame(order,session.round.order());
+            assertEquals(number,session.number);
+            assertTrue(a.viewing(order.gridId(0)));
+            a.toggleSlideshow();
+            move(a,order.size()-1);
+            assertTrue(SettingsLayoutTest.text(a.findViewById(R.id.viewerBottom),"再来一轮").performClick());
+            ready(a);
+            assertEquals(number+1,session.number);
+            assertFalse(timed(a));
+        }
+    }
+
+    @Test public void badNewImageCannotReplaceTheRoundAndRetryUsesOnlyTheNewAlbum()throws Exception{
+        make(1,true);
+        make(2,true);
+        long added=make(3,false);
+        long album=f.db.createAlbum("朝霞",null,false,null);
+        f.db.addToAlbum(album,List.of(added));
+        try(var host=open(false)){
+            var a=host.get();
+            var session=a.shuffle.state.session;
+            if(a.viewing(added))move(a,1);
+            var old=session.round;
+            long number=session.number;
+            var path=new File(f.db.getMedia(added).path).toPath();
+            var original=java.nio.file.Files.readAllBytes(path);
+            java.nio.file.Files.write(path,new byte[]{1,2,3});
+            var next=new ShuffleSettings(new ShuffleScope("",album,false,0,0),old.options());
+            a.shuffle.restart(next);
+            await(()->!a.shuffle.busy());
+            assertNotNull(latest());
+            assertTrue(latest().isShowing());
+            assertSame(old,session.round);
+            assertEquals(number,session.number);
+            java.nio.file.Files.write(path,original);
+            retry(latest());
+            ready(a);
+            assertTrue(a.viewing(added));
+            assertEquals(number+1,session.number);
+            assertEquals(next,ShuffleSettings.of(session.round));
+            assertArrayEquals(new long[]{added},session.round.order().ids());
+        }
+    }
+
+    @Test public void leavingBeforePublicationRejectsLateScopeAndChildMenusCannotRedraw()throws Exception{
+        make(1,true);
+        make(2,false);
+        try(var host=open(false)){
+            var a=host.get();
+            var session=a.shuffle.state.session;
+            var old=session.round;
+            long number=session.number;
+            session.child=true;
+            a.more();
+            var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            assertNotEquals("范围筛选",popup.getMenu().getItem(0).getTitle());
+            popup.dismiss();
+            a.shuffle.another();
+            assertFalse(a.shuffle.busy());
+            session.child=false;
+            a.shuffle.restart(new ShuffleSettings(ShuffleScope.NONE,new ShuffleSession.Options(true,0,false)));
+            a.finish();
+            host.pause().stop();
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
+            assertSame(old,session.round);
+            assertEquals(number,session.number);
+        }
+    }
+
     @Test public void swipeCancelAndRoundTripCountOnlyDisplayedImagesAndKeepFrozenOrder() throws Exception {
         for(int i=0;i<6;i++)make(i,false);
         int before=f.scalar("SELECT total_changes()");
@@ -140,12 +312,12 @@ public class ShuffleViewerTest {
             assertEquals(5,f.db.getMedia(chosen).rating);
             assertEquals(0,f.db.getMedia(cover).rating);
             assertEquals(0,f.db.getMedia(chosen==c?b:c).rating);
-            assertEquals("收藏重温",((TextView)a.findViewById(R.id.title)).getText().toString());
+            assertEquals("随机浏览",((TextView)a.findViewById(R.id.title)).getText().toString());
             assertEquals("1 / 1",((TextView)a.findViewById(R.id.counter)).getText().toString());
             ShufflePanelTest.draw(a.findViewById(android.R.id.content),"favorite-viewer",360,800);
             a.toggleSlideshow();
             assertFalse((Boolean)ReflectionHelpers.getField(a,"slideshow"));
-            session.restart(false,0,true);
+            session.restart(new ShuffleSettings(ShuffleScope.NONE,new ShuffleSession.Options(false,0,true)));
             ready(a);
             assertEquals(2,session.state.order.size());
             assertNull(session.checked(cover));
@@ -169,7 +341,7 @@ public class ShuffleViewerTest {
             ready(a);
             assertArrayEquals(new long[]{old[1],old[2]},a.shuffle.state.order.ids());
             assertTrue(a.viewing(old[1]));
-            a.shuffle.restart(true,5,false);
+            a.shuffle.restart(new ShuffleSettings(ShuffleScope.NONE,new ShuffleSession.Options(true,5,false)));
             ready(a);
             assertTrue(a.viewing(old[1]));
             assertEquals(2,a.shuffle.state.order.size());

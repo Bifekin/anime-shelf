@@ -89,6 +89,10 @@ record ShuffleSettings(ShuffleScope scope,Options options) {
         private final ShuffleRoundStore disk;
         private final SharedPreferences prefs;
         private final ShuffleSettings initial;
+        // Only valid for this restore. A missing reference can be repaired without
+        // loading settings again or losing the rating and stack mode.
+        private Options restoredOptions;
+        Options restoredOptions(){return restoredOptions!=null?restoredOptions:initial.options();}
         private volatile boolean saved;
         private ShuffleRoundStore.Position lastPosition;
         private ShuffleOrder lastOrder;
@@ -120,10 +124,12 @@ record ShuffleSettings(ShuffleScope scope,Options options) {
         // eligibility once on cold entry; never use the record as a permission.
         Resume restore(ShuffleSession.Round before,android.os.CancellationSignal signal){
             signal.throwIfCanceled();
+            restoredOptions=null;
             saved=true;
             var entry=disk.read(signal);
             saved=entry.settings()!=null;
             var options=decode(saved?entry.settings():legacy(),initial);
+            restoredOptions=options.options;
             saved=!initial.equals(options);
             var reader=before.source().scoped(options.scope);
             var base=new ShuffleSession.Round(reader,null,options.options);

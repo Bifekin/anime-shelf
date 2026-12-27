@@ -20,6 +20,7 @@ import java.util.concurrent.Executors;
 public class ViewerActivity extends BaseGalleryActivity {
     ShuffleViewer shuffle;
     private ShuffleBar shuffleBar;
+    private android.widget.PopupMenu shuffleMenu;
     private LibraryQuery versionScope;
     private ViewerStackStrip stackStrip;
     private boolean compareGroup;
@@ -154,7 +155,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         }
         progress = findViewById(R.id.progress);
         title = findViewById(R.id.title);
-        MarqueeTitleUi.enable(title);
+        if(shuffle==null)MarqueeTitleUi.enable(title);
         counter = findViewById(R.id.counter);
         reviewSelection=savedInstanceState==null?getIntent().getStringExtra(REVIEW_SELECTION)
                 :savedInstanceState.getString(REVIEW_SELECTION,getIntent().getStringExtra(REVIEW_SELECTION));
@@ -178,7 +179,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         findViewById(R.id.btnTag).setOnClickListener(v -> tag());
 
         findViewById(R.id.btnMoreViewer).setOnClickListener(v->more());
-        title.setOnLongClickListener(v->{more();return true;});
+        if(shuffle==null)title.setOnLongClickListener(v->{more();return true;});
         if(shuffle!=null){
             if(savedInstanceState==null)showControls(true);
             shuffleBar=new ShuffleBar(this);
@@ -361,7 +362,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     private void cancelComparison(){
         awaiting=null;
         if(progress!=null)progress.setVisibility(View.GONE);
-        if(counter!=null)counter.setOnClickListener(null);
+        if(counter!=null&&shuffle==null)counter.setOnClickListener(null);
     }
     private void compareAt(int target){
         if(ids==null||target<0||target>=ids.length)return;
@@ -513,14 +514,24 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
 
     private void retainPreviews(){
-        if(media!=null&&awaiting==null&&previews!=null)
-            previews.retain(buildPreviewWindow(media,before,after,before2,after2,stackStrip,lastDirection));
+        retainPreviews(false);
+    }
+    private void retainPreviews(boolean decoded){
+        if(media==null||awaiting!=null||previews==null)return;
+        var window=buildPreviewWindow(media,before,after,before2,after2,stackStrip,lastDirection);
+        // The replacement frame is already full quality. Keep any existing preview,
+        // but do not start a second decode for the same image.
+        if(decoded&&previews.get(media)==null)window.remove(0);
+        previews.retain(window);
     }
 
     private void load(){ if(shuffle!=null)shuffle.changed();else load(-1); }
 
     private void load(int versionPosition){load(versionPosition,null);}
     private void load(int versionPosition,Models.MediaItem checked){
+        load(versionPosition,checked,null);
+    }
+    private void load(int versionPosition,Models.MediaItem checked,android.graphics.drawable.Drawable prepared){
         PerformanceBudget.interaction();
         // A swipe supersedes a slower strip request, even if its preview arrives later.
         if(lastIndex!=index&&!comparisonSwitch)cancelComparison();
@@ -562,9 +573,10 @@ public class ViewerActivity extends BaseGalleryActivity {
             finish();
             return;
         }
-        if(shuffle==null)title.setText(media.name);
-        else shuffleBar.position(index,ids.length);
-        MarqueeTitleUi.reset(title);
+        if(shuffle==null){
+            title.setText(media.name);
+            MarqueeTitleUi.reset(title);
+        }else shuffleBar.position(index,ids.length);
         findViewById(R.id.btnDelete).setContentDescription(media.video?"删除视频":"删除图片");
         findViewById(R.id.btnInfo).setContentDescription(media.video?"视频详情":"图片详情");
         findViewById(R.id.btnPrev).setContentDescription(media.video?"上一个媒体":getString(R.string.compare_previous));
@@ -586,26 +598,36 @@ public class ViewerActivity extends BaseGalleryActivity {
             before2=!compareGroup&&index>1?viewerItem(ids[index-2]):null;
             after2=!compareGroup&&index+2<ids.length?viewerItem(ids[index+2]):null;
         }
-        retainPreviews();
+        retainPreviews(prepared!=null);
         String version=ViewerPreviews.key(media);
-        if(version.equals(displayedVersion)&&fullLoaded&&!media.offline){updatePreviews();return;}
-        android.graphics.drawable.Drawable arriving=previous!=null&&previous.video
-                ?videoPlayer.stage.arrivingPreview():pager.arrivingPreview();
+        if(prepared==null&&version.equals(displayedVersion)&&fullLoaded&&!media.offline){updatePreviews();return;}
         requireSharpPreview=comparisonSwitch;
-        Bitmap sharp=previews.get(media);
-        android.graphics.drawable.Drawable initial=sharp!=null
-                ?new android.graphics.drawable.BitmapDrawable(getResources(),sharp)
-                :comparisonSwitch?null:arriving;
-        if(initial==null&&!comparisonSwitch)initial=previewOf(media);
         displayedVersion=version;
-        fullLoaded=false;
-        previewUpgraded=sharp!=null;
         progress.setVisibility(View.GONE);
 
         final int token=++loadGeneration;
         final String uri=media.uri;
         clearPendingFull();
         if(imageTask!=null){imageTask.cancel(true);io.getQueue().clear();io.purge();}
+        // A new shuffle round was decoded off the UI thread while the old one stayed visible.
+        if(prepared!=null){
+            image.setMemoryKey(version);
+            fullLoaded=true;
+            previewUpgraded=true;
+            replaceImage(prepared,false);
+            if(prepared instanceof android.graphics.drawable.Animatable animation)animation.start();
+            updatePreviews();
+            return;
+        }
+        android.graphics.drawable.Drawable arriving=previous!=null&&previous.video
+                ?videoPlayer.stage.arrivingPreview():pager.arrivingPreview();
+        Bitmap sharp=previews.get(media);
+        android.graphics.drawable.Drawable initial=sharp!=null
+                ?new android.graphics.drawable.BitmapDrawable(getResources(),sharp)
+                :comparisonSwitch?null:arriving;
+        if(initial==null&&!comparisonSwitch)initial=previewOf(media);
+        fullLoaded=false;
+        previewUpgraded=sharp!=null;
         if(media.video){
             int position=restoredVideoId==media.id?restoredVideoPosition:0;
             restoredVideoId=0;
@@ -909,10 +931,20 @@ public class ViewerActivity extends BaseGalleryActivity {
 
     void more(){
         if(blockedViewerAction())return;
-        if(media==null)return;
+        if(media==null||shuffleMenu!=null||shuffle!=null&&shuffle.editing())return;
         android.widget.PopupMenu menu=new android.widget.PopupMenu(this,findViewById(R.id.btnMoreViewer));
         android.view.Menu items=menu.getMenu();
         items.setGroupDividerEnabled(true);
+        if(shuffle!=null){
+            if(!shuffle.state.session.child)items.add(0,21,0,"范围筛选");
+            shuffleMenu=menu;
+            pauseShuffleTimer();
+            menu.setOnDismissListener(closed->{
+                if(shuffleMenu!=closed)return;
+                shuffleMenu=null;
+                resetShuffleTimer();
+            });
+        }
         LibraryQuery source=LibraryQuery.parse(getIntent().getStringExtra("query"));
         if(!media.video&&!media.offline)items.add(1,14,1,"以图搜图");
         items.add(1,1,2,"移动");
@@ -941,7 +973,8 @@ public class ViewerActivity extends BaseGalleryActivity {
             String hideLabel=media.hidden?"取消隐藏（恢复外部可见）":media.video?"隐藏此视频":"隐藏此图片";
             items.add(4,media.hidden?17:16,33,hideLabel);
         }
-        menu.setOnMenuItemClickListener(item->{if(media==null||shuffle!=null&&(media.id!=menuTarget.id||readOnly()))return false;java.util.List<Long> current=java.util.Collections.singletonList(media.id);switch(item.getItemId()){
+        menu.setOnMenuItemClickListener(item->{if(media==null||shuffle!=null&&(shuffleMenu!=menu||media!=menuTarget||readOnly()))return false;java.util.List<Long> current=java.util.Collections.singletonList(media.id);switch(item.getItemId()){
+            case 21:shuffle.settings();break;
             case 19:saveVideoCover(menuTarget,false);break;
             case 20:saveVideoCover(menuTarget,true);break;
             case 15:editModifiedTime();break;
@@ -1228,11 +1261,18 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(shuffle!=null)slideHandler.removeCallbacks(advance);
     }
 
+    void dismissShuffleMenu(){
+        var menu=shuffleMenu;
+        shuffleMenu=null;
+        if(menu!=null)menu.dismiss();
+    }
+
     void resetShuffleTimer(){
         if(shuffle==null||!slideshow)return;
         pauseShuffleTimer();
+        if(shuffleMenu!=null||shuffle.editing()||!shuffle.ready())return;
         if(index+1>=ids.length){shuffleEnd();return;}
-        if(shuffle.ready()&&image.getDrawable()!=null&&!stopped&&!isFinishing())
+        if(image.getDrawable()!=null&&!stopped&&!isFinishing())
             slideHandler.postDelayed(advance,Math.max(1,getSharedPreferences("display",0).getInt("slideSeconds",5))*1000L);
     }
 
@@ -1245,6 +1285,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     void shuffleLoading(boolean fresh){
         pauseShuffleTimer();
         pager.interruptPage();
+        if(fresh)pager.waitingForPage=true;
         if(tagSheet!=null)tagSheet.cancelPendingAdvance();
         shuffleBar.loading(fresh);
         actionsEnabled(false);
@@ -1268,7 +1309,8 @@ public class ViewerActivity extends BaseGalleryActivity {
         findViewById(android.R.id.content).setVisibility(View.INVISIBLE);
     }
 
-    void displayShuffle(long[] order,int at,Models.MediaItem item,boolean version){
+    void displayShuffle(long[] order,int at,Models.MediaItem item,boolean version,
+                        android.graphics.drawable.Drawable prepared){
         ids=order;
         index=at;
         stackVersion=0;
@@ -1276,12 +1318,12 @@ public class ViewerActivity extends BaseGalleryActivity {
         pager.position(0);
         findViewById(android.R.id.content).setVisibility(View.VISIBLE);
         progress.setVisibility(View.GONE);
-        counter.setOnClickListener(null);
         comparisonSwitch=version&&previews.get(item)!=null;
-        try{load(version?shuffle.selected():-1,item);}
+        try{load(version?shuffle.selected():-1,item,prepared);}
         finally{comparisonSwitch=false;}
         showControls(controlsVisible);
-        shuffledFrame();
+        if(prepared==null)shuffledFrame();
+        else frameVisible.run();
     }
 
     private final Runnable frameVisible=()->{
@@ -1289,7 +1331,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(pager.interacting()){slideHandler.postDelayed(this::shuffledFrame,48);return;}
         shuffle.displayed(media.id);
         shuffleBar.visible(controlsVisible,index+1==ids.length);
-        resetShuffleTimer();
+        if(!slideHandler.hasCallbacks(advance))resetShuffleTimer();
     };
     private void shuffledFrame(){
         if(shuffle!=null&&media!=null&&image.getDrawable()!=null){
@@ -1298,11 +1340,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         }
     }
     private void shuffleFailure(){
-        slideshow=false;
-        pauseShuffleTimer();
-        showControls(true);
-        counter.setText("加载失败 · 点此重试");
-        counter.setOnClickListener(v->{if(shuffle.ready())shuffle.changed();});
+        if(image.getDrawable()==null)shuffle.decodeFailed();
     }
 
     private void advanceSlide(){
@@ -1310,7 +1348,8 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(shuffle==null){
             move(index+1>=ids.length?-index:1);
             slideHandler.postDelayed(advance,getSharedPreferences("display",0).getInt("slideSeconds",5)*1000L);
-        }else if(index+1>=ids.length)shuffleEnd();
+        }else if(shuffleMenu!=null||shuffle.editing())return;
+        else if(index+1>=ids.length)shuffleEnd();
         else if(!shuffle.ready()||pager.interacting()||!hasWindowFocus()||tagSheet!=null&&tagSheet.isShowing())
             resetShuffleTimer();
         else move(1);

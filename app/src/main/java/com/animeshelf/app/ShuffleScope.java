@@ -7,15 +7,15 @@ import java.util.StringJoiner;
 /** Additional constraints only. The immutable entry query is always the first predicate. */
 record ShuffleScope(String folder,long album,boolean smart,long tag,long group) {
     static final ShuffleScope NONE=new ShuffleScope("",0,false,0,0);
-    static final Names BLANK=new Names("","","","");
-    record Names(String folder,String album,String tag,String group){
-        String summary(){
-            var parts=new StringJoiner(" · ");
-            if(!folder.isEmpty())parts.add(folder+"（含子目录）");
-            if(!album.isEmpty())parts.add(album);
-            if(!tag.isEmpty())parts.add("#"+tag);
-            if(!group.isEmpty())parts.add("标签组 "+group);
-            return parts.toString();
+    static final Names BLANK=new Names("","","");
+    record Names(String album,String tag,String group){}
+
+    /** Recovery draft only. Never run a query using the relaxed scope without confirmation. */
+    static final class Missing extends IllegalArgumentException {
+        final ShuffleScope remaining;
+        Missing(ShuffleScope remaining,String fields){
+            super(fields+"已失效，其他条件已保留");
+            this.remaining=remaining;
         }
     }
 
@@ -50,11 +50,28 @@ record ShuffleScope(String folder,long album,boolean smart,long tag,long group) 
 
     Names describe(AppDatabase db,CancellationSignal signal){
         if(empty())return BLANK;
-        if(!folder.isEmpty())ImageScope.validate(db,tree(true));
-        if(album>0)ImageScope.validate(db,tree(false));
-        return new Names(folder.isEmpty()?"":SmartValues.folderLabel(folder),
-                album==0?"":ScopeCatalog.albumPath(db,album),
-                name(db,false,tag,signal),name(db,true,group,signal));
+        StringJoiner missing=new StringJoiner("、");
+        String path=folder,tagName="",groupName="";
+        long albumId=album,tagId=tag,groupId=group;
+        if(!folder.isEmpty()){
+            try{ImageScope.validate(db,tree(true));}
+            catch(IllegalArgumentException gone){path="";missing.add("文件夹");}
+        }
+        if(album>0){
+            try{ImageScope.validate(db,tree(false));}
+            catch(IllegalArgumentException gone){albumId=0;missing.add("相册");}
+        }
+        if(tag>0){
+            try{tagName=name(db,false,tag,signal);}
+            catch(IllegalArgumentException gone){tagId=0;missing.add("标签");}
+        }
+        if(group>0){
+            try{groupName=name(db,true,group,signal);}
+            catch(IllegalArgumentException gone){groupId=0;missing.add("标签组");}
+        }
+        if(missing.length()>0)
+            throw new Missing(new ShuffleScope(path,albumId,albumId>0&&smart,tagId,groupId),missing.toString());
+        return new Names(album==0?"":ScopeCatalog.albumPath(db,album),tagName,groupName);
     }
 
     private static String name(AppDatabase db,boolean group,long id,CancellationSignal signal){
