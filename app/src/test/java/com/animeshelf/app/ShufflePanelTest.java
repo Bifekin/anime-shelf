@@ -98,7 +98,7 @@ public class ShufflePanelTest {
         }finally{fixture.cleanup();}
     }
 
-    @Test public void wallpaperAndHeaderLeaveShuffleBesideTheBrowseHeading() throws Exception {
+    @Test public void wallpaperDrawerUsesIdenticalSectionHeadingsWithoutShuffleAction() throws Exception {
         var fixture=new ThemeSurfaceTest();
         fixture.setup();
         var app=org.robolectric.RuntimeEnvironment.getApplication();
@@ -116,13 +116,22 @@ public class ShufflePanelTest {
                 org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             }
             draw(menu,"drawer-wallpaper",316,800);
-            View heading=SettingsLayoutTest.text(menu,activity.getString(R.string.nav_section_browse));
-            View shuffle=menu.findViewById(R.id.navigationShuffle);
             assertTrue(activity.drawerArt.hasWall());
-            assertSame(heading.getParent(),shuffle.getParent());
-            assertTrue(heading.getRight()<=shuffle.getLeft());
-            assertTrue(shuffle.isClickable());
-            assertTrue(shuffle.isFocusable());
+            assertNull(menu.findViewById(R.id.navigationShuffle));
+            assertNull(SettingsLayoutTest.text(menu,activity.getString(R.string.shuffle_browse)));
+            View browse=SettingsLayoutTest.text(menu,activity.getString(R.string.nav_section_browse));
+            assertNotNull(browse);
+            assertTrue(browse.isAccessibilityHeading());
+            assertTrue(browse.getHeight()>0);
+            for(int id:new int[]{R.string.nav_section_collections,R.string.nav_section_tools,R.string.nav_section_tasks}){
+                View other=SettingsLayoutTest.text(menu,activity.getString(id));
+                assertNotNull(other);
+                assertSame(other.getParent(),browse.getParent());
+                assertEquals(other.getHeight(),browse.getHeight());
+                assertEquals(other.getPaddingTop(),browse.getPaddingTop());
+                assertEquals(other.getPaddingBottom(),browse.getPaddingBottom());
+                assertEquals(other.getPaddingStart(),browse.getPaddingStart());
+            }
             dialog.dismiss();
         }finally{fixture.cleanup();}
     }

@@ -21,6 +21,8 @@ public final class ShuffleGridActivity extends BaseGalleryActivity {
     private static final Handler main=new Handler(Looper.getMainLooper());
     private static final class State {
         final String token=UUID.randomUUID().toString();
+        final boolean home;
+        boolean invalidSettings;
         final ShuffleSession session;
         final ShuffleSelection selection=new ShuffleSelection();
         Anchor anchor=Anchor.TOP,parent=Anchor.TOP;
@@ -28,16 +30,25 @@ public final class ShuffleGridActivity extends BaseGalleryActivity {
         long launchedRound;
         int lastVisible;
         boolean retry,partial;
-        State(ShuffleSession session){this.session=session;}
+        State(ShuffleSession session,boolean home){this.session=session;this.home=home;}
+    }
+    static void openHome(Activity from){
+        open(from,new LibraryQuery(),"全部图片",true);
     }
     static void open(Activity from,LibraryQuery query,String label){
+        open(from,query,label,false);
+    }
+    private static void open(Activity from,LibraryQuery query,String label,boolean home){
         if(from.isFinishing()||from.isDestroyed())return;
         if(!ShuffleSource.supports(query)){Ui.toast(from,"此范围暂时无法随机浏览");return;}
-        var state=new State(new ShuffleSession(from,query,label));
+        var state=new State(new ShuffleSession(from,query,label),home);
         String key=state.token;
         pending.put(key,state);
         main.postDelayed(()->pending.remove(key),30_000);
-        from.startActivity(new Intent(from,ShuffleGridActivity.class).putExtra(TICKET,key));
+        var intent=new Intent(from,ShuffleGridActivity.class).putExtra(TICKET,key);
+        if(home)intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        from.startActivity(intent);
+        if(home&&Build.VERSION.SDK_INT<34)from.overridePendingTransition(0,0);
     }
 
     private final ExecutorService worker=TaskUi.serial("ShuffleGrid");
@@ -49,6 +60,7 @@ public final class ShuffleGridActivity extends BaseGalleryActivity {
     private ImageButton mix,filter;
     private LinearLayout empty,selectionHost;
     private ProgressBar progress;
+    private ShuffleScopePanel scopePanel;
     private AlertDialog dialog;
     private CancellationSignal work;
     private boolean active,blocking,opening;
@@ -59,6 +71,11 @@ public final class ShuffleGridActivity extends BaseGalleryActivity {
     @Override protected boolean allowsAutoScan(){return false;}
     @Override public Object onRetainNonConfigurationInstance(){return state;}
 
+    @Override public void finish(){
+        super.finish();
+        if(state!=null&&state.home&&Build.VERSION.SDK_INT<34)overridePendingTransition(0,0);
+    }
+
     @Override protected void onCreate(Bundle saved){
         Ui.prepare(this);
         super.onCreate(saved);
@@ -66,6 +83,10 @@ public final class ShuffleGridActivity extends BaseGalleryActivity {
         state=getLastNonConfigurationInstance() instanceof State retained?retained:pending.remove(key);
         if(state==null||!state.token.equals(key)||!state.session.current(this)){
             expire();return;
+        }
+        if(state.home&&Build.VERSION.SDK_INT>=34){
+            overrideActivityTransition(Activity.OVERRIDE_TRANSITION_OPEN,0,0);
+            overrideActivityTransition(Activity.OVERRIDE_TRANSITION_CLOSE,0,0);
         }
         session=state.session;
         selection=state.selection;
@@ -96,6 +117,12 @@ public final class ShuffleGridActivity extends BaseGalleryActivity {
         ((TextView)empty.getChildAt(0)).setText("没有符合条件的图片");
         hint=findViewById(R.id.emptyHint);
         for(int i=0;i<empty.getChildCount();i++)Ui.themeText((TextView)empty.getChildAt(i),Color.TRANSPARENT);
+        var range=Ui.button(this,"调整浏览范围");
+        ActionStyle.outline(range,false);
+        range.setOnClickListener(v->ranges());
+        var space=Ui.lp(-2,-2);
+        space.topMargin=Ui.dp(this,12);
+        empty.addView(range,space);
         progress=new ProgressBar(this);
         progress.setVisibility(View.GONE);
         progress.setContentDescription("正在准备随机浏览");
@@ -118,14 +145,15 @@ public final class ShuffleGridActivity extends BaseGalleryActivity {
         boolean selecting=!selection.picked.isEmpty();
         String name=r.source().favoritesOnly()?"收藏重温":
                 "全部图片".equals(session.label)?"随机浏览":"随机 · "+session.label;
+        if(state.home&&!r.source().limits.empty())name="随机 · "+r.source().names().summary();
         title.setText(selecting?"已选 "+Ui.integer(selection.picked.size())+" 张":scoped?"本轮同叠图片":name);
         int total=scoped&&pager.page!=null?pager.totalItems():r.size();
         count.setText(selecting||r.order()==null?"":Ui.integer(total)+(scoped||options.independent()?" 张":" 项"));
         count.setVisibility(selecting||r.order()==null?View.GONE:View.VISIBLE);
-        mix.setVisibility(selecting||scoped?View.GONE:View.VISIBLE);
-        filter.setVisibility(selecting||scoped?View.GONE:View.VISIBLE);
+        mix.setVisibility(selecting||scoped||state.invalidSettings?View.GONE:View.VISIBLE);
+        filter.setVisibility(selecting||scoped||state.invalidSettings?View.GONE:View.VISIBLE);
         more.setVisibility(selecting?View.GONE:View.VISIBLE);
-        boolean applied=options.rating()>0||options.favorites()&&!r.source().favoritesOnly()
+        boolean applied=!r.source().limits.empty()||options.rating()>0||options.favorites()&&!r.source().favoritesOnly()
                 ||options.independent()&&!r.source().stackOnly();
         filter.setSelected(applied);
         filter.setImageDrawable(new ToolbarIcons.Icon("filter",applied?GalleryPalette.of(this).menuAccent(this,palette.tone):Color.WHITE));
@@ -141,14 +169,27 @@ public final class ShuffleGridActivity extends BaseGalleryActivity {
     private void filters(){
         var r=session.round;
         var o=r.options();
-        dialog=ShufflePanel.grid(this,session.label,r.source().favoritesOnly(),r.source().stackOnly(),
+        dialog=ShufflePanel.grid(this,session.scopeLabel(),r.source().favoritesOnly(),r.source().stackOnly(),
                 o.favorites(),o.rating(),o.independent(),r.size(),r.order()==null?0:r.order().memberTotal(),
                 (favorites,rating,independent)->draw(new Options(favorites,rating,independent)));
     }
+    private void ranges(){
+        if(!canSeek()||!selection.picked.isEmpty()||state.expansion.child())return;
+        scopePanel=new ShuffleScopePanel(this,state.home,state.invalidSettings);
+        scopePanel.show();
+    }
+
+    void applyRange(ShuffleSettings next){
+        if(!canSeek()||!selection.picked.isEmpty()||state.expansion.child())return;
+        load(Request.DRAW,Anchor.TOP,Expansion.NONE,next.options(),next.scope());
+    }
+
     private void menu(){
         if(!canSeek())return;
         var popup=new PopupMenu(this,more);
         var items=popup.getMenu();
+        if(!state.expansion.child())
+            items.add("浏览范围").setOnMenuItemClickListener(i->{ranges();return true;});
         items.add("更改视图").setOnMenuItemClickListener(i->{
             DisplayOptions.views(this,more,()->pager.refresh(false));return true;
         });
@@ -172,6 +213,7 @@ public final class ShuffleGridActivity extends BaseGalleryActivity {
         if(!session.current(this)){expire();return;}
         selection.attach(this);
         if(state.retry){showRetry();return;}
+        if(state.invalidSettings){invalidSettings();return;}
         if(session.round.order()==null){draw(session.round.options());return;}
         var r=session.round;
         if(session.viewed>=0 && session.viewed<r.size()){
@@ -190,6 +232,7 @@ public final class ShuffleGridActivity extends BaseGalleryActivity {
     }
     @Override protected void onPause(){
         active=false;
+        if(scopePanel!=null){scopePanel.close();scopePanel=null;}
         if(pager!=null){
             remember();
             cancel();
@@ -222,7 +265,7 @@ public final class ShuffleGridActivity extends BaseGalleryActivity {
     @Override protected void onFilesChanged(){reload();}
     @Override protected void onModelStateChanged(){reload();}
     void reload(){
-        if(!active||opening||state.retry||isFinishing())return;
+        if(!active||opening||state.invalidSettings||state.retry||isFinishing())return;
         remember();
         pager.clear();
         if(session.round.order()==null)draw(session.round.options());
@@ -271,7 +314,7 @@ public final class ShuffleGridActivity extends BaseGalleryActivity {
     }
 
     void draw(Options options){
-        if(!canSeek()||!selection.picked.isEmpty())return;
+        if(state.invalidSettings||!canSeek()||!selection.picked.isEmpty())return;
         var source=session.round.source();
         load(Request.DRAW,Anchor.TOP,Expansion.NONE,new Options(options.favorites()||source.favoritesOnly(),
                 options.rating(),options.independent()||source.stackOnly()));
@@ -332,6 +375,9 @@ public final class ShuffleGridActivity extends BaseGalleryActivity {
         if(progress!=null)progress.setVisibility(View.GONE);
     }
     private void load(Request request,Anchor anchor,Expansion expansion,Options options){
+        load(request,anchor,expansion,options,null);
+    }
+    private void load(Request request,Anchor anchor,Expansion expansion,Options options,ShuffleScope scope){
         if(!active||isFinishing())return;
         if(!session.current(this)){expire();return;}
         cancel();
@@ -344,6 +390,7 @@ public final class ShuffleGridActivity extends BaseGalleryActivity {
         if(blocking)main.postDelayed(showWait,200);
         var before=session.round;
         var recent=draw?recentForDraw():null;
+        boolean restore=draw&&scope==null&&before.order()==null;
         int columns=pager.grid.mediaColumns();
         int capacity=slide?pager.slideCapacity():pager.screen()*2;
         var overlap=slide?pager.page:null;
@@ -351,7 +398,15 @@ public final class ShuffleGridActivity extends BaseGalleryActivity {
         Runnable load=()->{
             try{
                 signal.throwIfCanceled();
-                Round r=draw?before.draw(options,recent,signal):before;
+                Round r=before;
+                if(draw){
+                    if(session.settings==null)
+                        session.settings=new ShuffleSettings.Store(AppDatabase.get(this),before.source(),state.home);
+                    var settings=restore?session.settings.load():
+                            new ShuffleSettings(scope==null?before.source().limits:scope,options);
+                    var reader=before.source().scoped(settings.scope());
+                    r=new Round(reader,null,settings.options()).draw(settings.options(),recent,signal);
+                }
                 var page=ShuffleGridWindow.read(r,expansion,anchor,columns,capacity,overlap,dirty,signal);
                 main.post(()->{
                     if(!accept(signal))return;
@@ -369,7 +424,14 @@ public final class ShuffleGridActivity extends BaseGalleryActivity {
                         if(overlap==pager.page)pager.schedule();
                         return;
                     }
-                    if(draw){session.number++;session.viewedMember=0;state.partial=false;pager.fast.reset();}
+                    if(draw){
+                        state.invalidSettings=false;
+                        session.number++;
+                        session.viewedMember=0;
+                        state.partial=false;
+                        pager.fast.reset();
+                        session.settings.save(page.round);
+                    }
                     if(request==Request.RETRY)state.partial=false;
                     state.partial|=page.missing;
                     session.round=page.round;
@@ -383,8 +445,9 @@ public final class ShuffleGridActivity extends BaseGalleryActivity {
                         return;
                     }
                     if(page.round.size()==0){
+                        ((TextView)empty.getChildAt(0)).setText("没有符合条件的图片");
                         empty.setVisibility(View.VISIBLE);
-                        hint.setText("请调整筛选条件或返回原页面");
+                        hint.setText("请调整附加条件或返回原页面");
                     }else empty.setVisibility(View.GONE);
                     pager.publish(page,to,slide);
                     if(!slide || page.round!=before || !selection.picked.isEmpty())mirrorSelection();
@@ -392,8 +455,11 @@ public final class ShuffleGridActivity extends BaseGalleryActivity {
             }catch(RuntimeException failed){
                 main.post(()->{
                     if(!accept(signal))return;
-                    if(draw && pager.page!=null){
-                        Ui.toast(this,"无法重新随机，已保留原顺序");return;
+                    if(restore&&failed instanceof IllegalArgumentException&&session.settings!=null&&session.settings.hasSaved()){
+                        invalidSettings();return;
+                    }
+                    if(draw && (pager.page!=null||state.invalidSettings)){
+                        Ui.toast(this,"所选范围已变化或暂不可用，请重新选择");return;
                     }
                     if(!slide)remember();
                     state.retry=true;
@@ -408,6 +474,16 @@ public final class ShuffleGridActivity extends BaseGalleryActivity {
         }));
         else worker.execute(load);
     }
+    private void invalidSettings(){
+        // A missing/deleted reference must never reopen the whole library.
+        state.invalidSettings=true;
+        pager.clear();
+        ((TextView)empty.getChildAt(0)).setText("上次的浏览范围已失效");
+        hint.setText("请重新选择范围，原入口的限制仍然保留");
+        empty.setVisibility(View.VISIBLE);
+        chrome();
+    }
+
     private boolean accept(CancellationSignal signal){
         if(!active||isFinishing()||work!=signal)return false;
         work=null;

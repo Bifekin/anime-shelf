@@ -72,6 +72,11 @@ public final class LibraryQuery {
     SmartRule.Sql whereForIds(AppDatabase db){return where(db,false,false,true);}
     SmartRule.Sql whereForSource(boolean inheritState){return where(null,inheritState,true,false);}
 
+    // ShuffleSource already enforces the outer visibility, pending and access gates.
+    SmartRule.Sql additionalScope(AppDatabase db,boolean byId){
+        return where(db,true,true,byId);
+    }
+
     private static final Set<String> FLAT_FILTERS = Set.of("trash","offline","pending","videos");
     private static final Set<String> STACK_MODES = Set.of("filter","folder","album","smart","tag","tagGroup","globalSearch");
 

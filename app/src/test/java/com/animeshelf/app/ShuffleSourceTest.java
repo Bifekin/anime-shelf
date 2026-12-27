@@ -103,6 +103,124 @@ public class ShuffleSourceTest {
         assertThrows(IllegalStateException.class,()->session.read(false,0,stop));
     }
 
+    @Test public void favoritesIntersectFolderTreeAlbumTagAndTagGroupWithoutChangingTheSource() throws Exception {
+        long root=f.media("root.png").id,child=f.media("child.png").id,neighbor=f.media("neighbor.png").id;
+        long noStar=f.media("no-star.png").id,noAlbum=f.media("no-album.png").id;
+        long noTag=f.media("no-tag.png").id,noGroup=f.media("no-group.png").id;
+        long[] ids={root,child,neighbor,noStar,noAlbum,noTag,noGroup};
+        long album=f.db.createAlbum("Selected",null,false,null);
+        long character=f.db.createTag("Character"),work=f.db.createTag("Title");
+        var groups=new TagGroups(f.db);
+        long group=groups.create("Works");
+        groups.add(group,work);
+        for(long id:ids){
+            String folder=id==neighbor?"Art-1":id==child?"Art/Sub":"Art";
+            sql.execSQL("UPDATE media SET folder_key=?,relative_path=? WHERE id=?",new Object[]{folder,folder+"/",id});
+            if(id!=noStar)f.db.setFavorite(id,true);
+            if(id!=noAlbum)f.db.addToAlbum(album,List.of(id));
+            if(id!=noTag)f.db.addTagToMedia(id,character,"MANUAL",1);
+            if(id!=noGroup)f.db.addTagToMedia(id,work,"MANUAL",1);
+        }
+        var q=query("filter",0);
+        q.filter="favorites";
+        String original=q.json();
+        var base=source(q);
+        var narrowed=base.scoped(new ShuffleScope("primary|Art",album,false,character,group));
+        assertTrue(narrowed.favoritesOnly());
+        assertArrayEquals(new long[]{root,child},narrowed.read(false,0,stop).ids());
+        assertEquals(Set.of(root,child),narrowed.window().verify(ids,false,0,ShuffleEdit.NONE,stop).keySet());
+        assertArrayEquals(new long[]{root,child,neighbor,noAlbum,noTag,noGroup},base.read(false,0,stop).ids());
+        assertEquals(original,q.json());
+
+        sql.execSQL("DELETE FROM album_items WHERE album_id=? AND media_id=?",new Object[]{album,child});
+        f.db.addToAlbum(album,List.of(noAlbum));
+        assertEquals(Set.of(root),narrowed.verify(ids,false,0,ShuffleEdit.NONE,stop).keySet());
+        assertArrayEquals(new long[]{root,noAlbum},narrowed.fork().read(false,0,stop).ids());
+        sql.execSQL("UPDATE media SET hidden=1 WHERE id="+root);
+        assertTrue(narrowed.verify(ids,false,0,ShuffleEdit.NONE.favorite(root,true),stop).isEmpty());
+    }
+
+    @Test public void additionalConditionsCannotReplaceTheEntryFolderAlbumTagGroupOrStack() throws Exception {
+        long both=f.media("both.png").id,onlyEntry=f.media("entry.png").id,onlyExtra=f.media("extra.png").id;
+        sql.execSQL("UPDATE media SET folder_key='Test/Sub',relative_path='Test/Sub/' WHERE id="+onlyExtra);
+        long album=f.db.createAlbum("Entry",null,false,null),extra=f.db.createAlbum("Extra",null,false,null);
+        long tag=f.db.createTag("Entry tag"),extraTag=f.db.createTag("Extra tag");
+        var groups=new TagGroups(f.db);
+        long group=groups.create("Entry group"),extraGroup=groups.create("Extra group");
+        groups.add(group,tag);
+        groups.add(extraGroup,extraTag);
+        var entry=List.of(both,onlyEntry);
+        var additional=List.of(both,onlyExtra);
+        f.db.addToAlbum(album,entry);
+        f.db.addToAlbum(extra,additional);
+        for(long id:entry)f.db.addTagToMedia(id,tag,"MANUAL",1);
+        for(long id:additional)f.db.addTagToMedia(id,extraTag,"MANUAL",1);
+        long stack=new StackRepository(f.db).group(entry,null);
+        var folder=query("folder",0);
+        folder.folder="primary|Test";
+        folder.descendants=false;
+        var scope=new ShuffleScope("primary|Test",extra,false,extraTag,extraGroup);
+        for(var q:List.of(folder,query("album",album),query("tag",tag),query("tagGroup",group),query("stack",stack))){
+            var scoped=source(q).scoped(scope);
+            assertArrayEquals(q.mode,new long[]{both},scoped.read(false,0,stop).ids());
+            assertEquals(q.mode,Set.of(both),scoped.verify(new long[]{both,onlyEntry,onlyExtra},
+                    false,0,ShuffleEdit.NONE,stop).keySet());
+        }
+    }
+
+    @Test public void liveAndFrozenSearchRecheckSmartAlbumAndTagWithoutAdmittingNewMatches() throws Exception {
+        long a=f.media("sky-one.png").id,b=f.media("sky-two.png").id;
+        long c=f.media("other.png").id,d=f.media("sky-three.png").id;
+        long tag=f.db.createTag("Clouds");
+        for(long id:List.of(a,b,c))f.db.addTagToMedia(id,tag,"MANUAL",1);
+        for(long id:List.of(a,c,d))f.db.setRating(id,5);
+        var rule=new SmartRule();
+        rule.conditions.add(new SmartRule.Condition("rating","gte","4"));
+        long smart=f.db.createAlbum("Four or more",null,true,rule.toJson());
+        var spec=new SearchSpec();
+        spec.term="sky";
+        var scope=new ShuffleScope("",smart,true,tag,0);
+        var sources=List.of(source(spec.query()).scoped(scope),
+                source(GlobalSearch.snapshotIds(f.db,List.of(a,b,d))).scoped(scope));
+        long[] all={a,b,c,d};
+        for(var s:sources){
+            assertArrayEquals(new long[]{a},s.read(false,0,stop).ids());
+            assertEquals(Set.of(a),s.verify(all,false,0,ShuffleEdit.NONE,stop).keySet());
+        }
+        f.db.setRating(a,2);
+        f.db.setRating(b,4);
+        for(var s:sources){
+            assertTrue(s.window().verify(all,false,0,ShuffleEdit.NONE,stop).isEmpty());
+            assertArrayEquals(new long[]{b},s.fork().read(false,0,stop).ids());
+        }
+    }
+
+    @Test public void settingsBelongToSearchConditionsNotTheirPresentation(){
+        var search=new SearchSpec();
+        search.term="星空";
+        String key=ShuffleSettings.key(search.query(),false);
+        assertFalse(key.contains("星空"));
+        search.sort="name";
+        search.grouping="day";
+        search.fold=false;
+        search.ascending=true;
+        assertEquals(key,ShuffleSettings.key(search.query(),false));
+        search.filters.put("pending","1");
+        assertNotEquals(key,ShuffleSettings.key(search.query(),false));
+        search.filters.clear();
+        search.term="雨天";
+        assertNotEquals(key,ShuffleSettings.key(search.query(),false));
+        var advanced=new SmartRule();
+        advanced.unified=true;
+        advanced.conditions.add(new SmartRule.Condition("rating","gte","4"));
+        advanced.view=search.view();
+        search.replaceTree(advanced);
+        String nested=ShuffleSettings.key(search.query(),false);
+        advanced.view=new SearchSpec().view();
+        search.replaceTree(advanced);
+        assertEquals(nested,ShuffleSettings.key(search.query(),false));
+    }
+
     @Test public void liveSearchUsesPointChecksForQueueChangesAndDoesNotAddNewMatches() throws Exception {
         long a=f.media("sky-one.png").id,b=f.media("sky-two.png").id;
         f.db.setRating(a,4);

@@ -46,7 +46,7 @@ public class ShuffleEntryTest {
         }
         assertEquals(1,matches);
     }
-    private static void viewer(Activity owner){
+    private static Intent viewer(Activity owner){
         var launch=Shadows.shadowOf(owner).getNextStartedActivity();
         assertNotNull(launch);
         assertEquals(ShuffleGridActivity.class.getName(),launch.getComponent().getClassName());
@@ -54,8 +54,9 @@ public class ShuffleEntryTest {
         assertFalse(launch.hasExtra("selection"));
         assertFalse(launch.hasExtra("query"));
         assertNull(Shadows.shadowOf(owner).getNextStartedActivity());
+        return launch;
     }
-    @Test public void mainActionPreservesFilenameAndOriginalGridToken() throws Exception {
+    @Test public void bottomShortcutPreservesFilenameAndOriginalGridToken() throws Exception {
         var intent=new Intent(f.c,MainActivity.class).putExtra("section",0);
         try(var host=Robolectric.buildActivity(MainActivity.class,intent).setup()){
             var a=host.get();
@@ -74,9 +75,11 @@ public class ShuffleEntryTest {
             a.findViewById(R.id.btnNavigation).performClick();
             var drawer=ShadowDialog.getLatestDialog();
             ShufflePanelTest.draw(drawer.getWindow().getDecorView(),"drawer",316,800);
-            assertTrue(drawer.findViewById(R.id.navigationShuffle).performClick());
-            assertFalse(drawer.isShowing());
-            viewer(a);
+            assertNull(drawer.findViewById(R.id.navigationShuffle));
+            assertNotNull(drawer.findViewById(R.id.navigationPending));
+            drawer.dismiss();
+            assertTrue(a.findViewById(R.id.navTabShuffle).performClick());
+            assertNotEquals(0,viewer(a).getFlags()&Intent.FLAG_ACTIVITY_NO_ANIMATION);
             assertEquals("abc",field.getText().toString());
             assertEquals(View.VISIBLE,field.getVisibility());
             assertEquals(oldQuery,pager.query.json());

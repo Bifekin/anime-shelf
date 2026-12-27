@@ -31,6 +31,8 @@ final class ShuffleSource {
     private final Context app;
     private final AppDatabase db;
     private final LibraryQuery query;
+    final ShuffleScope limits;
+    private ShuffleScope.Names names=ShuffleScope.BLANK;
     private final int permissions;
     private final long visibility;
     private volatile Long epoch;
@@ -60,6 +62,7 @@ final class ShuffleSource {
         permissions=permissions();
         visibility=HiddenPrefs.visibilityRevision();
         query=LibraryQuery.parse(original.json());
+        limits=ShuffleScope.NONE;
         query.sort="date";
         query.foldStacks=false;
     }
@@ -67,6 +70,9 @@ final class ShuffleSource {
     // Publish a settings change together with its new order. Cancellation cannot replace
     // the displayed order's membership, grants or stack metadata with an unseen round.
     ShuffleSource fork() { return new ShuffleSource(this); }
+    ShuffleSource scoped(ShuffleScope range){return new ShuffleSource(this,range);}
+    ShuffleScope.Names names(){return names;}
+    String preferenceKey(boolean home){return ShuffleSettings.key(query,home);}
     boolean unavailable(long id) { return unavailable.contains(id); }
 
     // A window, a write preflight and the full-screen viewer get private failure sets.
@@ -79,6 +85,12 @@ final class ShuffleSource {
     }
 
     private ShuffleSource(ShuffleSource prior) {
+        this(prior,prior.limits);
+        names=prior.names;
+    }
+
+    private ShuffleSource(ShuffleSource prior,ShuffleScope limits) {
+        this.limits=limits;
         app=prior.app;
         db=prior.db;
         query=prior.query;
@@ -167,8 +179,9 @@ final class ShuffleSource {
         var q=worker(signal);
         // Compile the actual scope once. No GROUP BY cover, view sort, pager token or LIMIT on the sample.
         q.foldStacks=true;
-        SmartRule.Sql scope=q.where(db);
-        boolean simple="filter".equals(q.mode) && q.text.isEmpty() && q.filename.isEmpty();
+        names=limits.describe(db,signal);
+        SmartRule.Sql scope=limits.and(db,q.where(db),false,signal);
+        boolean simple=limits.empty() && "filter".equals(q.mode) && q.text.isEmpty() && q.filename.isEmpty();
         String from="album".equals(q.mode) || "tag".equals(q.mode)?"media m NOT INDEXED":GlobalSearch.mediaSource(scope);
         // Equality on favorite leaves rowid in key order, including gaps between rare favorites.
         if(simple && (favorites || favoritesOnly())) from="media m INDEXED BY idx_media_fav";
@@ -335,7 +348,7 @@ final class ShuffleSource {
         if(frozen.favorites!=favorites || frozen.min!=minRating) throw stale();
         checkScope(signal);
         var q=worker(signal);
-        SmartRule.Sql scope=atIds(q,ids,frozen,signal);
+        SmartRule.Sql scope=limits.and(db,atIds(q,ids,frozen,signal),true,signal);
         String condition="("+scope.where+")"+extra(favorites,minRating);
         String select="SELECT m.*,m.id=owner.cover_media_id AS stack_primary,owner.id AS actual_stack"
                 +" FROM media m NOT INDEXED"+OWNER+" WHERE "+VISIBLE

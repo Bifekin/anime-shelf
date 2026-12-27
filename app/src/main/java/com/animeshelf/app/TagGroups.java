@@ -389,17 +389,18 @@ public final class TagGroups {
         return where;
     }
 
-    // The picker needs names only. Do not aggregate media_tags on every keystroke.
-    List<String> matchingNames(long group, String text, int limit) {
+    // The picker needs stable IDs and labels, never a full media_tags aggregation.
+    record TagMatch(long id,String name) {}
+    List<TagMatch> matchingTags(long group,String text,int limit) {
         List<String> args = new ArrayList<>();
-        String sql = "SELECT t.name FROM tags t WHERE " + tagFilter(group, text, args)
+        String sql = "SELECT t.id,t.name FROM tags t WHERE " + tagFilter(group, text, args)
                 + " ORDER BY t.name COLLATE NOCASE,t.id LIMIT ?";
         args.add(Integer.toString(limit));
-        List<String> names = new ArrayList<>();
+        List<TagMatch> matches = new ArrayList<>();
         try (Cursor rows = db.getReadableDatabase().rawQuery(sql, args.toArray(new String[0]))) {
-            while (rows.moveToNext()) names.add(rows.getString(0));
+            while (rows.moveToNext()) matches.add(new TagMatch(rows.getLong(0),rows.getString(1)));
         }
-        return names;
+        return matches;
     }
 
     List<Models.Tag> tags(long group,String text,int limit,boolean onlineOnly){

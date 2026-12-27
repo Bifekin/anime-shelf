@@ -31,10 +31,134 @@ public class ShuffleGridTest {
     @Before public void init() throws Exception {
         f.setup();
         ShuffleHistory.invalidate();
+        f.context.getSharedPreferences("browseState",0).edit().clear().commit();
         f.context.getSharedPreferences("viewer",0).edit().clear().putBoolean("filmstrip",true).commit();
         f.context.getSharedPreferences("display",0).edit().putBoolean("advanceRating",false).commit();
     }
     @After public void cleanup() { ShuffleHistory.invalidate(); f.close(); }
+    private ActivityController<ShuffleGridActivity> openScope(LibraryQuery source){
+        try(var entry=Robolectric.buildActivity(Activity.class).setup()){
+            if(source==null)ShuffleGridActivity.openHome(entry.get());
+            else ShuffleGridActivity.open(entry.get(),source,"原相册");
+            Intent launch=Shadows.shadowOf(entry.get()).getNextStartedActivity();
+            assertEquals(source==null,(launch.getFlags()&Intent.FLAG_ACTIVITY_NO_ANIMATION)!=0);
+            return Robolectric.buildActivity(ShuffleGridActivity.class,launch).setup();
+        }
+    }
+    private static View rangePanel(ShuffleGridActivity a){
+        assertTrue(a.findViewById(R.id.btnSelect).performClick());
+        var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+        var menu=popup.getMenu();
+        var item=menu.getItem(0);
+        assertEquals("浏览范围",item.getTitle());
+        assertTrue(menu.performIdentifierAction(item.getItemId(),0));
+        popup.dismiss();
+        assertTrue(dialog().isShowing());
+        return dialog().getWindow().getDecorView();
+    }
+
+    @Test public void bottomRangeIsRememberedAcrossReentryWithoutChangingOrdinaryAllMedia()throws Exception{
+        var one=make(1,true);
+        make(2,true);
+        make(3,false);
+        long tag=f.db.createTag("星空");
+        f.db.addTagToMedia(one,tag,"MANUAL",1);
+        f.db.setRating(one,5);
+        try(var host=openScope(null)){
+            var a=host.get();
+            steady(a);
+            assertEquals(3,a.session.round.size());
+            var root=rangePanel(a);
+            assertFalse(SettingsLayoutTest.text(root,"应用并重排").isEnabled());
+            assertTrue(SettingsLayoutTest.text(root,"只看收藏").performClick());
+            assertTrue(((View)SettingsLayoutTest.text(root,"标签").getParent()).performClick());
+            var picker=dialog();
+            android.widget.ListView rows=picker.findViewById(android.R.id.list);
+            await(()->rows.getCount()==1);
+            assertEquals(tag,rows.getItemIdAtPosition(0));
+            assertTrue(rows.performItemClick(null,0,tag));
+            assertNotNull(SettingsLayoutTest.text(root,"星空"));
+            ShufflePanelTest.draw(root,"scope-selected",360,710);
+            assertTrue(SettingsLayoutTest.text(root,"应用并重排").performClick());
+            steady(a);
+            assertEquals(1,a.session.round.size());
+            assertEquals(one,a.session.round.order().gridId(0));
+            a.draw(new ShuffleSession.Options(true,5,true));
+            steady(a);
+            var old=a.session.round;
+            var noHits=new ShuffleScope("primary|Elsewhere",0,false,0,0);
+            a.applyRange(new ShuffleSettings(noHits,old.options()));
+            steady(a);
+            assertSame(old,a.session.round);
+            root=rangePanel(a);
+            assertTrue(SettingsLayoutTest.text(root,"重置").performClick());
+            assertTrue(SettingsLayoutTest.text(root,"取消").performClick());
+        }
+        try(var other=grid(false)){
+            assertEquals(3,other.get().session.round.size());
+        }
+        f.db.getWritableDatabase().execSQL("UPDATE tags SET name='星空改名' WHERE id="+tag);
+        try(var host=openScope(null)){
+            var a=host.get();
+            steady(a);
+            assertEquals(new ShuffleSession.Options(true,5,true),a.session.round.options());
+            assertEquals(tag,a.session.round.source().limits.tag());
+            assertEquals("星空改名",a.session.round.source().names().tag());
+            assertEquals(1,a.pager.totalItems());
+            assertEquals(one,a.session.round.order().gridId(0));
+        }
+    }
+
+    @Test public void savedConditionsAreIsolatedByAlbumAndDeletedTagRequiresExplicitReset()throws Exception{
+        long first=make(1,true),second=make(2,true),outside=make(3,true);
+        long tag=f.db.createTag("日落");
+        long album=f.db.createAlbum("原相册",null,false,null);
+        long other=f.db.createAlbum("另一个相册",null,false,null);
+        f.db.addToAlbum(album,List.of(first,second));
+        f.db.addToAlbum(other,List.of(outside,second));
+        for(long id:List.of(first,outside))f.db.addTagToMedia(id,tag,"MANUAL",1);
+        var q=new LibraryQuery();
+        q.mode="album";
+        q.id=album;
+        var prefs=new ShuffleSettings(new ShuffleScope("primary|Test",0,false,tag,0),
+                new ShuffleSession.Options(false,0,false));
+        try(var host=openScope(q)){
+            var a=host.get();
+            steady(a);
+            assertEquals(2,a.pager.totalItems());
+            a.applyRange(prefs);
+            steady(a);
+            assertEquals(1,a.pager.totalItems());
+            assertEquals(first,a.session.round.order().gridId(0));
+        }
+        q.id=other;
+        try(var host=openScope(q)){
+            steady(host.get());
+            assertEquals(2,host.get().pager.totalItems());
+        }
+        q.id=album;
+        q.sort="name";
+        try(var host=openScope(q)){
+            steady(host.get());
+            assertEquals(prefs,ShuffleSettings.of(host.get().session.round));
+            assertEquals(1,host.get().pager.totalItems());
+            assertEquals(first,host.get().session.round.order().gridId(0));
+        }
+        f.db.getWritableDatabase().execSQL("DELETE FROM tags WHERE id="+tag);
+        try(var host=openScope(q)){
+            var a=host.get();
+            await(()->!a.loading()&&a.canSeek());
+            assertNull(a.pager.page);
+            assertNotNull(SettingsLayoutTest.text(a.findViewById(R.id.empty),"上次的浏览范围已失效"));
+            assertTrue(SettingsLayoutTest.text(a.findViewById(R.id.empty),"调整浏览范围").performClick());
+            var root=dialog().getWindow().getDecorView();
+            assertTrue(SettingsLayoutTest.text(root,"应用并重排").performClick());
+            steady(a);
+            assertEquals(2,a.pager.totalItems());
+            assertEquals(-1,a.session.round.order().position(outside));
+            assertFalse(a.session.settings.hasSaved());
+        }
+    }
 
     private long make(int n,boolean favorite) throws Exception {
         var m=f.media("sample-"+n+".png");
@@ -389,6 +513,10 @@ public class ShuffleGridTest {
             assertEquals(3,a.pager.totalItems());
             assertEquals(0,a.pager.firstVisibleIndex());
             assertTrue(a.pager.adapter.getItems().stream().allMatch(m->m.favorite));
+        }
+        try(var again=grid(false)){
+            assertEquals(3,again.get().pager.totalItems());
+            assertEquals(new ShuffleSession.Options(true,0,true),again.get().session.round.options());
         }
     }
 

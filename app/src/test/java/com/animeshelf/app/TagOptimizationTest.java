@@ -464,11 +464,60 @@ public class TagOptimizationTest {
         for (long filter : new long[]{TagGroups.ALL, TagGroups.UNGROUPED, group}) {
             for (String needle : new String[]{"", "a", "_", "11%", "alias", "missing"}) {
                 for (int limit : new int[]{1, 200}) {
-                    List<String> expected = new ArrayList<>();
-                    for (Models.Tag row : groups.tags(filter, needle, limit)) expected.add(row.name);
-                    assertEquals(expected, groups.matchingNames(filter, needle, limit));
+                    List<TagGroups.TagMatch> expected = new ArrayList<>();
+                    for (Models.Tag row : groups.tags(filter, needle, limit))
+                        expected.add(new TagGroups.TagMatch(row.id,row.name));
+                    assertEquals(expected, groups.matchingTags(filter, needle, limit));
                 }
             }
+        }
+    }
+
+    private static void drainTagPicker() throws Exception {
+        TaskUi.interactionWorker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    @Test public void singleTagPickerRejectsOldClicksAndKeepsTheCanonicalIdAfterAliasSearch() throws Exception {
+        db=AppDatabase.get(ctx);
+        long previous=db.createTag("Alpha");
+        long chosen=db.createTag("蓝发");
+        db.getWritableDatabase().execSQL("INSERT INTO tag_aliases(alias,tag_id) VALUES('blue_hair',?)",
+                new Object[]{chosen});
+        try(var host=Robolectric.buildActivity(Activity.class).setup()){
+            Activity a=host.get();
+            Ui.prepare(a);
+            List<TagGroups.TagMatch> accepted=new ArrayList<>();
+            var dialog=TagPicker.chooseId(a,chosen,(id,name)->accepted.add(new TagGroups.TagMatch(id,name)));
+            drainTagPicker();
+            android.widget.ListView list=dialog.findViewById(android.R.id.list);
+            android.widget.EditText search=dialog.findViewById(android.R.id.edit);
+            assertEquals(android.view.Gravity.CENTER,dialog.getWindow().getAttributes().gravity);
+            assertTrue(list.getAdapter().hasStableIds());
+            assertEquals(previous,list.getItemIdAtPosition(0));
+            assertEquals(chosen,list.getItemIdAtPosition(1));
+            assertTrue(list.getAdapter().getView(1,null,list).isActivated());
+            search.setText("no matches");
+            search.setText("blue_");
+            list.performItemClick(null,0,previous);
+            assertTrue(accepted.isEmpty());
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(125));
+            drainTagPicker();
+            assertEquals(1,list.getCount());
+            assertEquals(chosen,list.getItemIdAtPosition(0));
+            list.performItemClick(null,0,previous);
+            assertTrue(accepted.isEmpty());
+            list.performItemClick(null,0,chosen);
+            assertEquals(List.of(new TagGroups.TagMatch(chosen,"蓝发")),accepted);
+            assertFalse(dialog.isShowing());
+
+            List<String> names=new ArrayList<>();
+            TagPicker.choose(a,names::add);
+            drainTagPicker();
+            var legacy=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            android.widget.ListView old=legacy.findViewById(android.R.id.list);
+            old.performItemClick(null,0,old.getItemIdAtPosition(0));
+            assertEquals(List.of("Alpha"),names);
         }
     }
 

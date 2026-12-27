@@ -30,6 +30,12 @@ final class ShuffleSession {
 
     final long generation;
     final String label;
+    volatile ShuffleSettings.Store settings;
+
+    String scopeLabel(){
+        var details=round.source.names().summary();
+        return details.isEmpty()?label:label+" · "+details;
+    }
     Round round;
     long number;
     int viewed=-1;
@@ -53,6 +59,7 @@ final class ShuffleSession {
         if(replaced)number++;
         round=new Round(source.window(),order,options);
         viewed=at;
+        if(replaced&&settings!=null)settings.save(round);
         viewedMember=id;
     }
 }

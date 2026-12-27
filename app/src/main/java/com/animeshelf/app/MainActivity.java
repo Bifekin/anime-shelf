@@ -416,7 +416,9 @@ public class MainActivity extends BaseGalleryActivity {
         if(folders!=null)folders.setOnClickListener(v->showSection(3));
         if(albums!=null)albums.setOnClickListener(v->showSection(1));
         if(tags!=null)tags.setOnClickListener(v->showSection(2));
-        shuffle.setOnClickListener(v->navigate(NavigationMenu.SHUFFLE));
+        shuffle.setOnClickListener(v->{
+            if(foreground&&!recoveringStartup&&!isPhotoSelectionMode())ShuffleGridActivity.openHome(this);
+        });
         var icon=new ToolbarIcons.Icon("shuffle",getColor(R.color.muted));
         int side=Ui.dp(this,20);
         icon.setBounds(0,0,side,side);
@@ -834,10 +836,6 @@ public class MainActivity extends BaseGalleryActivity {
         });
     }
     void navigate(int index){
-        if(index==NavigationMenu.SHUFFLE){
-            if(!isPhotoSelectionMode())ShuffleGridActivity.open(this,new LibraryQuery(),"全部图片");
-            return;
-        }
         if(index==NavigationMenu.SEARCH){startActivityForResult(new Intent(this,GlobalSearchActivity.class),SEARCH_REQUEST);return;}
         query="";mediaFilterExpanded=false;if(browseUi!=null&&browseUi.expanded())browseUi.toggle();
         if(index==NavigationMenu.METADATA_TASKS){startActivity(new Intent(this,MetadataStatusActivity.class));return;}

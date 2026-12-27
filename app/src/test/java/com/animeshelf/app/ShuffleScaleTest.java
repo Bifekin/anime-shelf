@@ -152,6 +152,42 @@ public class ShuffleScaleTest {
         assertEquals(0,f.scalar("SELECT COUNT(*) FROM sidecar_jobs"));
     }
 
+    @Test public void persistedRangeOnLargeLibraryStaysBoundedToAlbumAndTag() throws Exception {
+        seed(1,100_000,0,1);
+        long album=f.db.createAlbum("收藏企划",null,false,null);
+        long tag=f.db.createTag("星空");
+        sql.execSQL("INSERT INTO album_items(album_id,media_id) SELECT ?,id FROM media WHERE id%2=0",
+                new Object[]{album});
+        sql.execSQL("INSERT INTO media_tags(tag_id,media_id) SELECT ?,id FROM media WHERE id%5=0",
+                new Object[]{tag});
+        var scope=new ShuffleScope("",album,false,tag,0);
+        var source=new ShuffleSource(f.context,new LibraryQuery());
+        var options=ShuffleSettings.defaults(source).options();
+        var prefs=new ShuffleSettings.Store(f.db,source,true);
+        var signal=new CancellationSignal();
+        var first=new ShuffleSession.Round(source.scoped(scope),null,options);
+        prefs.save(first.draw(options,ShuffleHistory.snapshot(),signal));
+        try{
+            int baseline=f.scalar("SELECT total_changes()");
+            for(int i=0;i<6;i++){
+                long start=System.nanoTime();
+                var saved=new ShuffleSettings.Store(f.db,source,true).load();
+                var round=new ShuffleSession.Round(source.scoped(saved.scope()),null,saved.options())
+                        .draw(saved.options(),ShuffleHistory.snapshot(),signal);
+                long ready=System.nanoTime();
+                assertEquals(10_000,round.size());
+                for(long id:round.order().ids())assertEquals(0,id%10);
+                var page=round.source().window().verify(new long[]{1,2,5,10,100000},false,0,ShuffleEdit.NONE,signal);
+                assertEquals(Set.of(10L,100000L),page.keySet());
+                System.out.println("SHUFFLE persisted trial="+i+" rows=100000 selected="+round.size()
+                        +" readyMs="+(ready-start)/1_000_000);
+            }
+            assertEquals(baseline,f.scalar("SELECT total_changes()"));
+        }finally{
+            f.context.getSharedPreferences("browseState",0).edit().remove(ShuffleSettings.key(new LibraryQuery(),true)).commit();
+        }
+    }
+
     @Test public void singlesAndLocalPaths() throws Exception {
         int last=0;
         for(int end:new int[]{10_000,50_000,100_000}) {

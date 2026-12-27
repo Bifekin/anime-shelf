@@ -39,7 +39,7 @@ final class ShuffleViewer {
         boolean replaced;
         State(ShuffleSession session,int at,long member) {
             this.session=session;
-            label=session.label;
+            label=session.scopeLabel();
             generation=session.generation;
             var active=session.round;
             source=active.source().window();
