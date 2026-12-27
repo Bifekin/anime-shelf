@@ -139,8 +139,8 @@ public class MediaAdapter extends BaseAdapter {
     }
 
     public void refreshDisplayPrefs(){
-        fitCenter=displayPrefs.getBoolean("fit",false);
-        showFilenames=displayPrefs.getBoolean("showFilenames",false);
+        fitCenter=MediaPresentation.flag(displayPrefs,"fit",false);
+        showFilenames=MediaPresentation.flag(displayPrefs,"showFilenames",false);
     }
 
     public boolean isFitCenter(){return fitCenter;}

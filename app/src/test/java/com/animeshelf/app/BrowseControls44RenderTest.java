@@ -20,11 +20,13 @@ public class BrowseControls44RenderTest {
    a.findViewById(R.id.btnSort).performClick();
    android.widget.PopupWindow sort=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getLatestPopupWindow();
    draw(sort.getContentView(),theme+"-sort",true);sort.dismiss();
-   android.widget.PopupWindow modes=DisplayOptions.views(a,a.findViewById(R.id.topBadge),()->{});
-   draw(modes.getContentView(),theme+"-layout",true);
-   ActivitySmokeTest.text(modes.getContentView(),"网格视图").performClick();
-   android.widget.PopupWindow columns=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getLatestPopupWindow();
-   draw(columns.getContentView(),theme+"-columns",true);columns.dismiss();
+   AlertDialog modes=DisplayOptions.views(a,a.findViewById(R.id.topBadge),()->{});
+   View choices=modes.getWindow().getDecorView();
+   draw(choices,theme+"-layout",true);
+   ActivitySmokeTest.text(choices,"5").performClick();
+   assertTrue(modes.isShowing());
+   draw(choices,theme+"-columns",true);
+   modes.dismiss();
    a.findViewById(R.id.btnSearch).performClick();draw(((ViewGroup)a.findViewById(android.R.id.content)).getChildAt(0),theme+"-filter",false);assertEquals(View.GONE,a.findViewById(R.id.title).getVisibility());
   }}
  }

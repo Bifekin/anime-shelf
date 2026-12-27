@@ -41,9 +41,6 @@ public final class DisplayOptions {
         return show(a,anchor,scope,null,reload);
     }
     static PopupWindow show(Activity a,View anchor,LibraryQuery scope,LibraryQuery displayed,Runnable reload){
-        return show(a,anchor,scope,displayed,reload,reload);
-    }
-    static PopupWindow show(Activity a,View anchor,LibraryQuery scope,LibraryQuery displayed,Runnable reload,Runnable fitReload){
         MediaSort order=new MediaSort(a,scope);
         SharedPreferences prefs=order.prefs;
         boolean stack=scope!=null&&"stack".equals(scope.mode);
@@ -172,15 +169,10 @@ public final class DisplayOptions {
                 panel.popup.setOnDismissListener(()->{if(submenu!=null)submenu.dismiss();});
             }
             PopupWindow open(){
-                panel.section("显示选项");
-                if(!similar)groups();
-                CheckBox fit=panel.toggle("保留缩略图原始比例",prefs.getBoolean("fit",false));
-                fit.setOnClickListener(v->{
-                    SortPanel.checked(fit,fit.isChecked());
-                    prefs.edit().putBoolean("fit",fit.isChecked()).apply();
-                    fitReload.run();
-                });
-                panel.body.addView(fit,new LinearLayout.LayoutParams(-1,-2));
+                if(!similar){
+                    panel.section("显示选项");
+                    groups();
+                }
                 if(scope!=null&&!similar){
                     CheckBox local=panel.toggle("排序只在当前界面生效",order.local());
                     local.setOnClickListener(v->{
@@ -206,37 +198,8 @@ public final class DisplayOptions {
     static String normalizedSort(String sort){
         return switch(sort){case "date","oldest","taken","takenModified" -> "modified";default -> sort;};
     }
-    static PopupWindow views(Activity a,View anchor,Runnable reload){
-        SharedPreferences p=a.getSharedPreferences("display",0);
-        int columns=p.getInt("columns",3);
-        String layoutMode=p.getString("layoutMode",com.animeshelf.app.grid.MediaRecyclerView.LAYOUT_GRID);
-        int active=columns==1?1
-                :com.animeshelf.app.grid.MediaRecyclerView.LAYOUT_BORDERLESS.equals(layoutMode)?2
-                :com.animeshelf.app.grid.MediaRecyclerView.LAYOUT_WATERFALL.equals(layoutMode)?3:0;
-        ToolbarChoices.Submenu grid=new ToolbarChoices.Submenu(0,new String[]{"2 列","3 列","4 列","5 列","6 列"},
-                columns>=2&&columns<=6?columns-2:-1,choice->{
-                    p.edit().putInt("columns",choice+2)
-                            .putString("layoutMode",com.animeshelf.app.grid.MediaRecyclerView.LAYOUT_GRID).apply();
-                    reload.run();
-                });
-        String[] labels={"网格视图","大缩略图",
-                a.getString(R.string.layout_mode_borderless),
-                a.getString(R.string.layout_mode_waterfall)};
-        return ToolbarChoices.choose(a,anchor,"更改视图",labels,active,
-                Gravity.END,grid,choice->{
-                    SharedPreferences.Editor edit=p.edit();
-                    if(choice==1){
-                        edit.putInt("columns",1).putString("layoutMode",com.animeshelf.app.grid.MediaRecyclerView.LAYOUT_GRID);
-                    }else if(choice==2){
-                        if(columns<2)edit.putInt("columns",3);
-                        edit.putString("layoutMode",com.animeshelf.app.grid.MediaRecyclerView.LAYOUT_BORDERLESS);
-                    }else if(choice==3){
-                        if(columns<2)edit.putInt("columns",2);
-                        edit.putString("layoutMode",com.animeshelf.app.grid.MediaRecyclerView.LAYOUT_WATERFALL);
-                    }
-                    edit.apply();
-                    reload.run();
-                });
+    static AlertDialog views(Activity a,View anchor,Runnable refresh){
+        return MediaViewPanel.open(a,anchor,refresh);
     }
     public static AlertDialog plain(AlertDialog dialog){android.content.Context c=dialog.getContext();Window window=dialog.getWindow();if(window!=null){window.setBackgroundDrawableResource(R.drawable.bg_dialog_panel);window.setLayout(Math.min(c.getResources().getDisplayMetrics().widthPixels-Ui.dp(c,32),Ui.dp(c,480)),ViewGroup.LayoutParams.WRAP_CONTENT);}return dialog;}
     public static void choose(Activity a,String title,String[] labels,int current,java.util.function.IntConsumer applied){int[] choice={current};plain(new GalleryDialogBuilder(a).setTitle(title).setSingleChoiceItems(labels,current,(d,n)->choice[0]=n).setPositiveButton("应用",(d,n)->applied.accept(choice[0])).setNegativeButton("取消",null).show());}

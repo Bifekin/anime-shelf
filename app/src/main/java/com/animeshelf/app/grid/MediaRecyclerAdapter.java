@@ -493,7 +493,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     }
 
     public void setCellSide(int sidePx) {
-        int clamped = Math.max(120, sidePx);
+        int clamped = Math.max(1, sidePx);
         if (this.cellSide != clamped) {
             this.cellSide = clamped;
             if (!entries.isEmpty()) {
@@ -527,7 +527,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         }
         float ratio = (float) item.height / (float) item.width;
         float clamped = Math.max(0.65f, Math.min(1.85f, ratio));
-        return Math.max(80, Math.round(cellSide * clamped));
+        return Math.max(1, Math.round(cellSide * clamped));
     }
 
     public void setDisplayOptions(boolean fitCenter, boolean showFilenames) {

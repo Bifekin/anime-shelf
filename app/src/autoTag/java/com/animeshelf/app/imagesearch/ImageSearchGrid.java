@@ -13,7 +13,7 @@ public final class ImageSearchGrid extends GridView {
     public ImageSearchGrid(Context context) {
         super(context);
         setId(View.generateViewId());
-        setNumColumns(Math.max(1,context.getSharedPreferences("display",0).getInt("columns",3)));
+        setNumColumns(com.animeshelf.app.MediaPresentation.compactColumns(context));
         setStretchMode(STRETCH_COLUMN_WIDTH);
         setHorizontalSpacing(Ui.dp(context,2));
         setVerticalSpacing(Ui.dp(context,2));

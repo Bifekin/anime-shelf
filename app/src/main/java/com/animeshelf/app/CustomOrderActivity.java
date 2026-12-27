@@ -146,7 +146,7 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
                 ThumbnailDecorations.bind(tile,item,side,true,!heldTile);
                 TextView name=tile.findViewById(R.id.mediaFilename);
                 name.setText(item.name);
-                name.setVisibility(!heldTile&&(!category.isEmpty()||getSharedPreferences("display",0).getBoolean("showFilenames",false))
+                name.setVisibility(!heldTile&&(!category.isEmpty()||MediaPresentation.flag(getSharedPreferences("display",0),"showFilenames",false))
                         ?View.VISIBLE:View.GONE);
                 tile.setContentDescription(item.name);
             }
@@ -240,7 +240,7 @@ public final class CustomOrderActivity extends BaseGalleryActivity {
                 }
             }
         });
-        int columns=category.isEmpty()?getSharedPreferences("display",0).getInt("columns",3):CategoryOrderEditor.columns(this,category);
+        int columns=category.isEmpty()?MediaPresentation.compactColumns(this):CategoryOrderEditor.columns(this,category);
         grid.setNumColumns(Math.max(2,Math.min(6,columns)));
         grid.setHorizontalSpacing(Ui.dp(this,2));grid.setVerticalSpacing(Ui.dp(this,2));grid.setAdapter(adapter);
         stage.addView(grid,new FrameLayout.LayoutParams(-1,-1));page.addView(stage,new LinearLayout.LayoutParams(-1,0,1));

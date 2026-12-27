@@ -204,13 +204,7 @@ final class ShuffleGridController {
                 return true;
             });
         items.add("更改视图").setOnMenuItemClickListener(i->{
-            DisplayOptions.views(activity,more,()->{if(active)pager.refresh(false);});return true;
-        });
-        var display=activity.getSharedPreferences("display",0);
-        boolean names=display.getBoolean("showFilenames",false);
-        items.add(names?"隐藏文件名":"显示文件名").setOnMenuItemClickListener(i->{
-            display.edit().putBoolean("showFilenames",!names).apply();
-            pager.refresh(false);return true;
+            DisplayOptions.views(activity,pager.grid,()->{if(active)pager.refresh(false);});return true;
         });
         if(state.expansion.stack()!=0&&!state.expansion.child())
             items.add("收起堆叠").setOnMenuItemClickListener(i->{collapse();return true;});

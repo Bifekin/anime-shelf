@@ -2,6 +2,7 @@ package com.animeshelf.app;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.ImageView;
 import androidx.recyclerview.widget.GridLayoutManager;
@@ -442,16 +443,126 @@ public class MediaRecyclerViewTest {
                 View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY));
         view.layout(0, 0, 1080, 1920);
 
+        view.setMediaColumns(3);
+        assertFalse(context.getSharedPreferences("display", 0).contains("columns"));
         view.stepPinchColumns(5);
         assertEquals(5, view.mediaColumns());
         assertEquals(5, view.gridLayoutManager().getSpanCount());
         assertEquals(5, context.getSharedPreferences("display", 0).getInt("columns", -1));
 
         view.stepPinchColumns(99);
-        assertEquals(6, view.mediaColumns());
+        assertEquals(MediaPresentation.maxColumns(context, 1080), view.mediaColumns());
         view.stepPinchColumns(1);
-        assertEquals(2, view.mediaColumns());
+        assertEquals(1, view.mediaColumns());
+        assertEquals(1, MediaPresentation.read(context).columns());
+        assertFalse(MediaPresentation.read(context).automatic());
         assertNotNull(view.scrollAnchor());
+    }
+
+    private static void spread(MediaRecyclerView grid, long down, int action, long dt, int radius) {
+        var fingers = new MotionEvent.PointerProperties[2];
+        var positions = new MotionEvent.PointerCoords[2];
+        for (int i=0; i<2; i++) {
+            fingers[i] = new MotionEvent.PointerProperties();
+            fingers[i].id = i;
+            fingers[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
+            positions[i] = new MotionEvent.PointerCoords();
+            positions[i].x = 267;
+            positions[i].y = 270 + (i == 0 ? -radius : radius);
+            positions[i].pressure = positions[i].size = 1;
+        }
+        var event = MotionEvent.obtain(down, down + dt, action, action == MotionEvent.ACTION_DOWN ? 1 : 2,
+                fingers, positions, 0, 0, 1, 1, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+        try { grid.dispatchTouchEvent(event); }
+        finally { event.recycle(); }
+    }
+
+    @Test @Config(qualifiers="w360dp-h720dp-mdpi")
+    public void reachingSingleColumnRequiresDeliberateSpreadAndFollowsTheTouchedTile() {
+        Context context = RuntimeEnvironment.getApplication();
+        MediaPresentation.saveColumns(context, 2);
+        MediaRecyclerView grid = new MediaRecyclerView(context);
+        LibraryQuery query = new LibraryQuery();
+        query.grouping = "none";
+        grid.configure(query);
+        MediaAdapter data = new MediaAdapter(context);
+        var items = sampleItems(16);
+        for (var item : items) item.offline = true;
+        data.setItems(items);
+        grid.setMediaAdapter(data);
+        GalleryInteractionTest.layout(grid, 360, 640);
+        int target = grid.mediaPositionAt(267, 270);
+        assertEquals(3, target);
+        long down = android.os.SystemClock.uptimeMillis();
+        spread(grid, down, MotionEvent.ACTION_DOWN, 0, 24);
+        spread(grid, down, MotionEvent.ACTION_POINTER_DOWN | 1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT, 10, 24);
+        spread(grid, down, MotionEvent.ACTION_MOVE, 20, 92);
+        spread(grid, down, MotionEvent.ACTION_MOVE, 30, 116);
+        assertEquals(2, grid.mediaColumns());
+        spread(grid, down, MotionEvent.ACTION_MOVE, 40, 148);
+        spread(grid, down, MotionEvent.ACTION_CANCEL, 50, 148);
+        GalleryInteractionTest.layout(grid, 360, 640);
+        assertEquals(1, grid.mediaColumns());
+        assertEquals(target, grid.mediaPositionAt(267, 270));
+    }
+
+    @Test @Config(qualifiers="w360dp-h720dp-mdpi")
+    public void fixedTabletColumnsSurviveNarrowWindowAndLocalPickerPinch() {
+        Context context = RuntimeEnvironment.getApplication();
+        MediaPresentation.saveColumns(context, 9);
+        MediaRecyclerView grid = new MediaRecyclerView(context);
+        GalleryInteractionTest.layout(grid, 900, 600);
+        assertEquals(9, grid.mediaColumns());
+        GalleryInteractionTest.layout(grid, 360, 600);
+        assertEquals(6, grid.mediaColumns());
+        assertEquals(9, MediaPresentation.read(context).columns());
+        GalleryInteractionTest.layout(grid, 900, 600);
+        assertEquals(9, grid.mediaColumns());
+
+        grid.setPresentationEnabled(false);
+        grid.stepPinchColumns(2);
+        assertEquals(2, grid.mediaColumns());
+        assertEquals(9, MediaPresentation.read(context).columns());
+        grid.setPresentationEnabled(true);
+        assertEquals(9, grid.mediaColumns());
+    }
+
+    @Test @Config(qualifiers="w360dp-h720dp-mdpi")
+    public void gapAndColumnsUseExistingWindowAndKeepClippedTileVisible() {
+        Context context = RuntimeEnvironment.getApplication();
+        MediaPresentation.saveColumns(context, 1);
+        MediaRecyclerView grid = android.view.LayoutInflater.from(context)
+                .inflate(R.layout.gallery_grid, null).findViewById(R.id.grid);
+        grid.setPadding(2, 2, 2, 68);
+        MediaAdapter bridge = new MediaAdapter(context);
+        LibraryQuery q = new LibraryQuery();
+        q.grouping = "none";
+        grid.configure(q);
+        var items = sampleItems(200);
+        for (var item : items) item.offline = true;
+        bridge.setItems(items);
+        grid.setMediaAdapter(bridge);
+        bridge.setSelectionMode(true);
+        bridge.toggle(items.get(26).id);
+        GalleryInteractionTest.layout(grid, 360, 600);
+        grid.setSelectionFromTop(26, -214);
+        GalleryInteractionTest.layout(grid, 360, 600);
+        var window = grid.recyclerAdapter().getCurrentList();
+        long id = grid.scrollAnchor()[0];
+        assertEquals(items.get(26).id, id);
+
+        for (int gap : new int[]{0, 4, 2}) {
+            new MediaPresentation("grid", 6, false, true, gap, false).save(context);
+            grid.refreshPresentation();
+            GalleryInteractionTest.layout(grid, 360, 600);
+            assertEquals(gap, grid.effectiveGapPx());
+            assertEquals(gap, grid.getPaddingLeft());
+            assertEquals(68, grid.getPaddingBottom());
+            assertSame(window, grid.recyclerAdapter().getCurrentList());
+            assertEquals(6, grid.mediaColumns());
+            assertTrue(bridge.isSelected(id));
+            assertNotNull(grid.findViewWithTag(id));
+        }
     }
 
     @Test

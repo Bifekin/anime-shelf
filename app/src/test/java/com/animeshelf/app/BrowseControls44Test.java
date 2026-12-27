@@ -31,7 +31,7 @@ public class BrowseControls44Test {
    MediaAdapter adapter=((MediaRecyclerView)a.findViewById(R.id.grid)).mediaAdapter();adapter.setSelectionMode(true);java.lang.reflect.Method update=GalleryActivity.class.getDeclaredMethod("updateSelection");update.setAccessible(true);update.invoke(a);assertEquals(View.GONE,a.findViewById(R.id.btnSaveMetadata).getVisibility());a.onBackPressed();assertEquals(View.VISIBLE,a.findViewById(R.id.btnSaveMetadata).getVisibility());
   }
  }
- @Test public void sortChoicesApplyImmediatelyAndLayoutOpensColumnMenu()throws Exception{
+ @Test public void sortAndInlineViewChoicesApplyImmediately()throws Exception{
   try(ActivityController<Activity> h=Robolectric.buildActivity(Activity.class).setup()){
    Activity a=h.get();Ui.prepare(a);a.setContentView(new LinearLayout(a));int[] reloads={0};f.c.getSharedPreferences("display",0).edit().putString("sort","date").commit();
    PopupWindow sort=DisplayOptions.show(a,a.findViewById(android.R.id.content),()->reloads[0]++);
@@ -48,12 +48,16 @@ public class BrowseControls44Test {
    ActivitySmokeTest.text(panel,"升序").performClick();
    assertFalse(sort.isShowing());
    assertTrue(f.c.getSharedPreferences("display",0).getBoolean("sortAscending",false));
-   PopupWindow modes=DisplayOptions.views(a,a.findViewById(android.R.id.content),()->{});
-   ActivitySmokeTest.text(modes.getContentView(),"网格视图").performClick();
-   PopupWindow columns=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getLatestPopupWindow();
-   assertFalse(modes.isShowing());assertNotNull(ActivitySmokeTest.text(columns.getContentView(),"6 列"));
-   ActivitySmokeTest.text(columns.getContentView(),"5 列").performClick();
+   int[] presentation={0};
+   AlertDialog modes=DisplayOptions.views(a,a.findViewById(android.R.id.content),()->presentation[0]++);
+   View content=modes.getWindow().getDecorView();
+   assertNotNull(ActivitySmokeTest.text(content,"网格"));
+   assertNotNull(ActivitySmokeTest.text(content,"6"));
+   ActivitySmokeTest.text(content,"5").performClick();
+   assertTrue(modes.isShowing());
+   assertEquals(1,presentation[0]);
    assertEquals(5,f.c.getSharedPreferences("display",0).getInt("columns",3));
+   modes.dismiss();
   }
  }
 }

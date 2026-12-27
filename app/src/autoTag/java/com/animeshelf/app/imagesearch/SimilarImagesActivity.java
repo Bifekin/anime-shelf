@@ -235,8 +235,6 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         adapter = new MediaAdapter(this);
         grid.setMediaAdapter(adapter);
         grid.recyclerAdapter().setHighlightMemberStacks(true);
-        grid.setMediaColumns(MediaRecyclerView.adaptiveColumns(
-                this, getSharedPreferences("display", 0).getInt("columns", 3)));
         presentation();
         grid.setOnMediaClickListener(position -> {
             if (adapter.isSelectionMode()) {
@@ -412,6 +410,7 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if(grid!=null)grid.refreshPresentation();
         refreshFileBanner();
     }
 

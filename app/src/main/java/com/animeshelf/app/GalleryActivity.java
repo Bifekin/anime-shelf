@@ -115,7 +115,6 @@ public class GalleryActivity extends BaseGalleryActivity {
 
         adapter = new MediaAdapter(this);
         grid.setMediaAdapter(adapter);
-        grid.setMediaColumns(MediaRecyclerView.adaptiveColumns(this,getSharedPreferences("display",0).getInt("columns",3)));
         grid.setOnMediaClickListener(position -> {
             if (adapter.isSelectionMode()) {
                 adapter.toggleFromTap(adapter.getItem(position).id);drag.tapped(position);
@@ -173,7 +172,7 @@ public class GalleryActivity extends BaseGalleryActivity {
                     sessionView.foldStacks=true;overrideView=true;
                 }
                 load();
-            },this::load);
+            });
         });getWindow().setStatusBarColor(GalleryPalette.toolbar(this));
 
         findViewById(R.id.btnAddAlbum).setOnClickListener(v -> StackUi.withScope(this,adapter.getSelectedList(),pager.query,this::addToAlbum));
@@ -208,7 +207,10 @@ public class GalleryActivity extends BaseGalleryActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        if(grid!=null)grid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(this));
+        if(grid!=null){
+            grid.refreshPresentation();
+            grid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(this));
+        }
         StartupView.gallery(this,browseQuery(),titleText,nestedFolder);
         View rootView=((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);
         if(rootView instanceof ViewGroup)FileTaskBanner.refresh(this,(ViewGroup)rootView,1);

@@ -142,6 +142,11 @@ public final class ToolbarIcons {
             else if("copy".equals(type)){canvas.drawRoundRect(8,7,21,21,2,2,p);Path back=new Path();back.moveTo(16,4);back.lineTo(16,2);back.lineTo(3,2);back.lineTo(3,16);back.lineTo(5,16);canvas.drawPath(back,p);}
             else if("edit".equals(type)){Path path=new Path();path.moveTo(4,16);path.lineTo(16,4);path.lineTo(20,8);path.lineTo(8,20);path.lineTo(3,21);path.close();canvas.drawPath(path,p);canvas.drawLine(13,7,17,11,p);}
             else if("sort".equals(type)){canvas.drawLine(3,6,21,6,p);canvas.drawLine(3,12,16,12,p);canvas.drawLine(3,18,10,18,p);}
+            else if("aspectGrid".equals(type)){
+                p.setStyle(Paint.Style.FILL);
+                canvas.drawRect(3,3,10,8,p);canvas.drawRect(13,3,20,8,p);
+                canvas.drawRect(3,11,8,21,p);canvas.drawRect(11,11,20,21,p);
+            }
             else if("grid".equals(type)){p.setStyle(Paint.Style.FILL);for(int y=0;y<2;y++)for(int x=0;x<2;x++)canvas.drawRect(3+x*10,3+y*10,10+x*10,10+y*10,p);}
             else if("menu".equals(type)){for(int y=5;y<21;y+=7)canvas.drawLine(3,y,21,y,p);}
             else if("folder".equals(type)||"nested".equals(type)){if("nested".equals(type))canvas.drawRoundRect(2,3,18,17,1,1,p);p.setStyle(Paint.Style.FILL);canvas.drawRoundRect(4,7,22,21,1,1,p);canvas.drawRect(4,5,12,10,p);}

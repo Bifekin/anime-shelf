@@ -118,7 +118,7 @@ public class Controls114Test {
             draw(root,name,popup.getWidth(),max);
             assertTrue(item(root,"评分").getWidth()<popup.getWidth()/2);
             assertTrue(item(root,"升序").getWidth()<popup.getWidth()/2);
-            assertNotNull(((CheckBox)item(root,"保留缩略图原始比例")).getButtonDrawable());
+            assertNull(ActivitySmokeTest.text(root,"保留缩略图原始比例"));
             if(root instanceof ScrollView scroll&&scroll.getChildAt(0).getHeight()>root.getHeight()){
                 scroll.scrollTo(0,scroll.getChildAt(0).getHeight());
                 assertTrue(scroll.getScrollY()>0);
@@ -138,8 +138,7 @@ public class Controls114Test {
                 assertFalse(item(root,"首字符").isEnabled());
                 assertFalse(item(root,"显示分组").isSelected());
             }
-            item(root,"保留缩略图原始比例").performClick();
-            assertTrue(prefs.getBoolean("fit",false));
+            assertFalse(prefs.getBoolean("fit",false));
             item(root,"降序").performClick();
             assertFalse(popup.isShowing());
             LibraryQuery actual=new LibraryQuery();
@@ -147,7 +146,7 @@ public class Controls114Test {
             new MediaSort(a,q).read(actual);
             assertEquals("name",actual.sort);
             assertFalse(actual.isAscending());
-            assertEquals(similar?3:5,reloads[0]);
+            assertEquals(similar?2:4,reloads[0]);
         }
     }
 
@@ -231,15 +230,19 @@ public class Controls114Test {
             LibraryQuery displayed=LibraryQuery.parse(scope.json());
             displayed.sort="name";displayed.ascending=true;displayed.grouping="day";
             int[] reloads={0,0};
-            PopupWindow p=DisplayOptions.show(a,anchor,scope,displayed,()->reloads[0]++,()->reloads[1]++);
+            PopupWindow p=DisplayOptions.show(a,anchor,scope,displayed,()->reloads[0]++);
             settle();
             View root=p.getContentView();
             assertTrue(item(root,"文件名").isSelected());
-            item(root,"保留缩略图原始比例").performClick();
-            assertArrayEquals(new int[]{0,1},reloads);
-            assertTrue(item(root,"文件名").isSelected());
+            assertNull(ActivitySmokeTest.text(root,"保留缩略图原始比例"));
             item(root,"降序").performClick();
+            assertArrayEquals(new int[]{1,0},reloads);
+            AlertDialog views=DisplayOptions.views(a,anchor,()->reloads[1]++);
+            settle();
+            item(views.getWindow().getDecorView(),"完整显示").performClick();
+            assertTrue(prefs.getBoolean("fit",false));
             assertArrayEquals(new int[]{1,1},reloads);
+            views.dismiss();
             new MediaSort(a,scope).read(scope);
             assertEquals("name",scope.sort);
             assertFalse(scope.isAscending());

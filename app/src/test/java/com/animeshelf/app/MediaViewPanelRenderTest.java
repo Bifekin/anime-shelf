@@ -1,0 +1,205 @@
+package com.animeshelf.app;
+
+import static org.junit.Assert.*;
+
+import android.app.Activity;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Rect;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.CompoundButton;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk=34, qualifiers="zh-rCN-w360dp-h800dp-night-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+public class MediaViewPanelRenderTest {
+    @Test public void phone() throws Exception {
+        check("dark-360", false, false);
+    }
+
+    @Test @Config(qualifiers="zh-rCN-w412dp-h840dp-notnight-mdpi")
+    public void lightPhone() throws Exception {
+        check("light-412", true, false);
+    }
+
+    @Test @Config(qualifiers="zh-rCN-w320dp-h568dp-night-mdpi", fontScale=1.5f)
+    public void narrowLargeFont() throws Exception {
+        check("large-320", false, false);
+    }
+
+    @Test @Config(qualifiers="zh-rCN-w1024dp-h768dp-land-notnight-mdpi")
+    public void tablet() throws Exception {
+        check("tablet", true, false);
+    }
+
+    @Test @Config(qualifiers="zh-rCN-w720dp-h320dp-land-night-mdpi")
+    public void landscapeCanReachFinalOption() throws Exception {
+        check("landscape", false, true);
+    }
+
+    @Test @Config(qualifiers="zh-rCN-w720dp-h320dp-land-night-mdpi", fontScale=1.5f)
+    public void largeLandscapeScrollsToLastOption() throws Exception {
+        check("landscape-large", false, true);
+    }
+
+    private static void check(String name, boolean light, boolean shortWindow) throws Exception {
+        try (var host=Robolectric.buildActivity(Activity.class).setup().visible()) {
+            Activity a=host.get();
+            var prefs=a.getSharedPreferences("display",0).edit().clear();
+            if (light) prefs.putString(GalleryPalette.PREF,"jade");
+            if (shortWindow) prefs.putString(GalleryTone.PREF,"fstop")
+                    .putString(GalleryPalette.PREF,"graphite");
+            prefs.commit();
+            Ui.prepare(a);
+            assertEquals(light,Ui.isLight(a));
+            var anchor=Ui.button(a,"更改视图");
+            a.setContentView(anchor);
+            host.windowFocusChanged(true);
+            int[] reloads={0};
+            var dialog=DisplayOptions.views(a,anchor,()->reloads[0]++);
+            try {
+                var window=dialog.getWindow();
+                assertTrue(dialog.isShowing());
+                assertEquals(Gravity.CENTER,window.getAttributes().gravity &
+                        (Gravity.HORIZONTAL_GRAVITY_MASK | Gravity.VERTICAL_GRAVITY_MASK));
+                View decor=window.getDecorView();
+                View panel=decor.findViewWithTag("media-view-panel");
+                assertNotNull(panel);
+                int width=a.getResources().getDisplayMetrics().widthPixels;
+                int limit=a.getResources().getDisplayMetrics().heightPixels-Ui.dp(a,48);
+                if (window.getAttributes().width>0) width=window.getAttributes().width;
+                assertTrue(width<=a.getResources().getDisplayMetrics().widthPixels);
+                layout(decor,width,limit);
+                capture(decor,name);
+                Map<String,TextView> choices=options(panel);
+                for (String label:new String[]{"网格","原比例网格","自动","1","2","3","4","5","6",
+                        "裁切填充","完整显示","无间距","紧凑","标准","文件名","恢复默认"})
+                    assertTrue(label,choices.containsKey(label));
+                ScrollView scroll=findScroll(panel);
+                assertNotNull(scroll);
+                if (shortWindow && a.getResources().getConfiguration().fontScale <= 1.2f) {
+                    assertFalse(scroll.canScrollVertically(1));
+                    int[] left=new int[2],right=new int[2];
+                    choices.get("原比例网格").getLocationInWindow(left);
+                    choices.get("自动").getLocationInWindow(right);
+                    assertTrue(left[0]+choices.get("原比例网格").getWidth()<=right[0]);
+                } else if (shortWindow) assertTrue(scroll.canScrollVertically(1));
+                if (scroll.canScrollVertically(1)) {
+                    scroll.scrollTo(0,scroll.getChildAt(0).getHeight());
+                    assertTrue(scroll.getScrollY()>0);
+                    assertFalse(scroll.canScrollVertically(1));
+                    capture(decor,name+"-bottom");
+                }
+                Rect visible=new Rect();
+                TextView filename=choices.get("文件名");
+                assertTrue(filename.getLocalVisibleRect(visible));
+                assertEquals(filename.getHeight(),visible.height());
+                assertEquals(0,reloads[0]);
+                assertTrue(filename.performClick());
+                assertTrue(choices.get("无间距").performClick());
+                assertTrue(choices.get("原比例网格").performClick());
+                assertTrue(dialog.isShowing());
+                scroll.scrollTo(0,0);
+                layout(decor,width,limit);
+                capture(decor,name+"-original");
+                choices=options(panel);
+                assertFalse(choices.containsKey("裁切填充"));
+                assertFalse(choices.containsKey("完整显示"));
+                for (String label:new String[]{"原比例网格","无间距","文件名"})
+                    assertTrue(label,((CompoundButton)choices.get(label)).isChecked());
+                assertEquals(3,reloads[0]);
+                assertTrue(choices.get("恢复默认").performClick());
+                assertEquals(MediaPresentation.DEFAULT,MediaPresentation.read(a));
+                assertEquals(4,reloads[0]);
+                assertFalse(choices.get("恢复默认").isEnabled());
+            } finally {
+                dialog.dismiss();
+            }
+        }
+    }
+
+    private static void layout(View decor,int width,int height) {
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        decor.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.AT_MOST));
+        decor.layout(0,0,width,decor.getMeasuredHeight());
+        decor.getViewTreeObserver().dispatchOnPreDraw();
+        assertTrue(decor.getHeight()>0 && decor.getHeight()<=height);
+    }
+
+    private static ScrollView findScroll(View view) {
+        if (view instanceof ScrollView scroll) return scroll;
+        if (view instanceof ViewGroup group)
+            for (int i=0;i<group.getChildCount();i++) {
+                var child=findScroll(group.getChildAt(i));
+                if (child!=null) return child;
+            }
+        return null;
+    }
+
+    private static Map<String,TextView> options(View panel) {
+        Map<String,TextView> labels=new LinkedHashMap<>();
+        inspect(panel,labels);
+        return labels;
+    }
+
+    private static void inspect(View view,Map<String,TextView> labels) {
+        if (view.getVisibility()!=View.VISIBLE) return;
+        if (view instanceof TextView button && button.isClickable() && button.length()>0) {
+            String label=button.getText().toString();
+            assertNull("Duplicate action "+label,labels.put(label,button));
+            assertTrue(label,button.getWidth()>0 && button.getHeight()>0);
+            assertNotNull(label,button.getLayout());
+            for (int i=0;i<button.getLineCount();i++)
+                assertEquals(label,0,button.getLayout().getEllipsisCount(i));
+            assertTrue(label,button.getLayout().getHeight()<=button.getHeight()
+                    -button.getCompoundPaddingTop()-button.getCompoundPaddingBottom());
+        }
+        if (!(view instanceof ViewGroup group)) return;
+        var occupied=new ArrayList<Rect>();
+        for (int i=0;i<group.getChildCount();i++) {
+            View child=group.getChildAt(i);
+            if (child.getVisibility()!=View.VISIBLE) continue;
+            if (group instanceof SearchWrap) {
+                Rect box=new Rect(child.getLeft(), child.getTop(), child.getRight(), child.getBottom());
+                assertTrue(box.toString(),box.left>=0 && box.right<=group.getWidth()
+                        && box.top>=0 && box.bottom<=group.getHeight());
+                for (Rect prior:occupied) assertFalse(box.toString(),Rect.intersects(box,prior));
+                occupied.add(box);
+            }
+            inspect(child,labels);
+        }
+    }
+
+    private static void capture(View decor,String name) throws Exception {
+        File folder=new File("build/reports/gallery353");
+        assertTrue(folder.isDirectory() || folder.mkdirs());
+        var bitmap=Bitmap.createBitmap(decor.getWidth(),decor.getHeight(),Bitmap.Config.ARGB_8888);
+        try (var out=new FileOutputStream(new File(folder,name+".png"))) {
+            decor.jumpDrawablesToCurrentState();
+            decor.draw(new Canvas(bitmap));
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,out));
+        } finally {
+            bitmap.recycle();
+        }
+    }
+}

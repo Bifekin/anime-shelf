@@ -226,7 +226,9 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         grid=new MediaRecyclerView(this);adapter=new MediaAdapter(this);grid.setMediaAdapter(adapter);
         grid.setAdaptiveThumbnails(true);
-        grid.setMediaColumns(MediaRecyclerView.adaptiveColumns(this,getSharedPreferences("display",0).getInt("columns",3)));
+        // The live preview stays a compact grid. Only the independent results page edits the gallery.
+        grid.setPresentationEnabled(false);
+        grid.setMediaColumns(MediaPresentation.compactColumns(this));
         grid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(this));
         page.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
         setContentView(page);
@@ -1240,6 +1242,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
     @Override protected void onStart(){
         super.onStart();
         if(!stopped)return;
+        grid.refreshPresentation();
         stopped=false;
         if(!ready||spec.modelSearch()||tab!=0){changed();loadHistory();return;}
         if(history==null)loadHistory();

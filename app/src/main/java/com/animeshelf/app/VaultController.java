@@ -174,7 +174,7 @@ final class VaultController {
 
     int columns() {
         return com.animeshelf.app.grid.MediaRecyclerView.adaptiveColumns(activity,
-                activity.getSharedPreferences("display",0).getInt("columns",3));
+                MediaPresentation.compactColumns(activity));
     }
 
     static List<MediaSections.Row> sections(List<JSONObject> assets, String sort, int columns, TimeZone zone) {

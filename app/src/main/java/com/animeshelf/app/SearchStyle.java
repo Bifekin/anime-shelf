@@ -1,6 +1,7 @@
 package com.animeshelf.app;
 
 import android.app.Activity;
+import android.content.res.ColorStateList;
 import android.graphics.*;
 import android.graphics.drawable.*;
 import android.view.*;
@@ -108,6 +109,25 @@ final class SearchStyle {
             });
         }
     }
+    // Opaque selection stays legible under pointer, press and keyboard feedback.
+    RippleDrawable selectedFace(int radius){
+        var color=shape(fill,radius,0);
+        color.setStroke(dp(1),new ColorStateList(new int[][]{{android.R.attr.state_focused},{}},
+                new int[]{onFill,fill}));
+        return new RippleDrawable(ColorStateList.valueOf(Ui.alpha(onFill,32)),color,shape(Color.WHITE,radius,0));
+    }
+
+    void compactOption(CompoundButton button,int padding){
+        ActionStyle.similarFilter(button,false);
+        int[] checked={android.R.attr.state_checked};
+        var face=new StateListDrawable();
+        face.addState(checked,selectedFace(2));
+        face.addState(new int[0],button.getBackground());
+        button.setBackground(face);
+        button.setTextColor(new ColorStateList(new int[][]{checked,{}},new int[]{onFill,ink}));
+        button.setPaddingRelative(dp(padding),0,dp(padding),0);
+    }
+
     void choice(TextView b,boolean active){
         ActionStyle.choice(b,active);
     }

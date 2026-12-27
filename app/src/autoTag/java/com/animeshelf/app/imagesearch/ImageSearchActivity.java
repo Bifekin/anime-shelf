@@ -305,7 +305,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         var display=getSharedPreferences("display",0);
         items.add(2,1,10,getString(R.string.image_search_show_filenames))
                 .setOnMenuItemClickListener(item->{
-                    boolean next=!display.getBoolean("showFilenames",false);
+                    boolean next=!com.animeshelf.app.MediaPresentation.read(this).filenames();
                     display.edit().putBoolean("showFilenames",next).apply();
                     grid.refreshPresentation();
                     return true;

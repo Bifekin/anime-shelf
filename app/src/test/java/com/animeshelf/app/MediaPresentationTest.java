@@ -1,0 +1,89 @@
+package com.animeshelf.app;
+
+import static org.junit.Assert.*;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import java.io.File;
+
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk=34, qualifiers="w360dp-h800dp-mdpi")
+public class MediaPresentationTest {
+    Context context;
+    SharedPreferences prefs;
+
+    @Before public void setup() {
+        context = RuntimeEnvironment.getApplication();
+        prefs = context.getSharedPreferences("display", 0);
+        prefs.edit().clear().commit();
+    }
+
+    @Test public void oldBorderlessKeepsColumnsAndFitEvenAfterPinch() {
+        prefs.edit().putString("layoutMode", "borderless").putInt("columns", 5)
+                .putBoolean("fit", true).putBoolean("showFilenames", true).commit();
+        var before = MediaPresentation.read(context);
+        assertEquals(new MediaPresentation("grid", 5, true, true, 0, true), before);
+        assertEquals(5, before.resolvedColumns(context, 360));
+        assertFalse(prefs.contains(MediaPresentation.GAP));
+        MediaPresentation.saveColumns(context, 1);
+        assertEquals(new MediaPresentation("grid", 1, false, true, 0, true), MediaPresentation.read(context));
+        assertEquals(2, MediaPresentation.compactColumns(context));
+    }
+
+    @Test public void oldOneColumnStaysSingleAndOriginalLayoutStaysNatural() {
+        prefs.edit().putInt("columns", 1).commit();
+        assertEquals(1, MediaPresentation.read(context).resolvedColumns(context, 1280));
+        prefs.edit().putInt("columns", 2).putString("layoutMode", "waterfall").commit();
+        assertEquals(new MediaPresentation("waterfall", 2, true, false, 2, false), MediaPresentation.read(context));
+    }
+
+    @Test public void actualWidthLimitsManualChoiceWithoutOverwritingIt() {
+        var normal = MediaPresentation.DEFAULT;
+        assertEquals(3, normal.resolvedColumns(context, 360));
+        assertEquals(4, normal.resolvedColumns(context, 600));
+        assertEquals(5, normal.resolvedColumns(context, 840));
+        MediaPresentation.saveColumns(context, 12);
+        var manual = MediaPresentation.read(context);
+        assertEquals(6, manual.resolvedColumns(context, 360));
+        assertEquals(8, manual.resolvedColumns(context, 600));
+        assertEquals(10, manual.resolvedColumns(context, 840));
+        assertEquals(12, MediaPresentation.read(context).resolvedColumns(context, 1200));
+        assertEquals(6, MediaPresentation.compactColumns(context));
+    }
+
+    @Test public void damagedPreferencesAndResetLeaveThemeAndSortIntact() {
+        prefs.edit().putInt("layoutMode", 3).putString("fit","bad").putInt("columns", Integer.MAX_VALUE)
+                .putInt(MediaPresentation.GAP, -100).putString("showFilenames","bad")
+                .putString("sort", "rating").putString(GalleryPalette.PREF,"jade").commit();
+        assertEquals(MediaPresentation.DEFAULT, MediaPresentation.read(context));
+        MediaPresentation.DEFAULT.save(context);
+        assertEquals("rating", prefs.getString("sort",""));
+        assertEquals("jade", prefs.getString(GalleryPalette.PREF,""));
+    }
+
+    @Test public void backupRoundTripClearsNewKeysForLegacyDisplayAndKeepsNewManualChoice() throws Exception {
+        var f = new LibraryDatabaseTest();
+        f.setup();
+        f.media("panel.jpg");
+        prefs.edit().clear().putInt("columns", 4).putString("layoutMode","borderless")
+                .putBoolean("showFilenames",true).commit();
+        var old = Uri.fromFile(File.createTempFile("legacy-grid-", ".zip", context.getCacheDir()));
+        LibraryBackup.export(context, old, false);
+        var manual = new MediaPresentation("waterfall", 9, false, true, 4, false);
+        manual.save(context);
+        var current = Uri.fromFile(File.createTempFile("fixed-grid-", ".zip", context.getCacheDir()));
+        LibraryBackup.export(context, current, false);
+        LibraryBackup.restore(context, LibraryBackup.inspect(context, old));
+        assertEquals(new MediaPresentation("grid", 4, true, false, 0, true), MediaPresentation.read(context));
+        LibraryBackup.restore(context, LibraryBackup.inspect(context, current));
+        assertEquals(manual, MediaPresentation.read(context));
+    }
+}

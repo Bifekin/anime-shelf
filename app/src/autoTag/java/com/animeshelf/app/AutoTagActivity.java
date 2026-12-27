@@ -82,7 +82,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         filter=rowButton(row,"按文件名找示例",this::filterExamples);
         selection=Ui.muted(this,"");selection.setPadding(Ui.dp(this,12),0,Ui.dp(this,12),Ui.dp(this,4));root.addView(selection);
         Ui.themeText(selection,android.graphics.Color.TRANSPARENT);
-        grid=new GridView(this);grid.setNumColumns(Math.max(2,getSharedPreferences("display",0).getInt("columns",3)));
+        grid=new GridView(this);grid.setNumColumns(MediaPresentation.compactColumns(this));
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);grid.setVerticalSpacing(Ui.dp(this,3));grid.setHorizontalSpacing(Ui.dp(this,3));
         grid.setAdapter(adapter);grid.setOnItemClickListener((parent,v,position,id)->toggle(id));
         grid.setOnItemLongClickListener((parent,v,position,id)->{preview(id);return true;});

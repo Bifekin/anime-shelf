@@ -4,7 +4,6 @@ import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
-import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -183,7 +182,7 @@ final class ShuffleScopePanel {
         int[] disabled={-android.R.attr.state_enabled};
         var face=new StateListDrawable();
         face.addState(disabled,ui.shape(ui.tone,4,ui.rule));
-        face.addState(new int[0],selectedFace(4));
+        face.addState(new int[0],ui.selectedFace(4));
         submit.setBackground(face);
         submit.setPaddingRelative(ui.dp(10),0,ui.dp(10),0);
         submit.setTextColor(new ColorStateList(new int[][]{disabled,{}},new int[]{ui.muted,ui.onFill}));
@@ -304,14 +303,6 @@ final class ShuffleScopePanel {
         }
     }
 
-    // Keep the selected fill opaque while the keyboard or the pointer is over the control.
-    private RippleDrawable selectedFace(int radius){
-        var fill=ui.shape(ui.fill,radius,0);
-        fill.setStroke(ui.dp(1),new ColorStateList(new int[][]{{android.R.attr.state_focused},{}},
-                new int[]{ui.onFill,ui.fill}));
-        return new RippleDrawable(ColorStateList.valueOf(Ui.alpha(ui.onFill,32)),fill,ui.shape(Color.WHITE,radius,0));
-    }
-
     private SearchWrap choices(String title,String[] labels,String lock,IntConsumer picked){
         var group=new SearchWrap(host,Gravity.START,ui.narrow&&ui.large?4:6);
         body.addView(group,Ui.lp(-1,-2));
@@ -328,7 +319,7 @@ final class ShuffleScopePanel {
         for(int i=0;i<labels.length;i++){
             var button=new RadioButton(host);
             button.setText(labels[i]);
-            styleOption(button,ui.narrow&&ui.large?6:9);
+            ui.compactOption(button,ui.narrow&&ui.large?6:9);
             int index=i;
             button.setOnClickListener(v->{
                 if(group==options&&!button.isSelected()&&active())picked.accept(index);
@@ -339,24 +330,13 @@ final class ShuffleScopePanel {
         return group;
     }
 
-    private void styleOption(CompoundButton button,int padding){
-        ActionStyle.similarFilter(button,false);
-        int[] checked={android.R.attr.state_checked};
-        var face=new StateListDrawable();
-        face.addState(checked,selectedFace(2));
-        face.addState(new int[0],button.getBackground());
-        button.setBackground(face);
-        button.setTextColor(new ColorStateList(new int[][]{checked,{}},new int[]{ui.onFill,ui.ink}));
-        button.setPaddingRelative(ui.dp(padding),0,ui.dp(padding),0);
-    }
-
     private SearchWrap ratings(){
         var group=new SearchWrap(host,Gravity.START,4);
         body.addView(group,Ui.lp(-1,-2));
         for(int n=0;n<=5;n++){
             var button=new CheckBox(host);
             button.setText(n==0?"未评级":n+" 星");
-            styleOption(button,6);
+            ui.compactOption(button,6);
             int star=n;
             button.setOnClickListener(v->{
                 if(group!=options||!active())return;
@@ -548,7 +528,7 @@ final class ShuffleScopePanel {
                 if(part==Part.FOLDER){
                     children=new CheckBox(host);
                     children.setText("包含子目录");
-                    styleOption(children,7);
+                    ui.compactOption(children,7);
                     children.setOnClickListener(v->{
                         if(v==children&&active()&&!draft.scope().folders().isEmpty()){
                             folders(draft.scope().folders(),children.isChecked());

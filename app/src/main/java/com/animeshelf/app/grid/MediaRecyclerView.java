@@ -25,6 +25,7 @@ import androidx.recyclerview.widget.SimpleItemAnimator;
 import com.animeshelf.app.GalleryPalette;
 import com.animeshelf.app.LibraryQuery;
 import com.animeshelf.app.MediaAdapter;
+import com.animeshelf.app.MediaPresentation;
 import com.animeshelf.app.MediaSections;
 import com.animeshelf.app.Models;
 import com.animeshelf.app.R;
@@ -44,23 +45,22 @@ import java.util.function.Supplier;
 /**
  * Commercial 120Hz RecyclerView grid engine with GridLayoutManager, shared RecycledViewPool,
  * synchronous DiffUtil updates, full-width prefix & group header rows, direction-aware thumbnail
- * prefetching, pinch-to-zoom (2-6 columns) with anchor preservation, fast-scroll overlay host,
+ * prefetching, pinch-to-zoom with anchor preservation, fast-scroll overlay host,
  * and drag-to-select range selection.
  */
 public final class MediaRecyclerView extends RecyclerView {
     public static final String LAYOUT_GRID = "grid";
     public static final String LAYOUT_BORDERLESS = "borderless";
     public static final String LAYOUT_WATERFALL = "waterfall";
-    private static final int MIN_PINCH_COLUMNS = 2;
-    private static final int MAX_PINCH_COLUMNS = 6;
+    private static final int LEGACY_MAX_COLUMNS = 6;
 
     /** Scales grid columns gracefully for foldables and tablets while keeping compact phones exact. */
     public static int adaptiveColumns(Context context, int preferredColumns) {
-        int clamped = Math.max(1, Math.min(MAX_PINCH_COLUMNS, preferredColumns));
+        int clamped = Math.max(1, Math.min(LEGACY_MAX_COLUMNS, preferredColumns));
         if (context == null || clamped == 1) return clamped;
         int widthDp = context.getResources().getConfiguration().screenWidthDp;
-        if (widthDp >= 840) return Math.min(MAX_PINCH_COLUMNS, Math.max(clamped + 2, 5));
-        if (widthDp >= 600) return Math.min(MAX_PINCH_COLUMNS, Math.max(clamped, 4));
+        if (widthDp >= 840) return Math.min(LEGACY_MAX_COLUMNS, Math.max(clamped + 2, 5));
+        if (widthDp >= 600) return Math.min(LEGACY_MAX_COLUMNS, Math.max(clamped, 4));
         return clamped;
     }
 
@@ -112,7 +112,12 @@ public final class MediaRecyclerView extends RecyclerView {
     private final MediaRecyclerAdapter recyclerAdapter;
     private final GridLayoutManager layoutManager;
     private final ThumbnailLoader loader;
-    private final int gapPx;
+    private final int markerWidth;
+    private final boolean insetWithGap;
+    private int gapPx;
+    private MediaPresentation presentation;
+    private boolean presentationEnabled = true;
+    private boolean localColumns;
     private final ScaleGestureDetector pinchDetector;
 
     private MediaAdapter media;
@@ -150,6 +155,8 @@ public final class MediaRecyclerView extends RecyclerView {
 
     private float pinchAccumulator = 1f;
     private boolean pinching;
+    private long pinchId;
+    private float pinchFraction, pinchFocusY;
     private int lastPrefetchStart = -1;
     private int lastPrefetchEnd = -1;
 
@@ -279,13 +286,17 @@ public final class MediaRecyclerView extends RecyclerView {
     public MediaRecyclerView(Context context, AttributeSet attrs) {
         super(context, attrs);
         this.loader = ThumbnailLoader.get(context);
-        this.gapPx = Ui.dp(context, 2);
+        this.markerWidth = Ui.dp(context, 2);
+        // gallery_grid.xml has an outer gutter. Embedded grids own their own insets.
+        this.insetWithGap = attrs != null && getPaddingLeft() == markerWidth && getPaddingRight() == markerWidth;
+        this.presentation = MediaPresentation.read(context);
+        this.gapPx = Ui.dp(context, presentation.gapDp());
+        if (insetWithGap) setPadding(gapPx, gapPx, gapPx, gapPx);
         marker.setStyle(Paint.Style.STROKE);
         markerColor = GalleryPalette.accent(context);
         markerEdge = Color.luminance(markerColor) < .25f ? 0xe6ffffff : 0x99000000;
-        android.content.SharedPreferences displayPrefs = context.getSharedPreferences("display", 0);
-        this.columns = adaptiveColumns(context, displayPrefs.getInt("columns", 3));
-        this.layoutMode = normalizeLayoutMode(displayPrefs.getString("layoutMode", LAYOUT_GRID));
+        this.columns = presentation.resolvedColumns(context, 0);
+        this.layoutMode = presentation.layout();
         this.recyclerAdapter = new MediaRecyclerAdapter(context);
         this.recyclerAdapter.setLayoutMode(this.layoutMode);
         this.layoutManager = new GridLayoutManager(context, columns);
@@ -331,6 +342,7 @@ public final class MediaRecyclerView extends RecyclerView {
             public boolean onScaleBegin(@NonNull ScaleGestureDetector detector) {
                 pinchAccumulator = 1f;
                 pinching = true;
+                capturePinch(detector.getFocusX(), detector.getFocusY());
                 pauseDetails(false);
                 return true;
             }
@@ -338,10 +350,12 @@ public final class MediaRecyclerView extends RecyclerView {
             @Override
             public boolean onScale(@NonNull ScaleGestureDetector detector) {
                 pinchAccumulator *= detector.getScaleFactor();
-                if (pinchAccumulator > 1.24f && columns > MIN_PINCH_COLUMNS) {
+                pinchFocusY = detector.getFocusY();
+                float enlarge = columns == 2 ? 1.48f : 1.24f;
+                if (pinchAccumulator > enlarge && columns > (presentationEnabled ? 1 : 2)) {
                     pinchAccumulator = 1f;
                     stepPinchColumns(columns - 1);
-                } else if (pinchAccumulator < 0.80f && columns < MAX_PINCH_COLUMNS) {
+                } else if (pinchAccumulator < 0.80f && columns < maxColumns()) {
                     pinchAccumulator = 1f;
                     stepPinchColumns(columns + 1);
                 }
@@ -430,40 +444,102 @@ public final class MediaRecyclerView extends RecyclerView {
         return LAYOUT_BORDERLESS.equals(layoutMode) ? 0 : gapPx;
     }
 
-    public void setLayoutMode(String mode) {
-        String normalized = normalizeLayoutMode(mode);
-        if (normalized.equals(layoutMode)) return;
-        pauseDetails(false);
-        layoutMode = normalized;
-        int pad = LAYOUT_BORDERLESS.equals(layoutMode) ? 0 : gapPx;
-        setPadding(pad, pad, pad, pad);
-        setHasFixedSize(!LAYOUT_WATERFALL.equals(layoutMode));
-        recyclerAdapter.setLayoutMode(layoutMode);
-        recyclerAdapter.setCellSide(computeCellSide());
-        invalidateItemDecorations();
-        requestLayout();
+    /** A picker may change its own density but must not publish gallery preferences. */
+    public void setPresentationEnabled(boolean enabled) {
+        if (presentationEnabled == enabled) return;
+        presentationEnabled = enabled;
+        if (enabled) refreshPresentation();
+        else applyGeometry(Math.max(2, Math.min(LEGACY_MAX_COLUMNS, columns)), LAYOUT_GRID, markerWidth, false);
     }
 
+    private int maxColumns() {
+        return presentationEnabled ? MediaPresentation.maxColumns(getContext(), getWidth()) : LEGACY_MAX_COLUMNS;
+    }
+
+    public void setLayoutMode(String mode) {
+        applyGeometry(columns, normalizeLayoutMode(mode), gapPx, false);
+    }
+
+    /** Programmatic overrides are local to this grid until a user picks a new presentation. */
     public void setMediaColumns(int value) {
-        int clamped = Math.max(1, Math.min(MAX_PINCH_COLUMNS, value));
-        if (clamped == columns) return;
+        localColumns = true;
+        applyGeometry(Math.max(1, Math.min(maxColumns(), value)), layoutMode, gapPx, false);
+    }
+
+    private void capturePinch(float x, float y) {
+        pinchId = 0;
+        float nearest = Float.MAX_VALUE;
+        // The focus often lands in a gap, particularly at the centre of a two-column row.
+        for (int i = 0; i < getChildCount(); i++) {
+            View child = getChildAt(i);
+            if (child.getId() != R.id.mediaTile || !(child.getTag() instanceof Long id)
+                    || child.getHeight() <= 0) continue;
+            float dx = Math.max(0, Math.max(child.getLeft() - x, x - child.getRight()));
+            float dy = Math.max(0, Math.max(child.getTop() - y, y - child.getBottom()));
+            float distance = dx * dx + dy * dy;
+            if (distance >= nearest) continue;
+            nearest = distance;
+            pinchId = id;
+            pinchFraction = Math.max(0f, Math.min(1f, (y - child.getTop()) / child.getHeight()));
+        }
+    }
+
+    // A change of span never changes the sequence of headers, stack members or media.
+    // Reuse the adapter window rather than rebuilding the entries and diffing the whole page.
+    private void applyGeometry(int count, String layout, int gap, boolean resized) {
+        if (!resized && columns == count && layoutMode.equals(layout) && gapPx == gap) return;
         pauseDetails(false);
         long[] anchor = scrollAnchor();
-        columns = clamped;
-        layoutManager.setSpanCount(columns);
-        layoutManager.setSpanSizeLookup(recyclerAdapter.createSpanLookup(columns));
-        recyclerAdapter.setCellSide(computeCellSide());
-        rebuild();
+        int oldSide = recyclerAdapter.cellSide();
+        int oldGap = effectiveGapPx();
+        gapPx = gap;
+        if (!layoutMode.equals(layout)) {
+            layoutMode = layout;
+            setHasFixedSize(!LAYOUT_WATERFALL.equals(layoutMode));
+            recyclerAdapter.setLayoutMode(layoutMode);
+        }
+        if (insetWithGap && oldGap != effectiveGapPx()) {
+            int edge = effectiveGapPx();
+            setPadding(edge, getPaddingTop() == oldGap ? edge : getPaddingTop(),
+                    edge, getPaddingBottom() == oldGap ? edge : getPaddingBottom());
+        }
+        if (columns != count) {
+            columns = count;
+            layoutManager.setSpanCount(columns);
+            layoutManager.setSpanSizeLookup(recyclerAdapter.createSpanLookup(columns));
+        }
+        int side = computeCellSide();
+        recyclerAdapter.setCellSide(side);
+        lastPrefetchStart = lastPrefetchEnd = -1;
+        invalidateItemDecorations();
+        requestLayout();
+        if (pinching && pinchId > 0) {
+            List<MediaRecyclerAdapter.Entry> items = recyclerAdapter.getCurrentList();
+            for (int i = 0; i < items.size(); i++) {
+                var entry = items.get(i);
+                if (!entry.isMedia() || entry.media.id != pinchId) continue;
+                int height = MediaRecyclerAdapter.cellHeightFor(entry.media, side, layoutMode);
+                setSelectionFromTop(i, Math.round(pinchFocusY - getPaddingTop() - pinchFraction * height));
+                return;
+            }
+        }
+        if (anchor != null && anchor[0] != Long.MIN_VALUE && anchor[1] < 0 && side != oldSide) {
+            // A clipped one-column tile must remain visible even after switching to six columns.
+            anchor[1] = Math.max(1 - side, Math.round(anchor[1] * (float) side / oldSide));
+        }
         restoreAnchor(anchor);
     }
 
     public void stepPinchColumns(int next) {
-        int clamped = Math.max(MIN_PINCH_COLUMNS, Math.min(MAX_PINCH_COLUMNS, next));
+        int clamped = Math.max(presentationEnabled ? 1 : 2, Math.min(maxColumns(), next));
         if (clamped == columns) return;
-        getContext().getSharedPreferences("display", 0).edit().putInt("columns", clamped).apply();
+        if (presentationEnabled) {
+            MediaPresentation.saveColumns(getContext(), clamped);
+            presentation = MediaPresentation.read(getContext());
+            localColumns = false;
+        }
         triggerColumnHaptic();
-        if (media != null) media.refreshDisplayPrefs();
-        setMediaColumns(clamped);
+        applyGeometry(clamped, layoutMode, gapPx, false);
     }
 
     private void triggerColumnHaptic() {
@@ -565,17 +641,15 @@ public final class MediaRecyclerView extends RecyclerView {
     }
 
     public void refreshPresentation() {
-        long[] anchor = scrollAnchor();
-        android.content.SharedPreferences prefs = getContext().getSharedPreferences("display", 0);
-        int nextCols = adaptiveColumns(getContext(), prefs.getInt("columns", 3));
-        String nextLayout = normalizeLayoutMode(prefs.getString("layoutMode", LAYOUT_GRID));
         if (media != null) {
             media.refreshDisplayPrefs();
             recyclerAdapter.setDisplayOptions(media.isFitCenter(), media.isShowFilenames(), media.isShowShortPaths());
         }
-        setLayoutMode(nextLayout);
-        setMediaColumns(nextCols);
-        restoreAnchor(anchor);
+        if (!presentationEnabled) return;
+        presentation = MediaPresentation.read(getContext());
+        localColumns = false;
+        applyGeometry(presentation.resolvedColumns(getContext(), getWidth()),
+                presentation.layout(), Ui.dp(getContext(), presentation.gapDp()), false);
     }
 
     private void syncFromMediaAdapter() {
@@ -683,8 +757,9 @@ public final class MediaRecyclerView extends RecyclerView {
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
         if (w != oldw) {
-            pauseDetails(false);
-            recyclerAdapter.setCellSide(computeCellSide());
+            int count = presentationEnabled && !localColumns
+                    ? presentation.resolvedColumns(getContext(), w) : columns;
+            applyGeometry(count, layoutMode, gapPx, true);
             invalidatePrefixViews();
         }
     }
@@ -841,7 +916,7 @@ public final class MediaRecyclerView extends RecyclerView {
         if (end) {
             int viewport = (getHeight() > 0 ? getHeight() : getResources().getDisplayMetrics().heightPixels)
                     - getPaddingTop() - getPaddingBottom();
-            offset = Math.max(0, viewport - computeCellSide() - gapPx);
+            offset = Math.max(0, viewport - computeCellSide() - effectiveGapPx());
         }
         setSelectionFromTop(targetAdapterPos, offset);
         return rowStartMedia;
@@ -977,12 +1052,12 @@ public final class MediaRecyclerView extends RecyclerView {
 
     // Draw only the two active frames. A tile's own foreground belongs to its stack.
     private void drawMarker(Canvas canvas, View tile, boolean focused) {
-        float stroke = focused ? gapPx : Math.max(1, gapPx / 2f);
-        float inset = gapPx + stroke;
+        float stroke = focused ? markerWidth : Math.max(1, markerWidth / 2f);
+        float inset = markerWidth + stroke;
         float left = tile.getX() + inset, top = tile.getY() + inset;
         float right = tile.getX() + tile.getWidth() - inset;
         float bottom = tile.getY() + tile.getHeight() - inset;
-        marker.setStrokeWidth(stroke + gapPx);
+        marker.setStrokeWidth(stroke + markerWidth);
         marker.setColor(focused ? markerEdge : 0x99000000);
         canvas.drawRect(left, top, right, bottom, marker);
         marker.setStrokeWidth(stroke);

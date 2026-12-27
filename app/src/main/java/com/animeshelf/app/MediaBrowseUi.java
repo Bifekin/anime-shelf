@@ -163,7 +163,6 @@ public final class MediaBrowseUi {
         Menu items=popup.getMenu();
         items.setGroupDividerEnabled(true);
         items.add(1,0,1,"更改视图");
-        items.add(1,1,2,"切换文件名可见");
         items.add(1,2,3,"设置自定义排序");
         items.add(1,8,4,com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp()
                 ?"隐藏已隐藏媒体":"显示已隐藏媒体");
@@ -184,8 +183,7 @@ public final class MediaBrowseUi {
         popup.setOnMenuItemClickListener(item->{
             if(item.hasSubMenu())return false;
             int n=item.getItemId();
-            if(n==0)DisplayOptions.views(a,anchor,presentation);
-            else if(n==1){boolean visible=a.getSharedPreferences("display",0).getBoolean("showFilenames",false);a.getSharedPreferences("display",0).edit().putBoolean("showFilenames",!visible).apply();presentation.run();}
+            if(n==0)DisplayOptions.views(a,pager==null?anchor:pager.grid,presentation);
             else if(n==2)customOrder.run();
             else if(n==8)com.animeshelf.app.hidden.HiddenUi.toggle(a);
             else if(n==5)a.startActivity(new android.content.Intent(a,MetadataStatusActivity.class));

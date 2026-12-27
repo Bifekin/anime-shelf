@@ -268,7 +268,10 @@ public class MainActivity extends BaseGalleryActivity {
     protected void onResume() {
         super.onResume();
         if (db == null||themeRestarting()) return;
-        if(photosGrid!=null)photosGrid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(this));
+        if(photosGrid!=null){
+            photosGrid.refreshPresentation();
+            photosGrid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(this));
+        }
         foreground=true;
         boolean hideShortcuts=hideHomeShortcuts();
         int visibility=hideShortcuts?View.GONE:View.VISIBLE;
@@ -418,10 +421,10 @@ public class MainActivity extends BaseGalleryActivity {
         if(show){search.requestFocus();search.post(()->keyboard.showSoftInput(search,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT));}else{keyboard.hideSoftInputFromWindow(search.getWindowToken(),0);search.setText("");}
     }
     private void sortCurrent(){if(modelRecommendations!=null)modelRecommendations.sort();else if(ratingBrowser!=null)ratingBrowser.sort();else if(tab==0)DisplayOptions.show(this,findViewById(R.id.btnSort),photosQuery(),photosPager!=null&&photosPager.ready()?photosPager.activeQuery():null,this::loadPhotos);else if(albumBrowser!=null)albumBrowser.sort();else if(tagBrowser!=null)tagBrowser.sort();else if(folderBrowser!=null)folderBrowser.sort();}
-    private void viewCurrent(){if(modelRecommendations!=null)modelRecommendations.presentation();else if(ratingBrowser!=null)ratingBrowser.presentation();else if(tab==0)DisplayOptions.views(this,findViewById(R.id.btnView),photosGrid::refreshPresentation);else if(albumBrowser!=null)albumBrowser.presentation();else if(tagBrowser!=null)tagBrowser.presentation();else if(folderBrowser!=null)folderBrowser.presentation();}
+    private void viewCurrent(){if(modelRecommendations!=null)modelRecommendations.presentation();else if(ratingBrowser!=null)ratingBrowser.presentation();else if(tab==0)DisplayOptions.views(this,photosGrid,this::refreshPhotoPresentation);else if(albumBrowser!=null)albumBrowser.presentation();else if(tagBrowser!=null)tagBrowser.presentation();else if(folderBrowser!=null)folderBrowser.presentation();}
     private void moreCurrent(){
         if(shuffle!=null){shuffle.menu();return;}
-        if(tab==0&&photosPager!=null){if(photosAdapter.isSelectionMode())SelectionUi.menu(this,findViewById(R.id.topBadge),photosAdapter.getSelectedList(),photosPager.query,this::loadPhotos);else MediaBrowseUi.menu(this,findViewById(R.id.topBadge),photosPager.query,photosGrid::refreshPresentation,()->{
+        if(tab==0&&photosPager!=null){if(photosAdapter.isSelectionMode())SelectionUi.menu(this,findViewById(R.id.topBadge),photosAdapter.getSelectedList(),photosPager.query,this::loadPhotos);else MediaBrowseUi.menu(this,findViewById(R.id.topBadge),photosPager.query,this::refreshPhotoPresentation,()->{
             CustomOrder.show(this,photosPager.query,java.util.Collections.emptyList(),this::loadPhotos);
         },photosPager,null);}
         else if(albumBrowser!=null)albumBrowser.more();
@@ -547,6 +550,12 @@ public class MainActivity extends BaseGalleryActivity {
         return Ui.dp(this,60);
     }
 
+    private void refreshPhotoPresentation(){
+        if(photosGrid==null)return;
+        photosGrid.refreshPresentation();
+        applyBottomChromePadding();
+    }
+
     private void applyBottomChromePadding(){
         if(content==null)return;
         boolean navEnabled=!hideHomeShortcuts();
@@ -555,9 +564,10 @@ public class MainActivity extends BaseGalleryActivity {
         int nonPhotoBottom=navEnabled&&tab!=0&&tab!=SHUFFLE?Ui.dp(this,59):0;
         content.setPadding(0,0,0,nonPhotoBottom);
         if(photosGrid!=null){
-            int edge=Ui.dp(this,2);
+            int edge=photosGrid.effectiveGapPx();
             int bottomPad=gridInset();
             photosGrid.setPadding(edge,edge,edge,bottomPad);
+            photosGrid.recyclerAdapter().setCellSide(photosGrid.mediaSide());
         }
     }
 
@@ -723,7 +733,6 @@ public class MainActivity extends BaseGalleryActivity {
         applyBottomChromePadding();
         photosAdapter = new MediaAdapter(this);
         photosGrid.setMediaAdapter(photosAdapter);
-        photosGrid.setMediaColumns(MediaRecyclerView.adaptiveColumns(this,getSharedPreferences("display",0).getInt("columns",3)));
         photosGrid.setOnMediaClickListener(position -> {
             Models.MediaItem item = photosAdapter.getItem(position);
             if (photosAdapter.isSelectionMode()) {
