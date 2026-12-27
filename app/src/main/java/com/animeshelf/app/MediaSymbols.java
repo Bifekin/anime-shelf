@@ -43,6 +43,15 @@ final class MediaSymbols extends Drawable {
    line(canvas,19,4.5f,19,9.3f,2.5f);line(canvas,19,9.3f,14.2f,9.3f,2.5f);
    line(canvas,5,19.5f,5,14.7f,2.5f);line(canvas,5,14.7f,9.8f,14.7f,2.5f);
   }
+  else if("saveConflict".equals(kind)||"saveFailed".equals(kind)){
+   boolean failed="saveFailed".equals(kind);
+   paint.setColor(failed?0xffd72444:0xffffc04e);paint.setAlpha(alpha);
+   if(failed)canvas.drawCircle(12,12,10,paint);
+   else canvas.drawRoundRect(2,2,22,22,5,5,paint);
+   paint.clearShadowLayer();paint.setColor(failed?Color.WHITE:0xff312315);paint.setAlpha(alpha);
+   paint.setStrokeCap(Paint.Cap.ROUND);line(canvas,12,6,12,13,2.6f);
+   canvas.drawCircle(12,17.5f,1.5f,paint);
+  }
   else if("offline".equals(kind)){
    paint.setColor(0xffefad42);paint.setAlpha(alpha);canvas.drawCircle(12,12,9.4f,paint);
    paint.clearShadowLayer();paint.setColor(0xff312315);paint.setAlpha(alpha);

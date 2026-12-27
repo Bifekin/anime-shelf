@@ -98,7 +98,7 @@ public class MediaAdapter extends BaseAdapter {
     private final boolean animatePress;
     private boolean showShortPaths;
     private boolean fitCenter;
-    private boolean showFilenames;
+    private MediaOverlay overlay;
     private java.util.Map<Long,String> badgeLabels;
     private final List<Models.MediaItem> items = new ArrayList<>();
     final StackSelection selected = new StackSelection();
@@ -140,11 +140,12 @@ public class MediaAdapter extends BaseAdapter {
 
     public void refreshDisplayPrefs(){
         fitCenter=MediaPresentation.flag(displayPrefs,"fit",false);
-        showFilenames=MediaPresentation.flag(displayPrefs,"showFilenames",false);
+        overlay=MediaOverlay.read(displayPrefs);
     }
 
     public boolean isFitCenter(){return fitCenter;}
-    public boolean isShowFilenames(){return showFilenames;}
+    public MediaOverlay mediaOverlay(){return overlay;}
+    public boolean isShowFilenames(){return (overlay.captions()&MediaOverlay.NAME)!=0;}
     public boolean isShowShortPaths(){return showShortPaths;}
 
     public static int thumbBucket(int side){
@@ -295,6 +296,7 @@ public class MediaAdapter extends BaseAdapter {
         } else {
             loader.load(item, image, thumbBucket(side));
         }
+        boolean showFilenames=isShowFilenames();
         ThumbnailDecorations.bind(v, item, side, !showFilenames && !showShortPaths, true);
         TextView filename = holder.filename;
         if (showFilenames || showShortPaths) {

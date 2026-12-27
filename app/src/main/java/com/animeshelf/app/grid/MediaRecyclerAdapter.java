@@ -14,6 +14,8 @@ import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import com.animeshelf.app.MediaAdapter;
+import com.animeshelf.app.MediaCaption;
+import com.animeshelf.app.MediaOverlay;
 import com.animeshelf.app.MediaGroupHeader;
 import com.animeshelf.app.MediaSections;
 import com.animeshelf.app.Models;
@@ -204,7 +206,11 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     private boolean selectionMode;
     private boolean fitCenter;
     private long originalMediaId;
-    private boolean showFilenames;
+    private final Context context;
+    private int badgeMask = MediaOverlay.ALL;
+    private int captionFields;
+    private boolean legacyNames;
+    private MediaCaption caption;
     private boolean highlightMemberStacks;
 
     private boolean showInlineStackOutline=true;
@@ -263,6 +269,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     }
 
     public MediaRecyclerAdapter(Context context) {
+        this.context = context;
         this.loader = ThumbnailLoader.get(context);
         setHasStableIds(true);
     }
@@ -496,6 +503,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         int clamped = Math.max(1, sidePx);
         if (this.cellSide != clamped) {
             this.cellSide = clamped;
+            updateCaption();
             if (!entries.isEmpty()) {
                 notifyItemRangeChanged(0, entries.size(), PAYLOAD_DISPLAY);
             }
@@ -535,15 +543,31 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     }
 
     public void setDisplayOptions(boolean fitCenter, boolean showFilenames, boolean showShortPaths) {
-        boolean changed = this.fitCenter != fitCenter
-                || this.showFilenames != showFilenames
-                || this.showShortPaths != showShortPaths;
-        this.fitCenter = fitCenter;
-        this.showFilenames = showFilenames;
-        this.showShortPaths = showShortPaths;
-        if (changed && !entries.isEmpty()) {
-            notifyItemRangeChanged(0, entries.size(), PAYLOAD_DISPLAY);
+        updateDisplay(fitCenter, MediaOverlay.ALL, showFilenames ? MediaOverlay.NAME : 0, showShortPaths, true);
+    }
+
+    void setDisplayOptions(boolean fitCenter, MediaOverlay settings, boolean paths) {
+        updateDisplay(fitCenter, settings.visibleBadges(), settings.visibleCaptions(), paths && !settings.clean(), false);
+    }
+
+    private void updateDisplay(boolean fit, int badges, int fields, boolean paths, boolean legacy) {
+        boolean labelsChanged = captionFields != fields || showShortPaths != paths || legacyNames != legacy;
+        boolean display = labelsChanged || fitCenter != fit;
+        if (!display && badgeMask == badges) return;
+        fitCenter = fit;
+        badgeMask = badges;
+        captionFields = fields;
+        showShortPaths = paths;
+        legacyNames = legacy;
+        if (labelsChanged) updateCaption();
+        if (!entries.isEmpty()) {
+            notifyItemRangeChanged(0, entries.size(), display ? PAYLOAD_DISPLAY : PAYLOAD_BADGES);
         }
+    }
+
+    private void updateCaption() {
+        caption = legacyNames || (captionFields == 0 && !showShortPaths)
+                ? null : new MediaCaption(context, cellSide, captionFields, showShortPaths);
     }
 
     public void setListeners(IntConsumer onClick, IntConsumer onLongClick) {
@@ -895,25 +919,33 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         boolean naturalAspect = fitCenter || MediaRecyclerView.LAYOUT_WATERFALL.equals(layoutMode);
         ImageView.ScaleType targetScale = naturalAspect ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP;
         if (mh.image.getScaleType() != targetScale) mh.image.setScaleType(targetScale);
-        bindBadges(mh, entry);
-        if (showFilenames || showShortPaths) {
-            String caption = item.name;
-            if (showShortPaths) {
-                caption = MediaAdapter.shortPath(item);
-                int slash = caption.lastIndexOf('/');
-                if (showFilenames && slash >= 0) caption = caption.substring(0, slash + 1) + "\n" + item.name;
+        int inset = 0;
+        if (caption != null) {
+            inset = caption.bind(mh.filename, item, targetHeight);
+        } else if (legacyNames && (captionFields != 0 || showShortPaths)) {
+            if (mh.filename.getTag(R.id.mediaFilename) != null) MediaCaption.clear(mh.filename, true);
+            String text = showShortPaths ? MediaAdapter.shortPath(item) : item.name;
+            if (showShortPaths && captionFields != 0 && text != null && text.contains("/")) {
+                text = text.substring(0, text.lastIndexOf('/') + 1) + "\n" + item.name;
             }
-            mh.filename.setText(caption);
+            mh.filename.setText(text);
             mh.filename.setVisibility(View.VISIBLE);
-        } else {
-            mh.filename.setText(item.name);
-            if (mh.filename.getVisibility() != View.GONE) mh.filename.setVisibility(View.GONE);
+        } else if (mh.filename.getVisibility() != View.GONE) {
+            MediaCaption.clear(mh.filename, legacyNames);
         }
+        // The image and touch target always fill the entire tile. Only the stars move.
+        var stars = (FrameLayout.LayoutParams) mh.rating.getLayoutParams();
+        if (stars.bottomMargin != inset) {
+            stars.bottomMargin = inset;
+            mh.rating.setLayoutParams(stars);
+        }
+        bindBadges(mh, entry);
     }
 
     private void bindBadges(MediaHolder holder, Entry entry) {
         Models.MediaItem item=entry.media;
-        ThumbnailDecorations.bind(holder.itemView, item, cellSide, !showFilenames && !showShortPaths, true);
+        boolean stars = !legacyNames || (captionFields == 0 && !showShortPaths);
+        ThumbnailDecorations.bind(holder.itemView, item, cellSide, stars, true, badgeMask);
         boolean highlight = highlightMemberStacks && item.stackId > 0 && entry.expandedStackId == 0;
         long outlineId = entry.expandedStackId > 0 && showInlineStackOutline
                 ? entry.expandedStackId : highlight ? item.stackId : 0;
@@ -934,7 +966,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         String label = primary ? "★" : member ? "⧉" : entry.expandedStackCover ? "−" : "⧉ " + item.stackVisibleCount;
         int memberColor = member ? 0xff000000 | holder.boundStackOutlineColor : 0;
         ThumbnailDecorations.bindStackBadge(holder.stackBadge, cellSide, label, primary,
-                entry.expandedStackCover, memberColor);
+                entry.expandedStackCover, memberColor, (badgeMask & MediaOverlay.STACK) != 0);
         hit.setContentDescription(!expandable?null:entry.expandedStackCover?"收起版本组"
                 :"展开 "+item.stackVisibleCount+" 个可见版本"+(onStackOpen!=null?"，长按打开组视图":""));
         hit.setClickable(expandable);
@@ -968,6 +1000,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         public final View overlay;
         public final TextView filename;
         final TextView originalBadge;
+        final View rating;
         MediaRecyclerAdapter owner;
         int boundMediaIndex = -1;
 
@@ -982,6 +1015,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             image = v.findViewById(R.id.image);
             overlay = v.findViewById(R.id.selectionOverlay);
             filename = v.findViewById(R.id.mediaFilename);
+            rating = v.findViewById(R.id.badgeRating);
             originalBadge = v.findViewById(R.id.imageSearchOriginalBadge);
         }
 

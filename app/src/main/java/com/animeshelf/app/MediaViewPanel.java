@@ -25,7 +25,26 @@ final class MediaViewPanel {
     private final LinearLayout adaptation;
     private final boolean split;
     private final SearchWrap layouts, counts, scaling, spacing;
-    private final CheckBox names;
+    private record Field(int bit, String label) {}
+    private static final Field[] BADGES = {
+            new Field(MediaOverlay.FAVORITE, "收藏"), new Field(MediaOverlay.RATING, "评分"),
+            new Field(MediaOverlay.TAGS, "已有标签"), new Field(MediaOverlay.MODEL, "模型识别"),
+            new Field(MediaOverlay.METADATA, "元数据状态"), new Field(MediaOverlay.STACK, "堆叠数量"),
+            new Field(MediaOverlay.VIDEO, "视频标记")
+    };
+    private static final Field[] CAPTIONS = {
+            new Field(MediaOverlay.NAME, "文件名"), new Field(MediaOverlay.RESOLUTION, "分辨率"),
+            new Field(MediaOverlay.SIZE, "文件大小"), new Field(MediaOverlay.DATE, "最后修改日期")
+    };
+    private final ScrollView scroll;
+    private final CheckBox clean;
+    private final TextView cleanHint;
+    private final SearchSection badges, captions;
+    private MediaOverlay overlay;
+    private SearchSection open;
+    private LinearLayout editor;
+    private SearchWrap options;
+    private Button showAll, hideAll;
     private final Button reset;
     private final TextView columnHint;
     private final int width;
@@ -41,6 +60,7 @@ final class MediaViewPanel {
         this.width = width;
         this.refresh = refresh;
         value = MediaPresentation.read(host);
+        overlay = MediaOverlay.read(host);
         ui = new SearchStyle(host);
         dialog = new AlertDialog.Builder(host).create();
         LinearLayout root = TagUi.column(host);
@@ -50,14 +70,14 @@ final class MediaViewPanel {
         TextView title = ui.text("更改视图", 17, ui.ink, true);
         title.setAccessibilityHeading(true);
         header.addView(title, Ui.lp(0, -2, 1));
-        reset = ui.action(header, "恢复默认", () -> apply(MediaPresentation.DEFAULT));
+        reset = ui.action(header, "恢复默认", () -> apply(MediaPresentation.DEFAULT, MediaOverlay.DEFAULT));
         ActionStyle.secondary(reset);
         reset.setTextSize(13);
         ActionStyle.compactSize(reset, 0, 34);
         ui.icon(header, "close", "关闭", ui.muted, dialog::dismiss);
         root.addView(header);
         ui.line(root, 0);
-        var scroll = new ScrollView(host);
+        scroll = new ScrollView(host);
         var config = host.getResources().getConfiguration();
         split = config.screenWidthDp >= 600 && config.screenHeightDp < 480 && config.fontScale <= 1.2f;
         var fields = TagUi.column(host);
@@ -70,7 +90,7 @@ final class MediaViewPanel {
             pane.addView(density, Ui.lp(0, -2, 0.58f));
             scroll.addView(pane);
         } else {
-            fields.setPaddingRelative(ui.side, 0, ui.side, ui.dp(16));
+            fields.setPaddingRelative(ui.side, 0, ui.side, ui.dp(6));
             scroll.addView(fields);
         }
         root.addView(scroll, Ui.lp(-1, -2, 1));
@@ -96,19 +116,143 @@ final class MediaViewPanel {
         spacing = choices(density, "图片间距", new String[]{"无间距", "紧凑", "标准"}, i ->
                 apply(new MediaPresentation(value.layout(), value.columns(), value.automatic(), value.fit(),
                         i * 2, value.filenames())));
-        heading(fields, "缩略图信息", null);
-        names = new CheckBox(host);
-        names.setText("文件名");
-        ui.compactOption(names, 9);
-        names.setOnClickListener(v -> apply(new MediaPresentation(value.layout(), value.columns(),
-                value.automatic(), value.fit(), value.gapDp(), names.isChecked())));
-        fields.addView(names, Ui.lp(-2, -2));
+        clean = new CheckBox(host);
+        clean.setText("纯净浏览");
+        ui.compactOption(clean, 9);
+        clean.setOnClickListener(v -> apply(new MediaOverlay(overlay.badges(), overlay.captions(), clean.isChecked())));
+        var cleanRow = ui.row();
+        cleanRow.setPadding(0, ui.dp(split ? 8 : 13), 0, ui.dp(split ? 0 : 10));
+        cleanRow.addView(clean, Ui.lp(-2, -2));
+        cleanHint = ui.text("", 12, ui.muted, false);
+        cleanHint.setPaddingRelative(ui.dp(10), 0, 0, 0);
+        cleanRow.addView(cleanHint, Ui.lp(0, -2, 1));
+        fields.addView(cleanRow);
+        if (split) {
+            var divider = Ui.lp(-1, ui.dp(1));
+            divider.topMargin = ui.dp(5);
+            var line = new View(host);
+            line.setBackgroundColor(ui.rule);
+            density.addView(line, divider);
+        } else ui.line(fields, 0);
+        badges = section(density, "badges", "starOutline", "角标显示", true);
+        captions = section(density, "captions", "file", "缩略图信息", false);
+        captions.root.getChildAt(1).setVisibility(View.GONE);
+        // Changing window bounds can shrink the scroll viewport after the disclosure first opens.
+        scroll.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (open == null || b - t >= oldB - oldT) return;
+            int top = SearchSection.top(scroll, open.bar);
+            int below = top + open.root.getHeight() - scroll.getHeight();
+            if (below > scroll.getScrollY()) scroll.scrollTo(0, Math.min(top, below));
+        });
         render();
         dialog.setView(root);
         dialog.show();
         ui.centeredPanel(dialog);
         if (split) dialog.getWindow().setLayout(
                 Math.min(ui.dp(680), host.getResources().getDisplayMetrics().widthPixels), -2);
+    }
+
+    private SearchSection section(LinearLayout parent, String key, String icon, String title, boolean badge) {
+        var section = new SearchSection(ui, parent, key, icon, title, () -> toggle(badge ? badges : captions));
+        section.bar.setPadding(0, 0, 0, 0);
+        section.bar.setMinimumHeight(ui.dp(split ? 30 : 41));
+        if (ui.narrow && ui.large) {
+            section.title.setTextSize(14);
+            section.title.setPaddingRelative(ui.dp(6), ui.dp(6), ui.dp(4), ui.dp(6));
+            section.title.setMaxWidth(ui.dp(145));
+        }
+        if (split) {
+            section.title.setPaddingRelative(ui.dp(8), 0, ui.dp(6), 0);
+            section.value.setPaddingRelative(0, 0, ui.dp(6), 0);
+        }
+        return section;
+    }
+
+    private void collapse() {
+        if (open == null) return;
+        open.root.removeView(editor);
+        open = null;
+        editor = null;
+        options = null;
+    }
+
+    private void toggle(SearchSection section) {
+        if (overlay.clean()) return;
+        boolean expand = open != section;
+        collapse();
+        if (expand) {
+            open = section;
+            editor = TagUi.column(host);
+            editor.setPadding(0, ui.dp(2), 0, ui.dp(8));
+            open.root.addView(editor, 1, Ui.lp(-1, -2));
+            options = new SearchWrap(host, Gravity.START, ui.narrow ? 4 : 6);
+            editor.addView(options, Ui.lp(-1, -2));
+            boolean badge = open == badges;
+            for (Field field : badge ? BADGES : CAPTIONS) {
+                var button = new CheckBox(host);
+                button.setText(field.label());
+                ui.compactOption(button, ui.narrow && ui.large ? 6 : 9);
+                button.setOnClickListener(v -> {
+                    if (open != section || overlay.clean()) return;
+                    apply(badge ? new MediaOverlay(overlay.badges() ^ field.bit(), overlay.captions(), false)
+                            : new MediaOverlay(overlay.badges(), overlay.captions() ^ field.bit(), false));
+                });
+                options.addView(button, Ui.lp(-2, -2));
+            }
+            if (badge) {
+                var bulk = new SearchWrap(host, Gravity.START, 4);
+                bulk.setPadding(0, ui.dp(4), 0, 0);
+                editor.addView(bulk, Ui.lp(-1, -2));
+                showAll = ui.action(bulk, "全部显示", () -> allBadges(MediaOverlay.ALL));
+                hideAll = ui.action(bulk, "隐藏可选角标", () -> allBadges(0));
+                for (Button button : new Button[]{showAll, hideAll}) {
+                    ActionStyle.secondary(button);
+                    button.setTextSize(13);
+                    ActionStyle.compactSize(button, 0, 30);
+                }
+            }
+            // Show as many options as the window allows, keeping the disclosure in view.
+            section.reveal(scroll, 0, () -> open == section && dialog.isShowing());
+        }
+        renderDetails();
+    }
+
+    private void allBadges(int mask) {
+        if (open == badges && !overlay.clean()) apply(new MediaOverlay(mask, overlay.captions(), false));
+    }
+
+    private void renderDetails() {
+        if (overlay.clean()) collapse();
+        clean.setChecked(overlay.clean());
+        clean.setSelected(overlay.clean());
+        cleanHint.setText(overlay.clean() ? "保留离线、多选和堆叠入口" : "临时隐藏可选角标和信息");
+        details(badges, BADGES, overlay.badges());
+        details(captions, CAPTIONS, overlay.captions());
+        if (open == badges) {
+            showAll.setEnabled(overlay.badges() != MediaOverlay.ALL);
+            hideAll.setEnabled(overlay.badges() != 0);
+        }
+    }
+
+    private void details(SearchSection section, Field[] fields, int mask) {
+        var names = new java.util.StringJoiner(" · ");
+        for (int i = 0; i < fields.length; i++) {
+            boolean active = (mask & fields[i].bit()) != 0;
+            if (active) names.add(fields[i].label());
+            if (open == section) {
+                var button = (CheckBox) options.getChildAt(i);
+                button.setChecked(active);
+                button.setSelected(active);
+            }
+        }
+        int count = Integer.bitCount(mask);
+        String countLabel = "已选 " + count + " 项";
+        String label = overlay.clean() ? "暂时隐藏" : count == 0 ? "不显示"
+                : count == fields.length ? "全部显示" : count <= 2 ? names.toString() : countLabel;
+        String fallback = !overlay.clean() && count > 0 && count < fields.length ? countLabel : null;
+        section.bar.setEnabled(!overlay.clean());
+        section.arrow.setVisibility(overlay.clean() ? View.INVISIBLE : View.VISIBLE);
+        section.bind(label, fallback, count > 0 && !overlay.clean(), open == section, false, null);
     }
 
     private void layoutIcon(int index, String type) {
@@ -123,7 +267,7 @@ final class MediaViewPanel {
 
     private void heading(LinearLayout parent, String label, TextView hint) {
         var row = ui.row();
-        row.setPadding(0, ui.dp(split ? 8 : 12), 0, ui.dp(split ? 4 : 6));
+        row.setPadding(0, ui.dp(split ? 5 : 12), 0, ui.dp(split ? 4 : 6));
         var title = ui.text(label, 14, ui.ink, true);
         title.setAccessibilityHeading(true);
         row.addView(title, Ui.lp(-2, -2));
@@ -161,9 +305,21 @@ final class MediaViewPanel {
     }
 
     private void apply(MediaPresentation next) {
-        if (value.equals(next) || !dialog.isShowing() || host.isFinishing() || host.isDestroyed()) return;
-        value = next;
-        value.save(host);
+        apply(next, overlay);
+    }
+
+    private void apply(MediaOverlay next) {
+        apply(value, next);
+    }
+
+    private void apply(MediaPresentation next, MediaOverlay details) {
+        if (!dialog.isShowing() || host.isFinishing() || host.isDestroyed()) return;
+        if (value.equals(next) && overlay.equals(details)) return;
+        if (!value.equals(next)) next.save(host);
+        if (!overlay.equals(details)) details.save(host);
+        // The filename flag is also consumed by legacy display settings and specialist screens.
+        value = MediaPresentation.read(host);
+        overlay = details;
         render();
         refresh.run();
     }
@@ -186,8 +342,7 @@ final class MediaViewPanel {
         adaptation.setVisibility(natural ? View.GONE : View.VISIBLE);
         mark(scaling, value.fit() ? 1 : 0);
         mark(spacing, value.gapDp() / 2);
-        names.setChecked(value.filenames());
-        names.setSelected(value.filenames());
-        reset.setEnabled(!value.equals(MediaPresentation.DEFAULT));
+        renderDetails();
+        reset.setEnabled(!value.equals(MediaPresentation.DEFAULT) || !overlay.equals(MediaOverlay.DEFAULT));
     }
 }

@@ -449,7 +449,10 @@ public final class MediaRecyclerView extends RecyclerView {
         if (presentationEnabled == enabled) return;
         presentationEnabled = enabled;
         if (enabled) refreshPresentation();
-        else applyGeometry(Math.max(2, Math.min(LEGACY_MAX_COLUMNS, columns)), LAYOUT_GRID, markerWidth, false);
+        else {
+            syncOptions();
+            applyGeometry(Math.max(2, Math.min(LEGACY_MAX_COLUMNS, columns)), LAYOUT_GRID, markerWidth, false);
+        }
     }
 
     private int maxColumns() {
@@ -643,7 +646,7 @@ public final class MediaRecyclerView extends RecyclerView {
     public void refreshPresentation() {
         if (media != null) {
             media.refreshDisplayPrefs();
-            recyclerAdapter.setDisplayOptions(media.isFitCenter(), media.isShowFilenames(), media.isShowShortPaths());
+            syncOptions();
         }
         if (!presentationEnabled) return;
         presentation = MediaPresentation.read(getContext());
@@ -652,9 +655,18 @@ public final class MediaRecyclerView extends RecyclerView {
                 presentation.layout(), Ui.dp(getContext(), presentation.gapDp()), false);
     }
 
+    private void syncOptions() {
+        if (media == null) return;
+        if (presentationEnabled) {
+            recyclerAdapter.setDisplayOptions(media.isFitCenter(), media.mediaOverlay(), media.isShowShortPaths());
+        } else {
+            recyclerAdapter.setDisplayOptions(media.isFitCenter(), media.isShowFilenames(), media.isShowShortPaths());
+        }
+    }
+
     private void syncFromMediaAdapter() {
         if (media == null) return;
-        recyclerAdapter.setDisplayOptions(media.isFitCenter(), media.isShowFilenames(), media.isShowShortPaths());
+        syncOptions();
         if (dataVersion != media.dataVersion) {
             dataVersion = media.dataVersion;
             rebuild();
@@ -747,9 +759,7 @@ public final class MediaRecyclerView extends RecyclerView {
 
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
-        if (media != null) {
-            recyclerAdapter.setDisplayOptions(media.isFitCenter(), media.isShowFilenames(), media.isShowShortPaths());
-        }
+        syncOptions();
         super.onMeasure(widthSpec, heightSpec);
     }
 

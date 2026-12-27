@@ -61,6 +61,52 @@ public class MediaViewPanelRenderTest {
         check("landscape-large", false, true);
     }
 
+    @Test public void reopenKeepsLegacyFilenameWhileCleanAndAColumnChangeDoesNotClearIt() {
+        try (var host=Robolectric.buildActivity(Activity.class).setup().visible()) {
+            Activity a=host.get();
+            a.getSharedPreferences("display",0).edit().clear().putBoolean("showFilenames",true).commit();
+            Ui.prepare(a);
+            var anchor=Ui.button(a,"更改视图");
+            a.setContentView(anchor);
+            host.windowFocusChanged(true);
+            int[] reloads={0};
+            var dialog=DisplayOptions.views(a,anchor,()->reloads[0]++);
+            try {
+                View panel=dialog.getWindow().getDecorView().findViewWithTag("media-view-panel");
+                layout(dialog.getWindow().getDecorView(),360,752);
+                var choices=options(panel);
+                assertTrue(choices.get("纯净浏览").performClick());
+                assertTrue(choices.get("2").performClick());
+                assertEquals(2,reloads[0]);
+            } finally {
+                dialog.dismiss();
+            }
+            assertTrue(MediaPresentation.read(a).filenames());
+            assertEquals(new MediaOverlay(MediaOverlay.ALL,MediaOverlay.NAME,true),MediaOverlay.read(a));
+            dialog=DisplayOptions.views(a,anchor,()->reloads[0]++);
+            try {
+                View decor=dialog.getWindow().getDecorView();
+                View panel=decor.findViewWithTag("media-view-panel");
+                layout(decor,360,752);
+                var choices=options(panel);
+                assertTrue(((CompoundButton)choices.get("2")).isChecked());
+                assertTrue(((CompoundButton)choices.get("纯净浏览")).isChecked());
+                assertTrue(choices.get("纯净浏览").performClick());
+                assertTrue(panel.findViewWithTag("row:captions").performClick());
+                layout(decor,360,752);
+                choices=options(panel);
+                assertTrue(((CompoundButton)choices.get("文件名")).isChecked());
+                assertTrue(choices.get("文件大小").performClick());
+                assertTrue(choices.get("文件名").performClick());
+                assertEquals(MediaOverlay.SIZE,MediaOverlay.read(a).captions());
+                assertFalse(MediaPresentation.read(a).filenames());
+                assertEquals(5,reloads[0]);
+            } finally {
+                dialog.dismiss();
+            }
+        }
+    }
+
     private static void check(String name, boolean light, boolean shortWindow) throws Exception {
         try (var host=Robolectric.buildActivity(Activity.class).setup().visible()) {
             Activity a=host.get();
@@ -92,7 +138,7 @@ public class MediaViewPanelRenderTest {
                 capture(decor,name);
                 Map<String,TextView> choices=options(panel);
                 for (String label:new String[]{"网格","原比例网格","自动","1","2","3","4","5","6",
-                        "裁切填充","完整显示","无间距","紧凑","标准","文件名","恢复默认"})
+                        "裁切填充","完整显示","无间距","紧凑","标准","纯净浏览","恢复默认"})
                     assertTrue(label,choices.containsKey(label));
                 ScrollView scroll=findScroll(panel);
                 assertNotNull(scroll);
@@ -110,6 +156,15 @@ public class MediaViewPanelRenderTest {
                     capture(decor,name+"-bottom");
                 }
                 Rect visible=new Rect();
+                View captions=panel.findViewWithTag("row:captions");
+                View badges=panel.findViewWithTag("row:badges");
+                assertTrue(captions.getLocalVisibleRect(visible));
+                assertEquals(captions.getHeight(),visible.height());
+                assertTrue(captions.performClick());
+                layout(decor,width,limit);
+                choices=options(panel);
+                for (String label:new String[]{"文件名","分辨率","文件大小","最后修改日期"})
+                    assertTrue(label,choices.containsKey(label));
                 TextView filename=choices.get("文件名");
                 assertTrue(filename.getLocalVisibleRect(visible));
                 assertEquals(filename.getHeight(),visible.height());
@@ -131,6 +186,58 @@ public class MediaViewPanelRenderTest {
                 assertEquals(MediaPresentation.DEFAULT,MediaPresentation.read(a));
                 assertEquals(4,reloads[0]);
                 assertFalse(choices.get("恢复默认").isEnabled());
+                assertEquals(MediaOverlay.DEFAULT,MediaOverlay.read(a));
+
+                // A disclosure itself must never write preferences or trigger a grid bind.
+                assertTrue(badges.performClick());
+                layout(decor,width,limit);
+                choices=options(panel);
+                assertFalse(choices.containsKey("文件名"));
+                for (String label:new String[]{"收藏","评分","已有标签","模型识别","元数据状态","堆叠数量","视频标记"})
+                    assertTrue(label,((CompoundButton)choices.get(label)).isChecked());
+                assertEquals(4,reloads[0]);
+                assertFalse(choices.get("全部显示").isEnabled());
+                assertTrue(choices.get("隐藏可选角标").performClick());
+                assertEquals(0,MediaOverlay.read(a).badges());
+                assertFalse(choices.get("隐藏可选角标").isEnabled());
+                assertTrue(choices.get("全部显示").performClick());
+                assertTrue(choices.get("模型识别").performClick());
+                assertTrue(choices.get("已有标签").performClick());
+                assertEquals(MediaOverlay.ALL ^ MediaOverlay.TAGS ^ MediaOverlay.MODEL,MediaOverlay.read(a).badges());
+                layout(decor,width,limit);
+                capture(decor,name+"-badges");
+                assertEquals(8,reloads[0]);
+
+                assertTrue(captions.performClick());
+                layout(decor,width,limit);
+                choices=options(panel);
+                assertFalse(choices.containsKey("收藏"));
+                assertTrue(choices.get("文件名").performClick());
+                assertTrue(choices.get("分辨率").performClick());
+                assertTrue(choices.get("最后修改日期").performClick());
+                layout(decor,width,limit);
+                capture(decor,name+"-captions");
+                assertTrue(MediaPresentation.read(a).filenames());
+                MediaOverlay previous=MediaOverlay.read(a);
+                assertEquals(MediaOverlay.NAME | MediaOverlay.RESOLUTION | MediaOverlay.DATE,previous.captions());
+                assertEquals(11,reloads[0]);
+
+                assertTrue(choices.get("纯净浏览").performClick());
+                layout(decor,width,limit);
+                capture(decor,name+"-clean");
+                assertEquals(new MediaOverlay(previous.badges(), previous.captions(),true),MediaOverlay.read(a));
+                assertFalse(captions.isEnabled());
+                assertFalse(badges.isEnabled());
+                assertFalse(options(panel).containsKey("文件名"));
+                assertTrue(choices.get("纯净浏览").performClick());
+                assertEquals(previous,MediaOverlay.read(a));
+                assertTrue(captions.isEnabled());
+                assertTrue(badges.isEnabled());
+                assertEquals(13,reloads[0]);
+                assertTrue(choices.get("恢复默认").performClick());
+                assertEquals(MediaOverlay.DEFAULT, MediaOverlay.read(a));
+                assertFalse(MediaPresentation.read(a).filenames());
+                assertEquals(14,reloads[0]);
             } finally {
                 dialog.dismiss();
             }
@@ -191,7 +298,7 @@ public class MediaViewPanelRenderTest {
     }
 
     private static void capture(View decor,String name) throws Exception {
-        File folder=new File("build/reports/gallery353");
+        File folder=new File("build/reports/gallery354");
         assertTrue(folder.isDirectory() || folder.mkdirs());
         var bitmap=Bitmap.createBitmap(decor.getWidth(),decor.getHeight(),Bitmap.Config.ARGB_8888);
         try (var out=new FileOutputStream(new File(folder,name+".png"))) {

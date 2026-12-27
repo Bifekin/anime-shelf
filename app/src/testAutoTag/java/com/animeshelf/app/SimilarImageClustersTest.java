@@ -581,11 +581,16 @@ public class SimilarImageClustersTest {
             assertTrue(menu.getMenu().performIdentifierAction(12,0));
             menu.dismiss();
             assertEquals("Pictures/Test/图片 1.png",caption(grid).getText().toString());
+            // A wide tile has room for a separate path and filename even under large font metrics.
+            MediaPresentation.saveColumns(activity, 2);
+            grid.refreshPresentation();
+            GalleryInteractionTest.layout(grid,Ui.dp(activity,412),Ui.dp(activity,540));
             assertEquals(View.VISIBLE,caption(grid).getVisibility());
             menu=activity.showMenu();
             assertTrue(menu.getMenu().performIdentifierAction(0,0));
             menu.dismiss();
             var views=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            views.getWindow().getDecorView().<View>findViewWithTag("row:captions").performClick();
             ActivitySmokeTest.text(views.getWindow().getDecorView(),"文件名").performClick();
             assertTrue(views.isShowing());
             views.dismiss();

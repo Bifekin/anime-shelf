@@ -101,6 +101,7 @@ public class MediaBrowseTest {
             View content=views.getWindow().getDecorView();
             ActivitySmokeTest.text(content,"2").performClick();
             assertEquals(2,c.getSharedPreferences("display",0).getInt("columns",3));
+            content.<View>findViewWithTag("row:captions").performClick();
             ActivitySmokeTest.text(content,"文件名").performClick();
             assertTrue(c.getSharedPreferences("display",0).getBoolean("showFilenames",false));
             assertTrue(views.isShowing());
