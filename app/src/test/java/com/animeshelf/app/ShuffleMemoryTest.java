@@ -106,6 +106,61 @@ public class ShuffleMemoryTest {
         }
     }
 
+    private static String rc4(int rating)throws Exception{
+        return new org.json.JSONObject().put("folder","primary|Test").put("album",0)
+                .put("smart",false).put("tag",0).put("group",0).put("favorites",false)
+                .put("rating",rating).put("independent",false).toString();
+    }
+
+    @Test public void rc4DrawAndCursorResumeWithOriginalChecksumsAndExactStars()throws Exception{
+        var s=open();
+        var defaults=ShuffleSettings.defaults(s.round.source());
+        assertEquals(0,ShuffleSettings.decode(rc4(0),defaults).options().rating());
+        assertEquals(1<<5,ShuffleSettings.decode(rc4(5),defaults).options().rating());
+        String raw=rc4(4);
+        var cfg=ShuffleSettings.decode(raw,defaults);
+        assertEquals((1<<4)|(1<<5),cfg.options().rating());
+        assertTrue(cfg.scope().children());
+        for(int i=0;i<6;i++)f.db.setRating(f.media("old"+i+".png").id,i);
+        s.round=new Round(s.round.source().scoped(cfg.scope()),null,cfg.options())
+                .draw(cfg.options(),ShuffleHistory.snapshot(),stop);
+        assertEquals(2,s.round.size());
+        save(s,1);
+        // Recreate the rc.4 frame with the literal legacy settings as both checksum inputs.
+        try(var records=records();var row=records.rawQuery("SELECT k,epoch FROM draws",null)){
+            assertTrue(row.moveToFirst());
+            String key=row.getString(0)+":"+row.getLong(1);
+            var crc=new java.util.zip.CRC32();
+            crc.update((key+raw).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            int config=(int)crc.getValue();
+            crc.reset();
+            crc.update((key+":"+raw).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            crc.update(s.round.order().encode());
+            records.execSQL("UPDATE draws SET settings=?,config_crc=?,checksum=?",
+                    new Object[]{raw,config,(int)crc.getValue()});
+        }
+        var resume=load(open());
+        same(s.round.order(),resume.round().order());
+        assertEquals(new Anchor(s.round.order().gridId(1),1,-53),resume.anchor());
+        assertEquals(cfg,ShuffleSettings.of(resume.round()));
+    }
+
+    @Test public void exactZeroAndOrderedMultipleScopesRoundTripWithoutChangingMembership(){
+        var first=new LinkedHashSet<>(List.of(25L,21L,23L));
+        var scope=new ShuffleScope(Set.of("primary|Test"),false,Map.of(10L,false,18L,true),first,Set.of(7L,9L));
+        var opts=new Options(false,1,true);
+        var settings=new ShuffleSettings(scope,opts);
+        var decoded=ShuffleSettings.decode(settings.encoded(),ShuffleSettings.defaults(open().round.source()));
+        assertEquals(settings,decoded);
+        assertEquals(List.copyOf(first),List.copyOf(decoded.scope().tags()));
+        var reordered=new ShuffleScope(scope.folders(),false,scope.albums(),Set.of(23L,25L,21L),scope.groups());
+        assertTrue(settings.sameFilter(new ShuffleSettings(reordered,opts)));
+        var noFolders=new ShuffleScope(Set.of(),false,Map.of(),Set.of(),Set.of());
+        assertTrue(new ShuffleSettings(noFolders,opts).sameFilter(new ShuffleSettings(ShuffleScope.NONE,opts)));
+        assertThrows(IllegalArgumentException.class,()->ShuffleRatings.normalize(64));
+        assertThrows(IllegalArgumentException.class,()->ShuffleSettings.decode(rc4(3),settings));
+    }
+
     @Test public void rc2PreferencesAreAdoptedOnceAndNeverCrossCatalogReplacement() throws Exception {
         var media=f.media("favorite.png");
         f.db.setFavorite(media.id,true);

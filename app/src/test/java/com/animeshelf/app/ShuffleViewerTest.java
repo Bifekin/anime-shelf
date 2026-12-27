@@ -127,16 +127,10 @@ public class ShuffleViewerTest {
             session.settings=new ShuffleSettings.Store(f.db,before.source(),false);
             long number=session.number;
             var root=ranges(a);
-            var editor=latest();
             assertTrue(SettingsLayoutTest.text(root,"5 星").performClick());
             assertTrue(SettingsLayoutTest.text(root,"每张独立").performClick());
-            assertTrue(((View)SettingsLayoutTest.text(root,"相册").getParent()).performClick());
-            await(()->latest()!=editor&&latest().isShowing());
-            android.widget.ListView rows=latest().findViewById(android.R.id.list);
-            int i=0;
-            while(i<rows.getCount()&&rows.getItemIdAtPosition(i)!=album)i++;
-            assertTrue(i<rows.getCount());
-            assertTrue(rows.performItemClick(null,i,album));
+            ShuffleGridTest.choose(root,"相册",album);
+            assertNotNull(SettingsLayoutTest.text(root,"已选 1 项"));
             assertSame(before,session.round);
             assertEquals(number,session.number);
             ShufflePanelTest.draw(root,"viewer-filter-album",360,710);
@@ -146,8 +140,8 @@ public class ShuffleViewerTest {
             await(()->session.number>number);
             ready(a);
             assertEquals(number+1,session.number);
-            assertEquals(album,session.round.source().limits.album());
-            assertEquals(new ShuffleSession.Options(false,5,true),session.round.options());
+            assertEquals(Map.of(album,false),session.round.source().limits.albums());
+            assertEquals(new ShuffleSession.Options(false,1<<5,true),session.round.options());
             assertArrayEquals(new long[]{first},session.round.order().ids());
             assertTrue(a.viewing(first));
             assertFalse(timed(a));
@@ -341,7 +335,7 @@ public class ShuffleViewerTest {
             ready(a);
             assertArrayEquals(new long[]{old[1],old[2]},a.shuffle.state.order.ids());
             assertTrue(a.viewing(old[1]));
-            a.shuffle.restart(new ShuffleSettings(ShuffleScope.NONE,new ShuffleSession.Options(true,5,false)));
+            a.shuffle.restart(new ShuffleSettings(ShuffleScope.NONE,new ShuffleSession.Options(true,1<<5,false)));
             ready(a);
             assertTrue(a.viewing(old[1]));
             assertEquals(2,a.shuffle.state.order.size());

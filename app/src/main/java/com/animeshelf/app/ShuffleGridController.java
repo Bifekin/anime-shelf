@@ -175,7 +175,7 @@ final class ShuffleGridController {
 
     void applyRange(ShuffleSettings next){
         if(!canEditRange()||scopePanel!=null)return;
-        if(!state.invalidSettings&&!state.damaged&&next.equals(ShuffleSettings.of(session.round)))return;
+        if(!state.invalidSettings&&!state.damaged&&next.sameFilter(ShuffleSettings.of(session.round)))return;
         load(Request.DRAW,Anchor.TOP,Expansion.NONE,next.options(),next.scope());
     }
 
@@ -573,7 +573,8 @@ final class ShuffleGridController {
                         return;
                     }
                     if(draw && (pager.page!=null||state.invalidSettings||state.damaged)){
-                        Ui.toast(activity,"所选范围已变化或暂不可用，请重新选择");return;
+                        Ui.toast(activity,failed instanceof ShuffleScope.TooComplex?failed.getMessage():
+                                "所选范围已变化或暂不可用，请重新选择");return;
                     }
                     if(!slide)remember();
                     state.retry=true;

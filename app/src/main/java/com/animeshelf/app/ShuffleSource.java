@@ -39,7 +39,7 @@ final class ShuffleSource {
     private volatile MappingReadAccess access;
     private volatile Round round;
     private final Set<Long> unavailable=ConcurrentHashMap.newKeySet();
-    private record Round(long[] ids,boolean favorites,int min) {}
+    private record Round(long[] ids,boolean favorites,int ratings) {}
     private volatile FeatureSearch features;
 
     static boolean supports(LibraryQuery q) {
@@ -169,9 +169,8 @@ final class ShuffleSource {
         return q;
     }
 
-    private String extra(boolean favorites,int min) {
-        if(min<0 || min>5) throw new IllegalArgumentException("评分范围无效");
-        return (favorites || favoritesOnly()?" AND m.favorite=1":"")+(min>0?" AND m.rating>="+min:"");
+    private String extra(boolean favorites,int ratings) {
+        return (favorites || favoritesOnly()?" AND m.favorite=1":"")+ShuffleRatings.predicate(ratings);
     }
 
     void describe(CancellationSignal signal){
@@ -179,13 +178,13 @@ final class ShuffleSource {
         names=limits.describe(db,signal);
     }
 
-    Rows read(boolean favorites,int minRating,CancellationSignal signal) {
-        return read(favorites,minRating,signal,null);
+    Rows read(boolean favorites,int ratings,CancellationSignal signal) {
+        return read(favorites,ratings,signal,null);
     }
 
     // A neighbor may have disappeared while the displayed photo still qualifies
     // for undo. The viewer checks that same photo again before publishing the page.
-    Rows read(boolean favorites,int minRating,CancellationSignal signal,Models.MediaItem verifiedCurrent) {
+    Rows read(boolean favorites,int ratings,CancellationSignal signal,Models.MediaItem verifiedCurrent) {
         var stamp=revision(signal);
         describe(signal);
         var q=worker(signal);
@@ -197,7 +196,7 @@ final class ShuffleSource {
         // Equality on favorite leaves rowid in key order, including gaps between rare favorites.
         if(simple && (favorites || favoritesOnly())) from="media m INDEXED BY idx_media_fav";
         String sql="SELECT m.id,owner.id,m.uri FROM "+from+OWNER
-                +" WHERE "+VISIBLE+" AND ("+scope.where+")"+extra(favorites,minRating)
+                +" WHERE "+VISIBLE+" AND ("+scope.where+")"+extra(favorites,ratings)
                 +(stackOnly()?" AND owner.id IS NOT NULL":"");
         var data=new Candidates(app,signal,unavailable,permissions==4);
         String[] args=scope.args.toArray(new String[0]);
@@ -215,7 +214,7 @@ final class ShuffleSource {
         Rows next=data.finish(verifiedCurrent);
         if(next.ids.length>0) {
             features=q.feature;
-            round=new Round(next.ids,favorites,minRating);
+            round=new Round(next.ids,favorites,ratings);
         }
         return next;
     }
@@ -351,16 +350,16 @@ final class ShuffleSource {
 
     // Even a cached preview passes through a live id, hidden state and URI permission check.
     // The one exception to the user's filter can only be the already displayed member of this round.
-    Map<Long,Models.MediaItem> verify(long[] ids,boolean favorites,int minRating,ShuffleEdit edit,
+    Map<Long,Models.MediaItem> verify(long[] ids,boolean favorites,int ratings,ShuffleEdit edit,
                                       CancellationSignal signal) {
         var stamp=revision(signal);
         Round frozen=round;
         if(frozen==null) return Map.of();
-        if(frozen.favorites!=favorites || frozen.min!=minRating) throw stale();
+        if(frozen.favorites!=favorites || frozen.ratings!=ratings) throw stale();
         checkScope(signal);
         var q=worker(signal);
         SmartRule.Sql scope=limits.and(db,atIds(q,ids,frozen,signal),true,signal);
-        String condition="("+scope.where+")"+extra(favorites,minRating);
+        String condition="("+scope.where+")"+extra(favorites,ratings);
         String select="SELECT m.*,m.id=owner.cover_media_id AS stack_primary,owner.id AS actual_stack"
                 +" FROM media m NOT INDEXED"+OWNER+" WHERE "+VISIBLE
                 +(stackOnly()?" AND owner.id="+(q.matchedStack>0?q.matchedStack:q.id):"");

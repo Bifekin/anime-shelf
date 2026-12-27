@@ -75,7 +75,7 @@ public class ShuffleHomeTest {
             assertTrue(a.isBottomNavAutoHidden());
             assertFalse(a.findViewById(R.id.topBadge).isShown());
             assertFalse(a.findViewById(R.id.btnSearch).isShown());
-            c.applyRange(new ShuffleSettings(ShuffleScope.NONE,new ShuffleSession.Options(true,5,true)));
+            c.applyRange(new ShuffleSettings(ShuffleScope.NONE,new ShuffleSession.Options(true,1<<5,true)));
             assertFalse(c.loading());
             assertSame(first,c.session.round.order());
             a.onBackPressed();
@@ -213,6 +213,17 @@ public class ShuffleHomeTest {
             assertFalse(apply.isEnabled());
             ShufflePanelTest.draw(panel,key+"-reverse"+i,actual,height);
         }
+        var unrated=SettingsLayoutTest.text(panel,"未评级");
+        var five=SettingsLayoutTest.text(panel,"5 星");
+        assertTrue(unrated.performClick());
+        assertTrue(five.performClick());
+        assertTrue(unrated.isSelected()&&five.isSelected());
+        assertTrue(apply.isEnabled());
+        ShufflePanelTest.draw(panel,key+"-ratings",actual,height);
+        assertTrue(apply.getRight()<=((View)apply.getParent()).getWidth());
+        assertTrue(unrated.performClick());
+        assertTrue(five.performClick());
+        assertFalse(apply.isEnabled());
         SettingsLayoutTest.text(panel,"取消").performClick();
         assertSame(previous,c.session.round);
     }

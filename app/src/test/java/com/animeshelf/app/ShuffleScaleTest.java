@@ -197,6 +197,46 @@ public class ShuffleScaleTest {
                 +" dbKiB="+ShuffleRoundStore.path(f.context).length()/1024);
     }
 
+    @Test public void mixedMultiSelectReadsCandidatesOnceAndVerifiesOnlyTheWindow() throws Exception {
+        seed(1,50_000,0,1);
+        long first=f.db.createAlbum("海边",null,false,null),second=f.db.createAlbum("夏日",null,false,null);
+        long blue=f.db.createTag("蓝天"),sun=f.db.createTag("晚霞");
+        sql.beginTransaction();
+        try{
+            sql.execSQL("UPDATE media SET rating=id%6");
+            for(long album:new long[]{first,second})
+                sql.execSQL("INSERT INTO album_items(album_id,media_id) SELECT ?,id FROM media WHERE id%4 IN (0,?)",
+                        new Object[]{album,album==first?1:2});
+            for(long tag:new long[]{blue,sun})
+                sql.execSQL("INSERT INTO media_tags(tag_id,media_id) SELECT ?,id FROM media WHERE id%5 IN (0,?)",
+                        new Object[]{tag,tag==blue?1:2});
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+        var scope=new ShuffleScope(Set.of(),true,Map.of(first,false,second,false),Set.of(blue,sun),Set.of());
+        var input=new ShuffleSource(f.context,new LibraryQuery()).scoped(scope);
+        int mask=1|(1<<5);
+        var stop=new CancellationSignal();
+        long[] expected=java.util.stream.LongStream.rangeClosed(1,50_000)
+                .filter(id->id%4<=2&&id%5<=2&&(id%6==0||id%6==5)).toArray();
+        int writes=f.scalar("SELECT total_changes()");
+        for(int trial=0;trial<4;trial++){
+            var reader=input.fork();
+            long start=System.nanoTime();
+            long[] ids=reader.read(false,mask,stop).ids();
+            long built=System.nanoTime();
+            assertArrayEquals(expected,ids);
+            long[] window=Arrays.copyOfRange(ids,ids.length/2,ids.length/2+64);
+            long at=System.nanoTime();
+            var verified=reader.window().verify(window,false,mask,ShuffleEdit.NONE,stop);
+            long end=System.nanoTime();
+            assertEquals(window.length,verified.size());
+            for(long id:window)assertTrue(verified.containsKey(id));
+            System.out.println("SHUFFLE multi trial="+trial+" rows=50000 selected="+ids.length
+                    +" candidatesUs="+(built-start)/1000+" windowUs="+(end-at)/1000);
+        }
+        assertEquals(writes,f.scalar("SELECT total_changes()"));
+    }
+
     @Test public void persistedRangeOnLargeLibraryStaysBoundedToAlbumAndTag() throws Exception {
         seed(1,100_000,0,1);
         long album=f.db.createAlbum("收藏企划",null,false,null);

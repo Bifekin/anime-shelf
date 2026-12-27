@@ -3,6 +3,9 @@ package com.animeshelf.app;
 import android.content.SharedPreferences;
 import com.animeshelf.app.ShuffleSession.Options;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -63,25 +66,78 @@ record ShuffleSettings(ShuffleScope scope,Options options) {
 
     static void libraryReplaced(AppDatabase db){ShuffleRoundStore.libraryReplaced(db);}
 
+    boolean sameFilter(ShuffleSettings other){
+        if(!options.equals(other.options))return false;
+        var rhs=other.scope;
+        return scope.folders().equals(rhs.folders())&&(scope.folders().isEmpty()||scope.children()==rhs.children())
+                &&scope.albums().equals(rhs.albums())&&scope.tags().equals(rhs.tags())&&scope.groups().equals(rhs.groups());
+    }
+
     String encoded(){
         try{
-            return new JSONObject().put("folder",scope.folder()).put("album",scope.album())
-                    .put("smart",scope.smart()).put("tag",scope.tag()).put("group",scope.group())
-                    .put("favorites",options.favorites()).put("rating",options.rating())
+            var albums=new JSONArray();
+            for(var entry:scope.albums().entrySet())
+                albums.put(new JSONArray().put(entry.getKey()).put(entry.getValue()));
+            return new JSONObject().put("v",2).put("folders",new JSONArray(scope.folders()))
+                    .put("children",scope.children()).put("albums",albums)
+                    .put("tags",new JSONArray(scope.tags())).put("groups",new JSONArray(scope.groups()))
+                    .put("favorites",options.favorites()).put("ratings",options.rating())
                     .put("independent",options.independent()).toString();
         }catch(JSONException e){throw new IllegalStateException(e);}
+    }
+
+    private static JSONArray list(JSONObject data,String key)throws JSONException{
+        var values=data.getJSONArray(key);
+        if(values.length()>ShuffleScope.LIMIT)throw new JSONException("范围过长");
+        return values;
+    }
+
+    private static long id(JSONArray values,int index)throws JSONException{
+        Object raw=values.get(index);
+        if(!(raw instanceof Integer||raw instanceof Long))throw new JSONException("标识无效");
+        return ((Number)raw).longValue();
+    }
+
+    private static Set<Long> ids(JSONArray values)throws JSONException{
+        var out=new LinkedHashSet<Long>();
+        for(int i=0;i<values.length();i++)out.add(id(values,i));
+        return out;
+    }
+
+    private static ShuffleScope readScope(JSONObject data)throws JSONException{
+        var paths=list(data,"folders");
+        var folders=new LinkedHashSet<String>();
+        for(int i=0;i<paths.length();i++)folders.add(paths.getString(i));
+        var entries=list(data,"albums");
+        var albums=new LinkedHashMap<Long,Boolean>();
+        for(int i=0;i<entries.length();i++){
+            var pair=entries.getJSONArray(i);
+            if(pair.length()!=2||albums.put(id(pair,0),pair.getBoolean(1))!=null)
+                throw new JSONException("相册范围无效");
+        }
+        return new ShuffleScope(folders,data.getBoolean("children"),albums,
+                ids(list(data,"tags")),ids(list(data,"groups")));
     }
 
     static ShuffleSettings decode(String raw,ShuffleSettings initial){
         if(raw==null)return initial;
         try{
-            JSONObject data=new JSONObject(raw);
-            var scope=new ShuffleScope(data.getString("folder"),data.getLong("album"),
-                    data.getBoolean("smart"),data.getLong("tag"),data.getLong("group"));
-            int rating=data.getInt("rating");
-            if(rating!=0&&rating!=4&&rating!=5)throw new IllegalArgumentException("评分范围无效");
+            var data=new JSONObject(raw);
+            final ShuffleScope scope;
+            final int mask;
+            // Keep the raw rc.4 string intact for the order checksum. Only the in-memory model changes.
+            if(!data.has("v")){
+                scope=new ShuffleScope(data.getString("folder"),data.getLong("album"),data.getBoolean("smart"),
+                        data.getLong("tag"),data.getLong("group"));
+                mask=ShuffleRatings.fromLegacy(data.getInt("rating"));
+            }else{
+                if(!Integer.valueOf(2).equals(data.get("v"))||!(data.get("ratings") instanceof Integer))
+                    throw new JSONException("无效的随机浏览条件");
+                scope=readScope(data);
+                mask=ShuffleRatings.normalize(data.getInt("ratings"));
+            }
             return new ShuffleSettings(scope,new Options(data.getBoolean("favorites")||initial.options.favorites(),
-                    rating,data.getBoolean("independent")||initial.options.independent()));
+                    mask,data.getBoolean("independent")||initial.options.independent()));
         }catch(JSONException e){throw new IllegalArgumentException("请重新设置随机浏览范围",e);}
     }
 

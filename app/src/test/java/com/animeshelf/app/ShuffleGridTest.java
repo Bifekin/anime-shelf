@@ -91,6 +91,44 @@ public class ShuffleGridTest {
         return root;
     }
 
+    static RulePage picker(View panel,String field)throws Exception{
+        var previous=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        assertTrue(((View)SettingsLayoutTest.text(panel,field).getParent()).performClick());
+        await(()->{
+            var dialog=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            return dialog instanceof RulePage&&dialog!=previous&&dialog.isShowing();
+        });
+        var page=(RulePage)org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        android.widget.ListView list=page.findViewById(android.R.id.list);
+        assertNotNull(field,list);
+        await(()->list.isEnabled()&&list.getCount()>0);
+        assertTrue((page.getWindow().getAttributes().flags&android.view.WindowManager.LayoutParams.FLAG_SECURE)!=0);
+        return page;
+    }
+
+    static void toggleChoice(RulePage page,Object id)throws Exception{
+        android.widget.ListView list=page.findViewById(android.R.id.list);
+        await(()->list.isEnabled()&&list.getCount()>0);
+        for(int i=0;i<list.getCount();i++){
+            long rowId=list.getItemIdAtPosition(i);
+            String key=list.getItemAtPosition(i) instanceof ScopeCatalog.Row row
+                    ?row.item().id():Long.toString(rowId);
+            if(!key.equals(id.toString()))continue;
+            assertTrue(list.performItemClick(list.getAdapter().getView(i,null,list),i,rowId));
+            assertTrue(page.isShowing());
+            return;
+        }
+        fail("Missing choice "+id);
+    }
+
+    static void choose(View panel,String field,Object... ids)throws Exception{
+        var page=picker(panel,field);
+        for(var id:ids)toggleChoice(page,id);
+        assertTrue(page.confirm.performClick());
+        assertFalse(page.isShowing());
+        assertTrue(panel.isAttachedToWindow());
+    }
+
     @Test public void bottomRangeIsRememberedAcrossReentryWithoutChangingOrdinaryAllMedia()throws Exception{
         var one=make(1,true);
         make(2,true);
@@ -109,13 +147,15 @@ public class ShuffleGridTest {
             assertTrue(SettingsLayoutTest.text(root,"只看收藏").performClick());
             assertTrue(SettingsLayoutTest.text(root,"5 星").performClick());
             assertTrue(SettingsLayoutTest.text(root,"每张独立").performClick());
-            assertTrue(((View)SettingsLayoutTest.text(root,"标签").getParent()).performClick());
-            var picker=dialog();
+            var picker=picker(root,"标签");
             android.widget.ListView rows=picker.findViewById(android.R.id.list);
-            await(()->rows.getCount()==1);
+            assertEquals(1,rows.getCount());
             assertEquals(tag,rows.getItemIdAtPosition(0));
-            assertTrue(rows.performItemClick(null,0,tag));
+            toggleChoice(picker,tag);
+            assertNull(SettingsLayoutTest.text(root,"星空"));
+            assertTrue(picker.confirm.performClick());
             assertNotNull(SettingsLayoutTest.text(root,"星空"));
+            assertNotNull(SettingsLayoutTest.text(root,"已选 1 项"));
             ShufflePanelTest.draw(root,"scope-selected",360,710);
             assertSame(previous,a.session.round);
             assertEquals(round,a.session.number);
@@ -126,7 +166,7 @@ public class ShuffleGridTest {
             assertEquals(round+1,a.session.number);
             assertEquals(1,a.session.round.size());
             assertEquals(one,a.session.round.order().gridId(0));
-            assertEquals(new ShuffleSession.Options(true,5,true),a.session.round.options());
+            assertEquals(new ShuffleSession.Options(true,1<<5,true),a.session.round.options());
             var old=a.session.round;
             var noHits=new ShuffleScope("primary|Elsewhere",0,false,0,0);
             a.applyRange(new ShuffleSettings(noHits,old.options()));
@@ -150,8 +190,8 @@ public class ShuffleGridTest {
         try(var host=home()){
             var a=host.get().shuffle;
             steady(a);
-            assertEquals(new ShuffleSession.Options(true,5,true),a.session.round.options());
-            assertEquals(tag,a.session.round.source().limits.tag());
+            assertEquals(new ShuffleSession.Options(true,1<<5,true),a.session.round.options());
+            assertEquals(Set.of(tag),a.session.round.source().limits.tags());
             assertEquals("星空改名",a.session.round.source().names().tag());
             assertEquals(1,a.pager.totalItems());
             assertEquals(one,a.session.round.order().gridId(0));
@@ -200,8 +240,8 @@ public class ShuffleGridTest {
             assertNull(a.controller.pager.page);
             assertNotNull(SettingsLayoutTest.text(a.findViewById(R.id.empty),"上次的浏览范围已失效"));
             assertNull(SettingsLayoutTest.text(a.findViewById(R.id.empty),"调整浏览范围"));
-            assertEquals("primary|Test",a.controller.session.round.source().limits.folder());
-            assertEquals(0,a.controller.session.round.source().limits.tag());
+            assertEquals(Set.of("primary|Test"),a.controller.session.round.source().limits.folders());
+            assertTrue(a.controller.session.round.source().limits.tags().isEmpty());
             var root=rangePanel(a.controller);
             assertNotNull(SettingsLayoutTest.text(root,"清除失效项"));
             assertFalse(SettingsLayoutTest.text(root,"应用并重排").isEnabled());

@@ -8,7 +8,7 @@ import java.util.function.*;
 
 /** A single, virtualized tag list. Visible positions are never persisted as selections. */
 final class QueryTagPicker {
-    private record Catalog(TagCatalogCache.Snapshot tags,TagSearchIndex.Snapshot index,List<Long> recent,Map<Long,String> names){
+    record Catalog(TagCatalogCache.Snapshot tags,TagSearchIndex.Snapshot index,List<Long> recent,Map<Long,String> names){
         Catalog(AppDatabase db){
             this(TagCatalogCache.snapshot(db),TagSearchIndex.snapshot(db.getReadableDatabase()),
                     TagGroups.dynamicShortcutIds(db.getReadableDatabase(),0,50,0,Set.of()),new LinkedHashMap<>());
@@ -22,9 +22,13 @@ final class QueryTagPicker {
     static void show(Activity host,AppDatabase db,String initial,String op,BooleanSupplier active,
                      BiConsumer<String,Map<Long,String>> done,Consumer<Dialog> register,boolean allowEmpty){
         TaskUi.loadRead(host,"读取标签",()->new Catalog(db),
-                catalog->{if(active.getAsBoolean())new QueryTagPicker(host,catalog,initial,op,active,done,register,allowEmpty);});
+                catalog->{if(active.getAsBoolean())new QueryTagPicker(host,catalog,initial,op,active,done,register,allowEmpty,null);});
     }
 
+    static void shuffle(Activity host,Catalog catalog,Set<Long> current,BooleanSupplier active,
+                        Consumer<Map<Long,String>> done,Consumer<Dialog> register){
+        new QueryTagPicker(host,catalog,"","anyTags",active,(op,names)->done.accept(names),register,true,current);
+    }
     private final Set<Long> selected=new LinkedHashSet<>();
     private final List<Long> visible=new ArrayList<>();
     private final Map<Long,String> names;
@@ -41,20 +45,31 @@ final class QueryTagPicker {
     private volatile TagSearchIndex.SearchResult last;
     private final BooleanSupplier active;
     private QueryTagPicker(Activity host,Catalog data,String initial,String op,BooleanSupplier active,
-                           BiConsumer<String,Map<Long,String>> done,Consumer<Dialog> register,boolean allowEmpty){
+                           BiConsumer<String,Map<Long,String>> done,Consumer<Dialog> register,boolean allowEmpty,
+                           Set<Long> shuffleTags){
         this.active=active;catalog=data;ui=new SearchStyle(host);
+        boolean shuffle=shuffleTags!=null;
+        if(shuffle)selected.addAll(shuffleTags);
         mode=Math.max(0,Arrays.asList(ops).indexOf(op));
         if(!initial.isEmpty())selected.addAll(SmartTagRules.ids(initial));
         names=data.names;
         for(long id:selected)names.putIfAbsent(id,"已删除 #"+id);
         list=new ListView(host);list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
         list.setBackgroundColor(ui.bg);list.setDividerHeight(0);list.setPadding(ui.dp(8),0,ui.dp(8),0);
+        if(shuffle){list.setId(android.R.id.list);list.setSaveEnabled(false);}
         rows=new ArrayAdapter<String>(host,android.R.layout.simple_list_item_multiple_choice,labels){
+            @Override public long getItemId(int i){return shuffle&&i>=0&&i<visible.size()?visible.get(i):super.getItemId(i);}
             @Override public android.view.View getView(int i,android.view.View reuse,android.view.ViewGroup parent){
                 CheckedTextView row=(CheckedTextView)super.getView(i,reuse,parent);
                 if(reuse==null){
                     row.setTextSize(15);row.setTextColor(ui.ink);
-                    row.setCheckMarkTintList(new android.content.res.ColorStateList(
+                    if(shuffle){
+                        row.setCheckMarkDrawable(null);
+                        var face=new android.graphics.drawable.StateListDrawable();
+                        face.addState(new int[]{android.R.attr.state_checked},ui.shape(ui.tint,3,ui.accent));
+                        face.addState(new int[0],ui.shape(ui.bg,3,0));
+                        row.setBackground(face);
+                    }else row.setCheckMarkTintList(new android.content.res.ColorStateList(
                             new int[][]{{android.R.attr.state_checked},{}},new int[]{ui.accent,ui.muted}));
                     row.setPaddingRelative(ui.dp(12),ui.dp(8),ui.dp(12),ui.dp(8));
                     row.setMinimumHeight(ui.dp(48));
@@ -68,6 +83,49 @@ final class QueryTagPicker {
         header.setPadding(ui.side,ui.dp(12),ui.side,ui.dp(6));header.setBackgroundColor(ui.bg);
         page.root.addView(header,1);
         search=new EditText(host);search.setHint("搜索标签或别名");ui.searchField(search);header.addView(search);
+        if(shuffle){
+            search.setId(android.R.id.edit);
+            search.setSaveEnabled(false);
+            ((LinearLayout.LayoutParams)search.getLayoutParams()).bottomMargin=ui.dp(8);
+        }else addModes(host,header);
+        LinearLayout filters=ui.row();header.addView(filters);
+        List<String> groups=new ArrayList<>(List.of("全部标签","最近使用","仅看已选"));
+        for(var g:data.tags.groups)groups.add(g.name);
+        group=RuleChoice.catalog(ui,"标签分组",groups.toArray(new String[0]));
+        if(shuffle)group.protectCatalog();
+        filters.addView(group,new LinearLayout.LayoutParams(0,-2,1));
+        ui.action(filters,"清除",()->{selected.clear();render();}).setTextColor(ui.accent);
+        count=ui.text("",13,ui.accent,true);count.setMaxLines(2);count.setEllipsize(TextUtils.TruncateAt.END);
+        count.setPadding(ui.dp(6),ui.dp(5),ui.dp(6),ui.dp(7));
+        count.setOnClickListener(v->{search.setText("");group.setSelection(2);});header.addView(count);
+        list.setOnItemClickListener((p,v,i,id)->{
+            if(shuffle&&(!list.isEnabled()||!active.getAsBoolean()||i<0||i>=visible.size()))return;
+            long tag=visible.get(i);
+            if(list.isItemChecked(i))selected.add(tag);else selected.remove(tag);
+            if(selected.size()>200){selected.remove(tag);list.setItemChecked(i,false);Ui.toast(host,"最多选择 200 个标签");}
+            if(group.getSelectedItemPosition()==2)render();else summary();
+        });
+        group.onChange(index->render());
+        search.addTextChangedListener(new TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int a,int b,int c){}
+            public void onTextChanged(CharSequence s,int a,int b,int c){}
+            public void afterTextChanged(Editable text){queue(150);}
+        });
+        page.confirm.setOnClickListener(v->{
+            if((shuffle&&!page.isShowing())||!active.getAsBoolean()){page.dismiss();return;}
+            if(!allowEmpty&&selected.isEmpty()){Ui.toast(host,"请至少选择一个标签");return;}
+            Map<Long,String> chosen=new LinkedHashMap<>();
+            for(long id:selected)chosen.put(id,names.get(id));
+            done.accept(ops[mode],chosen);page.dismiss();
+        });
+        // The editor owns Dialog.onDismiss and removes its child reference there.
+        page.root.addOnAttachStateChangeListener(new android.view.View.OnAttachStateChangeListener(){
+            public void onViewAttachedToWindow(android.view.View v){}
+            public void onViewDetachedFromWindow(android.view.View v){generation++;main.removeCallbacks(run);}
+        });
+        page.show();render();
+    }
+    private void addModes(Activity host,LinearLayout header){
         SearchWrap modes=new SearchWrap(host);modes.setPadding(0,ui.dp(8),0,ui.dp(8));header.addView(modes);
         Boolean[] last=new Boolean[3];
         Runnable mark=()->{
@@ -89,40 +147,6 @@ final class QueryTagPicker {
         }
         SearchStyle.radioGroup(modes,"标签匹配方式");
         mark.run();
-        LinearLayout filters=ui.row();header.addView(filters);
-        List<String> groups=new ArrayList<>(List.of("全部标签","最近使用","仅看已选"));
-        for(var g:data.tags.groups)groups.add(g.name);
-        group=RuleChoice.catalog(ui,"标签分组",groups.toArray(new String[0]));
-        filters.addView(group,new LinearLayout.LayoutParams(0,-2,1));
-        ui.action(filters,"清除",()->{selected.clear();render();}).setTextColor(ui.accent);
-        count=ui.text("",13,ui.accent,true);count.setMaxLines(2);count.setEllipsize(TextUtils.TruncateAt.END);
-        count.setPadding(ui.dp(6),ui.dp(5),ui.dp(6),ui.dp(7));
-        count.setOnClickListener(v->{search.setText("");group.setSelection(2);});header.addView(count);
-        list.setOnItemClickListener((p,v,i,id)->{
-            long tag=visible.get(i);
-            if(list.isItemChecked(i))selected.add(tag);else selected.remove(tag);
-            if(selected.size()>200){selected.remove(tag);list.setItemChecked(i,false);Ui.toast(host,"最多选择 200 个标签");}
-            if(group.getSelectedItemPosition()==2)render();else summary();
-        });
-        group.onChange(index->render());
-        search.addTextChangedListener(new TextWatcher(){
-            public void beforeTextChanged(CharSequence s,int a,int b,int c){}
-            public void onTextChanged(CharSequence s,int a,int b,int c){}
-            public void afterTextChanged(Editable text){queue(150);}
-        });
-        page.confirm.setOnClickListener(v->{
-            if(!active.getAsBoolean()){page.dismiss();return;}
-            if(!allowEmpty&&selected.isEmpty()){Ui.toast(host,"请至少选择一个标签");return;}
-            Map<Long,String> chosen=new LinkedHashMap<>();
-            for(long id:selected)chosen.put(id,names.get(id));
-            done.accept(ops[mode],chosen);page.dismiss();
-        });
-        // The editor owns Dialog.onDismiss and removes its child reference there.
-        page.root.addOnAttachStateChangeListener(new android.view.View.OnAttachStateChangeListener(){
-            public void onViewAttachedToWindow(android.view.View v){}
-            public void onViewDetachedFromWindow(android.view.View v){generation++;main.removeCallbacks(run);}
-        });
-        page.show();render();
     }
     private void summary(){
         StringJoiner shown=new StringJoiner(" · ");

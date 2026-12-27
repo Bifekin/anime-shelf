@@ -76,9 +76,10 @@ final class RuleChoice extends LinearLayout {
         header.addView(arrow);
         addView(header, new LayoutParams(-1, -2));
         header.setOnClickListener(v -> {
+            if (protectedCatalog && !isAttachedToWindow()) return;
             if (keys != null) expand(!expanded());
             else if (picker == null || !picker.isShowing()) {
-                picker = showCatalog(ui, title, labels, selected, this::setSelection);
+                picker = showCatalog(ui, title, labels, selected, this::setSelection, protectedCatalog);
             }
         });
         describe(false);
@@ -181,11 +182,20 @@ final class RuleChoice extends LinearLayout {
         if (listener != null) listener.accept(index);
     }
 
+    private boolean protectedCatalog;
+    void protectCatalog(){protectedCatalog=true;}
+
     static AlertDialog showCatalog(SearchStyle ui, String title, String[] labels, int selected, IntConsumer apply) {
+        return showCatalog(ui,title,labels,selected,apply,false);
+    }
+
+    private static AlertDialog showCatalog(SearchStyle ui, String title, String[] labels, int selected, IntConsumer apply,
+                                           boolean secure) {
         List<TagUi.Choice> rows = new ArrayList<>(labels.length);
         for (int i = 0; i < labels.length; i++) rows.add(new TagUi.Choice(i, labels[i], ""));
         var chooser = new TagUi.Chooser(ui.a, title, null, rows, List.of((long) selected), false, null,
                 ids -> apply.accept(ids.iterator().next().intValue()), null, null);
+        if(secure)chooser.dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         chooser.showCompact(ui);
         return chooser.dialog;
     }

@@ -228,7 +228,7 @@ final class ShuffleViewer {
             if(!valid.getAsBoolean())return;
             editor=null;
             editorSerial++;
-            if(!next.equals(settingsOfPage()))restart(next);
+            if(!next.sameFilter(settingsOfPage()))restart(next);
             else host.resetShuffleTimer();
         },()->{
             if(serial!=editorSerial)return;
@@ -368,7 +368,8 @@ final class ShuffleViewer {
                         resumePage();
                     }else if(fresh&&old!=null){
                         state.retry=null;
-                        Ui.toast(host,"所选范围已变化，请重新选择");
+                        Ui.toast(host,problem instanceof ShuffleScope.TooComplex?problem.getMessage():
+                                "所选范围已变化，请重新选择");
                         resumePage();
                     }else if(problem instanceof IllegalArgumentException){
                         conceal();

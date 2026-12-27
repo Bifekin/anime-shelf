@@ -158,6 +158,37 @@ public class ShufflePanelTest {
         return dialog;
     }
 
+    @Test public void eachRatingIsIndependentAndClearingTheLastRestoresUnrestricted(){
+        try(var host=Robolectric.buildActivity(Host.class).setup()){
+            var session=sample(host.get(),new LibraryQuery(),"全部媒体",0);
+            var dialog=open(host.get(),session,"");
+            var accept=choice(dialog,"应用并重排");
+            var ratings=List.of("未评级","1 星","2 星","3 星","4 星","5 星");
+            for(String name:ratings){
+                var chip=(android.widget.CheckBox)choice(dialog,name);
+                assertFalse(chip.isChecked());
+                chip.performClick();
+                assertTrue(chip.isChecked());
+                assertTrue(chip.isSelected());
+                assertTrue(accept.isEnabled());
+                chip.performClick();
+                assertFalse(chip.isChecked());
+                assertFalse(chip.isSelected());
+                assertFalse(accept.isEnabled());
+            }
+            for(String name:ratings)choice(dialog,name).performClick();
+            assertFalse(accept.isEnabled());
+            for(String name:ratings)assertFalse(choice(dialog,name).isSelected());
+            choice(dialog,"未评级").performClick();
+            choice(dialog,"5 星").performClick();
+            assertTrue(choice(dialog,"未评级").isSelected());
+            assertFalse(choice(dialog,"4 星").isSelected());
+            accept.performClick();
+            assertEquals(List.of(new ShuffleSettings(ShuffleScope.NONE,
+                    new ShuffleSession.Options(false,1|(1<<5),false))),submissions);
+        }
+    }
+
     @Test public void draftAndCancelNeverRestartAndConfirmDispatchesOnce() throws Exception {
         try(var host=Robolectric.buildActivity(Host.class).setup()){
             var a=host.get();
@@ -172,7 +203,8 @@ public class ShufflePanelTest {
             apply.performClick();
             assertTrue(dialog.isShowing());
             choice(dialog,"只看收藏").performClick();
-            choice(dialog,"4 星及以上").performClick();
+            choice(dialog,"4 星").performClick();
+            choice(dialog,"5 星").performClick();
             choice(dialog,"每张独立").performClick();
             assertTrue(submissions.isEmpty());
             assertFalse(choice(dialog,"每叠一张").isSelected());
@@ -187,13 +219,14 @@ public class ShufflePanelTest {
 
             dialog=open(a,s,"");
             choice(dialog,"只看收藏").performClick();
-            choice(dialog,"4 星及以上").performClick();
+            choice(dialog,"4 星").performClick();
+            choice(dialog,"5 星").performClick();
             choice(dialog,"每张独立").performClick();
             apply=choice(dialog,"应用并重排");
             apply.performClick();
             apply.performClick();
             SettingsLayoutTest.settle();
-            assertEquals(List.of(new ShuffleSettings(ShuffleScope.NONE,new ShuffleSession.Options(true,4,true))),submissions);
+            assertEquals(List.of(new ShuffleSettings(ShuffleScope.NONE,new ShuffleSession.Options(true,(1<<4)|(1<<5),true))),submissions);
             assertEquals(1,dismissed);
         }
     }
@@ -203,13 +236,13 @@ public class ShufflePanelTest {
         try(var host=Robolectric.buildActivity(Host.class).setup()){
             var q=new LibraryQuery();
             q.filter="favorites";
-            var s=sample(host.get(),q,"收藏夹 · 文件名含「夏日花火大会的最后一天」",5);
+            var s=sample(host.get(),q,"收藏夹 · 文件名含「夏日花火大会的最后一天」",1<<5);
             var dialog=open(host.get(),s,"");
             draw(dialog.getWindow().getDecorView(),"favorites-narrow",320,580);
             assertFalse(choice(dialog,"只看收藏").isEnabled());
             assertTrue(choice(dialog,"只看收藏").isSelected());
             assertNotNull(choice(dialog,"收藏夹限定"));
-            var mid=choice(dialog,"4 星及以上");
+            var mid=choice(dialog,"4 星");
             var high=choice(dialog,"5 星");
             assertTrue(mid.getRight()<=high.getLeft()||mid.getBottom()<=high.getTop());
             var source=choice(dialog,s.label);
@@ -229,14 +262,17 @@ public class ShufflePanelTest {
         try(var host=Robolectric.buildActivity(Host.class).setup()){
             var q=new LibraryQuery();
             q.mode="stack";q.id=7;
-            var s=sample(host.get(),q,"版本组 · 海辺の二人",4);
+            var s=sample(host.get(),q,"版本组 · 海辺の二人",(1<<4)|(1<<5));
             var dialog=open(host.get(),s,"");
             draw(dialog.getWindow().getDecorView(),"stack-wide",560,560);
             assertFalse(choice(dialog,"每张独立").isEnabled());
             assertTrue(choice(dialog,"每张独立").isSelected());
             assertNotNull(choice(dialog,"单叠限定"));
             choice(dialog,"5 星").performClick();
-            choice(dialog,"4 星及以上").performClick();
+            assertTrue(choice(dialog,"4 星").isSelected());
+            assertFalse(choice(dialog,"5 星").isSelected());
+            assertTrue(choice(dialog,"应用并重排").isEnabled());
+            choice(dialog,"5 星").performClick();
             assertFalse(choice(dialog,"应用并重排").isEnabled());
             choice(dialog,"重置").performClick();
             assertTrue(choice(dialog,"每张独立").isSelected());
@@ -249,7 +285,7 @@ public class ShufflePanelTest {
 
     @Test public void missingScopeRequiresExplicitRemovalAndLateApplyCannotReplaceAnotherRound(){
         try(var host=Robolectric.buildActivity(Host.class).setup()){
-            var s=sample(host.get(),new LibraryQuery(),"全部媒体",5);
+            var s=sample(host.get(),new LibraryQuery(),"全部媒体",1<<5);
             var dialog=open(host.get(),s,"标签已失效，其他条件已保留");
             var apply=choice(dialog,"应用并重排");
             assertFalse(apply.isEnabled());
@@ -258,7 +294,7 @@ public class ShufflePanelTest {
             choice(dialog,"清除失效项").performClick();
             assertTrue(apply.isEnabled());
             apply.performClick();
-            assertEquals(List.of(new ShuffleSettings(ShuffleScope.NONE,new ShuffleSession.Options(true,5,false))),submissions);
+            assertEquals(List.of(new ShuffleSettings(ShuffleScope.NONE,new ShuffleSession.Options(true,1<<5,false))),submissions);
             dialog=open(host.get(),s,ShuffleScopePanel.UNREADABLE);
             apply=choice(dialog,"应用并重排");
             assertFalse(apply.isEnabled());
