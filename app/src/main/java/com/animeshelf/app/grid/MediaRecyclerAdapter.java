@@ -113,10 +113,12 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     private static final class EntryDiffCallback extends DiffUtil.Callback {
         private final List<Entry> oldList;
         private final List<Entry> newList;
+        private final JustifiedRows gallery;
 
-        EntryDiffCallback(List<Entry> oldList, List<Entry> newList) {
+        EntryDiffCallback(List<Entry> oldList, List<Entry> newList, JustifiedRows gallery) {
             this.oldList = oldList;
             this.newList = newList;
+            this.gallery = gallery;
         }
 
         @Override
@@ -136,15 +138,16 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
 
         @Override
         public boolean areContentsTheSame(int oldItemPosition, int newItemPosition) {
-            return areEntriesSameContent(oldList.get(oldItemPosition), newList.get(newItemPosition));
+            Entry next = newList.get(newItemPosition);
+            return areEntriesSameContent(oldList.get(oldItemPosition), next)
+                    && (!next.isMedia() || gallery == null || !gallery.changed(oldItemPosition, newItemPosition));
         }
 
         @Override
         public Object getChangePayload(int oldItemPosition, int newItemPosition) {
             Entry old=oldList.get(oldItemPosition),next=newList.get(newItemPosition);
-            if(isBadgeOnlyChange(old,next))return PAYLOAD_BADGES;
-            if(old.isMedia()&&next.isMedia()&&sameMediaPresentation(old,next)&&old.mediaIndex!=next.mediaIndex)
-                return PAYLOAD_POSITION;
+            if(old.isMedia() && next.isMedia() && sameMediaPresentation(old,next))
+                return slidePayload(old, next, gallery, oldItemPosition, newItemPosition);
             return null;
         }
     }
@@ -422,12 +425,10 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             return;
         }
         lastSubmitFastPath = false;
-        DiffUtil.DiffResult diff = DiffUtil.calculateDiff(new EntryDiffCallback(old, updated), true);
         updateRows(old, updated);
+        DiffUtil.DiffResult diff = DiffUtil.calculateDiff(new EntryDiffCallback(old, updated, gallery), true);
         this.entries = updated;
         diff.dispatchUpdatesTo(this);
-        // Moved neighbours can have new geometry even if their own metadata is unchanged.
-        if (gallery != null) notifyItemRangeChanged(0, updated.size(), PAYLOAD_DISPLAY);
     }
 
     /**
@@ -457,7 +458,12 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         }
         int from = gallery != null && newSize > oldSize ? gallery.append(updated) : oldSize;
         this.entries = updated;
-        if (from < oldSize) notifyItemRangeChanged(from, oldSize - from, PAYLOAD_DISPLAY);
+        for (int i = from; i < oldSize; ) {
+            if (!gallery.changed(i, i)) { i++; continue; }
+            int first = i++;
+            while (i < oldSize && gallery.changed(i, i)) i++;
+            notifyItemRangeChanged(first, i - first, PAYLOAD_DISPLAY);
+        }
         if (changedHeaders != null) {
             for (int pos : changedHeaders) {
                 notifyItemChanged(pos);
@@ -521,21 +527,17 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         }else notifyItemRangeRemoved(0,oldStart);
         if(tail<updated.size())notifyItemRangeInserted(tail,updated.size()-tail);
 
-        if (gallery != null) {
-            // All retained positions shifted. Also refresh the two boundary rows if they changed.
-            if (overlap > 0) notifyItemRangeChanged(newStart, overlap, PAYLOAD_DISPLAY);
-            for (int i = newStart; i < tail; i++) {
-                Entry e = updated.get(i);
-                if (e.header && !areEntriesSameContent(old.get(oldStart + i - newStart), e)) notifyItemChanged(i);
-            }
-            return true;
-        }
         int pos=newStart;
         while(pos<tail){
-            Object payload=slidePayload(old.get(oldStart+pos-newStart),updated.get(pos));
+            int source=oldStart+pos-newStart;
+            Object payload=slidePayload(old.get(source),updated.get(pos),gallery,source,pos);
             if(payload==null){pos++;continue;}
             int end=pos+1;
-            while(end<tail&&slidePayload(old.get(oldStart+end-newStart),updated.get(end))==payload)end++;
+            while(end<tail){
+                int previous=oldStart+end-newStart;
+                if(slidePayload(old.get(previous),updated.get(end),gallery,previous,end)!=payload)break;
+                end++;
+            }
             if(payload==HEADER_CHANGE)notifyItemRangeChanged(pos,end-pos);
             else notifyItemRangeChanged(pos,end-pos,payload);
             pos=end;
@@ -545,8 +547,10 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
 
     private static final Object HEADER_CHANGE=new Object();
 
-    private static Object slidePayload(Entry old,Entry next){
+    private static Object slidePayload(Entry old, Entry next, JustifiedRows gallery, int from, int to){
         if(next.header)return areEntriesSameContent(old,next)?null:HEADER_CHANGE;
+        // Moving to another row alone does not change the caption, badges or selection.
+        if(gallery!=null && gallery.changed(from,to))return PAYLOAD_DISPLAY;
         if(!sameBadges(old.media,next.media))return PAYLOAD_BADGES;
         return old.mediaIndex==next.mediaIndex?null:PAYLOAD_POSITION;
     }

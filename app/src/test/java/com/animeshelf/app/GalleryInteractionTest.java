@@ -6,6 +6,7 @@ import android.graphics.drawable.BitmapDrawable;
 import android.os.*;
 import android.view.*;
 import android.widget.*;
+import androidx.recyclerview.widget.RecyclerView;
 import com.animeshelf.app.grid.MediaRecyclerAdapter;
 import com.animeshelf.app.grid.MediaRecyclerView;
 import org.junit.*;
@@ -160,6 +161,119 @@ public class GalleryInteractionTest {
                     assertTrue(pager.firstVisibleIndex()<=at&&pager.absolutePosition(grid.lastMediaPosition())>=at);
                 }
             }
+        }
+    }
+
+    @Test @Config(sdk=34,qualifiers="w400dp-h850dp-mdpi")
+    public void adjacentWindowsKeepFlingsAndNeverReplaceAPendingJump()throws Exception{
+        new ActivitySmokeTest().setup();
+        try(var host=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=host.get();
+            new MediaPresentation("grid",3,false,false,2,false).save(activity);
+            AppDatabase.get(activity).getWritableDatabase().execSQL(
+                    "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<2400)"
+                    +" INSERT INTO media(uri,name,date_modified,offline)"
+                    +" SELECT 'content://fling/'||n,'image'||n,n,0 FROM seq");
+            var grid=new MediaRecyclerView(activity);
+            var data=new MediaAdapter(activity);
+            grid.setMediaAdapter(data);
+            grid.setItemAnimator(null);
+            activity.setContentView(grid,new ViewGroup.LayoutParams(360,720));
+            host.visible();
+            try(var pager=new PagedGrid(activity,grid,data,count->{})){
+                var query=new LibraryQuery();
+                query.grouping="none";
+                var fixture=new MediaBrowseTest();
+                pager.load(query);
+                fixture.drain(pager);
+                layout(grid,360,720);
+                for(boolean before:new boolean[]{false,false,false,false,false,true,true}){
+                    int start=pager.absolutePosition(0),end=pager.absolutePosition(data.getCount()-1);
+                    var gate=new CountDownLatch(1);
+                    pager.worker.submit(()->gate.await(10,TimeUnit.SECONDS));
+                    long[] anchor;
+                    try{
+                        grid.setSelectionFromTop(before?24:data.getCount()-36,0);
+                        layout(grid,360,720);
+                        anchor=grid.scrollAnchor();
+                        pager.onMediaScroll(grid.firstVisibleAdapterPosition(),grid.getChildCount(),
+                                grid.recyclerAdapter().getItemCount());
+                        assertTrue(grid.fling(0,before?-1600:1600));
+                        // Robolectric can dispatch animation frames while draining the main
+                        // looper. Hold only the next physics tick, leaving the real fling and
+                        // its state intact, so a page callback can be tested in isolation.
+                        Runnable frame=org.robolectric.util.ReflectionHelpers.getField(grid,"mViewFlinger");
+                        grid.removeCallbacks(frame);
+                        assertEquals(RecyclerView.SCROLL_STATE_SETTLING,grid.getScrollState());
+                    }finally{gate.countDown();}
+                    fixture.drain(pager);
+                    if(before)assertTrue(pager.absolutePosition(0)<start);
+                    else assertTrue(pager.absolutePosition(data.getCount()-1)>end);
+                    assertEquals("start="+start+" before="+before,RecyclerView.SCROLL_STATE_SETTLING,grid.getScrollState());
+                    layout(grid,360,720);
+                    assertArrayEquals(anchor,grid.scrollAnchor());
+                    assertEquals(RecyclerView.SCROLL_STATE_SETTLING,grid.getScrollState());
+                    // Negative control: explicitly restoring the same position still stops it.
+                    grid.restoreAnchor(anchor);
+                    assertEquals(RecyclerView.SCROLL_STATE_IDLE,grid.getScrollState());
+                    layout(grid,360,720);
+                }
+
+                // An adjacent read finishes between an explicit in-window jump and its layout.
+                var gate=new CountDownLatch(1);
+                pager.worker.submit(()->gate.await(10,TimeUnit.SECONDS));
+                int destination=pager.absolutePosition(201);
+                int start=pager.absolutePosition(0);
+                try{
+                    grid.setSelectionFromTop(data.getCount()-36,0);
+                    layout(grid,360,720);
+                    pager.onMediaScroll(grid.firstVisibleAdapterPosition(),grid.getChildCount(),
+                            grid.recyclerAdapter().getItemCount());
+                    assertTrue(grid.fling(0,1600));
+                    pager.seek(destination);
+                    assertEquals(RecyclerView.SCROLL_STATE_IDLE,grid.getScrollState());
+                    grid.suppressLayout(true);
+                }finally{gate.countDown();}
+                try{
+                    fixture.drain(pager);
+                    assertEquals(start,pager.absolutePosition(0));
+                }finally{grid.suppressLayout(false);}
+                layout(grid,360,720);
+                assertEquals(destination,pager.firstVisibleIndex());
+            }
+        }
+    }
+
+    @Test @Config(sdk=34) public void repeatedScrollCallbacksSampleOncePerDrawAndHonorLastIdleDeadline(){
+        try(var host=Robolectric.buildActivity(Activity.class).setup()){
+            var grid=new MediaRecyclerView(host.get());
+            host.get().setContentView(grid,new ViewGroup.LayoutParams(360,720));
+            host.visible();
+            layout(grid,360,720);
+            class Target implements MediaFastScroll.Target {
+                int samples;
+                public int totalItems(){return 2400;}
+                public int loadedItems(){return 240;}
+                public int firstVisibleIndex(){return 1200;}
+                public float scrollFraction(){samples++;return .5f;}
+                public int seek(int index){return index;}
+                public boolean waitingForSeek(){return false;}
+                public void cancelPendingSeek(){}
+                public String label(int position){return "";}
+            }
+            var target=new Target();
+            var bar=new MediaFastScroll(grid,target);
+            var loop=Shadows.shadowOf(Looper.getMainLooper());
+            bar.scrolled();
+            loop.idleFor(1000,TimeUnit.MILLISECONDS);
+            target.samples=0;
+            for(int i=0;i<32;i++){bar.scrolled();bar.syncPosition();}
+            bar.draw(new android.graphics.Canvas());
+            assertEquals(1,target.samples);
+            loop.idleFor(1000,TimeUnit.MILLISECONDS);
+            assertEquals(MediaFastScroll.STATE_AWOKEN,bar.state());
+            loop.idleFor(650,TimeUnit.MILLISECONDS);
+            assertEquals(MediaFastScroll.STATE_RESTING,bar.state());
         }
     }
 

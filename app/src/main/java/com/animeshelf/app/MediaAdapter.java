@@ -43,16 +43,27 @@ public class MediaAdapter extends BaseAdapter {
             pendingAsyncFade=expectAsync;
         }
 
+        private boolean scrolling(){
+            if(!(getParent() instanceof View tile))return false;
+            // Info rows wrap the same thumbnail tile in an extra FrameLayout.
+            var host=tile.getParent();
+            if(host instanceof MediaInfoRow row)host=row.getParent();
+            if(!(host instanceof androidx.recyclerview.widget.RecyclerView grid))return false;
+            if(grid.getScrollState()!=androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE)return true;
+            if(grid instanceof com.animeshelf.app.grid.MediaRecyclerView media){
+                var thumb=media.touchOverlay();
+                return thumb!=null&&(thumb.isDragging()||thumb.isSeeking());
+            }
+            return false;
+        }
+
         @Override
         public void setImageBitmap(Bitmap bm){
             super.setImageBitmap(bm);
             if(pendingAsyncFade&&bm!=null){
                 pendingAsyncFade=false;
                 cancelFade();
-                boolean scrolling=getParent() instanceof View tile
-                        && tile.getParent() instanceof androidx.recyclerview.widget.RecyclerView grid
-                        && grid.getScrollState()!=androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE;
-                if(isAttachedToWindow()&&!scrolling&&android.animation.ValueAnimator.areAnimatorsEnabled()){
+                if(isAttachedToWindow()&&!scrolling()&&android.animation.ValueAnimator.areAnimatorsEnabled()){
                     setAlpha(0f);
                     fadeAnimator=ObjectAnimator.ofFloat(this,View.ALPHA,0f,1f);
                     fadeAnimator.setDuration(ASYNC_FADE_MS);
@@ -285,7 +296,6 @@ public class MediaAdapter extends BaseAdapter {
         v.setContentDescription(item.name);
         ImageView image = holder.image;
         ThumbnailPress.reset(image);
-        image.animate().cancel();
         image.setAlpha(1f);
         ImageView.ScaleType targetScale = fitCenter ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP;
         if (image.getScaleType() != targetScale) image.setScaleType(targetScale);

@@ -374,15 +374,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
             @Override public void onScrollStateChanged(@NonNull RecyclerView view,int state){
                 if(state==RecyclerView.SCROLL_STATE_IDLE){
                     scrollSettled.run();
-                    int first=grid.firstVisibleAdapterPosition();
-                    int last=grid.lastVisibleAdapterPosition();
-                    int visible=first>=0&&last>=first?(last-first+1):0;
-                    if(visible>0&&!closed&&initialized&&!fastScroll.dragging()&&!busy&&pendingSeek<0){
-                        int count=grid.recyclerAdapter().getItemCount();
-                        int threshold=adjacentThreshold();
-                        if(first<threshold&&windowStart>0)requestAdjacent(true);
-                        else if(first+visible>=count-threshold&&windowEnd<total)requestAdjacent(false);
-                    }
+                    checkVisibleEdges();
                 }
             }
             @Override public void onScrolled(@NonNull RecyclerView view,int dx,int dy){
@@ -400,6 +392,28 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         // Keep roughly a screen and two rows in reserve, without overlapping both page edges.
         return Math.max(24,Math.min(PAGE/2,grid.estimatedScreenItems()+2*grid.estimatedColumns()));
     }
+
+    private void checkVisibleEdges(){
+        if(closed||!initialized||busy||pendingSeek>=0||fastScroll.dragging())return;
+        int first=grid.firstVisibleAdapterPosition(),last=grid.lastVisibleAdapterPosition();
+        if(first<0||last<first)return;
+        checkEdges(first,last+1,grid.recyclerAdapter().getItemCount());
+    }
+
+    private void checkEdges(int first,int end,int count){
+        int threshold=adjacentThreshold();
+        if(first<threshold&&windowStart>0)requestAdjacent(true);
+        else if(end>=count-threshold&&windowEnd<total)requestAdjacent(false);
+    }
+
+    // An explicit jump inside the loaded window takes effect on the next layout. An older
+    // adjacent read must not restore the still-visible row over that destination.
+    private final android.view.View.OnLayoutChangeListener recheckEdges=new android.view.View.OnLayoutChangeListener(){
+        @Override public void onLayoutChange(android.view.View view,int l,int t,int r,int b,int ol,int ot,int or,int ob){
+            view.removeOnLayoutChangeListener(this);
+            if(!grid.isSmoothScrolling())checkVisibleEdges();
+        }
+    };
 
     void onMediaScroll(int first,int visible,int count){
         onMediaScroll(first,visible,count,true);
@@ -431,9 +445,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
             }
         }
         if(busy||pendingSeek>=0||grid.isSmoothScrolling())return;
-        int threshold=adjacentThreshold();
-        if(first<threshold&&windowStart>0)requestAdjacent(true);
-        else if(first+visible>=count-threshold&&windowEnd<total)requestAdjacent(false);
+        checkEdges(first,first+visible,count);
     }
 
     private String similarRun="";
@@ -515,6 +527,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     private android.os.CancellationSignal searchSignal;
 
     void cancelSearch(){
+        grid.removeOnLayoutChangeListener(recheckEdges);
         firstSearchRevision=null;
         ++generation;
         if(searchSignal!=null)searchSignal.cancel();
@@ -867,7 +880,6 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
 
     private void installAutoWindow(List<Models.MediaItem> window,Map<Long,List<Models.MediaItem>> members,boolean replace){
         applyInlineWindow(window,members,replace);
-        grid.setInlineWindow(window,expandedMembers,windowStart==0);
         installWindow(window);
     }
 
@@ -883,13 +895,12 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
 
     private void installWindow(List<Models.MediaItem> window){
         baseWindow=window;
-        if(expandedStacks.isEmpty()){
-            grid.setInlineStacks(null,Map.of());
-            adapter.replaceWindow(window);
-        }else{
-            grid.setInlineStacks(window,expandedMembers);
-            adapter.replaceWindow(inlineItems(window));
-        }
+        lastPrefetchStart=lastPrefetchEnd=-1;
+        // Stage prefix visibility with the new rows. Publishing the old rows first would
+        // rebind the grid twice when crossing the first window boundary.
+        boolean folded=expandedStacks.isEmpty();
+        grid.setInlineWindow(folded?null:window,folded?Map.of():expandedMembers,windowStart==0);
+        adapter.replaceWindow(folded?window:inlineItems(window));
     }
 
     private record WindowSlice(int start,int end) {}
@@ -958,6 +969,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     }
 
     private void reload(LibraryQuery source,Position position,int interruptRetries,boolean allowPreview){
+        grid.removeOnLayoutChangeListener(recheckEdges);
         final boolean measuring="benchmark".equals(BuildConfig.BUILD_TYPE);
         final long started=measuring?android.os.SystemClock.elapsedRealtimeNanos():0L;
         int token=++generation;
@@ -1575,6 +1587,11 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
                         requestSeek();
                         return;
                     }
+                    if(!seeking&&(grid.hasPendingPosition()||grid.isSmoothScrolling())){
+                        busy=false;
+                        if(grid.hasPendingPosition())grid.addOnLayoutChangeListener(recheckEdges);
+                        return;
+                    }
                     if(!complete){
                         Position anchor=pendingSeek>=0?positionAt(pendingSeek,0):position();
                         reload(spec,anchor);
@@ -1591,10 +1608,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
                             grid.recyclerAdapter().replaceNextWindow();
                         }
                         if(inlineExpandAll)installAutoWindow(page,members,true);
-                        else{
-                            grid.setInlineWindow(null,Map.of(),pageStart==0);
-                            installWindow(page);
-                        }
+                        else installWindow(page);
                         if(smooth)smoothMoveTo(destination,from);
                         else{
                             moveTo(destination);
@@ -1682,9 +1696,10 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
             windowStart+=trim;
             windowEnd=end;
         }
-        grid.setFirstWindow(windowStart==0);
         installWindow(loaded);
-        grid.restoreAnchor(anchor);
+        // Natural paging changes local indices, not the user's scroll intent. Keep the
+        // current pixel offset without cancelling RecyclerView's active fling.
+        grid.restoreWindowAnchor(anchor);
     }
 
     @Override public int totalItems(){return total;}
@@ -1992,6 +2007,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         grid.setInlineStacks(null,Map.of());
         fastScroll.reset();
         grid.removeOnScrollListener(scrollListener);
+        grid.removeOnLayoutChangeListener(recheckEdges);
         if(grid.touchOverlay()==fastScroll)grid.setTouchOverlay(null);
         if(grid.pagedHost()==this){grid.setPagedHost(null);grid.setSectionFallbackProvider(null);adapter.selectionOrder=null;}
         worker.shutdownNow();

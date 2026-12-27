@@ -99,11 +99,8 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
 
     private final Runnable move = () -> { scheduled = false; seek(false); };
     private final Runnable hold = this::arm;
-    private final Runnable idleCollapse = () -> {
-        if (!armed && activePointer == -1 && state == STATE_AWOKEN) {
-            setState(STATE_RESTING);
-        }
-    };
+    private long collapseDeadline;
+    private final Runnable idleCollapse = this::collapseWhenIdle;
 
     MediaFastScroll(MediaRecyclerView grid, Target pager) {
         this.grid = grid;
@@ -305,10 +302,28 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     }
 
     private void scheduleIdleCollapse() {
-        grid.removeCallbacks(idleCollapse);
-        if (state == STATE_AWOKEN && !armed && activePointer == -1) {
-            grid.postDelayed(idleCollapse, IDLE_COLLAPSE_MS);
+        if (state != STATE_AWOKEN || armed || activePointer != -1) return;
+        // Keep one timer throughout a fling. Refresh its deadline without walking and
+        // modifying the main MessageQueue on every scroll event.
+        boolean pending = collapseDeadline != 0;
+        collapseDeadline = SystemClock.uptimeMillis() + IDLE_COLLAPSE_MS;
+        if (!pending) grid.postDelayed(idleCollapse, IDLE_COLLAPSE_MS);
+    }
+
+    private void collapseWhenIdle() {
+        long remaining = collapseDeadline - SystemClock.uptimeMillis();
+        if (remaining > 0) {
+            grid.postDelayed(idleCollapse, remaining);
+            return;
         }
+        collapseDeadline = 0;
+        if (!armed && activePointer == -1 && state == STATE_AWOKEN) setState(STATE_RESTING);
+    }
+
+    private void cancelIdleCollapse() {
+        if (collapseDeadline == 0) return;
+        collapseDeadline = 0;
+        grid.removeCallbacks(idleCollapse);
     }
 
     private void updateGestureExclusion() {
@@ -319,10 +334,14 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
             }
             return;
         }
+        updateGestureExclusion(handleTop());
+    }
+
+    private void updateGestureExclusion(float topPosition) {
         int w = grid.getWidth();
         int h = grid.getHeight();
         if (w <= 0 || h <= 0) return;
-        int topPx = Math.round(handleTop());
+        int topPx = Math.round(topPosition);
         int bucket = topPx / exclusionThrottleStep;
         if (lastExclusionState == state && lastExclusionBucket == bucket) {
             return;
@@ -377,7 +396,7 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
             pager.cancelPendingSeek();
             grid.stopScroll();
             pressed = MotionEvent.obtain(event);
-            grid.removeCallbacks(idleCollapse);
+            cancelIdleCollapse();
             grid.postDelayed(hold, FAST_SCROLL_ARM_MS);
             if (grid.getParent() != null) grid.getParent().requestDisallowInterceptTouchEvent(true);
             grid.invalidate();
@@ -438,7 +457,7 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
         if (activePointer == -1 || !visible()) { reset(); return; }
         armed = true;
         grid.beginFastScroll();
-        grid.removeCallbacks(idleCollapse);
+        cancelIdleCollapse();
         setState(STATE_DRAGGING);
         preview = resolvePreview(pager.firstVisibleIndex(), false);
         fadingOut = false;
@@ -503,28 +522,19 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     }
 
     void scrolled() {
-        if (dragging()) {
-            if (!scheduled && !pager.waitingForSeek()) {
-                preview = resolvePreview(pager.firstVisibleIndex(), false);
-            }
-            updateGestureExclusion();
-            grid.invalidate();
-            return;
-        }
-        if (visible()) {
-            setState(STATE_AWOKEN);
+        if (!dragging() && (state == STATE_AWOKEN || visible())) {
+            if (state != STATE_AWOKEN) setState(STATE_AWOKEN);
             scheduleIdleCollapse();
-        } else {
-            updateGestureExclusion();
         }
-        grid.invalidate();
+        syncPosition();
     }
 
     void syncPosition() {
         if (dragging() && !scheduled && !pager.waitingForSeek()) {
             preview = resolvePreview(pager.firstVisibleIndex(), false);
         }
-        updateGestureExclusion();
+        // draw() samples the final viewport once, even if multiple scroll/layout
+        // callbacks run in this frame. Direct pointer input still updates immediately.
         grid.invalidate();
     }
 
@@ -561,7 +571,7 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     void reset() {
         grid.removeCallbacks(move);
         grid.removeCallbacks(hold);
-        grid.removeCallbacks(idleCollapse);
+        cancelIdleCollapse();
         scheduled = false;
         settling = false;
         if (activePointer != -1 && grid.getParent() != null) grid.getParent().requestDisallowInterceptTouchEvent(false);
@@ -635,10 +645,11 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
             return;
         }
         stepVisualState();
-        updateGestureExclusion();
+        float topPosition = handleTop();
+        if (state != STATE_RESTING) updateGestureExclusion(topPosition);
 
         float right = grid.getWidth() - curMarginRight;
-        float anchorCenter = handleTop() + handleHeight * 0.5f;
+        float anchorCenter = topPosition + handleHeight * 0.5f;
         float drawTop = Math.max(trackInset, Math.min(grid.getHeight() - trackInset - curHeight, anchorCenter - curHeight * 0.5f));
         float radius = curWidth * 0.5f;
 

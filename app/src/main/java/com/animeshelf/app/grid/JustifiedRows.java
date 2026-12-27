@@ -17,6 +17,8 @@ final class JustifiedRows extends GridLayoutManager.SpanSizeLookup {
     final int width, gap, target;
     private final int minimum;
     private int[] x = {}, w = {}, h = {}, group = {};
+    private int[] previous = {};
+    private int previousStart;
     private int size, groups, media, widest;
     private long occupied;
     private int planned;
@@ -57,6 +59,25 @@ final class JustifiedRows extends GridLayoutManager.SpanSizeLookup {
     int widestRow() { return Math.max(1, widest); }
     int plannedItems() { return planned; }
 
+    // The old window is overwritten in place. Preserve only the measurements required
+    // for rebinding, not media references or a second layout. Appends touch one row.
+    private void remember(int from) {
+        previousStart = from;
+        int count = (size - from) * 3;
+        if (previous.length < count) previous = new int[count];
+        for (int i = from, k = 0; i < size; i++) {
+            previous[k++] = w[i];
+            previous[k++] = h[i];
+            previous[k++] = endInset(i);
+        }
+    }
+
+    boolean changed(int oldPosition, int position) {
+        int k = (oldPosition - previousStart) * 3;
+        return previous[k] != w[position] || previous[k + 1] != h[position]
+                || previous[k + 2] != endInset(position);
+    }
+
     int start(int p) {
         while (p > 0 && x[p] != 0) p--;
         return p;
@@ -77,6 +98,7 @@ final class JustifiedRows extends GridLayoutManager.SpanSizeLookup {
             groups--;
         }
         planned = 0;
+        remember(from);
         reserve(next.size());
         size = next.size();
         layout(next, from, size);
@@ -89,6 +111,7 @@ final class JustifiedRows extends GridLayoutManager.SpanSizeLookup {
      * group change, or changed dimensions end reuse at a safe row boundary.
      */
     void replace(List<Entry> old, List<Entry> next) {
+        if (!old.isEmpty() && !next.isEmpty()) remember(0);
         int a = firstMedia(old), b = firstMedia(next), keep = 0;
         if (size == old.size() && a < size && b < next.size()) {
             long first = next.get(b).media.id;

@@ -100,9 +100,19 @@ public class JustifiedRowsTest {
             var next=window(start,960);
             int oldPos=600-(int)previous.get(0).media.id+1;
             int width=rows.itemWidth(oldPos),height=rows.itemHeight(oldPos),x=rows.getSpanIndex(oldPos,393);
+            int oldStart=(int)previous.get(0).media.id-1;
+            var oldGeometry=new ArrayList<List<Integer>>();
+            for(int p=0;p<previous.size();p++) {
+                oldGeometry.add(List.of(rows.itemWidth(p),rows.itemHeight(p),rows.endInset(p)));
+            }
             rows.replace(previous,next);
             assertTrue(rows.plannedItems()<280);
             verify(rows,next);
+            for(int id=Math.max(start,oldStart);id<Math.min(start,oldStart)+960;id++) {
+                int oldIndex=id-oldStart, newIndex=id-start;
+                var geometry=List.of(rows.itemWidth(newIndex),rows.itemHeight(newIndex),rows.endInset(newIndex));
+                assertEquals(!oldGeometry.get(oldIndex).equals(geometry),rows.changed(oldIndex,newIndex));
+            }
             assertEquals(width,rows.itemWidth(600-start));
             assertEquals(height,rows.itemHeight(600-start));
             assertEquals(x,rows.getSpanIndex(600-start,393));

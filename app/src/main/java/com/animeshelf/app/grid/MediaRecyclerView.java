@@ -165,6 +165,8 @@ public final class MediaRecyclerView extends RecyclerView {
 
     private float pinchAccumulator = 1f;
     private boolean pinching;
+    private boolean pinchCaptured;
+    private boolean fingerRelease;
     private long pinchId;
     private float pinchFraction, pinchFocusY;
     private int lastPrefetchStart = -1;
@@ -186,7 +188,7 @@ public final class MediaRecyclerView extends RecyclerView {
 
     private boolean readyForDetails() {
         return adaptiveThumbnails && !isInfoList() && isAttachedToWindow() && isShown() && hasWindowFocus()
-                && getWindowVisibility() == VISIBLE && !pinching && !dragSelecting
+                && getWindowVisibility() == VISIBLE && !pinching && !pinchCaptured && !dragSelecting
                 && (dragSelectHandler == null || !dragSelectHandler.isActive())
                 && (touchOverlay == null || (!touchOverlay.isDragging() && !touchOverlay.isSeeking()))
                 && getScrollState() == SCROLL_STATE_IDLE;
@@ -1010,6 +1012,9 @@ public final class MediaRecyclerView extends RecyclerView {
         }
     }
 
+    /** True until the requested position has participated in layout. A stale edge read must yield. */
+    public boolean hasPendingPosition() { return pendingPosition; }
+
     public void setSelectionFromTop(int position, int offset) {
         if (position < 0 || position >= recyclerAdapter.getItemCount()) return;
         stopScroll();
@@ -1305,10 +1310,48 @@ public final class MediaRecyclerView extends RecyclerView {
         return holder != null && pressedGroup.equals(holder.groupKey) ? holder : null;
     }
 
+    // Keep the platform's drag threshold, velocity tracker, scroller and nested-fling handling.
+    // Ramp the small gain in and out so crossing a speed boundary never shortens a faster fling.
+    static int releaseSpeed(int velocity, float density, int min, int max) {
+        float speed = Math.abs((float) velocity);
+        if (speed <= min || speed >= max || density <= 0) return velocity;
+        float dp = speed / density;
+        if (dp <= 300 || dp >= 3000) return velocity;
+        float weight = Math.min(1f, Math.min((dp - 300) / 400, (3000 - dp) / 1200));
+        int delta = Math.min(max - (int)speed, Math.round(speed * (.03f * weight)));
+        return velocity < 0 ? velocity - delta : velocity + delta;
+    }
+
+    @Override public boolean fling(int velocityX, int velocityY) {
+        if (fingerRelease) {
+            velocityY = releaseSpeed(velocityY, getResources().getDisplayMetrics().density,
+                    getMinFlingVelocity(), getMaxFlingVelocity());
+        }
+        return super.fling(velocityX, velocityY);
+    }
+
+    private boolean dispatchScroll(MotionEvent event, boolean header) {
+        // Only the synchronous fling from an ordinary touch release gets a boost. Pickers,
+        // mouse/pen input, accessibility actions and explicit navigation keep native speeds.
+        boolean release = event.getActionMasked() == MotionEvent.ACTION_UP
+                && presentationEnabled && getScrollState() == SCROLL_STATE_DRAGGING
+                && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
+                && event.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS
+                && event.getToolType(0) != MotionEvent.TOOL_TYPE_ERASER;
+        fingerRelease = release;
+        try {
+            return header ? super.onTouchEvent(event) : super.dispatchTouchEvent(event);
+        } finally {
+            fingerRelease = false;
+        }
+    }
+
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
+            pinchCaptured = false;
+            if (deferredLocate != null) stopScroll();
             secondaryDown = event.isFromSource(InputDevice.SOURCE_MOUSE)
                     && event.isButtonPressed(MotionEvent.BUTTON_SECONDARY) && openAt(event);
         }
@@ -1332,7 +1375,7 @@ public final class MediaRecyclerView extends RecyclerView {
             pressedGroup = groupTouch ? header.groupKey : null;
         }
         if (groupTouch) {
-            super.onTouchEvent(event);
+            dispatchScroll(event, true);
             if (groupGestures != null) groupGestures.onTouchEvent(event);
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 groupTouch = false;
@@ -1342,20 +1385,24 @@ public final class MediaRecyclerView extends RecyclerView {
         }
         boolean dragActive = dragSelecting || (dragSelectHandler != null && dragSelectHandler.isActive());
         boolean overlayDragging = touchOverlay != null && touchOverlay.isDragging();
-        if (event.getPointerCount() >= 2 && !dragActive && !overlayDragging) {
+        if (pinchCaptured || (event.getPointerCount() >= 2 && !dragActive && !overlayDragging)) {
             pinchDetector.onTouchEvent(event);
-            if (pinching) {
+            if (pinching && !pinchCaptured) {
+                // Cancel the child once. Never feed the remaining finger back to the velocity tracker.
+                pinchCaptured = true;
                 MotionEvent cancel = MotionEvent.obtain(event);
                 cancel.setAction(MotionEvent.ACTION_CANCEL);
                 super.dispatchTouchEvent(cancel);
                 cancel.recycle();
+            }
+            if (pinchCaptured) {
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    pinchCaptured = false;
+                    pinching = false;
+                    scheduleDetails();
+                }
                 return true;
             }
-        }
-        if (pinching && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
-            pinching = false;
-            scheduleDetails();
-            return true;
         }
         if (action != MotionEvent.ACTION_DOWN && touchOverlay != null && touchOverlay.onTouch(event)) {
             if (adaptiveThumbnails) {
@@ -1398,7 +1445,7 @@ public final class MediaRecyclerView extends RecyclerView {
                 return true;
             }
         }
-        return super.dispatchTouchEvent(event);
+        return dispatchScroll(event, false);
     }
 
     private final class PrefetchScrollListener extends OnScrollListener {
