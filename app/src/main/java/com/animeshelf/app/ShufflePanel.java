@@ -24,15 +24,24 @@ final class ShufflePanel {
                             boolean favorites,int rating,boolean independent,int total,Apply callback) {
         var options=new Options(lockedFavorite||favorites,rating,stackOnly||independent);
         var panel=new ShufflePanel(host,options);
-        return panel.open(sourceLabel,lockedFavorite,stackOnly,total,callback);
+        return panel.open(sourceLabel,lockedFavorite,stackOnly,total,-1,callback);
     }
+
+    static AlertDialog grid(Activity host,String label,boolean locked,boolean single,
+                            boolean favorites,int rating,boolean independent,int total,int images,Apply apply) {
+        return new ShufflePanel(host,new Options(favorites,rating,independent))
+                .open(label,locked,single,total,images,apply);
+    }
+
+    private boolean grid;
 
     private ShufflePanel(Activity host,Options initial) {
         ui=new SearchStyle(host);
         this.initial=draft=initial;
     }
 
-    private AlertDialog open(String source,boolean lockedFavorite,boolean stackOnly,int total,Apply callback) {
+    private AlertDialog open(String source,boolean lockedFavorite,boolean stackOnly,int total,int images,Apply callback) {
+        grid=images>=0;
         var root=TagUi.column(ui.a);
         var dialog=new GalleryDialogBuilder(ui.a).setView(root).create();
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -57,6 +66,8 @@ final class ShufflePanel {
         origin.setLineSpacing(0,1.1f);
         body.addView(origin);
         String round="本轮共 "+Ui.integer(total)+" 个位置 · "+(initial.independent()?"每张独立":"每个堆叠占 1 位");
+        if(grid)round=initial.independent()?"本轮 "+Ui.integer(images)+" 张图片":
+                Ui.integer(images)+" 张图片  ·  本轮 "+Ui.integer(total)+" 项";
         var summary=ui.text(round,13,ui.muted,false);
         summary.setPadding(0,ui.dp(3),0,ui.dp(2));
         body.addView(summary);
@@ -82,6 +93,7 @@ final class ShufflePanel {
             callback.apply(draft.favorites(),draft.rating(),draft.independent());
         });
         root.addView(actions);
+        if(grid)update(initial);
         dialog.show();
         ui.centeredPanel(dialog);
         return dialog;
@@ -89,7 +101,10 @@ final class ShufflePanel {
 
     private void update(Options next) {
         draft=next;
-        submit.setText(initial.equals(next)?"再来一轮":"应用并重排");
+        boolean changed=!initial.equals(next);
+        submit.setText(changed?"应用并重排":grid?"应用筛选":"再来一轮");
+        submit.setEnabled(!grid||changed);
+        submit.setAlpha(submit.isEnabled()?1f:.45f);
     }
 
     private void choices(LinearLayout parent,String title,String[] labels,int selected,boolean locked,

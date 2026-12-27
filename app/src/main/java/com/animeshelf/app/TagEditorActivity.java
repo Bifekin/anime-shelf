@@ -40,8 +40,21 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         a.startActivityForResult(new Intent(a,TagEditorActivity.class).putExtra("selection",token)
                 .putExtra("previous",previous).putExtra("remove",remove),REQUEST);
     }
+    private ShuffleSelection.Batch shuffleScope;
+
+    @Override public Object onRetainNonConfigurationInstance(){return shuffleScope;}
+
     @Override public void onCreate(Bundle saved){
-        Ui.prepare(this);super.onCreate(saved);try{ids=SelectionStore.read(this,getIntent().getStringExtra("selection"));if(ids.isEmpty())throw new IllegalArgumentException("没有选择图片");}catch(Exception e){Ui.toast(this,SidecarManager.message(e));finish();return;}
+        Ui.prepare(this);super.onCreate(saved);
+        try{
+            if(getIntent().hasExtra(ShuffleSelection.EXTRA)){
+                shuffleScope=getLastNonConfigurationInstance() instanceof ShuffleSelection.Batch keep
+                        ?keep:ShuffleSelection.take(getIntent().getStringExtra(ShuffleSelection.EXTRA));
+                if(shuffleScope==null||!shuffleScope.current(this))throw ShuffleSelection.Batch.changed();
+                ids=shuffleScope.ids;
+            }else ids=SelectionStore.read(this,getIntent().getStringExtra("selection"));
+            if(ids.isEmpty())throw new IllegalArgumentException("没有选择图片");
+        }catch(Exception e){Ui.toast(this,SidecarManager.message(e));finish();return;}
         displayPrefs=getSharedPreferences("display",0);
         compactPaint=createChipPaint(true);
         regularPaint=createChipPaint(false);
@@ -64,7 +77,7 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         previewAdapter=new PreviewAdapter();
         strip.setAdapter(previewAdapter);
         root.addView(strip,new LinearLayout.LayoutParams(-1,Ui.dp(this,96)));
-        if(!removeOnly){Button assist=Ui.button(this,"推荐标签");root.addView(assist);Ui.themeText(assist,android.graphics.Color.TRANSPARENT);assist.setOnClickListener(v->{
+        if(!removeOnly&&shuffleScope==null){Button assist=Ui.button(this,"推荐标签");root.addView(assist);Ui.themeText(assist,android.graphics.Color.TRANSPARENT);assist.setOnClickListener(v->{
             if(draft==null||saving)return;
             startActivityForResult(new Intent(this,com.animeshelf.app.AssistActivity.class)
                     .putExtra("selection",getIntent().getStringExtra("selection")),ASSIST);
@@ -192,6 +205,7 @@ public final class TagEditorActivity extends BaseGalleryActivity {
     }
     boolean alive(){return !isFinishing()&&!isDestroyed();}
     void load(){TaskUi.interactionWorker.execute(()->{try{
+        if(shuffleScope!=null)shuffleScope.require(this,ids);
         AppDatabase db=AppDatabase.get(this);TagDraft loaded=TagDraft.load(db,ids);loaded.restore(restored);
         PreviewRows rows=previewRows(db);
         runOnUiThread(()->{if(!alive())return;draft=loaded;restored=null;setPreviews(rows);refreshGroups(group);});
@@ -212,6 +226,7 @@ public final class TagEditorActivity extends BaseGalleryActivity {
                     +" AND m.id IN("+BulkMetadataEdit.marks(page.size())+")";
             for(Models.MediaItem item:db.rawMedia(query,args,false))visible.put(item.id,item);
         }
+        if(shuffleScope!=null)visible.keySet().retainAll(new HashSet<>(shuffleScope.valid(this,ids)));
         List<Models.MediaItem> images=new ArrayList<>(ids.size());
         for(long id:ids){
             Models.MediaItem image=visible.get(id);
@@ -237,12 +252,23 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         if(draft==null)return;
         int total=draft.media.size();
         String scope=getString(R.string.tag_editor_draft_preview,total,previewCount,total-previewCount);
-        strip.setContentDescription(getString(R.string.tag_editor_scope_hint,scope));
+        strip.setContentDescription(shuffleScope==null?getString(R.string.tag_editor_scope_hint,scope):scope);
         status.setVisibility(previewCount<total?View.VISIBLE:View.GONE);
-        if(previewCount<total)status.setText(getString(R.string.tag_editor_scope_save,scope));
+        if(previewCount<total)status.setText(shuffleScope==null?getString(R.string.tag_editor_scope_save,scope):scope+" · 保存时复核范围");
     }
 
-    @Override protected void onRestart(){super.onRestart();onFilesChanged();}
+    @Override protected void onPause(){
+        if(shuffleScope!=null&&previewAdapter!=null){
+            ++previewGeneration;
+            previewAdapter.setItems(Collections.emptyList());
+        }
+        super.onPause();
+    }
+    @Override protected void onResume(){
+        super.onResume();
+        if(shuffleScope!=null)onFilesChanged();
+    }
+    @Override protected void onRestart(){super.onRestart();if(shuffleScope==null)onFilesChanged();}
     @Override protected void onFilesChanged(){
         if(draft==null||saving)return;
         int token=++previewGeneration;
@@ -251,12 +277,13 @@ public final class TagEditorActivity extends BaseGalleryActivity {
                 PreviewRows rows=previewRows(AppDatabase.get(this));
                 runOnUiThread(()->{if(alive()&&token==previewGeneration&&draft!=null&&!saving)setPreviews(rows);});
             }catch(Exception error){
-                runOnUiThread(()->{if(alive()&&token==previewGeneration)Ui.toast(this,SidecarManager.message(error));});
+                runOnUiThread(()->{if(alive()&&token==previewGeneration){if(shuffleScope!=null)finish();Ui.toast(this,SidecarManager.message(error));}});
             }
         });
     }
 
     void openPreviewViewer(int position){
+        if(shuffleScope!=null)return;
         if(saving||previewAdapter==null||position<0||position>=previewAdapter.items.size())return;
         Models.MediaItem clicked=previewAdapter.items.get(position);
         if(clicked.offline){Ui.toast(this,getString(R.string.tag_editor_keep_offline));return;}
@@ -271,6 +298,7 @@ public final class TagEditorActivity extends BaseGalleryActivity {
     }
 
     void openPendingGallery(){
+        if(shuffleScope!=null)return;
         if(saving||draft==null||ids==null||ids.isEmpty())return;
         String title=getString(R.string.tag_editor_pending_gallery_title);
         int previousCount=previewCount;
@@ -327,15 +355,17 @@ public final class TagEditorActivity extends BaseGalleryActivity {
         @Override public void onBindViewHolder(PreviewHolder holder,int position){
             Models.MediaItem image=items.get(position);
             holder.image.setContentDescription(image.name);
-            holder.image.setOnClickListener(v->{
-                if(strip!=null&&strip.getScrollState()!=RecyclerView.SCROLL_STATE_IDLE)return;
-                int pos=holder.getBindingAdapterPosition();
-                openPreviewViewer(pos!=RecyclerView.NO_POSITION?pos:position);
-            });
-            holder.image.setOnLongClickListener(v->{
-                openPendingGallery();
-                return true;
-            });
+            if(shuffleScope==null){
+                holder.image.setOnClickListener(v->{
+                    if(strip!=null&&strip.getScrollState()!=RecyclerView.SCROLL_STATE_IDLE)return;
+                    int pos=holder.getBindingAdapterPosition();
+                    openPreviewViewer(pos!=RecyclerView.NO_POSITION?pos:position);
+                });
+                holder.image.setOnLongClickListener(v->{
+                    openPendingGallery();
+                    return true;
+                });
+            }
             ThumbnailLoader loader=ThumbnailLoader.get(TagEditorActivity.this);
             if(image.offline){
                 loader.cancel(holder.image);
@@ -557,7 +587,45 @@ public final class TagEditorActivity extends BaseGalleryActivity {
     void commit(){
         if(draft==null||!draft.dirty()||saving)return;saving=true;save.setEnabled(false);cancelPendingSearch();
         ProgressDialog dialog=new ProgressDialog(this);dialog.setTitle("保存标签");dialog.setMessage("正在保存到图库…");dialog.setCancelable(false);dialog.setButton(-2,"取消",(d,n)->{});dialog.show();ActionStyle.dialog(dialog,false);TaskUi.Progress progress=new TaskUi.Progress(this,dialog);dialog.getButton(-2).setOnClickListener(v->{progress.cancelled=true;dialog.setMessage("正在取消，尚未提交的更改将撤回…");});
-        TaskUi.worker.execute(()->{try{draft.commit(this,progress);MetadataQueue.changed(this);runOnUiThread(()->{if(alive()){dialog.dismiss();setResult(RESULT_OK);Ui.toast(this,"元数据已保存");finish();}});}catch(Exception error){runOnUiThread(()->{if(alive()){dialog.dismiss();saving=false;rebuild();Ui.toast(this,progress.cancelled?"已取消保存":"元数据保存失败");}});}});
+        TaskUi.worker.execute(()->{
+            try{
+                if(shuffleScope==null)draft.commit(this,progress);
+                else synchronized(SidecarManager.LOCK){
+                    var valid=shuffleScope.valid(this,ids);
+                    if(valid.size()!=ids.size()){
+                        runOnUiThread(()->confirmSubset(dialog,valid));
+                        return;
+                    }
+                    draft.commit(this,progress);
+                }
+                MetadataQueue.changed(this);
+                runOnUiThread(()->{if(alive()){
+                    dialog.dismiss();setResult(RESULT_OK);
+                    Ui.toast(this,shuffleScope==null?"元数据已保存":"已保存 "+ids.size()+" 张图片的标签");
+                    finish();
+                }});
+            }catch(Exception error){runOnUiThread(()->{if(alive()){
+                dialog.dismiss();saving=false;rebuild();Ui.toast(this,progress.cancelled?"已取消保存":"元数据保存失败");
+            }});}
+        });
+    }
+
+    private void confirmSubset(ProgressDialog dialog,List<Long> valid){
+        if(!alive())return;
+        dialog.dismiss();
+        saving=false;
+        if(valid.isEmpty()){Ui.toast(this,"选区已失效，未修改");finish();return;}
+        rebuild();
+        onFilesChanged();
+        new GalleryDialogBuilder(this).setTitle("所选图片已变化")
+                .setMessage("跳过 "+(ids.size()-valid.size())+" 张。只保存剩余 "+valid.size()+" 张的标签？")
+                .setNegativeButton("取消",null)
+                .setPositiveButton("继续",(d,n)->{
+                    shuffleScope=shuffleScope.narrow(valid);
+                    ids=shuffleScope.ids;
+                    draft.media.retainAll(new HashSet<>(ids));
+                    commit();
+                }).show();
     }
     @Override public void onBackPressed(){
         if(saving)return;

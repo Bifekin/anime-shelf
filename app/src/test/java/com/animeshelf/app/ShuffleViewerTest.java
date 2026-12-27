@@ -52,7 +52,7 @@ public class ShuffleViewerTest {
         q.foldStacks=true;
         try (var parent=Robolectric.buildActivity(Activity.class).setup()) {
             var a=parent.get();
-            ShuffleViewer.open(a,q,favorites?"收藏夹":"全部图片");
+            ShuffleViewer.open(a,new ShuffleSession(a,q,favorites?"收藏夹":"全部图片"),0,0);
             return Shadows.shadowOf(a).getNextStartedActivity();
         }
     }

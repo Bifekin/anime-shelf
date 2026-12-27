@@ -33,8 +33,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 public class MainActivity extends BaseGalleryActivity {
 
@@ -58,11 +56,8 @@ public class MainActivity extends BaseGalleryActivity {
     private long[] savedTagSelection;private boolean savedTagSelecting;
     private final android.os.Handler searchHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable refreshSearch=this::loadPhotos;
-    private final Runnable refreshMetadataCount=this::readMetadataCount;
-    private volatile int metadataGeneration;
     private boolean firstResume = true;
 
-    private final ExecutorService io = Executors.newSingleThreadExecutor();
     private SidecarManager sidecar;
 
     private MediaAdapter photosAdapter;
@@ -124,8 +119,8 @@ public class MainActivity extends BaseGalleryActivity {
         Ui.setVectorIcon(moreBtn, R.drawable.ic_nav_more);
         moreBtn.setOnClickListener(v->moreCurrent());
         toolbarIcon(R.id.btnAlbumAdd,"add",getString(R.string.action_new_album),()->{if(albumBrowser!=null)albumBrowser.createMenu();});
-        bindBottomNav();
         shortcuts=new StudioNavigation(this,()->navigate(NavigationMenu.SEARCH));
+        bindBottomNav();
         findViewById(R.id.btnSearch).setOnLongClickListener(v->{
             if(recoveringStartup||isPhotoSelectionMode())return false;
             navigate(NavigationMenu.SEARCH);
@@ -244,7 +239,7 @@ public class MainActivity extends BaseGalleryActivity {
 
     private void startupControls(boolean enabled){
         if(shortcuts!=null)shortcuts.enabled(enabled);
-        for(int id:new int[]{R.id.btnNavigation,R.id.btnSearch,R.id.btnSort,R.id.btnView,R.id.topBadge,R.id.btnAlbumAdd,R.id.navTabAll,R.id.navTabFolders,R.id.navTabAlbums,R.id.navTabTags,R.id.navTabMetadata})
+        for(int id:new int[]{R.id.btnNavigation,R.id.btnSearch,R.id.btnSort,R.id.btnView,R.id.topBadge,R.id.btnAlbumAdd,R.id.navTabAll,R.id.navTabFolders,R.id.navTabAlbums,R.id.navTabTags,R.id.navTabShuffle})
             findViewById(id).setEnabled(enabled);
     }
 
@@ -290,7 +285,6 @@ public class MainActivity extends BaseGalleryActivity {
     private volatile int libraryGeneration;
     private void resumeLibrary(boolean reloadPhotoOptions){
         int token=++libraryGeneration;
-        scheduleMetadataCount();
         StartupView.home(this,selectedNavigation());
         checkInterruptedTasks();
         View rootView=((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);
@@ -302,7 +296,6 @@ public class MainActivity extends BaseGalleryActivity {
         });
         String before=searchRevision;
         searchRevision=null;
-        // Banner and pending count were already requested above. Rebuild the active view once.
         if(firstResume)com.animeshelf.app.hidden.HiddenRecovery.request(AppDatabase.get(app));
         else if(reloadPhotoOptions)filterPhotos();
         else if(before==null)refreshSection();
@@ -323,7 +316,7 @@ public class MainActivity extends BaseGalleryActivity {
             startActivity(last);
         }
     }
-    @Override protected void onPause(){libraryGeneration++;metadataGeneration++;searchHandler.removeCallbacks(refreshMetadataCount);foreground=false;backMenuOpenedAt=-1;super.onPause();}
+    @Override protected void onPause(){libraryGeneration++;foreground=false;backMenuOpenedAt=-1;super.onPause();}
 
     private void checkInterruptedTasks(){
         FileJobs jobs=FileJobs.get(this);
@@ -356,7 +349,6 @@ public class MainActivity extends BaseGalleryActivity {
         View rootView=((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);
         if(rootView instanceof ViewGroup)FileTaskBanner.refresh(this,(ViewGroup)rootView,1);
         libraryGeneration++;
-        scheduleMetadataCount();
         if(!recoveringStartup)refreshSection();
     }
 
@@ -419,60 +411,23 @@ public class MainActivity extends BaseGalleryActivity {
     private void bindBottomNav(){
         View all=findViewById(R.id.navTabAll),folders=findViewById(R.id.navTabFolders),
                 albums=findViewById(R.id.navTabAlbums),tags=findViewById(R.id.navTabTags),
-                metadata=findViewById(R.id.navTabMetadata);
+                shuffle=findViewById(R.id.navTabShuffle);
         if(all!=null)all.setOnClickListener(v->{filter="all";showSection(0);});
         if(folders!=null)folders.setOnClickListener(v->showSection(3));
         if(albums!=null)albums.setOnClickListener(v->showSection(1));
         if(tags!=null)tags.setOnClickListener(v->showSection(2));
-        metadata.setOnClickListener(v->navigate(NavigationMenu.PENDING));
-        metadata.setContentDescription(getString(R.string.home_update_metadata));
-        TextView badge=findViewById(R.id.metadataShortcutCount);
-        var colors=GalleryPalette.of(this);
-        badge.setBackground(Ui.roundRect(colors.accent,Ui.dp(this,12)));
-        badge.setTextColor(GalleryPalette.foreground(colors.accent));
-        TextView label=findViewById(R.id.metadataShortcutLabel);
-        ToolbarIcons.Icon icon=new ToolbarIcons.Icon("metadataUpdate",getColor(R.color.muted));
+        shuffle.setOnClickListener(v->navigate(NavigationMenu.SHUFFLE));
+        var icon=new ToolbarIcons.Icon("shuffle",getColor(R.color.muted));
         int side=Ui.dp(this,20);
         icon.setBounds(0,0,side,side);
-        label.setCompoundDrawablesRelative(null,icon,null,null);
-    }
-
-    private void scheduleMetadataCount(){
-        if(!foreground||findViewById(R.id.bottomNav).getVisibility()!=View.VISIBLE)return;
-        metadataGeneration++;
-        searchHandler.removeCallbacks(refreshMetadataCount);
-        searchHandler.post(refreshMetadataCount);
-    }
-
-    private void readMetadataCount(){
-        int token=metadataGeneration;
-        io.execute(()->{
-            if(token!=metadataGeneration)return;
-            long count;
-            try {
-                count=LibraryQuery.pendingHomeCount(db);
-            } catch(android.database.sqlite.SQLiteException error) {
-                android.util.Log.w("AnimeShelf","Cannot read pending metadata count",error);
-                return;
-            }
-            runOnUiThread(()->{
-                if(!foreground||isDestroyed()||token!=metadataGeneration)return;
-                String text=getString(R.string.home_pending_metadata,count);
-                TextView badge=findViewById(R.id.metadataShortcutCount);
-                badge.setText(Ui.integer(count));
-                badge.setVisibility(count>0?View.VISIBLE:View.GONE);
-                findViewById(R.id.navTabMetadata).setContentDescription(getString(R.string.home_update_metadata)+" · "+text);
-            });
-        });
+        ((TextView)shuffle).setCompoundDrawablesRelative(null,icon,null,null);
+        shortcuts.mark(shuffle,false);
     }
     private void updateBottomNav(int activeTab){
         int[] ids={R.id.navTabAll,R.id.navTabFolders,R.id.navTabAlbums,R.id.navTabTags};
         int[] icons={R.drawable.ic_tab_all,R.drawable.ic_tab_folders,R.drawable.ic_tab_albums,R.drawable.ic_tab_tags};
         int[] mapped={0,3,1,2};
         boolean pending=activeTab==0&&"pending".equals(filter);
-        View metadata=findViewById(R.id.navTabMetadata);
-        metadata.setSelected(pending);
-        shortcuts.mark(metadata,pending);
         int activeColor=GalleryPalette.accent(this);
         int mutedColor=getColor(R.color.muted);
         int iconSize=Ui.dp(this,20);
@@ -754,11 +709,9 @@ public class MainActivity extends BaseGalleryActivity {
         if(request==SEARCH_REQUEST){searchRevision=result==RESULT_OK&&data!=null?data.getStringExtra("revision"):null;return;}
         if(request==Bookmarks.OPEN_REQUEST){navigation();return;}if(result!=RESULT_OK)return;if(request==93&&tab==0){photosAdapter.setSelectionMode(false);loadPhotos();}else if(request==BatchRenameActivity.REQUEST&&tab==0)completeFileSelection();else if(request==CategoryOrderEditor.REQUEST){if(tagBrowser!=null)tagBrowser.reload();if(folderBrowser!=null)folderBrowser.reload();}}
     private void loadPhotos() {
-        scheduleMetadataCount();
         filterPhotos();
     }
 
-    // Filename edits do not change the library-wide pending metadata count.
     private void filterPhotos() {
         if(photosGrid==null)return;
         if(photosPager==null){
@@ -882,7 +835,7 @@ public class MainActivity extends BaseGalleryActivity {
     }
     void navigate(int index){
         if(index==NavigationMenu.SHUFFLE){
-            ShuffleViewer.open(this,new LibraryQuery(),"全部图片");
+            if(!isPhotoSelectionMode())ShuffleGridActivity.open(this,new LibraryQuery(),"全部图片");
             return;
         }
         if(index==NavigationMenu.SEARCH){startActivityForResult(new Intent(this,GlobalSearchActivity.class),SEARCH_REQUEST);return;}
@@ -1001,5 +954,5 @@ public class MainActivity extends BaseGalleryActivity {
             }
         }
         if(recoveringStartup){if(deferredStartupState!=null)out.putAll(deferredStartupState);super.onSaveInstanceState(out);return;}if(folderBrowser!=null&&folderBrowser.selection!=null)out.putStringArray("folderSelection",folderBrowser.selection.selected.toArray(new String[0]));if(albumBrowser!=null)out.putLongArray("albumSelection",albumBrowser.selection.ids());out.putBoolean("albumSearchExpanded",albumBrowser==null?albumSearchExpanded:albumBrowser.header.expanded());out.putBoolean("folderSearchExpanded",folderBrowser!=null&&folderBrowser.header!=null?folderBrowser.header.expanded():folderSearchExpanded);out.putBoolean("mediaFilterExpanded",browseUi==null?mediaFilterExpanded:browseUi.expanded());out.putInt("tab",tab);out.putLong("tagGroup",tagGroup);out.putString("filter",filter);out.putString("query",query);out.putString("albumSearch",albumBrowser==null?albumSearch:albumBrowser.text);out.putString("folderSearch",folderBrowser==null?folderSearch:folderBrowser.text);out.putString("tagSearch",tagBrowser==null?tagSearch:tagBrowser.search.getText().toString());out.putBoolean("tagSearchVisible",tagBrowser==null?tagSearchVisible:tagBrowser.searchVisible());if(tagBrowser!=null){out.putBoolean("tagSelecting",tagBrowser.isSelecting());out.putLongArray("tagSelection",tagBrowser.selectedIds());}super.onSaveInstanceState(out);}
-    @Override protected void onDestroy(){searchHandler.removeCallbacks(refreshSearch);searchHandler.removeCallbacks(refreshMetadataCount);if(showStartupIndicator!=null){searchHandler.removeCallbacks(showStartupIndicator);showStartupIndicator=null;}if(photosPager!=null)photosPager.close();io.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){searchHandler.removeCallbacks(refreshSearch);if(showStartupIndicator!=null){searchHandler.removeCallbacks(showStartupIndicator);showStartupIndicator=null;}if(photosPager!=null)photosPager.close();super.onDestroy();}
 }

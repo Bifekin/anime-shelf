@@ -55,6 +55,49 @@ public class ShufflePanelTest {
         }finally{image.recycle();}
     }
 
+    @Test @Config(qualifiers="zh-rCN-w320dp-h640dp-night-mdpi",fontScale=1.5f)
+    public void narrowHomeKeepsTheFiveShortcutsAndPendingStart()throws Exception{
+        checkHome(320,640,false);
+    }
+    @Test @Config(qualifiers="zh-rCN-w1024dp-h600dp-land-mdpi",fontScale=1.3f)
+    public void tabletKeepsTheSearchRailAndAllFiveShortcuts()throws Exception{
+        checkHome(1024,600,true);
+    }
+    private void checkHome(int width,int height,boolean rail)throws Exception{
+        var fixture=new ThemeSurfaceTest();
+        fixture.setup();
+        var app=org.robolectric.RuntimeEnvironment.getApplication();
+        var prefs=app.getSharedPreferences("display",0);
+        prefs.edit().putString("theme",rail?"light":"dark").putInt("startupView",9).commit();
+        try(var host=Robolectric.buildActivity(MainActivity.class).setup()){
+            var a=host.get();
+            SettingsLayoutTest.settle();
+            assertEquals(NavigationMenu.PENDING,StartupView.destination(a));
+            assertEquals("pending",org.robolectric.util.ReflectionHelpers.getField(a,"filter"));
+            var root=a.findViewById(android.R.id.content);
+            draw(root,rail?"tablet-rail":"narrow-home",width,height);
+            android.widget.LinearLayout shortcuts=a.findViewById(R.id.bottomNav);
+            assertEquals(rail?6:5,shortcuts.getChildCount());
+            TextView action=a.findViewById(R.id.navTabShuffle);
+            assertSame(action,shortcuts.getChildAt(shortcuts.getChildCount()-1));
+            assertEquals("随机浏览",action.getText().toString());
+            for(int i=0;i<shortcuts.getChildCount();i++){
+                TextView tab=(TextView)shortcuts.getChildAt(i);
+                assertEquals(1,tab.getLineCount());
+                int room=tab.getHeight()-tab.getCompoundPaddingTop()-tab.getCompoundPaddingBottom();
+                assertTrue(tab.getText().toString(),tab.getLayout().getHeight()<=room);
+                assertTrue(tab.getLayout().getLineWidth(0)<=tab.getWidth()+1);
+            }
+            assertTrue(action.getRight()<=shortcuts.getWidth());
+            assertTrue(action.getBottom()<=shortcuts.getHeight());
+            assertNotNull(action.getCompoundDrawablesRelative()[1]);
+            assertTrue(action.performClick());
+            var next=org.robolectric.Shadows.shadowOf(a).getNextStartedActivity();
+            assertEquals(ShuffleGridActivity.class.getName(),next.getComponent().getClassName());
+            assertEquals(NavigationMenu.PENDING,StartupView.destination(a));
+        }finally{fixture.cleanup();}
+    }
+
     @Test public void wallpaperAndHeaderLeaveShuffleBesideTheBrowseHeading() throws Exception {
         var fixture=new ThemeSurfaceTest();
         fixture.setup();

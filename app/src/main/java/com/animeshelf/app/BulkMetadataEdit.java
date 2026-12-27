@@ -75,6 +75,11 @@ final class BulkMetadataEdit {
 
     static ValueResult value(AppDatabase db,List<Long> ids,Integer rating,Boolean favorite,
                              TaskUi.Progress progress,long epoch){
+        return value(db,ids,rating,favorite,progress,epoch,null);
+    }
+
+    static ValueResult value(AppDatabase db,List<Long> ids,Integer rating,Boolean favorite,
+                             TaskUi.Progress progress,long epoch,java.util.function.Consumer<List<Long>> verify){
         if((rating==null)==(favorite==null))throw new IllegalArgumentException("请选择一种修改");
         String column=rating==null?"favorite":"rating";
         int value=rating==null?(favorite?1:0):Math.max(0,Math.min(5,rating));
@@ -91,6 +96,7 @@ final class BulkMetadataEdit {
             Map<Long,Integer> before=new HashMap<>();
             try{
                 synchronized(SidecarManager.LOCK){
+                    if(verify!=null)verify.accept(part);
                     if(db.fileEpoch()!=epoch){error="图库已更换，请重新选择图片";break;}
                     SQLiteDatabase sql=db.getWritableDatabase();
                     sql.beginTransactionNonExclusive();

@@ -175,7 +175,7 @@ public class SettingsLayoutTest {
         }
     }
 
-    @Test public void shortcutVisibilityControlsTheActualHomeAndPendingBadge()throws Exception{
+    @Test public void shortcutVisibilityControlsShuffleWithoutChangingPendingNavigation()throws Exception{
         try(ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()){
             ToolsActivity a=host.get();
             enter(a,"浏览与操作",ToolsActivity.Page.BROWSE);
@@ -192,24 +192,23 @@ public class SettingsLayoutTest {
                 f.db.addTagToMedia(f.media("pending.jpg").id,"待写入","MANUAL",1);
                 home.get().onFilesChanged();
                 Shadows.shadowOf(Looper.getMainLooper()).idle();
-                ExecutorService io=org.robolectric.util.ReflectionHelpers.getField(home.get(),"io");
-                io.submit(()->{}).get(5,TimeUnit.SECONDS);
-                Shadows.shadowOf(Looper.getMainLooper()).idle();
-                TextView badge=home.get().findViewById(R.id.metadataShortcutCount);
-                assertEquals("1",badge.getText().toString());
-                assertEquals(View.VISIBLE,badge.getVisibility());
-                View shortcut=home.get().findViewById(R.id.navTabMetadata);
+                settle();
+                View shortcut=home.get().findViewById(R.id.navTabShuffle);
                 shortcut.performClick();
+                var intent=Shadows.shadowOf(home.get()).getNextStartedActivity();
+                assertEquals(ShuffleGridActivity.class.getName(),intent.getComponent().getClassName());
+                assertFalse(shortcut.isSelected());
+                assertEquals(1,LibraryQuery.pendingHomeCount(f.db));
+                ActivitySmokeTest.choose(home.get(),R.id.navigationPending);
                 assertEquals("pending",org.robolectric.util.ReflectionHelpers.getField(home.get(),"filter"));
-                assertTrue(shortcut.isSelected());
+                assertFalse(shortcut.isSelected());
                 assertFalse(home.get().findViewById(R.id.navTabAll).isSelected());
                 assertNull(new MetadataWriteBatch(f.context).latest());
                 f.db.getWritableDatabase().execSQL("UPDATE sidecar_jobs SET status='SAVED'");
                 home.get().onFilesChanged();
                 Shadows.shadowOf(Looper.getMainLooper()).idle();
-                io.submit(()->{}).get(5,TimeUnit.SECONDS);
-                Shadows.shadowOf(Looper.getMainLooper()).idle();
-                assertEquals(View.GONE,badge.getVisibility());
+                settle();
+                assertEquals(0,LibraryQuery.pendingHomeCount(f.db));
             }
         }
     }

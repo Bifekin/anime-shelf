@@ -10,7 +10,7 @@ import java.util.concurrent.*;
 import java.util.function.IntConsumer;
 import java.util.function.ToIntFunction;
 
-public final class PagedGrid implements AutoCloseable {
+public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     private static final int PAGE=240;
     private static final int WINDOW=PAGE*4;
     static final int MAX_INLINE_DISPLAY=1200;
@@ -1649,7 +1649,9 @@ public final class PagedGrid implements AutoCloseable {
         grid.restoreAnchor(anchor);
     }
 
-    int seek(int position){
+    @Override public int totalItems(){return total;}
+    @Override public int loadedItems(){return adapter.getCount();}
+    @Override public int seek(int position){
         if(!initialized||closed||total==0)return firstVisibleIndex();
         int target=Math.max(0,Math.min(total-1,position));
         pendingSmoothSeek=false;
@@ -1715,11 +1717,11 @@ public final class PagedGrid implements AutoCloseable {
         return Math.max(0,index.position(representativeId(adapter.getItem(local).id)));
     }
 
-    int firstVisibleIndex(){return absolutePosition(grid.firstMediaPosition());}
+    @Override public int firstVisibleIndex(){return absolutePosition(grid.firstMediaPosition());}
 
-    boolean waitingForSeek(){return pendingSeek>=0;}
+    @Override public boolean waitingForSeek(){return pendingSeek>=0;}
 
-    float scrollFraction(){
+    @Override public float scrollFraction(){
         if(total<=1||windowStart==0&&!grid.canScrollVertically(-1))return 0;
         if(windowEnd==total&&!grid.canScrollVertically(1))return 1;
         return (float)firstVisibleIndex()/(total-1);
@@ -1732,7 +1734,7 @@ public final class PagedGrid implements AutoCloseable {
 
     int anchorCountForTest(){return index.anchorCount();}
 
-    String label(int position){
+    @Override public String label(int position){
         if(position<0||position>=index.size())return "";
         // Prefer exact in-window item label when position is currently loaded in RAM.
         if(position>=windowStart&&position<windowEnd){
@@ -1811,7 +1813,7 @@ public final class PagedGrid implements AutoCloseable {
         scratchDate.setTime(millis);
         return dateLabel.format(scratchDate);
     }
-    boolean showsFullPath(){return "path".equals(query.sort);}
+    @Override public boolean showsFullPath(){return "path".equals(query.sort);}
 
     private boolean current(int token){return !closed&&token==generation&&!activity.isFinishing();}
     private void failed(int token,Exception error){

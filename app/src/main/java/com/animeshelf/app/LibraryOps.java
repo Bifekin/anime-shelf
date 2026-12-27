@@ -33,7 +33,8 @@ public final class LibraryOps {
             }finally{sql.endTransaction();}
         }return done;
     }
-    public void addAlbum(long album,List<Long> ids,TaskUi.Progress progress)throws Exception{
+    public int addAlbum(long album,List<Long> ids,TaskUi.Progress progress)throws Exception{
+        int total=0;
         SQLiteDatabase sql=db.getWritableDatabase();String group="相册加入-"+UUID.randomUUID();
         for(int offset=0;offset<ids.size();offset+=200){
             if(progress!=null){progress.check();progress.set(offset+" / "+ids.size());}
@@ -50,8 +51,10 @@ public final class LibraryOps {
                     sql.execSQL("INSERT INTO edit_history(created_at,kind,payload) VALUES(?,?,?)",new Object[]{System.currentTimeMillis(),group,payload.toString()});
                 }
                 sql.setTransactionSuccessful();
+                total+=added.size();
             }finally{sql.endTransaction();}
         }
+        return total;
     }
     public long resolveTag(String name){
         try(Cursor c=db.getReadableDatabase().rawQuery("SELECT tag_id FROM tag_aliases WHERE alias=?",new String[]{name.trim()})){if(c.moveToFirst())return c.getLong(0);}

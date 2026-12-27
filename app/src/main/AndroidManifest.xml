@@ -48,6 +48,10 @@
             android:exported="false" />
 
         <activity
+            android:name=".ShuffleGridActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".ViewerActivity"
             android:exported="false"
             android:theme="@style/AppTheme" />

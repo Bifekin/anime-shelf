@@ -221,7 +221,6 @@ final class ThemeSurface implements View.OnLayoutChangeListener {
             if(nav==null)return;
             Ui.themePanel(nav,owner.palette.tone.card);
             protectControls(nav,owner.palette.tone.card);
-            Ui.themeText(owner.findViewById(R.id.metadataShortcutLabel),owner.palette.tone.card);
             if(edge==null&&nav.getOrientation()==LinearLayout.HORIZONTAL){
                 edge=new BottomEdge(owner.findViewById(R.id.content),owner.findViewById(R.id.bottomNavContainer));
             }

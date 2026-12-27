@@ -15,6 +15,7 @@ final class ShuffleOrder {
     private int[] group;
     private long[] drawn, shown;
     private int focus;
+    private volatile int[] positionByMember;
 
     ShuffleOrder(long[] ids,long[] stacks,boolean independent,Random random,
                  long[] recentIds,long[] recentStacks,Runnable check) {
@@ -188,9 +189,54 @@ final class ShuffleOrder {
         return at>=start[g] && at<start[g+1] ? at-start[g] : -1;
     }
 
+    /** The viewer can remember a temporary version. The grid never duplicates a flat slot. */
+    long gridId(int at) { return independent ? drawn[at] : shown[at]; }
+    int memberTotal() { return members.length; }
+    boolean independent() { return independent; }
+
+    // One int per member, allocated only when publishing to the grid. The existing
+    // byId table already finds the member slot, including non-representative versions.
+    void indexPositions(Runnable check) {
+        if(positionByMember!=null)return;
+        int[] positions=new int[members.length];
+        for(int at=0;at<size();at++) {
+            if((at&255)==0)check.run();
+            if(independent) positions[slot(drawn[at])]=at+1;
+            else Arrays.fill(positions,start[group[at]],start[group[at]+1],at+1);
+        }
+        positionByMember=positions;
+    }
+
+    int position(long member) {
+        int slot=slot(member);
+        if(slot<0)return -1;
+        if(positionByMember==null)indexPositions(()->{});
+        return positionByMember[slot]-1;
+    }
+
     int indexOf(long id) {
-        for (int i=0;i<drawn.length;i++) if (drawn[i]==id) return i;
-        return -1;
+        int at=position(id);
+        return at>=0 && drawn[at]==id ? at : -1;
+    }
+
+    /** Rebuild once from the compact member slices after an ID-only invalidation. */
+    ShuffleOrder without(java.util.Set<Long> removed,int requested,Runnable check) {
+        var excluded=new java.util.BitSet(members.length);
+        for(long id:removed){
+            int slot=slot(id);
+            if(slot>=0)excluded.set(slot);
+        }
+        long[] live=new long[members.length],keys=new long[members.length];
+        int n=0;
+        for(int g=0;g<stacks.length;g++) {
+            for(int j=start[g];j<start[g+1];j++) {
+                if((j&255)==0)check.run();
+                if(excluded.get(j))continue;
+                live[n]=members[j];
+                keys[n++]=stacks[g];
+            }
+        }
+        return reconcile(live,keys,requested,check);
     }
 
     void choose(int index,long id) {
@@ -209,6 +255,7 @@ final class ShuffleOrder {
         drawn=Arrays.copyOf(drawn,drawn.length-1);
         shown=Arrays.copyOf(shown,shown.length-1);
         focus=Math.min(focus,size()-1);
+        positionByMember=null;
     }
 
     /**

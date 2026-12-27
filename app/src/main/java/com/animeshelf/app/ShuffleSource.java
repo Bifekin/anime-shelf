@@ -69,6 +69,15 @@ final class ShuffleSource {
     ShuffleSource fork() { return new ShuffleSource(this); }
     boolean unavailable(long id) { return unavailable.contains(id); }
 
+    // A window, a write preflight and the full-screen viewer get private failure sets.
+    // Losing a speculative read must never blacklist an image in a different consumer.
+    ShuffleSource window() {
+        var copy=fork();
+        copy.round=round;
+        copy.features=features;
+        return copy;
+    }
+
     private ShuffleSource(ShuffleSource prior) {
         app=prior.app;
         db=prior.db;
@@ -104,7 +113,9 @@ final class ShuffleSource {
         return new IllegalStateException("浏览范围或访问权限已变化，请重新选择");
     }
 
-    private CatalogRevision.Browse revision(CancellationSignal signal) {
+    boolean partialAccess(){return permissions==1;}
+
+    CatalogRevision.Browse revision(CancellationSignal signal) {
         signal.throwIfCanceled();
         if(!current()) throw stale();
         if(epoch==null) epoch=db.fileEpoch();

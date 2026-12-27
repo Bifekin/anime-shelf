@@ -49,8 +49,8 @@ public class ShuffleEntryTest {
     private static void viewer(Activity owner){
         var launch=Shadows.shadowOf(owner).getNextStartedActivity();
         assertNotNull(launch);
-        assertEquals(ViewerActivity.class.getName(),launch.getComponent().getClassName());
-        assertNotNull(launch.getStringExtra(ShuffleViewer.TICKET));
+        assertEquals(ShuffleGridActivity.class.getName(),launch.getComponent().getClassName());
+        assertNotNull(launch.getStringExtra(ShuffleGridActivity.TICKET));
         assertFalse(launch.hasExtra("selection"));
         assertFalse(launch.hasExtra("query"));
         assertNull(Shadows.shadowOf(owner).getNextStartedActivity());

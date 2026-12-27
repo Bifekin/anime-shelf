@@ -820,7 +820,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             return ()->{
                 if(!canShuffle(request,visible))return;
                 if(pager.hasExpandedStacks())shuffleReturn=new ShuffleReturn(visible,"live:"+spec.json());
-                ShuffleViewer.open(this,visible,"搜索结果");
+                ShuffleGridActivity.open(this,visible,"搜索结果");
             };
         });
     }

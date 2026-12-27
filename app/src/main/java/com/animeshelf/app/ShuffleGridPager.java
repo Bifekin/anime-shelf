@@ -1,0 +1,191 @@
+package com.animeshelf.app;
+
+import android.view.View;
+import androidx.recyclerview.widget.RecyclerView;
+import com.animeshelf.app.Models.MediaItem;
+import com.animeshelf.app.ShuffleGridWindow.Anchor;
+import com.animeshelf.app.grid.MediaRecyclerView;
+import java.util.*;
+
+/** Viewport-only state. Database work and publishing a new round belong to the owner. */
+final class ShuffleGridPager implements MediaFastScroll.Target {
+    private final ShuffleGridActivity host;
+    final MediaRecyclerView grid;
+    final MediaAdapter adapter;
+    final MediaFastScroll fast;
+    ShuffleGridWindow page;
+    boolean seeking;
+    private final Runnable fill=this::prefetch;
+
+    ShuffleGridPager(ShuffleGridActivity host) {
+        this.host=host;
+        grid=host.findViewById(R.id.grid);
+        adapter=new MediaAdapter(host);
+        var q=new LibraryQuery();
+        q.grouping="none";
+        grid.prepareWindow(q,Map.of(),true);
+        grid.setMediaAdapter(adapter);
+        grid.setItemAnimator(null);
+        insets(false);
+        grid.setSelectOnLongPress(false);
+        grid.setOnMediaClickListener(i->host.tap(i,false));
+        grid.setOnMediaLongClickListener(i->host.tap(i,true));
+        grid.setOnMediaContextRequest((v,i)->host.tap(i,true));
+        grid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(host));
+        grid.recyclerAdapter().setOnStackClick(host::toggleStack);
+        fast=new MediaFastScroll(grid,this);
+        grid.setTouchOverlay(fast);
+        grid.addOnScrollListener(new RecyclerView.OnScrollListener(){
+            @Override public void onScrolled(RecyclerView v,int dx,int dy){
+                if(page==null)return;
+                if(dy!=0)fast.scrolled();
+                else fast.syncPosition();
+                schedule();
+            }
+            @Override public void onScrollStateChanged(RecyclerView v,int state){
+                if(state==RecyclerView.SCROLL_STATE_IDLE)schedule();
+            }
+        });
+        grid.addOnLayoutChangeListener((v,l,t,r,b,pl,pt,pr,pb)->schedule());
+    }
+
+    void refresh(boolean selecting){
+        grid.refreshPresentation();
+        insets(selecting);
+        schedule();
+    }
+
+    void insets(boolean selecting){
+        // A row ending exactly at the padded top can be chosen again on each
+        // relayout. Keep the side gaps but no preceding row above y=0.
+        int edge=grid.getPaddingLeft();
+        grid.setPadding(edge,0,grid.getPaddingRight(),edge+(selecting?Ui.dp(host,64):0));
+    }
+
+    void schedule(){
+        grid.removeCallbacks(fill);
+        grid.postOnAnimation(fill);
+    }
+
+    int screen(){
+        int cols=grid.mediaColumns();
+        int height=grid.getHeight()>0?grid.getHeight():host.getResources().getDisplayMetrics().heightPixels;
+        int side=Math.max(1,grid.mediaSide());
+        return Math.min(128,Math.max(8,cols*(height/side+2)));
+    }
+
+    private void prefetch(){
+        if(!host.interactive() || host.loading() || fast.dragging() || page.rows.isEmpty())return;
+        if(grid.isLayoutRequested()||grid.hasPendingAdapterUpdates()){
+            schedule();
+            return;
+        }
+        int first=grid.firstMediaPosition(),last=grid.lastMediaPosition();
+        if(last<0)return;
+        int edge=Math.max(3,screen()/2);
+        if((page.start>0 && first<edge) || (page.end<page.layout.size && last+edge>=page.rows.size())){
+            var visible=anchor();
+            // A partially unreadable window can have fewer visible tiles than one
+            // screen. Do not repeatedly ask for the exact same slice while idle.
+            int capacity=slideCapacity();
+            int cols=grid.mediaColumns();
+            int start=ShuffleGridWindow.start(visible.position(),capacity,page.layout.size,cols);
+            if(start!=page.start||Math.min(start+capacity+cols-1,page.layout.size)!=page.end)
+                host.slide(visible);
+        }
+    }
+
+    int slideCapacity(){
+        return Math.min(ShuffleGridWindow.LIMIT,Math.max(48,screen()*5));
+    }
+
+    Anchor anchor(){
+        if(page==null || page.rows.isEmpty())return Anchor.TOP;
+        long[] p=grid.scrollAnchor();
+        if(p==null)return new Anchor(page.rows.get(0).id,page.start,0);
+        return new Anchor(p[0],page.layout.locate(p[0]),(int)p[1]);
+    }
+
+    int lastVisible(){
+        return page==null?0:page.position(Math.max(0,grid.lastMediaPosition()));
+    }
+
+    void clear(){
+        grid.removeCallbacks(fill);
+        fast.reset();
+        grid.stopScroll();
+        grid.setVisibility(View.INVISIBLE);
+        page=null;
+        seeking=false;
+        grid.setInlineStacks(null,Map.of());
+        adapter.replaceWindow(List.of());
+    }
+
+    void publish(ShuffleGridWindow next,Anchor anchor,boolean slide){
+        page=next;
+        seeking=false;
+        var layout=next.layout;
+        var order=next.round.order();
+        var rows=next.rows;
+        boolean inline=layout.expanded>=0&&!layout.expansion.child();
+        // The regular adapter formats expanded stacks via a base row and a member slice.
+        // Feed only this window. A cover outside it is a key, never a decoded thumbnail.
+        List<MediaItem> base=inline?new ArrayList<>():null;
+        List<MediaItem> group=inline?new ArrayList<>():null;
+        for(var item:rows){
+            int at=order.position(item.id);
+            item.stackPrimary=false;
+            item.stackVisibleCount=order.independent()||layout.expansion.child()?1:order.memberCount(at);
+            if(inline && at==layout.expanded){
+                if(group.isEmpty()){
+                    var key=new MediaItem();
+                    key.stackId=item.stackId;
+                    key.id=order.gridId(at);
+                    base.add(key);
+                }
+                if(item.id==order.gridId(at))base.set(base.size()-1,item);
+                group.add(item);
+            }else if(inline)base.add(item);
+        }
+        grid.setInlineWindow(base,inline?Map.of(layout.expansion.stack(),group):Map.of(),next.start==0);
+        grid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(host));
+        adapter.replaceWindow(rows);
+        grid.setVisibility(rows.isEmpty()?View.INVISIBLE:View.VISIBLE);
+        if(rows.isEmpty())return;
+        int pos=slide?anchor.resolve(layout):next.focus;
+        if(!slide||pos>=next.start&&pos<next.end) {
+            int local=next.local(pos);
+            if(slide)grid.gridLayoutManager().scrollToPositionWithOffset(local,anchor.offset());
+            else grid.setSelectionFromTop(local,anchor.offset());
+        }
+        fast.syncPosition();
+        schedule();
+    }
+
+    @Override public int totalItems(){return page==null?0:page.layout.total();}
+    @Override public int loadedItems(){return adapter.getCount();}
+    @Override public int firstVisibleIndex(){
+        return page==null||page.rows.isEmpty()?0:page.layout.progress(page.position(grid.firstMediaPosition()));
+    }
+    @Override public float scrollFraction(){
+        if(page==null||totalItems()<2)return 0;
+        if(page.end==page.layout.size&&!grid.canScrollVertically(1))return 1;
+        return (float)firstVisibleIndex()/(totalItems()-1);
+    }
+    @Override public boolean waitingForSeek(){return seeking;}
+    @Override public String label(int position){
+        return totalItems()==0?"":Ui.integer(position+1)+" / "+Ui.integer(totalItems());
+    }
+    @Override public int seek(int target){
+        if(page==null||totalItems()==0||!host.canSeek())return firstVisibleIndex();
+        int at=Math.min(Math.max(0,target),totalItems()-1);
+        int pos=page.layout.target(at);
+        if(pos>=page.start && pos<page.end && !seeking && !host.loading()){
+            grid.scrollToMedia(page.local(pos),pos==0,pos==page.layout.size-1);
+        } else {
+            seeking=true;
+            host.seek(new Anchor(page.layout.id(pos),pos,0));
+        }
+        return at;
+    }
+}

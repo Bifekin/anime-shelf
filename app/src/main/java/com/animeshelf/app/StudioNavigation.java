@@ -9,7 +9,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-/** Reuses the five existing shortcut views, including their selection and metadata badge. */
+/** Reuses the home shortcuts and their feedback on the wide-screen rail. */
 final class StudioNavigation {
     final boolean rail;
     private final LinearLayout container;
@@ -31,6 +31,12 @@ final class StudioNavigation {
             View tab=tabs.getChildAt(i);
             tab.setFocusable(true);
             tab.setTooltipText(tab.getContentDescription());
+            // At larger text sizes use the spare height inside the existing bar.
+            // Keep the content inset and the five equal-width slots unchanged.
+            if(!rail && config.fontScale>1.05f){
+                tab.getLayoutParams().height=Ui.dp(activity,54);
+                tab.setPaddingRelative(tab.getPaddingStart(),0,tab.getPaddingEnd(),0);
+            }
         }
         if(!rail){search=null;return;}
         container.setLayoutParams(new FrameLayout.LayoutParams(width,-1,Gravity.START));

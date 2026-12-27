@@ -79,7 +79,10 @@ public class ShuffleScaleTest {
                          boolean checkWindow) throws Exception {
         int baseline=f.scalar("SELECT total_changes()");
         var signal=new CancellationSignal();
-        for(int trial=1;trial<=3;trial++) {
+        // Same candidate reader, same seed, alternating order. Trial zero warms both paths.
+        for(int pass=0;pass<12;pass++) {
+            int trial=pass/2;
+            boolean withGrid=((pass+trial)&1)!=0;
             System.gc();
             var source=new ShuffleSource(f.context,new LibraryQuery());
             var sampler=new Sampler();
@@ -93,8 +96,11 @@ public class ShuffleScaleTest {
                 for(int i=1;i<physical;i++) if(rows.ids()[i]<=rows.ids()[i-1]) fail("non-monotonic id");
                 var order=new ShuffleOrder(rows.ids(),rows.stacks(),independent,new Random(123+trial),
                         new long[0],new long[0],signal::throwIfCanceled);
+                long indexed=System.nanoTime();
+                if(withGrid)order.indexPositions(signal::throwIfCanceled);
                 long t2=System.nanoTime();
                 assertEquals(count,order.size());
+                if(withGrid&&count>0)assertEquals(count-1,order.position(order.gridId(count-1)));
                 if(checkWindow) {
                     long[] ids;
                     if(count==1) {
@@ -103,19 +109,38 @@ public class ShuffleScaleTest {
                         ids=new long[n];
                         for(int i=0;i<n;i++) ids[i]=order.member(0,physical-n+i);
                     } else ids=Arrays.copyOf(order.ids(),Math.min(count,5));
-        var checked=source.verify(ids,favorites,0,ShuffleEdit.NONE,signal);
+                    var checked=source.verify(ids,favorites,0,ShuffleEdit.NONE,signal);
                     assertEquals(ids.length,checked.size());
                     for(long id:ids) assertTrue(checked.containsKey(id));
                 }
                 long t3=System.nanoTime();
+                long firstUs=0,seekUs=0;
+                if(withGrid&&checkWindow){
+                    var round=new ShuffleSession.Round(source,order,new ShuffleSession.Options(favorites,0,independent));
+                    var expansion=count==1 && physical>480?
+                            new ShuffleGridWindow.Expansion(order.stack(0),order.gridId(0),true):ShuffleGridWindow.Expansion.NONE;
+                    long begin=System.nanoTime();
+                    var first=ShuffleGridWindow.read(round,expansion,ShuffleGridWindow.Anchor.TOP,4,64,null,java.util.Set.of(),signal);
+                    firstUs=(System.nanoTime()-begin)/1000;
+                    int at=first.layout.size*9/10;
+                    var target=new ShuffleGridWindow.Anchor(first.layout.id(at),at,0);
+                    begin=System.nanoTime();
+                    var jumped=ShuffleGridWindow.read(round,expansion,target,4,64,null,java.util.Set.of(),signal);
+                    seekUs=(System.nanoTime()-begin)/1000;
+                    assertEquals(target.member(),jumped.rows.get(jumped.local(at)).id);
+                    assertTrue(first.rows.size()<=67&&jumped.rows.size()<=67);
+                    assertSame(order,jumped.round.order());
+                }
                 long peak=Math.max(heap(),sampler.peak);
                 // Report retention separately from transient allocation and Android's native cursor memory.
                 System.gc();
                 long steady=heap();
                 assertEquals(count,order.size());
                 assertTrue(source.current());
-                System.out.println("SHUFFLE sample="+name+" trial="+trial+" rows="+physical+" positions="+count
-                        +" readMs="+(t1-t0)/1_000_000+" shuffleMs="+(t2-t1)/1_000_000
+                System.out.println((withGrid?"SHUFFLE sample=":"LEGACY sample=")+name+" trial="+trial+" rows="+physical+" positions="+count
+                        +" firstUs="+firstUs+" seekUs="+seekUs
+                        +" readMs="+(t1-t0)/1_000_000+" shuffleMs="+(indexed-t1)/1_000_000
+                        +" indexUs="+(t2-indexed)/1000
                         +" readyMs="+(t2-t0)/1_000_000+" verifyUs="+(t3-t2)/1000
                         +" javaStartKiB="+initial+" javaPeakKiB="+peak+" retainedDeltaKiB="+(steady-initial));
             } finally {

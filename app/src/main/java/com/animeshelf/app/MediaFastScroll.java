@@ -37,7 +37,17 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     private final int bubbleFillAlpha, bubbleBorderAlpha, bubbleShadowAlpha;
 
     private final MediaRecyclerView grid;
-    private final PagedGrid pager;
+    interface Target {
+        int totalItems();
+        int loadedItems();
+        int firstVisibleIndex();
+        float scrollFraction();
+        int seek(int position);
+        boolean waitingForSeek();
+        String label(int position);
+        default boolean showsFullPath() { return false; }
+    }
+    private final Target pager;
     private final Paint handlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint handleBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint bubblePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -94,7 +104,7 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
         }
     };
 
-    MediaFastScroll(MediaRecyclerView grid, PagedGrid pager) {
+    MediaFastScroll(MediaRecyclerView grid, Target pager) {
         this.grid = grid;
         this.pager = pager;
         handleHeight = dp(48);
@@ -196,8 +206,8 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     @Override public void onDraw(Canvas canvas) { draw(canvas); }
 
     private boolean visible() {
-        return pager != null && pager.total > 0 && grid.getHeight() > 2 * trackInset + handleHeight
-                && (pager.total > pager.adapter.getCount() || grid.canScrollVertically(-1) || grid.canScrollVertically(1));
+        return pager != null && pager.totalItems() > 0 && grid.getHeight() > 2 * trackInset + handleHeight
+                && (pager.totalItems() > pager.loadedItems() || grid.canScrollVertically(-1) || grid.canScrollVertically(1));
     }
 
     private int range() { return Math.max(1, grid.getHeight() - 2 * trackInset - handleHeight); }
@@ -432,8 +442,8 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     }
 
     private int targetIndex() {
-        return pager == null || pager.total <= 0 ? 0
-                : Math.round(dragFraction * Math.max(0, pager.total - 1));
+        return pager == null || pager.totalItems() <= 0 ? 0
+                : Math.round(dragFraction * Math.max(0, pager.totalItems() - 1));
     }
 
     private void update(float y) {

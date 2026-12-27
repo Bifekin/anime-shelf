@@ -29,6 +29,42 @@ public class ShuffleOrderTest {
         return seen;
     }
 
+    @Test public void hugeExpansionTracksEachMemberWithoutGrowingTheOuterOrder() {
+        for(int n:new int[]{480,481,50_000}){
+            long[] ids=range(n+2),keys=new long[n+2];
+            Arrays.fill(keys,0,n,1L);
+            var order=order(ids,keys,false);
+            order.indexPositions(CHECK);
+            int at=order.position(1);
+            var expansion=new ShuffleGridWindow.Expansion(1,order.gridId(at),n>ShuffleGridWindow.INLINE);
+            var layout=new ShuffleGridWindow.Layout(order,expansion);
+            assertEquals(n>480,layout.expansion.child());
+            assertEquals(n>480?n:3,layout.total());
+            assertEquals(n>480?n:n+2,layout.size);
+            for(int i=0;i<n;i++){
+                int pos=layout.locate(i+1L);
+                assertEquals(i+1,layout.id(pos));
+                assertEquals(at,layout.outer(pos));
+            }
+            assertEquals(3,order.size());
+        }
+    }
+
+    @Test public void bulkCompactionKeepsNextSurvivorAndRebuildsTheReverseMapping() {
+        var initial=order(range(100_000),new long[100_000],true);
+        var drop=new HashSet<Long>();
+        for(int i=0;i<90_000;i+=2)drop.add(initial.gridId(i));
+        var updated=initial.without(drop,50_000,CHECK);
+        updated.indexPositions(CHECK);
+        assertEquals(55_000,updated.size());
+        assertEquals(initial.gridId(50_001),updated.gridId(updated.focus()));
+        for(int i=0;i<initial.size();i++){
+            long id=initial.gridId(i);
+            if(drop.contains(id))assertEquals(-1,updated.position(id));
+            else assertEquals(id,updated.gridId(updated.position(id)));
+        }
+    }
+
     @Test public void stacksAndStandaloneImagesHaveExactlyOnePlaceEach() {
         long[] ids=range(1090),stacks=new long[1090];
         for (int i=90;i<1090;i++) stacks[i]=1+(i-90)/100;

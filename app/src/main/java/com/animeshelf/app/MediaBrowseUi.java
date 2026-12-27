@@ -172,7 +172,7 @@ public final class MediaBrowseUi {
         if(pager!=null && pager.canShuffle(query))
             shuffleMenu(items,query,()->{
                 if(a.isFinishing()||a.isDestroyed()||!pager.canShuffle(query))return;
-                ShuffleViewer.open(a,query,source(a,query));
+                ShuffleGridActivity.open(a,query,source(a,query));
             });
         if(query.id>0&&"tag".equals(query.mode))
             items.add(2,7,21,"查找待补标图片");
