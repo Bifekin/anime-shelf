@@ -13,6 +13,7 @@ public record MediaPresentation(String layout, int columns, boolean automatic,
     private static final String MASONRY_COLUMNS = "mediaMasonryColumns";
     private static final String PREVIOUS_LAYOUT = "mediaLayoutBeforeMasonry";
     private static final String LIST_DATE = "mediaListDate";
+    private static final String LIST_DATE_FIELD = "mediaListDateField";
     private static final String LIST_PATH = "mediaListPath";
     static final int DEFAULT_GALLERY_HEIGHT_DP = 148;
     private static final int[] GALLERY_HEIGHTS = {100, DEFAULT_GALLERY_HEIGHT_DP, 208, 280};
@@ -44,13 +45,25 @@ public record MediaPresentation(String layout, int columns, boolean automatic,
         return flag(context.getSharedPreferences("display", 0), LIST_DATE, false);
     }
 
+    public static int listDateField(Context context) {
+        var prefs = context.getSharedPreferences("display", 0);
+        if (!flag(prefs, LIST_DATE, false)) return 0;
+        int field = number(prefs, LIST_DATE_FIELD, MediaOverlay.DATE);
+        return field == MediaOverlay.COLLECTED || field == MediaOverlay.TAKEN ? field : MediaOverlay.DATE;
+    }
+
     public static boolean listPath(Context context) {
         return flag(context.getSharedPreferences("display", 0), LIST_PATH, false);
     }
 
     static void saveListDetails(Context context, boolean date, boolean path) {
+        saveListDetails(context, date ? MediaOverlay.DATE : 0, path);
+    }
+
+    static void saveListDetails(Context context, int dateField, boolean path) {
         context.getSharedPreferences("display", 0).edit()
-                .putBoolean(LIST_DATE, date).putBoolean(LIST_PATH, path).apply();
+                .putBoolean(LIST_DATE, dateField != 0).putInt(LIST_DATE_FIELD, dateField)
+                .putBoolean(LIST_PATH, path).apply();
     }
 
     private static int number(SharedPreferences p, String key, int fallback) {

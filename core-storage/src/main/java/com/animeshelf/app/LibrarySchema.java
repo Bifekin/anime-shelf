@@ -77,6 +77,49 @@ final class LibrarySchema {
         return found==3;
     }
 
+    // Only positive millisecond timestamps that fit the calendar used by search are meaningful.
+    static final long MAX_MEDIA_TIME=253402300799999L;
+    static long validTime(long value){return value>0&&value<=MAX_MEDIA_TIME?value:0;}
+
+    /** Called by the versioned upgrade and by staged archives before any path or mtime remap. */
+    static void installMediaTimes(SQLiteDatabase db){
+        boolean present=false;
+        try(Cursor c=db.rawQuery("PRAGMA table_info(media)",null)){
+            while(c.moveToNext())if("date_collected".equals(c.getString(1))){present=true;break;}
+        }
+        String effective="CASE WHEN date_taken BETWEEN 1 AND "+MAX_MEDIA_TIME
+                +" THEN date_taken ELSE COALESCE(date_modified,0) END";
+        if(!present){
+            db.execSQL("ALTER TABLE media ADD COLUMN date_collected INTEGER NOT NULL DEFAULT 0");
+            // Run exactly once, including offline, hidden and trashed items. Do not consult the clock.
+            db.execSQL("UPDATE media SET date_collected=date_modified WHERE date_modified BETWEEN 1 AND "+MAX_MEDIA_TIME);
+        }
+        // Keep the indexed raw capture column consistent with the in-memory unknown value.
+        db.execSQL("UPDATE media SET date_taken=0 WHERE date_taken IS NULL OR date_taken<0 OR date_taken>"+MAX_MEDIA_TIME);
+        db.execSQL("UPDATE media SET effective_time="+effective+" WHERE effective_time IS NOT ("+effective+")");
+
+        String next="CASE WHEN NEW.date_taken BETWEEN 1 AND "+MAX_MEDIA_TIME
+                +" THEN NEW.date_taken ELSE COALESCE(NEW.date_modified,0) END";
+        String recalculate=" ON media WHEN NEW.effective_time IS NOT ("+next+") BEGIN "
+                +"UPDATE media SET effective_time="+next+" WHERE id=NEW.id; END";
+        db.execSQL("DROP TRIGGER IF EXISTS media_effective_time_ai");
+        db.execSQL("DROP TRIGGER IF EXISTS media_effective_time_au");
+        db.execSQL("CREATE TRIGGER media_effective_time_ai AFTER INSERT"+recalculate);
+        db.execSQL("CREATE TRIGGER media_effective_time_au AFTER UPDATE OF date_taken,date_modified"+recalculate);
+        // Ordinary inserts bind the value up front. These guards also protect bulk imports and
+        // the first valid revision of an initially undated file, without a read before each write.
+        String fill=" ON media WHEN NEW.date_collected=0 AND NEW.date_modified BETWEEN 1 AND "+MAX_MEDIA_TIME
+                +" BEGIN UPDATE media SET date_collected=NEW.date_modified WHERE id=NEW.id AND date_collected=0; END";
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS media_collected_ai AFTER INSERT"+fill);
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS media_collected_au AFTER UPDATE OF date_modified"+fill);
+    }
+
+    /** The hidden column is installed later than the base media schema. Staged archives need no index. */
+    static void installCollectedIndex(SQLiteDatabase db){
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_live_collected"
+                +" ON media(deleted,excluded,offline,date_collected DESC,id DESC,hidden)");
+    }
+
     static void install(SQLiteDatabase db){
         Set<String> tagColumns=new HashSet<>();try(Cursor q=db.rawQuery("PRAGMA table_info(tags)",null)){while(q.moveToNext())tagColumns.add(q.getString(1));}
         if(!tagColumns.contains("cover_media_id"))db.execSQL("ALTER TABLE tags ADD COLUMN cover_media_id INTEGER DEFAULT 0");
@@ -100,8 +143,7 @@ final class LibrarySchema {
         boolean addedTagCount=!existing.contains("tag_count");
         for(Map.Entry<String,String> e:columns.entrySet())if(!existing.contains(e.getKey()))
             db.execSQL("ALTER TABLE media ADD COLUMN "+e.getKey()+" "+e.getValue());
-        db.execSQL("UPDATE media SET effective_time=CASE WHEN date_taken>0 THEN date_taken ELSE date_modified END"
-                +" WHERE effective_time IS NULL OR effective_time<>(CASE WHEN date_taken>0 THEN date_taken ELSE date_modified END)");
+        installMediaTimes(db);
         db.execSQL("UPDATE media SET extension=LOWER(extension) WHERE extension IS NOT NULL AND extension<>LOWER(extension)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_folder ON media(volume,folder_key,deleted)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_identity ON media(volume COLLATE NOCASE,folder_key,name,offline,deleted,size,date_modified)");
@@ -198,8 +240,6 @@ final class LibrarySchema {
         }
         db.execSQL("DROP TRIGGER IF EXISTS dirty_tag_name");
         db.execSQL("CREATE TRIGGER dirty_tag_name AFTER UPDATE OF name ON tags WHEN "+guard+" AND OLD.name<>NEW.name BEGIN INSERT OR IGNORE INTO sidecar_jobs(media_id) SELECT media_id FROM media_tags WHERE tag_id=NEW.id; UPDATE sidecar_jobs SET revision=revision+1,status='PENDING',error=NULL WHERE media_id IN(SELECT media_id FROM media_tags WHERE tag_id=NEW.id); INSERT OR IGNORE INTO tag_aliases(alias,tag_id) VALUES(OLD.name,NEW.id); END");
-        db.execSQL("CREATE TRIGGER IF NOT EXISTS media_effective_time_ai AFTER INSERT ON media WHEN NEW.effective_time<>(CASE WHEN NEW.date_taken>0 THEN NEW.date_taken ELSE NEW.date_modified END) BEGIN UPDATE media SET effective_time=CASE WHEN NEW.date_taken>0 THEN NEW.date_taken ELSE NEW.date_modified END WHERE id=NEW.id; END");
-        db.execSQL("CREATE TRIGGER IF NOT EXISTS media_effective_time_au AFTER UPDATE OF date_taken,date_modified ON media WHEN NEW.effective_time<>(CASE WHEN NEW.date_taken>0 THEN NEW.date_taken ELSE NEW.date_modified END) BEGIN UPDATE media SET effective_time=CASE WHEN NEW.date_taken>0 THEN NEW.date_taken ELSE NEW.date_modified END WHERE id=NEW.id; END");
         db.execSQL("DROP TRIGGER IF EXISTS media_tag_count_ai");
         db.execSQL("CREATE TRIGGER media_tag_count_ai AFTER INSERT ON media_tags BEGIN UPDATE media SET tag_count=tag_count+1 WHERE id=NEW.media_id; END");
         db.execSQL("DROP TRIGGER IF EXISTS media_tag_count_ad");
@@ -263,7 +303,7 @@ final class LibrarySchema {
             db.execSQL("DROP TRIGGER IF EXISTS "+name);
         }
         db.execSQL("CREATE TRIGGER lib_rev_media_ai AFTER INSERT ON media WHEN "+guard+" BEGIN "+bumpLib+" END");
-        db.execSQL("CREATE TRIGGER lib_rev_media_au AFTER UPDATE OF deleted,excluded,offline,date_modified,date_taken,date_added,folder_key,relative_path,volume,name,path,mime,extension,width,height,size,duration,is_video,gps_present,camera_make,camera_model,lens,iso,aperture,exposure,focal_length ON media WHEN "+guard+" BEGIN "+bumpLib+" END");
+        db.execSQL("CREATE TRIGGER lib_rev_media_au AFTER UPDATE OF deleted,excluded,offline,date_modified,date_taken,date_added,date_collected,folder_key,relative_path,volume,name,path,mime,extension,width,height,size,duration,is_video,gps_present,camera_make,camera_model,lens,iso,aperture,exposure,focal_length ON media WHEN "+guard+" BEGIN "+bumpLib+" END");
         db.execSQL("CREATE TRIGGER lib_rev_rating AFTER UPDATE OF rating ON media WHEN OLD.rating IS NOT NEW.rating AND "+guard+" BEGIN "+CatalogRevision.RATE+" END");
         db.execSQL("CREATE TRIGGER lib_rev_favorite AFTER UPDATE OF favorite ON media WHEN OLD.favorite IS NOT NEW.favorite AND "+guard+" BEGIN "+CatalogRevision.STAR+" END");
         db.execSQL("CREATE TRIGGER lib_rev_media_ad AFTER DELETE ON media WHEN "+guard+" BEGIN "+bumpLib+" END");

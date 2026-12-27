@@ -8,7 +8,19 @@ public record MediaOverlay(int badges, int captions, boolean clean, boolean name
     public static final int FAVORITE = 1, RATING = 2, TAGS = 4, MODEL = 8, METADATA = 16, STACK = 32, VIDEO = 64;
     public static final int ALL = FAVORITE | RATING | TAGS | MODEL | METADATA | STACK | VIDEO;
     public static final int NAME = 1, RESOLUTION = 2, SIZE = 4, DATE = 8;
-    private static final int DETAILS = RESOLUTION | SIZE | DATE;
+    // DATE remains the original last-modified flag in saved display settings.
+    public static final int COLLECTED = 16, TAKEN = 32;
+    static final int DATES = DATE | COLLECTED | TAKEN;
+    private static final int DETAILS = RESOLUTION | SIZE | DATES;
+
+    static long timestamp(Models.MediaItem item, int field) {
+        return switch (field & DATES) {
+            case COLLECTED -> item.dateCollected;
+            case DATE -> item.dateModified;
+            case TAKEN -> item.dateTaken;
+            default -> 0;
+        };
+    }
     private static final String BADGES_KEY = "mediaOptionalBadges";
     private static final String DETAILS_KEY = "mediaCaptionDetails";
     private static final String CLEAN_KEY = "mediaCleanBrowsing";
@@ -29,6 +41,7 @@ public record MediaOverlay(int badges, int captions, boolean clean, boolean name
     static MediaOverlay read(SharedPreferences prefs) {
         int badges = flags(prefs, BADGES_KEY, ALL, ALL);
         int details = flags(prefs, DETAILS_KEY, DETAILS, 0);
+        if (Integer.bitCount(details & DATES) > 1) details &= ~(COLLECTED | TAKEN);
         if (MediaPresentation.flag(prefs, "showFilenames", false)) details |= NAME;
         boolean clean = MediaPresentation.flag(prefs, CLEAN_KEY, false);
         boolean priority = MediaPresentation.flag(prefs, PRIORITY_KEY, false);

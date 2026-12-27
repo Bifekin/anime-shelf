@@ -28,11 +28,13 @@ final class SearchDraft {
             if(suffix.equals("Width")||suffix.equals("Height"))return "Dimensions";
             if(ADVANCED.contains(suffix))return suffix;
         }
+        if(key.equals("dateField"))return "Date";
         if(key.equals("extension"))return "Extension";
         if(key.equals(FIELDS))return FIELDS;
         return key.contains(":")||key.equals("any")||key.equals("children")?SCOPE:COMMON;
     }
     static void normalize(SearchSpec s){
+        if(!s.hasDates())s.filters.remove("dateField");
         if(s.filters.keySet().stream().noneMatch(k->k.startsWith("tag:")))s.filters.remove("any");
         if(s.filters.keySet().stream().noneMatch(k->k.startsWith("folder:")))s.filters.remove("children");
     }
@@ -62,6 +64,7 @@ final class SearchDraft {
     }
     void clear(String item){
         if(ADVANCED.contains(item))keys(item).forEach(pending::remove);
+        if("Date".equals(item))pending.remove("dateField");
         remove(spec,item);
     }
     void reset(){spec.filters.clear();pending.clear();remove(spec,FIELDS);}
@@ -74,6 +77,14 @@ final class SearchDraft {
         }
         return raw;
     }
+    // Choosing a clock without dates must not create a phantom filter or a badge.
+    String dateField(){return pending.getOrDefault("dateField",spec.dateField());}
+    void dateField(String field){
+        if(!SmartRule.DATE_FIELDS.contains(field))throw new IllegalArgumentException("日期类型无效");
+        pending.put("dateField",field);
+        if(spec.hasDates()&&!"dateModified".equals(field))spec.filters.put("dateField",field);
+        else spec.filters.remove("dateField");
+    }
     void edit(String key,String text){
         String value=text.trim();
         if(key.equals("rating"))clear("Rating");
@@ -81,6 +92,12 @@ final class SearchDraft {
         if(key.equals("untagged"))clear("Tags");
         if(key.endsWith("Tags"))spec.filters.remove("untagged");
         pending.remove(key);
+        if(key.equals("minDate")||key.equals("maxDate")){
+            String field=dateField();
+            if(value.isEmpty())spec.filters.remove(key);else spec.filters.put(key,value);
+            dateField(field);
+            return;
+        }
         if(value.isEmpty()){spec.filters.remove(key);normalize(spec);return;}
         if(key.endsWith("Size")){
             pending.put(key,text);
@@ -108,6 +125,7 @@ final class SearchDraft {
                     (spec.filters.containsKey("exclude:"+k.substring(4))||spec.filters.containsKey("untagged")))return false;
             return true;
         }
+        if(row.equals("Date")&&!SmartRule.DATE_FIELDS.contains(dateField()))return false;
         if(!ADVANCED.contains(row))return true;
         var names=keys(row);
         String low=spec.filters.get(names.get(0));

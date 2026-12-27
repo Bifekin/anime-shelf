@@ -387,7 +387,9 @@ final class ImageEditStorage {
             progress.check();
             Models.MediaItem next = files.location(item, dir, image, name);
             fill(next, stage, width, height, format, digest);
-            if (image.modified() > 0) next.dateModified = image.modified();
+            // Newly created SAF documents may not report a time until the next scan.
+            // Keep it unknown rather than turning the editing clock into permanent file history.
+            next.dateModified = LibrarySchema.validTime(image.modified());
             SQLiteDatabase sql = db.getWritableDatabase();
             sql.beginTransactionNonExclusive();
             try {

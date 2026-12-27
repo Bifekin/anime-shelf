@@ -42,12 +42,16 @@ final class MediaViewPanel {
     };
     private static final Field[] CAPTIONS = {
             new Field(MediaOverlay.NAME, "文件名"), new Field(MediaOverlay.RESOLUTION, "分辨率"),
-            new Field(MediaOverlay.SIZE, "文件大小"), new Field(MediaOverlay.DATE, "最后修改日期")
+            new Field(MediaOverlay.SIZE, "文件大小")
     };
     private final ScrollView scroll;
     private final CheckBox clean;
-    private CheckBox priority, listDate, listPath;
-    private boolean dateEnabled, pathEnabled;
+    private static final int[] DATE_FIELDS = {0, MediaOverlay.COLLECTED, MediaOverlay.DATE, MediaOverlay.TAKEN};
+    private static final String[] DATE_LABELS = {"不显示", "收录日期", "最后修改日期", "拍摄日期"};
+    private CheckBox priority, listPath;
+    private SearchWrap captionDates, listDates;
+    private int listDateField;
+    private boolean pathEnabled;
     private final TextView cleanHint;
     private final SearchSection badges, captions;
     private MediaOverlay overlay;
@@ -75,7 +79,7 @@ final class MediaViewPanel {
         masonryColumns = supportsMasonry ? MediaPresentation.masonrySelection(host) : 0;
         overlay = MediaOverlay.read(host);
         galleryHeight = MediaPresentation.galleryHeightDp(host);
-        dateEnabled = MediaPresentation.listDate(host);
+        listDateField = MediaPresentation.listDateField(host);
         pathEnabled = MediaPresentation.listPath(host);
         ui = new SearchStyle(host);
         dialog = new AlertDialog.Builder(host).create();
@@ -87,7 +91,7 @@ final class MediaViewPanel {
         title.setAccessibilityHeading(true);
         header.addView(title, Ui.lp(0, -2, 1));
         reset = ui.action(header, "恢复默认", () -> apply(
-                MediaPresentation.DEFAULT, MediaOverlay.DEFAULT, MediaPresentation.DEFAULT_GALLERY_HEIGHT_DP, false, false, 0));
+                MediaPresentation.DEFAULT, MediaOverlay.DEFAULT, MediaPresentation.DEFAULT_GALLERY_HEIGHT_DP, 0, false, 0));
         ActionStyle.secondary(reset);
         reset.setTextSize(13);
         ActionStyle.compactSize(reset, 0, 34);
@@ -132,7 +136,7 @@ final class MediaViewPanel {
         columnHint = ui.text("", 12, ui.muted, false);
         counts = choices(columnSection, "列数", labels, i -> {
             if (MediaRecyclerView.LAYOUT_MASONRY.equals(value.layout()))
-                apply(value, overlay, galleryHeight, dateEnabled, pathEnabled, i);
+                apply(value, overlay, galleryHeight, listDateField, pathEnabled, i);
             else apply(new MediaPresentation(value.layout(), i == 0 ? 3 : i, i == 0, value.fit(),
                     value.gapDp(), value.filenames()));
         }, columnHint);
@@ -207,6 +211,7 @@ final class MediaViewPanel {
         open = null;
         editor = null;
         options = null;
+        captionDates = null;
     }
 
     private void toggle(SearchSection section) {
@@ -246,6 +251,11 @@ final class MediaViewPanel {
             } else {
                 var row = ui.row();
                 row.setPadding(0, ui.dp(8), 0, 0);
+                captionDates = choices(editor, "日期", DATE_LABELS, i -> {
+                    if (open != captions || overlay.clean() || overlay.namePriority()) return;
+                    int fields = (overlay.captions() & ~MediaOverlay.DATES) | DATE_FIELDS[i];
+                    apply(new MediaOverlay(overlay.badges(), fields, false));
+                });
                 priority = new CheckBox(host);
                 priority.setText("文件名优先");
                 ui.compactOption(priority, 9);
@@ -278,6 +288,10 @@ final class MediaViewPanel {
             showAll.setEnabled(overlay.badges() != MediaOverlay.ALL);
             hideAll.setEnabled(overlay.badges() != 0);
         } else if (open == captions) {
+            mark(captionDates, dateIndex(overlay.captions()));
+            for (int i = 0; i < captionDates.getChildCount(); i++)
+                captionDates.getChildAt(i).setEnabled(!overlay.namePriority());
+            captionDates.setAlpha(overlay.namePriority() ? .55f : 1f);
             priority.setChecked(overlay.namePriority());
             priority.setSelected(overlay.namePriority());
         }
@@ -297,10 +311,12 @@ final class MediaViewPanel {
                 button.setAlpha(masked ? .55f : 1f);
             }
         }
+        if (section == captions && (mask & MediaOverlay.DATES) != 0)
+            names.add(DATE_LABELS[dateIndex(mask)]);
         int count = Integer.bitCount(mask);
         String countLabel = "已选 " + count + " 项";
         String label = overlay.clean() ? "暂时隐藏" : section == captions && overlay.namePriority() ? "文件名优先" : count == 0 ? "不显示"
-                : count == fields.length ? "全部显示" : count <= 2 ? names.toString() : countLabel;
+                : section == badges && count == fields.length ? "全部显示" : count <= 2 ? names.toString() : countLabel;
         String fallback = !overlay.clean() && count > 0 && count < fields.length ? countLabel : null;
         section.bar.setEnabled(!overlay.clean());
         section.arrow.setVisibility(overlay.clean() ? View.INVISIBLE : View.VISIBLE);
@@ -342,7 +358,7 @@ final class MediaViewPanel {
             int index = i;
             RadioButton button = new RadioButton(host);
             button.setText(options[i]);
-            ui.compactOption(button, hint != null && i != 0 ? 6 : 9);
+            ui.compactOption(button, options == DATE_LABELS || (hint != null && i != 0) ? 6 : 9);
             if (hint != null && i != 0) {
                 ActionStyle.compactSize(button, ui.narrow || split ? 30 : 34, 30);
                 button.setContentDescription(i + " 列");
@@ -366,20 +382,20 @@ final class MediaViewPanel {
     }
 
     private void apply(MediaPresentation next, MediaOverlay details, int height) {
-        apply(next, details, height, dateEnabled, pathEnabled, masonryColumns);
+        apply(next, details, height, listDateField, pathEnabled, masonryColumns);
     }
 
-    private void apply(MediaPresentation next, MediaOverlay details, int height, boolean date, boolean path, int masonry) {
+    private void apply(MediaPresentation next, MediaOverlay details, int height, int date, boolean path, int masonry) {
         if (!dialog.isShowing() || host.isFinishing() || host.isDestroyed()) return;
         if (value.equals(next) && overlay.equals(details) && height == galleryHeight
-                && dateEnabled == date && pathEnabled == path && masonry == masonryColumns) return;
+                && listDateField == date && pathEnabled == path && masonry == masonryColumns) return;
         if (masonryColumns != masonry) {
             MediaPresentation.saveMasonryColumns(host, masonry);
             masonryColumns = masonry;
         }
-        if (dateEnabled != date || pathEnabled != path) {
+        if (listDateField != date || pathEnabled != path) {
             MediaPresentation.saveListDetails(host, date, path);
-            dateEnabled = date;
+            listDateField = date;
             pathEnabled = path;
         }
         if (galleryHeight != height) {
@@ -403,26 +419,26 @@ final class MediaViewPanel {
         }
     }
 
-    private CheckBox listOption(SearchWrap row, String label) {
-        var button = new CheckBox(host);
-        button.setText(label);
-        ui.compactOption(button, 9);
-        row.addView(button, Ui.lp(-2, -2));
-        button.setOnClickListener(v -> apply(value, overlay, galleryHeight, listDate.isChecked(),
-                listPath.isChecked(), masonryColumns));
-        return button;
+    private static int dateIndex(int mask) {
+        for (int i = 1; i < DATE_FIELDS.length; i++)
+            if ((mask & DATE_FIELDS[i]) != 0) return i;
+        return 0;
     }
 
     private void renderList() {
-        if (listDate == null) {
-            heading(listSection, "附加信息", null);
-            var row = new SearchWrap(host);
-            listSection.addView(row, Ui.lp(-1, -2));
-            listDate = listOption(row, "最后修改日期");
-            listPath = listOption(row, "简短路径");
+        if (listDates == null) {
+            listDates = choices(listSection, "日期", DATE_LABELS, i ->
+                    apply(value, overlay, galleryHeight, DATE_FIELDS[i], pathEnabled, masonryColumns));
+            listPath = new CheckBox(host);
+            listPath.setText("简短路径");
+            ui.compactOption(listPath, 9);
+            var params = Ui.lp(-2, -2);
+            params.topMargin = ui.dp(10);
+            listSection.addView(listPath, params);
+            listPath.setOnClickListener(v -> apply(value, overlay, galleryHeight, listDateField,
+                    listPath.isChecked(), masonryColumns));
         }
-        listDate.setChecked(dateEnabled);
-        listDate.setSelected(dateEnabled);
+        mark(listDates, dateIndex(listDateField));
         listPath.setChecked(pathEnabled);
         listPath.setSelected(pathEnabled);
     }
@@ -439,7 +455,7 @@ final class MediaViewPanel {
         cleanRow.setVisibility(list ? View.GONE : View.VISIBLE);
         listSection.setVisibility(list ? View.VISIBLE : View.GONE);
         reset.setEnabled(!value.equals(MediaPresentation.DEFAULT) || !overlay.equals(MediaOverlay.DEFAULT)
-                || galleryHeight != MediaPresentation.DEFAULT_GALLERY_HEIGHT_DP || dateEnabled || pathEnabled
+                || galleryHeight != MediaPresentation.DEFAULT_GALLERY_HEIGHT_DP || listDateField != 0 || pathEnabled
                 || masonryColumns != 0);
         if (list) {
             collapse();

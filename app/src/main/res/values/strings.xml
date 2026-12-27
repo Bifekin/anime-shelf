@@ -173,12 +173,13 @@
     <string name="details_dimensions">尺寸：%1$d × %2$d</string>
     <string name="details_size">大小：%1$s</string>
     <string name="details_type">类型：%1$s</string>
-    <string name="details_modified">最后修改日期：%1$s</string>
+    <string name="details_collected">收录时间：%1$s</string>
+    <string name="details_modified">修改时间：%1$s</string>
     <string name="details_path">路径：%1$s</string>
     <string name="details_xmp_path">XMP 路径：%1$s</string>
     <string name="details_tags">标签：%1$s</string>
     <string name="details_rating_fav">评分：%1$d · 收藏：%2$s</string>
-    <string name="details_date_taken">拍摄日期：%1$s</string>
+    <string name="details_date_taken">拍摄时间：%1$s</string>
     <string name="details_duration">视频时长：%1$s 秒</string>
 
     <!-- Image search -->
@@ -307,12 +308,13 @@
     <string name="details_label_dimensions">尺寸</string>
     <string name="details_label_size">大小</string>
     <string name="details_label_type">类型</string>
-    <string name="details_label_modified">修改日期</string>
+    <string name="details_label_collected">收录时间</string>
+    <string name="details_label_modified">修改时间</string>
     <string name="details_label_rating">评分</string>
     <string name="details_label_favorite">收藏</string>
     <string name="details_label_path">文件路径</string>
     <string name="details_label_xmp_path">XMP 路径</string>
-    <string name="details_label_date_taken">拍摄日期</string>
+    <string name="details_label_date_taken">拍摄时间</string>
     <string name="details_label_duration">视频时长</string>
     <string name="details_label_latitude">拍摄纬度</string>
     <string name="details_label_longitude">拍摄经度</string>

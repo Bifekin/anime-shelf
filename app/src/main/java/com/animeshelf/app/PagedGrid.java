@@ -1978,7 +1978,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     }
 
     private String formatDateLabel(long millis){
-        if(millis<=0)return "日期未知";
+        if(LibrarySchema.validTime(millis)==0)return query.similarClusters()?"日期未知":"时间未知";
         if(dateLabel==null)dateLabel=dateFormat(query);
         scratchDate.setTime(millis);
         return dateLabel.format(scratchDate);

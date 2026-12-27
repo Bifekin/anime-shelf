@@ -268,7 +268,7 @@ public class SearchUiRevisionTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle(); // Dialog dispatches the click via a Handler.
             drain(pager);
             assertEquals("name",pager.query.sort);assertEquals(Set.of(b),adapter.getSelected());
-            for(String sort:List.of("name","rating","path","size","modified","taken","takenModified")){
+            for(String sort:List.of("name","rating","path","size","collected","modified","taken","takenModified")){
                 for(boolean asc:new boolean[]{true,false}){
                     LibraryQuery change=LibraryQuery.parse(scope.json());change.rule="must not replace scope";
                     change.sort=sort;change.ascending=asc;change.grouping="week";screen.sortSession(change);drain(pager);
@@ -370,7 +370,7 @@ public class SearchUiRevisionTest {
                 .putExtra("mode","smart").putExtra("id",id).putExtra("rule",AlbumRules.definition(db,id).ruleJson);
         try(var host=Robolectric.buildActivity(GalleryActivity.class,intent).setup()){
             assertEquals(1,headers(host.get()));
-            for(String sort:List.of("modified","taken","takenModified","name","rating","size","path")){
+            for(String sort:List.of("collected","modified","taken","takenModified","name","rating","size","path")){
                 spec.sort=sort;spec.grouping=sort.equals("modified")?"month":"day";
                 var old=AlbumRules.definition(db,id);
                 QueryDefinition.save(db,spec.rule(db,true),old.name,null,id,old.ruleJson,signal);

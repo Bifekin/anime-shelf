@@ -133,7 +133,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
 
     private static final List<String> CONDITION_FIELDS=List.of(
             "folder","nestedFolder","albumRef","queryScope","tag","tagCount","rating","orientation",
-            "video","extension","name","fullPath","megapixels","favorite","dateModified","origin",
+            "video","extension","name","fullPath","megapixels","favorite","dateCollected","dateModified","dateTaken","origin",
             "tagGroup","stack","pending","mediaText","size","width","height");
 
     private String conditionLabel(String key){
@@ -143,7 +143,6 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
             case "video"->"媒体类型";
             case "megapixels"->"像素（MP）";
             case "favorite"->"收藏夹";
-            case "dateModified"->"最后修改日期";
             case "origin"->getString(R.string.origin_label);
             default->SmartRule.fieldLabel(key);
         };
@@ -346,7 +345,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
             if("orientation".equals(field))op=Arrays.asList("neq","notIn").contains(operator)?"不包括":"";
             if("video".equals(field)&&"eq".equals(operator))op="";
             if("favorite".equals(field)){boolean yes="1".equals(condition.value)||"true".equalsIgnoreCase(condition.value);if("neq".equals(operator))yes=!yes;op="";label=yes?"属于收藏夹":"不属于收藏夹";}
-            if("dateModified".equals(field)){if("eq".equals(operator)&&condition.value.matches("\\d{4}-\\d{2}-\\d{2}"))op="当天";else if("lt".equals(operator))op="之前";else if("gt".equals(operator))op="之后";else if(operator.startsWith("last"))op="最近";}
+            if(SmartRule.DATE_FIELDS.contains(field)){if("eq".equals(operator)&&condition.value.matches("\\d{4}-\\d{2}-\\d{2}"))op="当天";else if("lt".equals(operator))op="之前";else if("gt".equals(operator))op="之后";else if(operator.startsWith("last"))op="最近";}
             try{if(SmartTagRules.matches(condition))label=SmartTagRules.label(db,condition.value);else if("queryScope".equals(field)){op="";label=SmartSource.describe(SmartSource.parse(condition.value));}else if("unavailable".equals(field)){title="条件暂不可用";op="";label=condition.value;}else if("tagId".equals(field)){title="标签";Models.Tag tag=db.getTag(Long.parseLong(condition.value));label=tag==null?"已删除的标签":tag.name;}else if("albumId".equals(field)||"albumRef".equals(field)){Models.Album album=AlbumRules.definition(db,Long.parseLong(condition.value));label=album==null?"已删除的相册":album.name;}}catch(Exception ignored){}
             String heading=title+(op.isEmpty()?"":" · "+op),text=heading+(label.isEmpty()?"":" "+label);
             android.text.SpannableString styled=new android.text.SpannableString(text);
@@ -520,14 +519,14 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
                 ops=Arrays.stream(ops).filter(candidate->candidate.equals(current)
                         ||!Arrays.asList("isEmpty","isNotEmpty").contains(candidate)).toArray(String[]::new);
             }
-            if("dateModified".equals(f)){List<String> choices=new ArrayList<>(Arrays.asList("eq","lt","gt","recent","between","calendarDays","rollingDays"));if(preferred!=null&&preferred.startsWith("last")){dateUnit.setSelection("lastYears".equals(preferred)?0:"lastMonths".equals(preferred)?1:2);preferred="recent";}if(preferred!=null&&!choices.contains(preferred))choices.add(preferred);ops=choices.toArray(new String[0]);}
+            if(SmartRule.DATE_FIELDS.contains(f)){List<String> choices=new ArrayList<>(Arrays.asList("eq","lt","gt","recent","between","calendarDays","rollingDays"));if(preferred!=null&&preferred.startsWith("last")){dateUnit.setSelection("lastYears".equals(preferred)?0:"lastMonths".equals(preferred)?1:2);preferred="recent";}if(preferred!=null&&!choices.contains(preferred))choices.add(preferred);ops=choices.toArray(new String[0]);}
             if("extension".equals(f)){List<String> choices=new ArrayList<>(Arrays.asList("in","notIn"));if(preferred!=null&&!choices.contains(preferred))choices.add(preferred);ops=choices.toArray(new String[0]);}
             if(preferred==null&&Arrays.asList("rating","orientation","extension").contains(f))preferred="in";
             if(preferred==null&&Arrays.asList("name","fullPath").contains(f))preferred="contains";
             if(preferred==null&&Arrays.asList("favorite","video").contains(f)&&value.getText().length()==0)value.setText("0");
             String[] labels=new String[ops.length];int selected=0;
             for(int i=0;i<ops.length;i++){
-                labels[i]="origin".equals(f)?getString(R.string.origin_belongs):(SmartValues.isFolder(f)||"extension".equals(f))&&Arrays.asList("in","notIn").contains(ops[i])?("in".equals(ops[i])?"包括":"不包括"):"albumRef".equals(f)?("eq".equals(ops[i])?"包括":"不包括"):"dateModified".equals(f)?("eq".equals(ops[i])?"当天":"lt".equals(ops[i])?"之前":"gt".equals(ops[i])?"之后":"recent".equals(ops[i])?"最近":SmartRule.opLabel(ops[i])):SmartRule.opLabel(ops[i]);
+                labels[i]="origin".equals(f)?getString(R.string.origin_belongs):(SmartValues.isFolder(f)||"extension".equals(f))&&Arrays.asList("in","notIn").contains(ops[i])?("in".equals(ops[i])?"包括":"不包括"):"albumRef".equals(f)?("eq".equals(ops[i])?"包括":"不包括"):SmartRule.DATE_FIELDS.contains(f)?("eq".equals(ops[i])?"当天":"lt".equals(ops[i])?"之前":"gt".equals(ops[i])?"之后":"recent".equals(ops[i])?"最近":SmartRule.opLabel(ops[i])):SmartRule.opLabel(ops[i]);
                 if("none".equals(ops[i])||Arrays.asList("tagCount","name","megapixels").contains(f)
                         &&Arrays.asList("isEmpty","isNotEmpty").contains(ops[i]))labels[i]+="（旧规则）";
                 if(ops[i].equals(preferred))selected=i;
@@ -535,7 +534,7 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
             op.replace(labels,selected);
             refreshValue();
         }
-        void selectOp(String key){if("dateModified".equals(keys[field.getSelectedItemPosition()])&&key.startsWith("last")){dateUnit.setSelection("lastYears".equals(key)?0:"lastMonths".equals(key)?1:2);key="recent";}for(int i=0;i<ops.length;i++)if(ops[i].equals(key))op.setSelection(i);}
+        void selectOp(String key){if(SmartRule.DATE_FIELDS.contains(keys[field.getSelectedItemPosition()])&&key.startsWith("last")){dateUnit.setSelection("lastYears".equals(key)?0:"lastMonths".equals(key)?1:2);key="recent";}for(int i=0;i<ops.length;i++)if(ops[i].equals(key))op.setSelection(i);}
         void refreshValue(){
             if(ops==null||lastField!=field.getSelectedItemPosition())return;SmartRule.Condition c=value();String family="tag".equals(c.field)?(SmartTagRules.matches(c)?"tagSet":"tagText"):c.field.startsWith("date")?(QueryDefinition.relative(c.op)?"relativeDate":"between".equals(c.op)?"dateRange":Arrays.asList("in","notIn").contains(c.op)?"dateList":"calendarDate"):c.field;
             if(inputFamily!=null&&!inputFamily.equals(family)&&((inputFamily.startsWith("tag")&&family.startsWith("tag"))||(Arrays.asList("relativeDate","dateRange","dateList","calendarDate").contains(inputFamily)&&Arrays.asList("relativeDate","dateRange","dateList","calendarDate").contains(family)))){inputFamily=family;value.setText("relativeDate".equals(family)?"7":"");c=value();}inputFamily=family;if(!Objects.equals(lastOp,c.op)){lastOp=c.op;pickerGeneration++;}

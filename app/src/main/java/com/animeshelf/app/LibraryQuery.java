@@ -112,21 +112,22 @@ public final class LibraryQuery {
 
     /** Split only the plain all-media date index. All other projections and scopes use the common query. */
     String orderedIndexSql(SmartRule.Sql scope,Browse source,String columns) {
+        String time=MediaSections.expression(sort);
         if (source.folded && "filter".equals(mode) && "all".equals(filter) && scope.args.isEmpty()
-                && "m.id,m.date_modified,m.stack_id,cards.visible_count".equals(columns)
-                && ("modified".equals(sort) || "date".equals(sort) || "oldest".equals(sort))) {
+                && MediaSections.chronological(sort)
+                && ("m.id,"+time+",m.stack_id,cards.visible_count").equals(columns)) {
             // Derive both sides from media.stack_id, including rows awaiting reconciliation.
             // Only the positive side needs the representative rules and per-stack counts.
-            String singles="SELECT m.id,m.date_modified,0,1 FROM media m WHERE ("+scope.where+")"
+            String singles="SELECT m.id AS picked,"+time+" AS card_time,0,1 FROM media m WHERE ("+scope.where+")"
                     +" AND m.id NOT IN(SELECT id FROM media WHERE stack_id>0)";
             var stacked=new SmartRule.Sql("("+scope.where+") AND m.stack_id>0",scope.args);
-            String direction=isAscending()?" ASC":" DESC";
-            // Keep the narrow stack scan covering. A second media lookup for each representative
-            // becomes thousands of random reads when the database is cold.
-            return singles+" UNION ALL SELECT representative,representative_time,representative_stack,visible_count"
-                    +" FROM ("+foldedCards(stacked,false,true)+") ORDER BY 2"+direction+",1"+direction;
+            // Read the selected timestamp from the winning row; never use it to pick the cover.
+            String union=singles+" UNION ALL SELECT representative,representative_time,representative_stack,visible_count"
+                    +" FROM ("+foldedCards(stacked,false,true)+")";
+            return isAscending()?"SELECT * FROM ("+union+") ORDER BY "+ascendingTime("card_time","picked")
+                    :union+" ORDER BY 2 DESC,1 DESC";
         }
-        return source.select(columns)+" ORDER BY "+order();
+        return orderedRows(source,columns);
     }
 
     private String foldedCards(SmartRule.Sql scope, boolean countOnly, boolean membersOnly) {
@@ -149,7 +150,7 @@ public final class LibraryQuery {
         // SQLite's single built-in MIN selects all bare columns from its winning row.
         // The rank includes the unique media ID, and each group has at most one explicit cover.
         // Keep this projection paired with that single MIN. COUNT(*) does not select a row.
-        if (membersOnly) columns+=",m.date_modified AS representative_time,m.stack_id AS representative_stack";
+        if (membersOnly) columns+=","+MediaSections.expression(sort)+" AS representative_time,m.stack_id AS representative_stack";
         return "SELECT " + columns + " FROM " + table + " LEFT JOIN media_stacks own ON own.id=m.stack_id AND m.stack_id>0"
                 + " AND m.deleted=0 AND m.offline=0"
                 + " AND m.stack_id NOT IN(SELECT stack_id FROM stack_reconcile)"
@@ -424,6 +425,12 @@ public final class LibraryQuery {
         return Boolean.TRUE.equals(ascending)?"(m.date_modified<=0) DESC,m.date_modified DESC,m.id DESC"
                 :"(m.date_modified<=0),m.date_modified,m.id";
     }
+    // For ASC, SQLite would normally put NULL, negative and zero timestamps before real dates.
+    // DESC already places them at the end. Retain the native order within each partition.
+    private static String ascendingTime(String col,String id){
+        return "CASE WHEN "+col+">0 THEN 0 ELSE 1 END,"+col+" ASC,"+id+" ASC";
+    }
+
     String order(){
         if("similarImages".equals(mode))return similarMemberOrder();
         if(stackCoverOrder()){
@@ -446,8 +453,11 @@ public final class LibraryQuery {
         switch(sort){
             case "custom":return "COALESCE(co.position,2147483647) ASC,m.date_modified DESC,m.id DESC";
             case "name":expr=("none".equals(grouping)?"":MediaSections.groupKeySql(this)+direction+",")+"m.sort_name COLLATE BINARY";break;
-            case "size":expr="m.size";break;case "rating":expr="m.rating";break;case "modified":expr="m.date_modified";break;case "taken":expr="m.date_taken";break;
-            case "takenModified":expr="m.effective_time";break;
+            case "size":expr="m.size";break;case "rating":expr="m.rating";break;
+            case "date":case "oldest":case "modified":case "collected":case "taken":case "takenModified":
+                expr=MediaSections.expression(sort);
+                if(asc)return ascendingTime(expr,"m.id");
+                break;
             case "path":expr="m.volume COLLATE NOCASE"+direction+",m.relative_path COLLATE NOCASE"+direction+",m.sort_name COLLATE BINARY";break;
             case "manual":expr="album".equals(mode)?"ai_ord.position":"m.date_modified";break;
             default:expr="m.date_modified";
@@ -506,7 +516,7 @@ public final class LibraryQuery {
     public boolean supportsKeyset(){
         if("duplicates".equals(mode)||similarClusters()||stackCoverOrder())return false;
         switch(sort){
-            case "date":case "modified":case "oldest":case "taken":case "takenModified":case "size":case "rating":
+            case "date":case "modified":case "oldest":case "collected":case "taken":case "takenModified":case "size":case "rating":
                 return true;
             case "name":
                 return "none".equals(grouping);
@@ -518,12 +528,10 @@ public final class LibraryQuery {
     public PageCursor cursorFor(Models.MediaItem item){
         if(item==null||!supportsKeyset())return null;
         switch(sort){
-            case "taken":return new PageCursor(item.dateTaken,null,item.id);
-            case "takenModified":return new PageCursor(item.dateTaken>0?item.dateTaken:item.dateModified,null,item.id);
             case "size":return new PageCursor(item.size,null,item.id);
             case "rating":return new PageCursor(item.rating,null,item.id);
             case "name":return new PageCursor(0L,NaturalNames.key(item.name),item.id);
-            default:return new PageCursor(item.dateModified,null,item.id);
+            default:return new PageCursor(MediaSections.timestamp(item,sort),null,item.id);
         }
     }
 
@@ -563,6 +571,7 @@ public final class LibraryQuery {
         String rangeOp=asc?">=":"<=";
         boolean rowValues=supportsRowValues(db.getReadableDatabase());
         String keysetClause;
+        boolean nullAnchor=false;
         if("name".equals(sort)){
             String textVal=after.primaryText==null?"":after.primaryText;
             if(rowValues){
@@ -576,40 +585,84 @@ public final class LibraryQuery {
         }else{
             String col;
             switch(sort){
-                case "taken":col="m.date_taken";break;
-                case "takenModified":col="m.effective_time";break;
                 case "size":col="m.size";break;
                 case "rating":col="m.rating";break;
-                default:col="m.date_modified";break;
+                default:col=MediaSections.expression(sort);break;
+            }
+            long value=after.primaryLong;
+            if(value==0&&!"collected".equals(sort)&&(source.folded||MediaSections.chronological(sort))){
+                // Legacy NULL and invalid capture dates both hydrate as 0. Resolve only the
+                // ambiguous page boundary, never every item in a page. date_collected is NOT NULL.
+                try(Cursor c=db.getReadableDatabase().rawQuery("SELECT "+col+" FROM media m WHERE m.id=?",
+                        new String[]{Long.toString(after.id)})){
+                    if(c.moveToFirst()){
+                        nullAnchor=c.isNull(0);
+                        if(!nullAnchor&&c.getLong(0)<0)value=c.getLong(0);
+                    }
+                }
             }
             if(rowValues){
-                keysetClause="("+col+",m.id)"+op+"("+after.primaryLong+","+after.id+")";
+                keysetClause="("+col+",m.id)"+op+"("+value+","+after.id+")";
             }else{
-                keysetClause="("+col+rangeOp+after.primaryLong+" AND ("+col+op+after.primaryLong+" OR m.id"+op+after.id+"))";
+                keysetClause="("+col+rangeOp+value+" AND ("+col+op+value+" OR m.id"+op+after.id+"))";
             }
-            if(source.folded){
-                // SQLite places NULLs last in descending order. A model's primitive zero
-                // can also mean NULL, so disambiguate that anchor with one rowid lookup.
-                boolean nullAnchor=after.primaryLong==0 && android.database.DatabaseUtils.longForQuery(
-                        db.getReadableDatabase(),"SELECT EXISTS(SELECT 1 FROM media m WHERE m.id=? AND "
-                                +col+" IS NULL)",new String[]{Long.toString(after.id)})!=0;
+            if(source.folded&&!MediaSections.chronological(sort)){
                 if(nullAnchor){
                     keysetClause="(("+col+" IS NULL AND m.id"+op+after.id+")"
                             +(asc?" OR "+col+" IS NOT NULL":"")+")";
                 }else if(!asc)keysetClause="("+keysetClause+" OR "+col+" IS NULL)";
             }
         }
-        return readPage(db,source,keysetClause,a,size,safeSkip);
+        return readPage(db,source,keysetClause,after,nullAnchor,a,size,safeSkip);
+    }
+
+    String orderedRows(Browse source,String columns){
+        return orderedRows(source,columns,null,null,false);
+    }
+
+    private String orderedRows(Browse source,String columns,String bound,PageCursor after,boolean nullAnchor){
+        String base=source.select(columns);
+        if(MediaSections.chronological(sort)&&supportsKeyset()&&!"similarImages".equals(mode)
+                &&(isAscending()||after!=null)){
+            String time=MediaSections.expression(sort);
+            boolean asc=isAscending();
+            boolean known=after==null||after.primaryLong>0;
+            // Plain all-media reads can stream each contiguous range of the same time index.
+            // The outer LIMIT/OFFSET covers the concatenation, including a page crossing zero.
+            // Never duplicate a bound search, multi-table scope or folded-card aggregation.
+            if("media m".equals(source.from)&&source.args.isEmpty()&&
+                    (("filter".equals(mode)&&"all".equals(filter))||visibleMedia("all").equals(source.where))){
+                List<String> parts=new ArrayList<>(3);
+                String ordered=" ORDER BY "+time+(asc?" ASC,m.id ASC":" DESC,m.id DESC");
+                String seek=bound==null?"":" AND "+bound;
+                if(asc&&known)parts.add(time+">0"+seek);
+                if(!asc&&!nullAnchor)parts.add(time+" IS NOT NULL"+seek);
+                if(!"collected".equals(sort)&&(!asc||known||nullAnchor))
+                    parts.add(time+" IS NULL"+(nullAnchor?" AND m.id"+(asc?">":"<")+after.id:""));
+                if(asc)parts.add(time+"<=0"+(known||nullAnchor?"":seek));
+                for(int i=0;i<parts.size();i++)
+                    parts.set(i,"SELECT * FROM ("+base+" AND "+parts.get(i)+ordered+" LIMIT -1)");
+                return String.join(" UNION ALL ",parts);
+            }
+            if(after!=null){
+                if(nullAnchor)bound="(("+time+" IS NULL AND m.id"+(asc?">":"<")+after.id+")"
+                        +(asc?" OR "+time+"<=0":"")+")";
+                else if(!asc)bound="("+bound+" OR "+time+" IS NULL)";
+                else if(known)bound="("+bound+" OR "+time+"<=0 OR "+time+" IS NULL)";
+                else bound="("+time+"<=0 AND "+bound+")";
+            }
+        }
+        return base+(bound==null?"":" AND "+bound)+" ORDER BY "+order();
     }
 
     private List<Models.MediaItem> readPage(AppDatabase db,Browse source,String keyset,
-                                             List<String> args,int size,int skip){
+                                             PageCursor after,boolean nullAnchor,List<String> args,int size,int skip){
         // Sort only IDs and counts when folding a large result. The outer rowid lookup
         // fetches the wide media record for the requested page, never for discarded cards.
         boolean narrow=source.folded&&!"custom".equals(sort)&&!"manual".equals(sort);
         String cols=narrow?"m.id AS picked,cards.visible_count"
                 :mediaColumns()+(source.folded?",cards.visible_count AS stack_visible_count":"");
-        String sql=source.select(cols)+(keyset==null?"":" AND "+keyset)+" ORDER BY "+order()+" LIMIT ?";
+        String sql=orderedRows(source,cols,keyset,after,nullAnchor)+" LIMIT ?";
         args.add(Integer.toString(size));
         if(skip>0){
             sql+=" OFFSET ?";
@@ -622,7 +675,7 @@ public final class LibraryQuery {
 
     public List<Models.MediaItem> page(AppDatabase db,int offset,int size){
         Browse source=browse(db);
-        return readPage(db,source,null,new ArrayList<>(source.args),size,offset);
+        return readPage(db,source,null,null,false,new ArrayList<>(source.args),size,offset);
     }
     /** The home badge has no extra filters. Walk jobs and look up their visible media by ID. */
     static long pendingHomeCount(AppDatabase db){
@@ -652,7 +705,8 @@ public final class LibraryQuery {
     private List<Long> ids(AppDatabase db,boolean images){
         Browse source=browse(db);
         List<Long> ids=new ArrayList<>();
-        String sql=source.select("m.id")+(images?" AND m.is_video=0":"")+" ORDER BY "+order();
+        if(images)source=new Browse(source.from,"("+source.where+") AND m.is_video=0",source.args,source.folded);
+        String sql=orderedRows(source,"m.id");
         try(IndexWindow scan=IndexWindow.open(db,sql,source.args.toArray(new String[0]),searchSignal)){
             while(scan.rows.moveToNext())ids.add(scan.rows.getLong(0));
         }

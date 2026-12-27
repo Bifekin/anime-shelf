@@ -87,9 +87,10 @@ final class SearchEditors {
         SearchWrap wrap=new SearchWrap(host);box.addView(wrap);
         return wrap;
     }
-    private CompoundButton option(SearchWrap row,String tag,String label,boolean multiple,
+    private enum Choice { MULTIPLE, SINGLE, RADIO }
+    private CompoundButton option(SearchWrap row,String tag,String label,Choice style,
                                   BooleanSupplier selected,Runnable change){
-        CompoundButton b=multiple?new CheckBox(host):new RadioButton(host);
+        CompoundButton b=style==Choice.MULTIPLE?new CheckBox(host):new RadioButton(host);
         b.setTag(tag);b.setText(label);b.setTextSize(13);b.setGravity(Gravity.CENTER);
         b.setButtonDrawable(null);b.setStateListAnimator(null);b.setIncludeFontPadding(false);
         b.setOnClickListener(v->{change.run();refresh();});
@@ -100,8 +101,8 @@ final class SearchEditors {
                 boolean value=selected.getAsBoolean();
                 if(last!=null&&last==value&&b.isChecked()==value)return;
                 last=value;
-                if(multiple)ui.choice(b,value);
-                else ui.radio((RadioButton)b,value);
+                if(style==Choice.RADIO)ui.radio((RadioButton)b,value);
+                else ui.choice(b,value);
             }
         });
         return b;
@@ -161,14 +162,14 @@ final class SearchEditors {
     private void common(LinearLayout box){
         SearchWrap flags=section(box,null);
         for(String key:List.of("favorite","untagged","pending")){
-            option(flags,"flag:"+key,ui.title(key),true,()->spec.filters.containsKey(key),
+            option(flags,"flag:"+key,ui.title(key),Choice.MULTIPLE,()->spec.filters.containsKey(key),
                     ()->d.edit(key,spec.filters.containsKey(key)?"":"1"));
         }
         for(String key:SearchSets.KEYS){
             SearchWrap row=section(box,key.equals("type")?str(R.string.sv_media):ui.title(key));
             for(String value:SearchSets.options(key)){
                 String label=key.equals("rating")?ui.rating(value):value.equals("image")?str(R.string.studio_still):value.equals("gif")?"GIF":ui.title(value);
-                option(row,key+":"+value,label,true,()->SearchSets.selected(spec,key).contains(value),
+                option(row,key+":"+value,label,Choice.MULTIPLE,()->SearchSets.selected(spec,key).contains(value),
                         ()->SearchSets.toggle(spec,key,value));
             }
             TextView invalid=ui.text("至少选择一项",13,0xffd9473b,false);
@@ -177,7 +178,7 @@ final class SearchEditors {
         }
         SearchWrap stacks=section(box,ui.title("stack"));
         for(String state:List.of("","stacked","none","cover"))
-            option(stacks,"stack:"+state,ui.title(state),false,()->state.equals(d.input("stack")),()->d.edit("stack",state));
+            option(stacks,"stack:"+state,ui.title(state),Choice.RADIO,()->state.equals(d.input("stack")),()->d.edit("stack",state));
         SearchStyle.radioGroup(stacks,ui.title("stack"));
     }
     String fieldSummary(){
@@ -366,6 +367,12 @@ final class SearchEditors {
             if(value==null)value=date("maxDate");
             month=value==null?YearMonth.now():YearMonth.from(value);
         }
+        var fields=section(box,null);
+        fields.setPadding(0,0,0,ui.dp(8));
+        for(String field:SmartRule.DATE_FIELDS)
+            option(fields,"date:"+field,SmartRule.fieldLabel(field),Choice.SINGLE,
+                    ()->field.equals(d.dateField()),()->d.dateField(field));
+        SearchStyle.radioGroup(fields,"日期类型");
         LinearLayout endpoints=line(box);
         for(String endpoint:keys("Date")){
             String title=str(endpoint.startsWith("min")?R.string.sf_start:R.string.sf_end);

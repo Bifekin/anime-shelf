@@ -236,9 +236,10 @@ final class ScanDirectories {
                     if(scanner.transfers.hides(target.entry.path))continue;
                     Models.MediaItem item=scanner.db.getMedia(target.id);
                     if(item==null||item.offline)continue;
+                    int excluded=rules.isExcluded(item.volume,item.relativePath,null,item.name)?1:0;
+                    item.dateTaken=MediaScanner.priorCaptureForScan(item,target.entry.modified,target.entry.size,item.video,excluded);
                     item.dateModified=target.entry.modified;
                     item.size=target.entry.size;
-                    int excluded=rules.isExcluded(item.volume,item.relativePath,null,item.name)?1:0;
                     item.id=scanner.db.upsertMedia(item,excluded);
                     found++;
                 }

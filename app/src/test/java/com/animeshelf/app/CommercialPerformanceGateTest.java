@@ -307,7 +307,7 @@ public class CommercialPerformanceGateTest {
             }
 
             // Verify EXPLAIN QUERY PLAN uses covering indexes with zero TEMP B-TREE for all primary sorts
-            String[] indexedSorts = {"modified", "oldest", "taken", "takenModified", "size", "rating", "name", "path"};
+            String[] indexedSorts = {"modified", "oldest", "collected", "taken", "takenModified", "size", "rating", "name", "path"};
             for (String sort : indexedSorts) {
                 LibraryQuery q = new LibraryQuery();
                 q.sort = sort;
@@ -315,8 +315,7 @@ public class CommercialPerformanceGateTest {
                 SmartRule.Sql where = q.where(db);
                 StringBuilder plan = new StringBuilder();
                 try (Cursor c = sql.rawQuery(
-                        "EXPLAIN QUERY PLAN SELECT " + q.mediaColumns() + " FROM " + q.from()
-                                + " WHERE " + where.where + " ORDER BY " + q.order() + " LIMIT 240",
+                        "EXPLAIN QUERY PLAN " + q.orderedRows(q.browse(where,false),q.mediaColumns()) + " LIMIT 240",
                         where.args.toArray(new String[0]))) {
                     while (c.moveToNext()) {
                         plan.append(c.getString(c.getColumnCount() - 1)).append('\n');

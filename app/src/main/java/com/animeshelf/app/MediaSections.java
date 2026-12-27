@@ -11,10 +11,25 @@ public final class MediaSections {
         public final boolean header;public final int start,end;public final String key,label;public final int count;
         Row(boolean h,int s,int e,String k,String l,int n){header=h;start=s;end=e;key=k;label=l;count=n;}
     }
-    public static boolean chronological(String sort){return Arrays.asList("date","oldest","taken","modified","takenModified").contains(sort);}
+    private static final Set<String> TIMES=Set.of("date","oldest","modified","collected","taken","takenModified");
+    public static boolean chronological(String sort){return sort!=null&&TIMES.contains(sort);}
     public static boolean supported(String sort){return chronological(sort)||Arrays.asList("name","rating","size","path","duplicates",SIMILAR_GROUPS).contains(sort);}
-    public static long timestamp(Models.MediaItem item,String sort){switch(sort){case "taken":return item.dateTaken;case "modified":return item.dateModified;case "takenModified":return item.dateTaken>0?item.dateTaken:item.dateModified;default:return item.dateModified;}}
-    static String expression(String sort){switch(sort){case "taken":return "m.date_taken";case "modified":return "m.date_modified";case "takenModified":return "m.effective_time";default:return "m.date_modified";}}
+    public static long timestamp(Models.MediaItem item,String sort){
+        return switch(sort){
+            case "collected" -> item.dateCollected;
+            case "taken" -> item.dateTaken;
+            case "takenModified" -> LibrarySchema.validTime(item.dateTaken)>0?item.dateTaken:item.dateModified;
+            default -> item.dateModified;
+        };
+    }
+    static String expression(String sort){
+        return switch(sort){
+            case "collected" -> "m.date_collected";
+            case "taken" -> "m.date_taken";
+            case "takenModified" -> "m.effective_time";
+            default -> "m.date_modified";
+        };
+    }
     static final int MAX_PREFIX=8;
     static int prefixChars(int value){return Math.max(1,Math.min(MAX_PREFIX,value));}
     public static String prefix(String name,int chars){
@@ -42,7 +57,7 @@ public final class MediaSections {
         if(item.similarLeader>0)return Long.toString(item.similarLeader);
         switch(sort){case "duplicates":return item.hash==null?"":item.hash;case SIMILAR_GROUPS:return Long.toString(item.similarLeader);case "name":return prefix(item.name,chars);case "rating":return ""+item.rating;case "size":return ""+bucket(item.size);case "path":return item.volume+"|"+FolderUtils.normalize(item.relativePath);default:
             long time=timestamp(item,sort);
-            if(time<=0)return "";
+            if(LibrarySchema.validTime(time)==0)return "";
             if("week".equals(unit)){
                 Calendar day=format.getCalendar();
                 day.setTimeInMillis(time);
@@ -57,7 +72,7 @@ public final class MediaSections {
         if("rating".equals(sort)){int rating=Integer.parseInt(key);return rating<=0?"未评分":rating+" 星";}
         if("size".equals(sort))return new String[]{"小于 100 KB","100 KB – 1 MB","1 – 5 MB","5 – 20 MB","20 MB 以上"}[Integer.parseInt(key)];
         if("path".equals(sort)){int split=key.indexOf('|');String volume=split<0?"":key.substring(0,split),path=split<0?key:key.substring(split+1);return ("primary".equals(volume)?"内部存储":"存储卡 "+volume)+(path.isEmpty()?"":" / "+path);}
-        return key.isEmpty()?"日期未知":key.replace('-','/');
+        return key.isEmpty()?"时间未知":key.replace('-','/');
     }
     public static List<Row> rows(List<Models.MediaItem> items,int columns,String unit,String sort,int chars,Map<String,Integer> totals,TimeZone zone){
         SimpleDateFormat format=new SimpleDateFormat("year".equals(unit)?"yyyy":"month".equals(unit)?"yyyy-MM":"yyyy-MM-dd",Locale.ROOT);format.setTimeZone(zone);columns=Math.max(1,columns);boolean grouped=!"none".equals(unit)&&supported(sort);List<Row> rows=new ArrayList<>();
@@ -98,7 +113,7 @@ public final class MediaSections {
         }
 
         void add(long time) {
-            if (time <= 0 || time > 253402300799999L) {
+            if (LibrarySchema.validTime(time)==0) {
                 counts.merge("", 1, Integer::sum);
                 return;
             }
@@ -157,7 +172,7 @@ public final class MediaSections {
                 String timestamp=expression(query.sort),format="year".equals(query.grouping)?"%Y":"month".equals(query.grouping)?"%Y-%m":"%Y-%m-%d";
                 String time="("+timestamp+")/1000,'unixepoch','localtime'";
                 String group="week".equals(query.grouping)?"date("+time+",'weekday 0','-6 days')":"strftime('"+format+"',"+time+")";
-                return "CASE WHEN ("+timestamp+")>0 THEN "+group+" ELSE '' END";
+                return "CASE WHEN ("+timestamp+") BETWEEN 1 AND "+LibrarySchema.MAX_MEDIA_TIME+" THEN "+group+" ELSE '' END";
         }
     }
     public static Map<String,Integer> counts(AppDatabase db,LibraryQuery query){

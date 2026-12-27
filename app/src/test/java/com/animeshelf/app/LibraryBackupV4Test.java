@@ -741,7 +741,7 @@ public class LibraryBackupV4Test {
         return f.db.getMedia(f.db.upsertMedia(media));
     }
 
-    private static void writeV4Zip(File target,byte[] manifest,byte[] db,boolean complete,String trailingEntry) throws IOException {
+    static void writeV4Zip(File target,byte[] manifest,byte[] db,boolean complete,String trailingEntry) throws IOException {
         try (ZipOutputStream out=new ZipOutputStream(Files.newOutputStream(target.toPath()))) {
             out.putNextEntry(new ZipEntry("manifest.json"));
             out.write(manifest);

@@ -30,7 +30,9 @@ final class SortPanel {
         Rect frame=new Rect();
         anchor.getWindowVisibleDisplayFrame(frame);
         int available=frame.width()>0?frame.width():a.getResources().getDisplayMetrics().widthPixels;
-        popup=ToolbarChoices.panel(a,scroll,Math.min(dp(316),available-dp(16)));
+        // Leave enough room for the four time options together on a regular phone.
+        int panelWidth=java.util.Arrays.asList(keys).contains("collected")?356:316;
+        popup=ToolbarChoices.panel(a,scroll,Math.min(dp(panelWidth),available-dp(16)));
         controls=new SortControls(a,body,heading,keys,labels,key->{
             if(!key.equals(current))choose.accept(key);
         },asc->{

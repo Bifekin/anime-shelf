@@ -137,25 +137,33 @@ final class MediaDetails {
         String sizeText=Ui.size(size);
         String dimText=item.width+" × "+item.height;
         String mimeText=item.mime==null||item.mime.isEmpty()?context.getString(R.string.common_unknown):item.mime;
-        String modified=item.dateModified>0
-                ?Ui.operationTime(item.dateModified)
-                :context.getString(R.string.common_unknown);
+        String unknown=context.getString(R.string.common_unknown);
+        String collected=item.dateCollected>0?Ui.operationTime(item.dateCollected):unknown;
+        String modified=item.dateModified>0?Ui.operationTime(item.dateModified):unknown;
+        String taken=item.dateTaken>0?Ui.operationTime(item.dateTaken):unknown;
         String basic=context.getString(R.string.details_dimensions,item.width,item.height)
                 +"\n"+context.getString(R.string.details_size,sizeText)
                 +"\n"+context.getString(R.string.details_type,mimeText)
+                +"\n"+context.getString(R.string.details_collected,collected)
                 +"\n"+context.getString(R.string.details_modified,modified)
+                +"\n"+context.getString(R.string.details_date_taken,taken)
                 +"\n"+context.getString(R.string.details_rating,item.rating)
                 +"\n"+context.getString(R.string.details_favorite,context.getString(item.favorite?R.string.common_yes:R.string.common_no))
                 +"\n"+context.getString(R.string.details_path,path)
                 +"\n"+context.getString(R.string.details_xmp_path,xmp)
                 +"\n"+context.getString(R.string.details_tags,tags.isEmpty()?context.getString(R.string.common_none):String.join("、",tags));
 
-        List<DetailRow> basicRows=new ArrayList<>(6);
+        List<DetailRow> basicRows=new ArrayList<>(9);
         basicRows.add(new DetailRow("dimensions",context.getString(R.string.details_label_dimensions),dimText,TONE_NORMAL));
         basicRows.add(new DetailRow("size",context.getString(R.string.details_label_size),sizeText,TONE_NORMAL));
         if(item.stackVisibleCount>1)basicRows.add(new DetailRow("stack","版本组","共 "+item.stackVisibleCount+" 张可见图片",TONE_NORMAL));
         basicRows.add(new DetailRow("type",context.getString(R.string.details_label_type),mimeText,TONE_NORMAL));
-        basicRows.add(new DetailRow("modified",context.getString(R.string.details_label_modified),modified,TONE_NORMAL));
+        basicRows.add(new DetailRow("collected",context.getString(R.string.details_label_collected),collected,
+                item.dateCollected>0?TONE_NORMAL:TONE_MUTED));
+        basicRows.add(new DetailRow("modified",context.getString(R.string.details_label_modified),modified,
+                item.dateModified>0?TONE_NORMAL:TONE_MUTED));
+        basicRows.add(new DetailRow("date_taken",context.getString(R.string.details_label_date_taken),taken,
+                item.dateTaken>0?TONE_NORMAL:TONE_MUTED));
         basicRows.add(new DetailRow("rating",context.getString(R.string.details_label_rating),
                 formatRatingDisplay(context,item.rating),item.rating>0?TONE_NORMAL:TONE_MUTED));
         basicRows.add(new DetailRow("favorite",context.getString(R.string.details_label_favorite),
@@ -166,7 +174,7 @@ final class MediaDetails {
         List<DetailRow> advancedRows=new ArrayList<>();
         String[] labels={"相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距（毫米）"};
         Integer gpsPresent=null;
-        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT camera_make,camera_model,lens,iso,aperture,exposure,focal_length,date_taken,duration,gps_present FROM media WHERE id=?",new String[]{""+item.id})){
+        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT camera_make,camera_model,lens,iso,aperture,exposure,focal_length,duration,gps_present FROM media WHERE id=?",new String[]{""+item.id})){
             if(c.moveToFirst()){
                 for(int i=0;i<labels.length;i++)if(!c.isNull(i)&&!c.getString(i).isEmpty()){
                     String v=c.getString(i);
@@ -174,16 +182,11 @@ final class MediaDetails {
                     advancedRows.add(new DetailRow("exif_"+i,labels[i],v,TONE_NORMAL));
                 }
                 if(c.getLong(7)>0){
-                    String dt=Ui.date(c.getLong(7));
-                    advanced.add(context.getString(R.string.details_date_taken,dt));
-                    advancedRows.add(new DetailRow("date_taken",context.getString(R.string.details_label_date_taken),dt,TONE_NORMAL));
-                }
-                if(c.getLong(8)>0){
-                    String dur=String.valueOf(c.getLong(8)/1000.0);
+                    String dur=String.valueOf(c.getLong(7)/1000.0);
                     advanced.add(context.getString(R.string.details_duration,dur));
                     advancedRows.add(new DetailRow("duration",context.getString(R.string.details_label_duration),dur+" s",TONE_NORMAL));
                 }
-                if(!c.isNull(9))gpsPresent=c.getInt(9);
+                if(!c.isNull(8))gpsPresent=c.getInt(8);
             }
         }
         if(!item.video&&(gpsPresent==null||gpsPresent!=0)){

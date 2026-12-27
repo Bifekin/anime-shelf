@@ -30,7 +30,7 @@ public final class MediaCaption {
         normalFont = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10,
                 context.getResources().getDisplayMetrics()));
         minFont = Ui.dp(context, 9);
-        calendar = has(DATE) ? Calendar.getInstance() : null;
+        calendar = has(DATES) ? Calendar.getInstance() : null;
     }
 
     private boolean has(int field) { return (fields & field) != 0; }
@@ -141,7 +141,7 @@ public final class MediaCaption {
         }
         if (has(NAME)) {
             // In the combined overlay leave room for the other requested fields.
-            int reserved = Integer.bitCount(fields & (RESOLUTION | SIZE | DATE));
+            int reserved = Integer.bitCount(fields & (RESOLUTION | SIZE | DATES));
             appendName(line(item.name), paint, limit - lines - reserved);
         }
         if (lines < limit) {
@@ -149,11 +149,14 @@ public final class MediaCaption {
             float used = 0;
             float space = paint.measureText("  ");
             for (int flag = RESOLUTION; flag <= DATE; flag <<= 1) {
-                if (!has(flag)) continue;
+                if (!has(flag == DATE ? DATES : flag)) continue;
                 String value = switch (flag) {
                     case RESOLUTION -> item.width > 0 && item.height > 0 ? item.width + "×" + item.height : UNKNOWN;
                     case SIZE -> item.size > 0 ? bytes(item.size) : UNKNOWN;
-                    default -> item.dateModified > 0 ? day(item.dateModified, paint) : UNKNOWN;
+                    default -> {
+                        long ms = timestamp(item, fields);
+                        yield ms > 0 ? day(ms, paint) : UNKNOWN;
+                    }
                 };
                 float length = paint.measureText(value);
                 if (lines > start && used + length + space <= width) {

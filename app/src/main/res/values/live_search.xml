@@ -35,7 +35,7 @@
     <string name="sf_scope">范围与标签</string>
     <string name="sf_display">排序与显示</string>
     <string name="sf_rating">星级区间</string>
-    <string name="sf_date">修改日期</string>
+    <string name="sf_date">日期</string>
     <string name="sf_size">文件大小</string>
     <string name="sf_dimensions">图片尺寸</string>
     <string name="sf_extension">扩展名</string>
@@ -91,7 +91,6 @@
     <string name="sf_group">分组</string>
     <string name="sf_asc">升序</string>
     <string name="sf_desc">降序</string>
-    <string name="sf_sorts">修改时间,拍摄时间,拍摄或修改时间,文件名,评分,文件大小,完整路径</string>
     <string name="sf_groups">不分组,日,周,月,年</string>
     <string name="sf_lookup">查找</string>
     <string name="sf_reset_hint">长按清空筛选</string>

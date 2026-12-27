@@ -62,6 +62,7 @@ final class SearchSets {
         if(source.not||!"all".equals(source.match)||source.parentOnly||source.error!=null)return;
         SmartRule tree=SmartRule.fromJson(source.toJson());
         if(tree.error!=null)return;
+        projectDateRange(spec,tree);
         var rating=tree.conditions.stream().filter(c->"rating".equals(c.field)).collect(java.util.stream.Collectors.toList());
         if(!rating.isEmpty()){
             Map<String,String> values=new HashMap<>();
@@ -96,6 +97,23 @@ final class SearchSets {
         }
         if(spec.filters.isEmpty())return;
         spec.advanced=tree.conditions.isEmpty()&&tree.groups.isEmpty()?"":tree.toJson();
+    }
+    // The single calendar can represent one pair of bounds, never a mixed or relative date expression.
+    private static void projectDateRange(SearchSpec spec,SmartRule tree){
+        SmartRule.Condition low=null,high=null;
+        for(var c:tree.conditions){
+            if(!SmartRule.DATE_FIELDS.contains(c.field))continue;
+            if(!c.value.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"))return;
+            if("gte".equals(c.op)&&low==null)low=c;
+            else if("lte".equals(c.op)&&high==null)high=c;
+            else return;
+        }
+        if(low==null&&high==null)return;
+        if(low!=null&&high!=null&&(!low.field.equals(high.field)||low.value.compareTo(high.value)>0))return;
+        String field=low!=null?low.field:high.field;
+        if(!"dateModified".equals(field))spec.filters.put("dateField",field);
+        if(low!=null){spec.filters.put("minDate",low.value);tree.conditions.remove(low);}
+        if(high!=null){spec.filters.put("maxDate",high.value);tree.conditions.remove(high);}
     }
     private static String ratingList(String value){
         try{

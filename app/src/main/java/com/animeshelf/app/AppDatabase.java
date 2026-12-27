@@ -20,7 +20,7 @@ import java.util.Set;
 public class AppDatabase extends SQLiteOpenHelper {
 
     static final String DB_NAME = "anime_shelf.db";
-    static final int DB_VERSION = 37;
+    static final int DB_VERSION = 38;
     final MenuCounts menuCounts = new MenuCounts();
     private static final byte[] SQLITE_MAGIC = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
     private volatile boolean openedOnce;
@@ -323,6 +323,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         LibrarySchema.install(db);
         TagGroups.migrateLegacy(db);
         com.animeshelf.app.hidden.HiddenStore.install(db);
+        LibrarySchema.installCollectedIndex(db);
         StackSchema.install(db);
         StackSchema.installReview(db);
         LibrarySchema.installVisibilityRevisions(db);
@@ -410,6 +411,12 @@ public class AppDatabase extends SQLiteOpenHelper {
         }
         if(oldVersion>=33&&oldVersion<36&&newVersion>=36)BatchStore.compactIdleSchema(db);
         if(oldVersion<37&&newVersion>=37)PersonalSettings.upgrade(db);
+        if(oldVersion<38&&newVersion>=38){
+            LibrarySchema.installMediaTimes(db);
+            LibrarySchema.installCollectedIndex(db);
+            LibrarySchema.installRevisionTriggers(db);
+            LibrarySchema.bumpLibraryRevision(db);
+        }
     }
 
     static void ensureVideoCoverFrame(SQLiteDatabase db){
@@ -472,6 +479,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         v.put("offline",0);
         if (excluded != null) v.put("excluded", excluded);
         v.put("duration",m.duration);
+        m.dateTaken=LibrarySchema.validTime(m.dateTaken);
         v.put("date_taken",m.dateTaken);
         v.put("path", m.path == null ? "" : m.path);
         v.put("folder_key", FolderUtils.normalize(m.relativePath));
@@ -483,6 +491,8 @@ public class AppDatabase extends SQLiteOpenHelper {
         v.put("size", m.size);
         v.put("date_added", m.dateAdded);
         v.put("date_modified", m.dateModified);
+        m.dateCollected=LibrarySchema.validTime(m.dateModified);
+        v.put("date_collected",m.dateCollected);
         v.put("effective_time", m.dateTaken > 0 ? m.dateTaken : m.dateModified);
         v.put("width", m.width);
         v.put("height", m.height);
@@ -491,11 +501,13 @@ public class AppDatabase extends SQLiteOpenHelper {
 
         long id = db.insertWithOnConflict("media", null, v, SQLiteDatabase.CONFLICT_IGNORE);
         if (id == -1) {
-            Cursor c = db.query("media", new String[]{"id", "date_modified", "analyzed", "size", "is_video", "metadata_done", "width", "height", "duration"},
+            Cursor c = db.query("media", new String[]{"id", "date_modified", "analyzed", "size", "is_video", "metadata_done", "width", "height", "duration",
+                    "date_collected", "date_taken", "name", "folder_key", "volume"},
                     "uri=?", new String[]{m.uri}, null, null, null);
             if (c.moveToFirst()) {
                 id = c.getLong(0);
                 long oldModified = c.getLong(1);
+                if(c.getLong(9)>0)m.dateCollected=c.getLong(9);
                 int analyzed = c.getInt(2);
                 ContentValues u = new ContentValues();
                 u.put("path", m.path);
@@ -506,6 +518,13 @@ public class AppDatabase extends SQLiteOpenHelper {
                 if (excluded != null) u.put("excluded", excluded);
                 boolean sameType = (c.getInt(4) != 0) == m.video;
                 boolean sameRevision = sameType && oldModified == m.dateModified && c.getLong(3) == m.size;
+                // A provider alias may have no capture time although EXIF was already decoded.
+                // Only reuse it for an unchanged file at the same location, never a reused URI.
+                if(sameRevision && m.dateTaken==0 && c.getLong(10)>0
+                        && c.getString(11).equals(m.name) && v.getAsString("folder_key").equals(c.getString(12))
+                        && m.volume!=null && m.volume.equalsIgnoreCase(c.getString(13))){
+                    m.dateTaken=LibrarySchema.validTime(c.getLong(10));
+                }
                 if (m.video && sameRevision && c.getInt(5) == VideoDimensions.VERIFIED) {
                     // Renames, restored aliases and provider refreshes can carry raw track dimensions.
                     m.width = c.getInt(6);
@@ -1261,7 +1280,7 @@ public class AppDatabase extends SQLiteOpenHelper {
     List<Models.MediaItem> windowMedia(String from, String whereAndOrder, String[] args) {
         String sql = "SELECT m.id,m.uri,m.hash,m.volume,m.document_parent,m.duration,m.cover_frame_ms,m.date_taken,m.offline,"
                 + "m.stack_id,m.hidden,m.metadata_done,m.path,m.name,m.relative_path,m.mime,m.size,m.date_added,"
-                + "m.date_modified,m.width,m.height,m.is_video,m.favorite,m.rating,m.analyzed,m.gps_present,"
+                + "m.date_modified,m.date_collected,m.width,m.height,m.is_video,m.favorite,m.rating,m.analyzed,m.gps_present,"
                 + thumbnailColumns() + " FROM " + from + STATE_JOIN + whereAndOrder;
         return mediaRows(sql, args, true);
     }
@@ -1286,7 +1305,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         private final Cursor c;
         private final int id, uri, hash, volume, documentParent, duration, coverFrame, dateTaken, offline;
         private final int stack, primary, visibleCount, hidden, metadataRead, path, name, relativePath, mime;
-        private final int size, dateAdded, dateModified, width, height, video, favorite, rating, analyzed, gps;
+        private final int size, dateAdded, dateModified, dateCollected, width, height, video, favorite, rating, analyzed, gps;
         private final int leader, similarFlags, similarExisting, repDate, repSize, repRating, repName, repPath;
 
         MediaReader(Cursor c) {
@@ -1313,6 +1332,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             size = c.getColumnIndexOrThrow("size");
             dateAdded = c.getColumnIndexOrThrow("date_added");
             dateModified = c.getColumnIndexOrThrow("date_modified");
+            dateCollected = c.getColumnIndexOrThrow("date_collected");
             width = c.getColumnIndexOrThrow("width");
             height = c.getColumnIndexOrThrow("height");
             video = c.getColumnIndexOrThrow("is_video");
@@ -1349,7 +1369,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             m.documentParent = c.getString(documentParent);
             m.duration = c.getLong(duration);
             m.coverFrameMs = coverFrame<0?0:Math.max(0L,c.getLong(coverFrame));
-            m.dateTaken = c.getLong(dateTaken);
+            m.dateTaken = LibrarySchema.validTime(c.getLong(dateTaken));
             m.offline = c.getInt(offline) != 0;
             if (stack >= 0) m.stackId = c.getLong(stack);
             m.stackPrimary = primary >= 0 && c.getInt(primary) != 0;
@@ -1363,6 +1383,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             m.size = c.getLong(size);
             m.dateAdded = c.getLong(dateAdded);
             m.dateModified = c.getLong(dateModified);
+            m.dateCollected = c.getLong(dateCollected);
             m.width = c.getInt(width);
             m.height = c.getInt(height);
             m.video = c.getInt(video) == 1;

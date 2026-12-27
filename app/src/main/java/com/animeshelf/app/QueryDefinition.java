@@ -20,7 +20,7 @@ final class QueryDefinition {
         }
         static ViewSpec read(JSONObject value)throws JSONException{
             String sort=value.getString("sort"),group=value.getString("group");
-            if(!Set.of("modified","taken","takenModified","name","rating","size","path","date","oldest").contains(sort)
+            if(!Set.of("collected","modified","taken","takenModified","name","rating","size","path","date","oldest").contains(sort)
                     ||!Set.of("day","week","month","year","none").contains(group))throw new IllegalArgumentException("不支持的查询显示设置");
             return new ViewSpec(sort,group,value.getBoolean("asc"),value.getBoolean("fold"),
                     "name".equals(sort)&&!value.has("namePrefixChars")?null:Integer.valueOf(value.optInt("namePrefixChars",1)));
@@ -46,7 +46,7 @@ final class QueryDefinition {
         }
     }
     static boolean modern(List<SmartRule.Condition> cs,List<SmartRule.Group> gs){
-        for(var c:cs)if(fields.contains(c.field)||"calendarDays".equals(c.op)||"rollingDays".equals(c.op))return true;
+        for(var c:cs)if(fields.contains(c.field)||"dateCollected".equals(c.field)||"calendarDays".equals(c.op)||"rollingDays".equals(c.op))return true;
         for(var g:gs)if(modern(g.conditions,g.groups))return true;
         return false;
     }

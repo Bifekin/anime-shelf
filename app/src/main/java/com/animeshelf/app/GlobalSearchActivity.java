@@ -123,7 +123,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             var prefs=getSharedPreferences("display",0);
             String order=prefs.getString("sort","modified");
             spec.sort=switch(order){
-                case "taken","takenModified","name","rating","size","path" -> order;
+                case "collected","taken","takenModified","name","rating","size","path" -> order;
                 default -> "modified";
             };
             spec.grouping=DisplayOptions.showGroupHeaders(prefs)?prefs.getString("dateGrouping","day"):"none";

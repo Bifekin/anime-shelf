@@ -180,7 +180,7 @@ public final class ActionStyle {
         faces.addState(states[1],feedback(on,fill,active,radius));
         faces.addState(states[2],feedback(off,Color.TRANSPARENT,ink,radius));
         b.setBackground(faces);
-        int pad=ui.dp(primary?10:8);
+        int pad=ui.dp(primary?9:8);
         b.setPadding(pad,0,pad,0);
         compactSize(b,0,primary?32:30);
     }

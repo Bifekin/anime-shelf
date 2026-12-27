@@ -120,7 +120,7 @@ public class PersonalSettingsTest {
         sql.setVersion(36);
         db.close();
         sql=store.db();
-        assertEquals(37,sql.getVersion());
+        assertEquals(AppDatabase.DB_VERSION,sql.getVersion());
         assertEquals(Map.of(old,new PersonalSettings.Config(true,0),disabled,new PersonalSettings.Config(false,0),
                 enabled,new PersonalSettings.Config(true,0)),PersonalSettings.load(store));
         assertFalse(PersonalSettings.load(store).containsKey(partial));

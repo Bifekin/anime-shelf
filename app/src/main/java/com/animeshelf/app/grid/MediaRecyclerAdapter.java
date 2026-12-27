@@ -183,7 +183,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         Models.MediaItem x = a.media, y = b.media;
         return a.expandedStackId==b.expandedStackId && a.expandedStackCover==b.expandedStackCover
                 && x.id == y.id
-                && x.dateModified == y.dateModified
+                && x.dateModified == y.dateModified && x.dateCollected == y.dateCollected && x.dateTaken == y.dateTaken
                 && x.size == y.size
                 && Objects.equals(x.hash, y.hash)
                 && x.width == y.width && x.height == y.height
@@ -599,7 +599,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     }
 
     boolean refreshListOptions() {
-        boolean date = MediaPresentation.listDate(context);
+        int date = MediaPresentation.listDateField(context);
         boolean path = MediaPresentation.listPath(context);
         if (info != null && info.matches(date, path, wideList)) return false;
         boolean refresh = info != null;

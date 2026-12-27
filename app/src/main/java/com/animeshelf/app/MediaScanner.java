@@ -374,7 +374,9 @@ public final class MediaScanner {
             while(c.moveToNext()){
                 check();Models.MediaItem m=new Models.MediaItem();
                 m.uri=ContentUris.withAppendedId(collection,c.getLong(0)).toString();m.name=c.getString(1);m.mime=c.getString(2);
-                m.size=c.getLong(3);m.dateAdded=c.getLong(4)*1000L;m.dateModified=c.getLong(5)*1000L;
+                m.size=c.getLong(3);m.dateAdded=c.getLong(4)*1000L;
+                long modifiedSeconds=c.getLong(5);
+                m.dateModified=modifiedSeconds>0&&modifiedSeconds<=LibrarySchema.MAX_MEDIA_TIME/1000L?modifiedSeconds*1000L:0;
                 m.width=c.getInt(6);m.height=c.getInt(7);m.relativePath=c.getString(8);m.dateTaken=c.getLong(9);
                 m.video=video;m.duration=video?c.getLong(10):0;m.volume=volume;
                 if(m.relativePath==null)m.relativePath="";
@@ -726,6 +728,13 @@ public final class MediaScanner {
         check();reconcileDirectory(parent.toString(),baseline,seen);return found;
     }
 
+    /** Local and SAF image scans re-read EXIF for changed revisions. Their directory listings
+     * have no capture timestamp, so do not seed a replacement file with its predecessor's EXIF. */
+    static long priorCaptureForScan(Models.MediaItem previous,long modified,long bytes,boolean video,int excluded){
+        if(!video&&excluded==0&&(previous.dateModified!=modified||previous.size!=bytes))return 0;
+        return previous.dateTaken;
+    }
+
     private int indexSafBatch(String parentUri,String volume,String rel,List<Models.MediaItem> batch)throws Exception{
         if(batch.isEmpty())return 0;
         List<Models.MediaItem> readable=filterReadable(batch,StorageAccess.allFilesAccess(),null);
@@ -766,6 +775,7 @@ public final class MediaScanner {
             try{
                 for(Models.MediaItem m:toWrite){
                     check();
+                    int excluded=rules.isExcluded(m.volume,rel,folderKey,m.name)?1:0;
                     boolean alias=false;
                     try(Cursor existing=sql.rawQuery("SELECT id,uri FROM media WHERE hidden=0 AND volume=? COLLATE NOCASE AND folder_key=? AND name=? AND size=? AND (offline=0 OR date_modified=?) AND uri NOT LIKE 'offline:%'",
                             new String[]{volume,folderKey,m.name,""+m.size,""+m.dateModified})){
@@ -773,13 +783,13 @@ public final class MediaScanner {
                             long media=existing.getLong(0);Models.MediaItem previous=db.getMedia(media);
                             if(previous!=null){
                                 alias=!previous.offline;
-                                m.width=previous.width;m.height=previous.height;m.duration=previous.duration;m.dateTaken=previous.dateTaken;
+                                m.width=previous.width;m.height=previous.height;m.duration=previous.duration;
+                                m.dateTaken=priorCaptureForScan(previous,m.dateModified,m.size,m.video,excluded);
                             }
                             sql.execSQL("UPDATE media SET document_parent=?,uri=?,offline=0 WHERE id=?",new Object[]{parentUri,m.uri,media});
                         }
                     }
                     ExistingRow row=existingMap.get(m.uri);
-                    int excluded=rules.isExcluded(m.volume,rel,folderKey,m.name)?1:0;
                     m.id=db.upsertMedia(m,excluded);
                     if(row!=null||!alias)trackPairChange(row,m,excluded);
                     if(excluded==0&&!m.video&&(row==null||!Objects.equals(m.name,row.name)
@@ -1070,7 +1080,7 @@ public final class MediaScanner {
                         if(offset!=null&&offset.matches("[+-]\\d{2}:\\d{2}"))format.setTimeZone(TimeZone.getTimeZone("GMT"+offset));
                         else format.setTimeZone(TimeZone.getDefault());
                         Date date=format.parse(originalDate);
-                        if(date!=null)v.put("date_taken",date.getTime());
+                        if(date!=null)v.put("date_taken",LibrarySchema.validTime(date.getTime()));
                     }
                 }catch(Exception ignored){}
             }

@@ -174,6 +174,14 @@ public class MediaInfoRowTest {
                 assertTrue(row.getChildAt(1).getBottom()<=row.getHeight());
             }
             snapshot(grid,name);
+            MediaPresentation.saveListDetails(a,MediaOverlay.COLLECTED,true);
+            grid.refreshPresentation();layout(grid,w,h);
+            assertTrue(grid.getChildAt(0).getContentDescription().toString().contains("收录"));
+            assertEquals(anchor[0],grid.scrollAnchor()[0]);
+            MediaPresentation.saveListDetails(a,MediaOverlay.TAKEN,true);
+            grid.refreshPresentation();layout(grid,w,h);
+            assertTrue(grid.getChildAt(0).getContentDescription().toString().contains("拍摄"));
+            assertEquals(anchor[0],grid.scrollAnchor()[0]);
             grid.stepPinchColumns(6);
             assertEquals(3,MediaPresentation.read(a).columns());
             assertEquals(239,grid.scrollToMedia(239,false,true));

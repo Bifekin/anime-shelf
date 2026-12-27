@@ -23,8 +23,17 @@ public final class MediaInfoRow extends FrameLayout {
         final int titleHeight, lineHeight, background, secondary, accent, edge, star, warning, error;
         final boolean path, wide;
         final SimpleDateFormat date;
+        final int dateField;
+        final String dateLabel;
 
-        public Style(Context c, boolean showDate, boolean showPath, boolean wide) {
+        public Style(Context c, int dateField, boolean showPath, boolean wide) {
+            this.dateField = dateField;
+            boolean showDate = dateField != 0;
+            dateLabel = switch (dateField) {
+                case MediaOverlay.COLLECTED -> "收录";
+                case MediaOverlay.TAKEN -> "拍摄";
+                default -> "修改";
+            };
             GalleryPalette palette = GalleryPalette.of(c);
             background = palette.tone.card;
             edge = palette.tone.edge;
@@ -50,8 +59,8 @@ public final class MediaInfoRow extends FrameLayout {
             return (int)Math.ceil(px * 1.36f) + Ui.dp(c, 2);
         }
 
-        public boolean matches(boolean showDate, boolean showPath, boolean wide) {
-            return showDate == (date != null) && showPath == path && this.wide == wide;
+        public boolean matches(int field, boolean showPath, boolean wide) {
+            return field == dateField && showPath == path && this.wide == wide;
         }
     }
 
@@ -156,7 +165,10 @@ public final class MediaInfoRow extends FrameLayout {
         status.setVisibility(state.isEmpty() ? GONE : VISIBLE);
         status.setText(state);
         modified.setVisibility(s.date == null ? GONE : VISIBLE);
-        if (s.date != null) modified.setText(m.dateModified > 0 ? "修改于 "+s.date.format(m.dateModified) : "修改时间未知");
+        if (s.date != null) {
+            long ms = MediaOverlay.timestamp(m, s.dateField);
+            modified.setText(ms > 0 ? s.dateLabel + "于 " + s.date.format(ms) : s.dateLabel + "时间未知");
+        }
         folder.setVisibility(s.path ? VISIBLE : GONE);
         if (s.path) {
             String path = MediaAdapter.shortPath(m);

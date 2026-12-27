@@ -63,6 +63,52 @@ public class MediaViewPanelRenderTest {
         check("landscape-large", false, true);
     }
 
+    @Test public void existingDatesKeepTheirMeaningAndNewChoicesAreIndependent() throws Exception {
+        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
+            var a=host.get();
+            Ui.prepare(a);
+            a.getSharedPreferences("display",0).edit().clear().putBoolean("mediaListDate",true)
+                    .putInt("mediaCaptionDetails",MediaOverlay.DATE).commit();
+            assertEquals(MediaOverlay.DATE,MediaPresentation.listDateField(a));
+            var anchor=Ui.button(a,"更改视图");
+            a.setContentView(anchor);
+            var dialog=DisplayOptions.views(a,anchor,()->{});
+            try{
+                View decor=dialog.getWindow().getDecorView();
+                View panel=decor.findViewWithTag("media-view-panel");
+                layout(decor,360,752);
+                panel.findViewWithTag("row:captions").performClick();
+                layout(decor,360,752);
+                var choices=options(panel);
+                assertTrue(choices.get("最后修改日期").isSelected());
+                choices.get("收录日期").performClick();
+                assertFalse(choices.get("最后修改日期").isSelected());
+                assertEquals(MediaOverlay.COLLECTED,MediaOverlay.read(a).captions());
+                layout(decor,360,752);
+                capture(decor,"collected-caption");
+                choices.get("信息列表").performClick();
+                layout(decor,360,752);
+                choices=options(panel);
+                assertTrue(choices.get("最后修改日期").isSelected());
+                choices.get("拍摄日期").performClick();
+                assertEquals(MediaOverlay.TAKEN,MediaPresentation.listDateField(a));
+                assertEquals(MediaOverlay.COLLECTED,MediaOverlay.read(a).captions());
+                layout(decor,360,752);
+                capture(decor,"taken-list");
+            }finally{dialog.dismiss();}
+            dialog=DisplayOptions.views(a,anchor,()->{});
+            try{
+                View decor=dialog.getWindow().getDecorView();
+                layout(decor,360,752);
+                var choices=options(decor.findViewWithTag("media-view-panel"));
+                assertTrue(choices.get("拍摄日期").isSelected());
+                choices.get("不显示").performClick();
+                assertFalse(MediaPresentation.listDate(a));
+                assertEquals(MediaOverlay.COLLECTED,MediaOverlay.read(a).captions());
+            }finally{dialog.dismiss();}
+        }
+    }
+
     @Test public void reopenKeepsLegacyFilenameWhileCleanAndAColumnChangeDoesNotClearIt() {
         try (var host=Robolectric.buildActivity(Activity.class).setup().visible()) {
             Activity a=host.get();
@@ -260,7 +306,7 @@ public class MediaViewPanelRenderTest {
                 assertTrue(captions.performClick());
                 layout(decor,width,limit);
                 choices=options(panel);
-                for (String label:new String[]{"文件名","分辨率","文件大小","最后修改日期","文件名优先"})
+                for (String label:new String[]{"文件名","分辨率","文件大小","收录日期","最后修改日期","拍摄日期","文件名优先"})
                     assertTrue(label,choices.containsKey(label));
                 TextView filename=choices.get("文件名");
                 assertTrue(filename.getLocalVisibleRect(visible));
@@ -513,7 +559,7 @@ public class MediaViewPanelRenderTest {
     }
 
     private static void capture(View decor,String name) throws Exception {
-        File folder=new File("build/reports/gallery360");
+        File folder=new File("build/reports/collected364/views");
         assertTrue(folder.isDirectory() || folder.mkdirs());
         var bitmap=Bitmap.createBitmap(decor.getWidth(),decor.getHeight(),Bitmap.Config.ARGB_8888);
         try (var out=new FileOutputStream(new File(folder,name+".png"))) {

@@ -17,7 +17,7 @@ final class BrowseIndexCache {
     private static final long MAX_BYTES = Math.min(12L << 20, Runtime.getRuntime().maxMemory() / 24);
     private static final Set<String> MODES = Set.of("filter", "folder", "album", "tag");
     private static final Set<String> FILTERS = Set.of("all", "favorites", "images", "untagged", "rated", "large");
-    private static final Set<String> SORTS = Set.of("date", "oldest", "modified", "taken", "takenModified",
+    private static final Set<String> SORTS = Set.of("date", "oldest", "modified", "collected", "taken", "takenModified",
             "rating", "size", "name", "path", "manual");
 
     private record Entry(PagedGrid.ScrollIndex index, long images, long bytes, int dependencies) {}

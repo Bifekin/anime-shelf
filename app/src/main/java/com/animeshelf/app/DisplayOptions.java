@@ -33,7 +33,7 @@ public final class DisplayOptions {
     static void readOrder(SharedPreferences prefs,LibraryQuery q){
         q.namePrefixChars=MediaSections.prefixChars(prefs.getInt("namePrefixChars",1));
         q.grouping=showGroupHeaders(prefs)?prefs.getString("dateGrouping","day"):"none";
-        q.sort=withoutCaptureSort(prefs);
+        q.sort=savedSort(prefs);
         q.ascending=prefs.contains("sortAscending")?prefs.getBoolean("sortAscending",false):null;
     }
     public static PopupWindow show(Activity a,Runnable reload){return show(a,a.findViewById(R.id.btnSort),reload);}
@@ -49,14 +49,7 @@ public final class DisplayOptions {
         boolean stack=scope!=null&&"stack".equals(scope.mode);
         boolean album=scope!=null&&"album".equals(scope.mode);
         boolean similar=scope!=null&&"similarClusters".equals(scope.mode);
-        String[] keys=stack?new String[]{"stack","modified","name","rating","size","path","custom"}
-                :album?new String[]{"modified","name","rating","size","path","manual","custom"}
-                :similar?new String[]{"modified","name","rating","size","path"}
-                :new String[]{"modified","name","rating","size","path","custom"};
-        String[] labels=stack?new String[]{"主图优先","修改时间","文件名","评分","文件大小","完整路径","自定义排序"}
-                :album?new String[]{"修改时间","文件名","评分","文件大小","完整路径","相册手动顺序","自定义排序"}
-                :similar?new String[]{"修改时间","文件名","评分","文件大小","完整路径"}
-                :new String[]{"修改时间","文件名","评分","文件大小","完整路径","自定义排序"};
+        var fields=SortControls.mediaFields(stack,album,similar,!similar);
         String[] units={"day","week","month","year"};
         String[] shortUnits={"按日","按周","按月","按年"};
         String[] intervals=new String[shortUnits.length];
@@ -81,7 +74,7 @@ public final class DisplayOptions {
                 }
                 return edit;
             }
-            final SortPanel panel=new SortPanel(a,anchor,a.getString(R.string.sf_sort),keys,labels,this::choose,asc->{
+            final SortPanel panel=new SortPanel(a,anchor,a.getString(R.string.sf_sort),fields.keys(),fields.labels(),this::choose,asc->{
                 editCurrent().putBoolean(order.key("sortAscending"),asc).apply();
                 reload.run();
             });
@@ -195,13 +188,13 @@ public final class DisplayOptions {
         }
         return new Controls().open();
     }
-    static String withoutCaptureSort(SharedPreferences prefs){
+    static String savedSort(SharedPreferences prefs){
         String sort=prefs.getString("sort","date"),normalized=normalizedSort(sort);
         if(!normalized.equals(sort))prefs.edit().putString("sort",normalized).apply();
         return normalized;
     }
     static String normalizedSort(String sort){
-        return switch(sort){case "date","oldest","taken","takenModified" -> "modified";default -> sort;};
+        return switch(sort){case "collected","taken","takenModified","name","rating","size","path","custom","manual","stack" -> sort;default -> "modified";};
     }
     static AlertDialog views(Activity a,View anchor,Runnable refresh){
         return MediaViewPanel.open(a,anchor,refresh);

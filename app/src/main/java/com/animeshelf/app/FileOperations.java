@@ -748,6 +748,7 @@ public class FileOperations {
             }
             Models.MediaItem next=destination;
             next.dateModified=keepModified;
+            next.dateCollected=move?m.dateCollected:LibrarySchema.validTime(keepModified);
             long verifiedSize=payload.optLong("imageSize",-1);
             if(verifiedSize<0)verifiedSize=imageProof.optLong("size",-1);
             if(verifiedSize<0)verifiedSize=newImage.size();
@@ -795,6 +796,7 @@ public class FileOperations {
                     // Clone the current library snapshot, including technical metadata,
                     // without re-importing an older or externally changed XMP.
                     ContentValues cloned=row(sql,"media","id",m.id);cloned.remove("id");cloned.put("stack_id",0);
+                    cloned.put("date_collected",next.dateCollected);
                     cloned.put("hidden",0);cloned.put("offline",0);cloned.put("deleted",0);cloned.put("trashed_at",0);cloned.put("tag_count",0);cloned.put("uri",next.uri);cloned.put("path",next.path);cloned.put("name",name);cloned.put("sort_name",NaturalNames.key(name));cloned.put("extension",NaturalNames.extension(name));cloned.put("relative_path",next.relativePath);cloned.put("volume",next.volume);cloned.put("document_parent",next.documentParent);cloned.put("folder_key",FolderUtils.normalize(next.relativePath));cloned.put("sidecar_key",LibrarySchema.key(next.volume,next.relativePath,name));cloned.put("date_modified",keepModified);cloned.put("size",verifiedSize);cloned.put("created_at",System.currentTimeMillis());
                     try{next.id=sql.insertOrThrow("media",null,cloned);}catch(android.database.sqlite.SQLiteConstraintException conflict){throw new IOException("目标位置已有图库记录，未替换原有标注，请扫描核对后重试",conflict);}
                     if(stackCopyTask!=null&&m.stackId>0)

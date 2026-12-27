@@ -11,7 +11,7 @@ import java.util.Set;
 final class SearchPrefix extends SmartRule.Sql {
     private static final int MAX_MEMBERS=2048;
     private static final Set<String> FIELDS=Set.of("favorite","rating","video","tagId","tagCount","dateModified",
-            "dateAdded","dateTaken","width","height","size","duration","pending","stack","orientation");
+            "dateAdded","dateCollected","dateTaken","width","height","size","duration","pending","stack","orientation");
     private final String probe;
 
     private SearchPrefix(String where,List<String> args,String probe) {
@@ -56,8 +56,8 @@ final class SearchPrefix extends SmartRule.Sql {
                 || !"globalSearch".equals(query.mode) || query.matchedStack!=0) return null;
         // The representative of a visible stack may be well outside the leading sorted
         // rows. Evaluate complete membership, then only keep representatives in the prefix.
-        String recent="WITH recent AS (SELECT m.id,m.stack_id FROM media m WHERE "+LibraryQuery.visibleMedia("all")
-                +" ORDER BY "+query.order()+" LIMIT "+size*4+")";
+        var live=new LibraryQuery.Browse("media m",LibraryQuery.visibleMedia("all"),List.of(),false);
+        String recent="WITH recent AS ("+query.orderedRows(live,"m.id,m.stack_id")+" LIMIT "+size*4+")";
         String picked="SELECT id FROM recent";
         String enough="";
         if (folded) {

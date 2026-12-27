@@ -22,6 +22,9 @@ final class SearchSpec {
         if(tree.view!=null)tree.view.apply(this);
     }
     final TreeMap<String,String> filters=new TreeMap<>();
+    // No discriminator in pre-rc.13 searches: both endpoints referred to modification time.
+    String dateField(){return filters.getOrDefault("dateField","dateModified");}
+    boolean hasDates(){return filters.containsKey("minDate")||filters.containsKey("maxDate");}
     final EnumSet<Category> fields=Category.regular();
     boolean modelSearch(){return fields.contains(Category.MODEL_FEATURES)&&!term.trim().isEmpty();}
     static final String LIVE_ONLY="模型特征仅用于实时搜索，请先取消该字段再保存或编辑组合条件";
@@ -198,6 +201,8 @@ final class SearchSpec {
         var folders=new ArrayList<String>();
         var origins=new ArrayList<String>();
         var sql=db.getReadableDatabase();
+        if(filters.containsKey("dateField")&&(!hasDates()||!SmartRule.DATE_FIELDS.contains(dateField())))
+            throw new IllegalArgumentException("请选择有效的日期类型和范围");
         for(var pair:filters.entrySet()){
             String[] parts=pair.getKey().split(":",2);
             String key=parts[0],id=parts.length>1?parts[1]:"",value=pair.getValue();
@@ -255,12 +260,15 @@ final class SearchSpec {
                 case "minWidth":case "minHeight":case "minTags":case "maxTags":
                     if(key.endsWith("Rating")&&!value.matches("[0-5]"))throw new IllegalArgumentException("评分应为 0–5");
                     String field=switch(key.substring(3)){
-                        case "Date" -> "dateModified";case "Tags" -> "tagCount";
+                        case "Date" -> dateField();case "Tags" -> "tagCount";
                         default -> key.substring(3).toLowerCase(Locale.ROOT);
                     };
                     rule.conditions.add(new SmartRule.Condition(field,key.startsWith("min")?"gte":"lte",value));break;
                 case "stack":case "pending":
                     if(converting)rule.conditions.add(new SmartRule.Condition(key,"eq",value));
+                    break;
+                case "dateField":
+                    if(parts.length!=1)throw new IllegalArgumentException("不支持的日期类型");
                     break;
                 case "any":case "children":break;
                 default:throw new IllegalArgumentException("不支持的搜索条件");

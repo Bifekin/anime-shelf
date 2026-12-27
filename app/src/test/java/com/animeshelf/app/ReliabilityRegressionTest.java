@@ -300,7 +300,14 @@ public class ReliabilityRegressionTest {
     @Test public void legacyTrashRestoreUsesRetainedOriginalTimestamp()throws Exception{
         Models.MediaItem m=media("legacy-time.png");long time=1670000000000L;assertTrue(new File(m.path).setLastModified(time));FileOperations files=new FileOperations(context);files.trash(m,null);Models.MediaItem archived=db.getMedia(m.id);assertTrue(new File(archived.path).setLastModified(time+100000));files.restore(archived,null);assertEquals(time,new File(db.getMedia(m.id).path).lastModified());
     }
-    @Test public void removedCaptureSortFallsBackToModificationSort(){
-        context.getSharedPreferences("display",0).edit().putString("sort","takenModified").commit();LibraryQuery query=new LibraryQuery();DisplayOptions.apply(context,query);assertEquals("modified",query.sort);assertEquals("modified",context.getSharedPreferences("display",0).getString("sort",""));
+    @Test public void explicitMediaTimeOrdersSurvivePreferenceRead(){
+        var prefs=context.getSharedPreferences("display",0);
+        for(String sort:new String[]{"modified","collected","taken","takenModified","date","oldest"}){
+            prefs.edit().putString("sort",sort).commit();
+            LibraryQuery query=new LibraryQuery();DisplayOptions.apply(context,query);
+            String expected="date".equals(sort)||"oldest".equals(sort)?"modified":sort;
+            assertEquals(expected,query.sort);assertEquals(expected,prefs.getString("sort",""));
+            DisplayOptions.applyMedia(context,query);assertEquals(expected,query.sort);
+        }
     }
 }

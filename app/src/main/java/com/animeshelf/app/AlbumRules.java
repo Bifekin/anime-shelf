@@ -137,7 +137,7 @@ final class AlbumRules {
                 case "tag", "tagId", "tagCount", "tagGroup" -> CatalogRevision.TAGS;
                 case "albumId" -> CatalogRevision.MEMBERS;
                 case "video", "name", "path", "mime", "extension", "width", "height", "size",
-                        "dateAdded", "dateModified", "dateTaken", "duration", "aspectRatio", "megapixels",
+                        "dateAdded", "dateCollected", "dateModified", "dateTaken", "duration", "aspectRatio", "megapixels",
                         "orientation", "cameraMake", "cameraModel", "lens", "iso", "aperture", "exposure",
                         "focalLength", "offline", "folder", "fullPath", "hasGps", "nestedFolder",
                         "origin", "stack" -> 0;

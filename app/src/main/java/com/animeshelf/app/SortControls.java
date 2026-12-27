@@ -136,23 +136,53 @@ final class SortControls {
         }
     }
 
+    /** Keep keys paired with labels. Only collections with their own order get extra fields. */
+    private enum Field {
+        COVER("stack","主图优先"),
+        COLLECTED("collected","收录时间"), MODIFIED("modified","修改时间"),
+        TAKEN("taken","拍摄时间"), PREFERRED("takenModified","拍摄优先"),
+        NAME("name","文件名"), RATING("rating","评分"), SIZE("size","文件大小"), PATH("path","完整路径"),
+        MANUAL("manual","相册手动顺序"), CUSTOM("custom","自定义排序");
+
+        final String key, label;
+        Field(String key,String label){this.key=key;this.label=label;}
+    }
+
+    record Fields(String[] keys, String[] labels) {}
+
+    static Fields mediaFields(boolean stack,boolean album,boolean similar,boolean custom){
+        var chosen=new java.util.ArrayList<Field>(11);
+        if(stack)chosen.add(Field.COVER);
+        if(!similar)chosen.add(Field.COLLECTED);
+        chosen.add(Field.MODIFIED);
+        if(!similar){
+            chosen.add(Field.TAKEN);
+            chosen.add(Field.PREFERRED);
+        }
+        chosen.add(Field.NAME);
+        chosen.add(Field.RATING);
+        chosen.add(Field.SIZE);
+        chosen.add(Field.PATH);
+        if(album)chosen.add(Field.MANUAL);
+        if(custom)chosen.add(Field.CUSTOM);
+        String[] keys=new String[chosen.size()],labels=new String[keys.length];
+        for(int i=0;i<keys.length;i++){
+            keys[i]=chosen.get(i).key;
+            labels[i]=chosen.get(i).label;
+        }
+        return new Fields(keys,labels);
+    }
+
     /** Both searches share controls, but only the host owns the draft and commits it. */
     static final class Search {
         private final SortControls controls;
         private final Group grouping, prefix;
         private static final String[] DATES={"none","day","week","month","year"};
-        private static final String[] SORTS={"modified","taken","takenModified","name","rating","size","path"};
 
         Search(Activity a, LinearLayout parent, Consumer<String> field, Consumer<Boolean> direction,
                Consumer<String> group, IntConsumer length, Runnable editCustom){
-            String[] keys=SORTS,labels=a.getString(R.string.sf_sorts).split(",");
-            if(editCustom!=null){
-                keys=Arrays.copyOf(keys,SORTS.length+1);
-                labels=Arrays.copyOf(labels,keys.length);
-                keys[SORTS.length]="custom";
-                labels[SORTS.length]="自定义排序";
-            }
-            controls=new SortControls(a,parent,a.getString(R.string.sf_sort),keys,labels,key->{
+            Fields options=mediaFields(false,false,false,editCustom!=null);
+            controls=new SortControls(a,parent,a.getString(R.string.sf_sort),options.keys(),options.labels(),key->{
                 if("custom".equals(key))editCustom.run();
                 else field.accept(key);
             },direction);

@@ -34,8 +34,13 @@ public class MediaSectionsTest {
         List<Long> ids=Arrays.asList(1L,2L,3L);assertEquals(new LinkedHashSet<>(ids),new RangeSelection(ids,Collections.emptySet(),0,true).at(2));
     }
     @Test public void daysAndMonthsUseTheUsersTimezoneAndUnknownDatesStayExplicit(){
+        assertFalse(MediaSections.chronological(null));
+        for(String key:List.of("collected","modified","taken","takenModified")){
+            assertTrue(MediaSections.chronological(key));
+            assertEquals("时间未知",MediaSections.label("",key));
+        }
         List<Models.MediaItem> items=Arrays.asList(media(1,"a","2026-10-01T00:00:00Z"),media(2,"b","2026-09-30T20:00:00Z"),new Models.MediaItem());
-        List<MediaSections.Row> rows=MediaSections.rows(items,2,"day","date",1,Collections.emptyMap(),TimeZone.getTimeZone("Asia/Shanghai"));assertEquals("2026/10/01",rows.get(0).label);assertEquals(2,rows.get(0).count);assertEquals("日期未知",rows.get(2).label);
+        List<MediaSections.Row> rows=MediaSections.rows(items,2,"day","date",1,Collections.emptyMap(),TimeZone.getTimeZone("Asia/Shanghai"));assertEquals("2026/10/01",rows.get(0).label);assertEquals(2,rows.get(0).count);assertEquals("时间未知",rows.get(2).label);
         rows=MediaSections.rows(items,2,"month","date",1,Collections.emptyMap(),TimeZone.getTimeZone("UTC"));assertEquals("2026/10",rows.get(0).label);assertEquals("2026/09",rows.get(2).label);
     }
     @Test public void namesRatingsAndDisabledGroupingPreserveEveryMediaIndex(){

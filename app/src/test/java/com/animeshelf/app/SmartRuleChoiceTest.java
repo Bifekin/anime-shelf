@@ -34,11 +34,11 @@ public class SmartRuleChoiceTest {
             var f = a.activeForm;
             assertTrue(f.field.expanded());
             ViewGroup groups = (ViewGroup) f.field.getChildAt(1);
-            assertEquals(23, checkButtons(groups, true));
+            assertEquals(25, checkButtons(groups, true));
             f.field.measure(View.MeasureSpec.makeMeasureSpec(296, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
             f.field.layout(0, 0, 296, f.field.getMeasuredHeight());
-            assertEquals(23, checkButtons(groups, false));
+            assertEquals(25, checkButtons(groups, false));
             ActivitySmokeTest.text(groups, "文件名").performClick();
             assertFalse(f.field.expanded());
             assertEquals("name", f.value().field);

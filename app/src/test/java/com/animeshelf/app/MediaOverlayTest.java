@@ -54,6 +54,10 @@ public class MediaOverlayTest {
         var day = Calendar.getInstance();
         day.set(2026, 11, 28, 12, 0, 0);
         item.dateModified = day.getTimeInMillis();
+        day.set(2024, 4, 21, 12, 0, 0);
+        item.dateCollected = day.getTimeInMillis();
+        day.set(2021, 8, 19, 12, 0, 0);
+        item.dateTaken = day.getTimeInMillis();
         item.stackId = 28;
         item.stackVisibleCount = 24;
         return item;
@@ -197,8 +201,8 @@ public class MediaOverlayTest {
             var grid=grid(host.get(),2);
             View tile=grid.getChildAt(0);
             TextView caption=tile.findViewById(R.id.mediaFilename);
-            int[] fields={NAME,SIZE,RESOLUTION,DATE};
-            String[] expected={image(0).name,"8.2 MB","2160×3840","2026-12-28"};
+            int[] fields={NAME,SIZE,RESOLUTION,DATE,COLLECTED,TAKEN};
+            String[] expected={image(0).name,"8.2 MB","2160×3840","2026-12-28","2024-05-21","2021-09-19"};
             for (int i=0;i<fields.length;i++) {
                 refresh(grid,new MediaOverlay(0,fields[i],false));
                 assertEquals(expected[i],caption.getText().toString().replace("\n",""));
@@ -314,12 +318,14 @@ public class MediaOverlayTest {
         LibraryBackup.export(c,old,false);
         var picked=new MediaOverlay(TAGS|MODEL,DATE|RESOLUTION,true,true);
         picked.save(c);
+        MediaPresentation.saveListDetails(c, COLLECTED, true);
         var current=Uri.fromFile(File.createTempFile("captions-", ".zip",c.getCacheDir()));
         LibraryBackup.export(c,current,false);
         LibraryBackup.restore(c,LibraryBackup.inspect(c,old));
         assertEquals(new MediaOverlay(ALL,NAME,false),MediaOverlay.read(c));
         LibraryBackup.restore(c,LibraryBackup.inspect(c,current));
         assertEquals(picked,MediaOverlay.read(c));
+        assertEquals(COLLECTED,MediaPresentation.listDateField(c));
         prefs.edit().putBoolean("showFilenames",true).commit();
         assertEquals(new MediaOverlay(TAGS|MODEL,DATE|RESOLUTION|NAME,true,true),MediaOverlay.read(c));
     }

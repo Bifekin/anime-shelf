@@ -273,7 +273,7 @@ public class SearchFilterUiTest {
             assertEquals(a.getString(R.string.sf_confirm),((TextView)find(p,"apply")).getText());
             assertNull(p.sheet.findViewById(android.R.id.content).findViewWithTag("row:display"));
             assertTrue(checked(p,"group:week"));
-            for(String key:List.of("modified","taken","takenModified","name","rating","size","path")){
+            for(String key:List.of("collected","modified","taken","takenModified","name","rating","size","path")){
                 find(p,"sort:"+key).performClick();
                 assertTrue(checked(p,"sort:"+key));
                 boolean date=MediaSections.chronological(key);
@@ -526,7 +526,7 @@ public class SearchFilterUiTest {
             ViewGroup foldGroup=(ViewGroup)find(p,"fold").getParent();
             ViewGroup groupBy=(ViewGroup)find(p,"group:none").getParent();
             int initialGroup=checked(p,"group:none")?0:1;
-            assertRadioGroupAccessibility(sortGroup,7,0);
+            assertRadioGroupAccessibility(sortGroup,8,1);
             assertEquals("asc",dirGroup.getChildAt(0).getTag());
             assertEquals("desc",dirGroup.getChildAt(1).getTag());
             assertRadioGroupAccessibility(dirGroup,2,1);
@@ -534,7 +534,7 @@ public class SearchFilterUiTest {
             assertRadioGroupAccessibility(groupBy,5,initialGroup);
 
             find(p,"sort:name").performClick();
-            assertRadioGroupAccessibility(sortGroup,7,3);
+            assertRadioGroupAccessibility(sortGroup,8,4);
             assertRadioGroupAccessibility(groupBy,2,initialGroup);
             p.dismiss();
         }

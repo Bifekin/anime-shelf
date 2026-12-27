@@ -6,10 +6,11 @@ import java.util.*;
 public class SmartRule {
     public static final String[] FIELD_KEYS={"favorite","rating","video","tag","tagId","tagCount","name","path","mime","extension",
         "width","height","size","dateAdded","dateModified","dateTaken","duration","aspectRatio","megapixels","orientation",
-        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline","folder","albumRef","fullPath","hasGps","unavailable","queryScope","nestedFolder","origin","stack","pending","tagGroup","mediaText"};
+        "cameraMake","cameraModel","lens","iso","aperture","exposure","focalLength","albumId","offline","folder","albumRef","fullPath","hasGps","unavailable","queryScope","nestedFolder","origin","stack","pending","tagGroup","mediaText","dateCollected"};
     public static final String[] FIELD_LABELS={"收藏","评分","类型","标签","指定标签","标签数量","文件名","目录路径","媒体格式（MIME）","扩展名",
-        "宽度","高度","文件大小","加入日期","修改日期","拍摄日期","时长","宽高比","百万像素","方向",
-        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","普通相册","离线","文件夹","来源相册","完整路径","GPS 信息","条件暂不可用","图库范围","嵌套文件夹","来源平台","堆叠状态","待保存元数据","正式标签组","媒体文字"};
+        "宽度","高度","文件大小","加入日期","修改时间","拍摄时间","时长","宽高比","百万像素","方向",
+        "相机厂商","相机型号","镜头","ISO","光圈","曝光（秒）","焦距","普通相册","离线","文件夹","来源相册","完整路径","GPS 信息","条件暂不可用","图库范围","嵌套文件夹","来源平台","堆叠状态","待保存元数据","正式标签组","媒体文字","收录时间"};
+    static final List<String> DATE_FIELDS=List.of("dateCollected","dateModified","dateTaken");
     public static final String[] OP_KEYS={"eq","neq","gte","lte","gt","lt","contains","notContains","startsWith","endsWith","has","notHas","none","isEmpty","isNotEmpty","between","in","notIn"};
     public static final String[] OP_LABELS={"等于","不等于","大于等于","小于等于","大于","小于","包含","不包含","开头是","结尾是","有标签","无此标签","没有任何标签","为空","不为空","范围内","属于列表","不属于列表"};
     public String match="all",error;
@@ -38,7 +39,7 @@ public class SmartRule {
     static final Map<String,String> NUM=new LinkedHashMap<>(),TEXT=new LinkedHashMap<>();
     static{
         String[][] nums={{"rating","m.rating"},{"width","m.width"},{"height","m.height"},{"size","m.size"},
-            {"dateAdded","m.date_added"},{"dateModified","m.date_modified"},{"dateTaken","m.date_taken"},{"duration","m.duration"},
+            {"dateAdded","m.date_added"},{"dateCollected","m.date_collected"},{"dateModified","m.date_modified"},{"dateTaken","m.date_taken"},{"duration","m.duration"},
             {"aspectRatio","(CAST(m.width AS REAL)/NULLIF(m.height,0))"},{"megapixels","(CAST(m.width AS REAL)*m.height/1000000.0)"},
             {"tagCount","m.tag_count"},{"iso","m.iso"},{"aperture","m.aperture"},
             {"exposure","m.exposure"},{"focalLength","m.focal_length"}};
@@ -330,6 +331,10 @@ public class SmartRule {
             return expr+("neq".equals(op)?"<>":"=")+"?";
         }
         expr=NUM.get(f);
+        if(DATE_FIELDS.contains(f)){
+            if("isEmpty".equals(op))return "("+expr+" IS NULL OR "+expr+"<=0)";
+            if("isNotEmpty".equals(op))return expr+">0";
+        }
         if("calendarDays".equals(op)||"rollingDays".equals(op))return QueryDefinition.interval(c,expr,a);
         if(op.startsWith("last")){long amount=Long.parseLong(v);java.time.ZonedDateTime now=QueryDefinition.now();java.time.ZonedDateTime start="lastDays".equals(op)?now.minusDays(amount):"lastMonths".equals(op)?now.minusMonths(amount):now.minusYears(amount);a.add(""+start.toInstant().toEpochMilli());a.add(""+now.toInstant().toEpochMilli());return "("+expr+">0 AND "+expr+" BETWEEN CAST(? AS NUMERIC) AND CAST(? AS NUMERIC))";}
 
@@ -342,12 +347,26 @@ public class SmartRule {
             java.time.LocalDate day=java.time.LocalDate.parse(v);
             long startMs=day.atStartOfDay(zone).toInstant().toEpochMilli();
             long nextDayStartMs=day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
-            if("eq".equals(op)){a.add(Long.toString(startMs));a.add(Long.toString(nextDayStartMs));return "("+expr+">=CAST(? AS INTEGER) AND "+expr+"<CAST(? AS INTEGER))";}
-            if("neq".equals(op)){a.add(Long.toString(startMs));a.add(Long.toString(nextDayStartMs));return "("+expr+"<CAST(? AS INTEGER) OR "+expr+">=CAST(? AS INTEGER))";}
-            if("gt".equals(op)){a.add(Long.toString(nextDayStartMs));return expr+">=CAST(? AS INTEGER)";}
-            if("gte".equals(op)){a.add(Long.toString(startMs));return expr+">=CAST(? AS INTEGER)";}
-            if("lt".equals(op)){a.add(Long.toString(startMs));return expr+"<CAST(? AS INTEGER)";}
-            if("lte".equals(op)){a.add(Long.toString(nextDayStartMs));return expr+"<CAST(? AS INTEGER)";}
+            // Clamp lower seeks to valid timestamps, with no competing > 0 predicate.
+            // Keep the legacy dateAdded field unchanged.
+            boolean mediaDate=DATE_FIELDS.contains(f);
+            String known=mediaDate?expr+">0 AND ":"";
+            if("eq".equals(op)||"neq".equals(op)){
+                boolean equal="eq".equals(op);
+                a.add(Long.toString(mediaDate&&equal?Math.max(1,startMs):startMs));
+                a.add(Long.toString(nextDayStartMs));
+                return equal?"("+expr+">=CAST(? AS INTEGER) AND "+expr+"<CAST(? AS INTEGER))"
+                        :"("+known+"("+expr+"<CAST(? AS INTEGER) OR "+expr+">=CAST(? AS INTEGER)))";
+            }
+            if("gt".equals(op)||"gte".equals(op)){
+                long from="gt".equals(op)?nextDayStartMs:startMs;
+                a.add(Long.toString(mediaDate?Math.max(1,from):from));
+                return expr+">=CAST(? AS INTEGER)";
+            }
+            if("lt".equals(op)||"lte".equals(op)){
+                a.add(Long.toString("lt".equals(op)?startMs:nextDayStartMs));
+                return "("+known+expr+"<CAST(? AS INTEGER))";
+            }
         }
         // rawQuery binds selectionArgs as text; computed SQLite expressions have
         // no column affinity. Cast parameters, including lists and ranges.

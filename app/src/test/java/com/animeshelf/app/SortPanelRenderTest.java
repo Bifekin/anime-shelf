@@ -37,7 +37,7 @@ import org.robolectric.shadows.ShadowDialog;
 @Config(sdk=34, qualifiers="zh-rCN-w390dp-h844dp-notnight-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class SortPanelRenderTest {
-    private static final List<String> FIELDS=List.of("修改时间","文件名","评分","文件大小","完整路径","自定义排序");
+    private static final List<String> FIELDS=List.of("收录时间","修改时间","拍摄时间","拍摄优先","文件名","评分","文件大小","完整路径","自定义排序");
 
     @Test public void lightPhone() throws Exception {
         media("light-390","original","indigo",true);
@@ -103,6 +103,9 @@ public class SortPanelRenderTest {
                 var root=popupFrame(a,popup,name);
                 assertTrue(text(root,"排序方式").isAccessibilityHeading());
                 checkFields(root,"修改时间","降序","按日");
+                assertTrue(radio(root,"收录时间").performClick());
+                popupFrame(a,popup,name+"-collected");
+                checkFields(root,"收录时间","降序","按日");
                 assertTrue(radio(root,"文件名").performClick());
                 assertTrue(popup.isShowing());
                 popupFrame(a,popup,name+"-filename");
@@ -179,6 +182,11 @@ public class SortPanelRenderTest {
             a.showFilters(SearchDraft.DISPLAY);
             View card=a.panel.sheet.findViewById(android.R.id.content).findViewWithTag("filterCard");
             View frame=(View)card.getParent();
+            card.findViewWithTag("sort:collected").performClick();
+            card.findViewWithTag("group:week").performClick();
+            layout(frame,390,780);
+            assertTrue(((RadioButton)card.findViewWithTag("sort:collected")).isChecked());
+            capture(card,"search-collected");
             card.findViewWithTag("sort:name").performClick();
             card.findViewWithTag("group:bySort").performClick();
             card.findViewWithTag("prefix:8").performClick();
@@ -205,6 +213,11 @@ public class SortPanelRenderTest {
                 int height=a.getResources().getDisplayMetrics().heightPixels-Ui.dp(a,48);
                 layout(decor,width,height);
                 capture(decor,"session");
+                decor.findViewWithTag("sort:collected").performClick();
+                layout(decor,width,height);
+                assertTrue(decor.findViewWithTag("sort:collected").isSelected());
+                assertEquals("modified",original.sort);
+                capture(decor,"session-collected");
                 View filename=decor.findViewWithTag("sort:name");
                 assertNotNull(filename);
                 assertTrue(filename.performClick());
@@ -225,6 +238,43 @@ public class SortPanelRenderTest {
                 assertEquals(8,applied[0].namePrefixChars);
             } finally { dialog.dismiss(); }
         }
+    }
+
+    @Test public void threeIndependentTimesInDetailsAndUnknownCapture() throws Exception {
+        var fixture=new LibraryDatabaseTest();
+        fixture.setup();
+        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
+            Activity a=host.get();
+            Ui.prepare(a);
+            var item=fixture.media("星空.png");
+            var pixels=Bitmap.createBitmap(item.width,item.height,Bitmap.Config.ARGB_8888);
+            try(var out=new FileOutputStream(item.path)){
+                pixels.eraseColor(0xff27345e);
+                assertTrue(pixels.compress(Bitmap.CompressFormat.PNG,100,out));
+            }finally{pixels.recycle();}
+            long collected=1672531200000L,modified=1719792000000L,taken=1627776000000L;
+            fixture.db.getWritableDatabase().execSQL(
+                    "UPDATE media SET size=?,date_collected=?,date_modified=?,date_taken=? WHERE id=?",
+                    new Object[]{new File(item.path).length(),collected,modified,taken,item.id});
+            item=fixture.db.getMedia(item.id);
+            var details=MediaDetails.read(a,fixture.db,item);
+            assertTrue(details.basic.contains("收录时间："+Ui.operationTime(collected)));
+            assertTrue(details.basic.contains("修改时间："+Ui.operationTime(modified)));
+            assertTrue(details.basic.contains("拍摄时间："+Ui.operationTime(taken)));
+            assertFalse(details.advancedRows.stream().anyMatch(row->"date_taken".equals(row.key)));
+            details.show(a);
+            var dialog=(AlertDialog)ShadowDialog.getLatestDialog();
+            try{
+                View decor=dialog.getWindow().getDecorView();
+                layout(decor,390,780);
+                for(String key:List.of("collected","modified","date_taken"))
+                    assertTrue(decor.findViewWithTag("detail_row_"+key).isShown());
+                capture(decor,"details");
+            }finally{dialog.dismiss();}
+            item.dateTaken=0;
+            var unknown=MediaDetails.read(a,fixture.db,item);
+            assertTrue(unknown.basic.contains("拍摄时间："+a.getString(R.string.common_unknown)));
+        }finally{fixture.close();}
     }
 
     private static TextView text(View root,String label) {
@@ -278,7 +328,7 @@ public class SortPanelRenderTest {
     }
 
     private static void capture(View root,String name) throws Exception {
-        File directory=new File("build/reports/sort363");
+        File directory=new File("build/reports/collected364");
         assertTrue(directory.isDirectory() || directory.mkdirs());
         var bitmap=Bitmap.createBitmap(root.getWidth(),root.getHeight(),Bitmap.Config.ARGB_8888);
         try (var out=new FileOutputStream(new File(directory,name+".png"))) {

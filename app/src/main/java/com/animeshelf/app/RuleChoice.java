@@ -110,7 +110,7 @@ final class RuleChoice extends LinearLayout {
                         case "folder", "nestedFolder", "albumRef", "queryScope" -> 0;
                         case "tag", "tagCount", "rating", "favorite", "origin", "tagGroup", "pending" -> 1;
                         case "orientation", "video", "megapixels", "width", "height", "duration", "stack" -> 2;
-                        case "name", "fullPath", "dateModified", "extension", "size", "mediaText" -> 3;
+                        case "name", "fullPath", "dateCollected", "dateModified", "dateTaken", "extension", "size", "mediaText" -> 3;
                         default -> 4;
                     };
                     if (section != group) continue;

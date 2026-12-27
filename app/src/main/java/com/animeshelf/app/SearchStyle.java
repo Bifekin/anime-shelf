@@ -314,7 +314,8 @@ final class SearchStyle {
                 case "Rating"->" "+str(R.string.sf_stars);case "Size"->" MB";
                 case "Tags"->" "+str(R.string.sf_pieces);default->"";
             };
-            return d.summary(item,str(R.string.sf_width),str(R.string.sf_height),unit);
+            String summary=d.summary(item,str(R.string.sf_width),str(R.string.sf_height),unit);
+            return "Date".equals(item)&&!summary.isEmpty()?SmartRule.fieldLabel(d.dateField())+" · "+summary:summary;
         }
         if(SearchSets.KEYS.contains(item)){
             Set<String> selected=SearchSets.selected(d.spec,item);
