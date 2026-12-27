@@ -45,8 +45,12 @@ public final class MediaCaption {
             label.setFallbackLineSpacing(false);
         }
         int lineHeight = Math.max(1, label.getLineHeight());
-        // Preserve the subject on a narrow or panoramic thumbnail. Name takes priority.
-        int maxLines = Math.max(1, path && has(NAME)
+        // A short panorama may not even have room for one legible line.
+        if (lineHeight > imageHeight / 2) {
+            clear(label, false);
+            return 0;
+        }
+        int maxLines = Math.max(1, has(NAME) && (path || fields == NAME)
                 ? imageHeight / (2 * lineHeight) : imageHeight * 2 / (5 * lineHeight));
         String value = format(item, label.getPaint(), maxLines);
         if (label.getMaxLines() != lines) {
@@ -103,10 +107,29 @@ public final class MediaCaption {
         buffer.append(text, 0, start).append('…').append(text, end, text.length());
     }
 
+    private void appendName(String text, TextPaint paint, int available) {
+        int start = 0;
+        // Use only as many lines as needed. Keep the extension on the last visible line.
+        while (available-- > 1) {
+            int end = start + paint.breakText(text, start, text.length(), true, width, null);
+            if (end == text.length()) {
+                if (lines++ > 0) buffer.append('\n');
+                buffer.append(text, start, end);
+                return;
+            }
+            if (end > start && Character.isHighSurrogate(text.charAt(end - 1))) end--;
+            if (end == start) break;
+            if (lines++ > 0) buffer.append('\n');
+            buffer.append(text, start, end);
+            start = end;
+        }
+        appendLine(start == 0 ? text : text.substring(start), paint);
+    }
+
     private String format(Models.MediaItem item, TextPaint paint, int limit) {
         // Keep the complete original text for accessibility and let TextView ellipsize one line.
         lines = 1;
-        if (has(NAME) && !path && (limit == 1 || fields == NAME)) return line(item.name);
+        if (has(NAME) && !path && limit == 1) return line(item.name);
         if (path && (limit == 1 || fields == 0)) return line(MediaAdapter.shortPath(item));
         buffer.setLength(0);
         lines = 0;
@@ -116,7 +139,11 @@ public final class MediaCaption {
             if (!has(NAME)) appendLine(value, paint);
             else if (slash >= 0) appendLine(value.substring(0, slash + 1), paint);
         }
-        if (has(NAME)) appendLine(line(item.name), paint);
+        if (has(NAME)) {
+            // In the combined overlay leave room for the other requested fields.
+            int reserved = Integer.bitCount(fields & (RESOLUTION | SIZE | DATE));
+            appendName(line(item.name), paint, limit - lines - reserved);
+        }
         if (lines < limit) {
             int start = lines;
             float used = 0;
@@ -143,7 +170,7 @@ public final class MediaCaption {
         return result;
     }
 
-    private static String bytes(long value) {
+    static String bytes(long value) {
         if (value < 1024) return value + " B";
         if (value < 1048576) return (value + 512) / 1024 + " KB";
         boolean gb = value >= 1073741824L;

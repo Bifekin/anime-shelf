@@ -761,11 +761,12 @@ public class AppDatabase extends SQLiteOpenHelper {
 
     private static String thumbnailColumns() {
         String modelRead = "(m.is_video=0 AND (" + AssistStore.ANY_CACHED + "))";
-        return "m.tag_count>0,COALESCE(thumb_job.status,'SAVED')," + modelRead;
+        return "m.tag_count,COALESCE(thumb_job.status,'SAVED')," + modelRead;
     }
 
     private static void readThumbnailState(Cursor rows, int start, Models.MediaItem item) {
-        item.hasTags = rows.getInt(start) != 0;
+        item.tagCount = rows.getInt(start);
+        item.hasTags = item.tagCount > 0;
         item.metadataSaveState = rows.getString(start + 1);
         item.metadataPending = !"SAVED".equals(item.metadataSaveState);
         item.modelRead = rows.getInt(start + 2) != 0;

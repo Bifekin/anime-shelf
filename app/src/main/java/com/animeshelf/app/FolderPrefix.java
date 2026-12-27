@@ -26,7 +26,7 @@ final class FolderPrefix implements MediaRecyclerView.Prefix {
     }
 
     public int count() {
-        return 1 + (folders.size() + grid.mediaColumns() - 1) / grid.mediaColumns();
+        return 1 + (folders.size() + grid.collectionColumns() - 1) / grid.collectionColumns();
     }
 
     void updateCover(String folderPath, String coverUri) {
@@ -47,7 +47,7 @@ final class FolderPrefix implements MediaRecyclerView.Prefix {
     }
 
     private void updateVisibleCellCover(int index, String folderPath, String coverUri, boolean onlyIfUnbound) {
-        int columns = Math.max(1, grid.mediaColumns());
+        int columns = Math.max(1, grid.collectionColumns());
         int rowPos = 1 + index / columns;
         int col = index % columns;
         RecyclerView.ViewHolder vh = grid.findViewHolderForAdapterPosition(rowPos);
@@ -88,7 +88,7 @@ final class FolderPrefix implements MediaRecyclerView.Prefix {
             return heading;
         }
         LinearLayout row = recycled instanceof LinearLayout ? (LinearLayout) recycled : new LinearLayout(activity);
-        int columns = grid.mediaColumns();
+        int columns = grid.collectionColumns();
         int gap = Ui.dp(activity, 2);
         int width = grid.getWidth() > 0 ? grid.getWidth() : activity.getResources().getDisplayMetrics().widthPixels;
         int side = Math.max(Ui.dp(activity, 40), (width - grid.getPaddingLeft() - grid.getPaddingRight() - gap * (columns - 1)) / columns);

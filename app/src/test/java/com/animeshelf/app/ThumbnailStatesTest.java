@@ -77,6 +77,15 @@ public class ThumbnailStatesTest {
         assertNull(loader.memory.get(cover));
         assertSame(bitmap,loader.peek(other,160));
     }
+    @Test public void listCountUsesTheExistingFormalTagProjectionInBothPagingPaths(){
+        db.addTagToMedia(a,"角色","MANUAL",1);
+        db.addTagToMedia(a,"发色","MANUAL",1);
+        assertEquals(2,read(a).tagCount);
+        assertEquals(0,read(b).tagCount);
+        assertEquals(2,db.windowMedia("media m"," WHERE m.id=?",new String[]{""+a}).get(0).tagCount);
+        db.getWritableDatabase().delete("media_tags","media_id=?",new String[]{""+a});
+        assertEquals(0,read(a).tagCount);
+    }
     @Test public void tagsAndUnsavedChangesAreIndependentAndClearOnSave(){
         assertFalse(read(a).hasTags);assertFalse(read(a).metadataPending);long tag=db.createTag("角色");db.addTagToMedia(a,tag,"MANUAL",1);assertTrue(read(a).hasTags);assertTrue(read(a).metadataPending);db.getWritableDatabase().execSQL("UPDATE sidecar_jobs SET status='SAVED'");assertTrue(read(a).hasTags);assertFalse(read(a).metadataPending);db.setRating(b,4);assertFalse(read(b).hasTags);assertTrue(read(b).metadataPending);db.getWritableDatabase().delete("media_tags","media_id=?",new String[]{""+a});assertFalse(read(a).hasTags);assertTrue(read(a).metadataPending);
     }

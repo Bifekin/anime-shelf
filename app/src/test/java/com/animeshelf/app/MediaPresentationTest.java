@@ -89,6 +89,21 @@ public class MediaPresentationTest {
         assertEquals(MediaPresentation.DEFAULT, MediaPresentation.read(context));
     }
 
+    @Test public void infoListPreservesGridChoiceAndDoesNotAffectSpecialistScreens() {
+        var list = new MediaPresentation("info", 4, false, true, 2, true);
+        list.save(context);
+        assertEquals(list, MediaPresentation.read(context));
+        assertEquals(4, MediaPresentation.compactColumns(context));
+        assertFalse(MediaPresentation.listDate(context));
+        assertFalse(MediaPresentation.listPath(context));
+        MediaPresentation.saveListDetails(context, true, false);
+        assertTrue(MediaPresentation.listDate(context));
+        assertFalse(MediaPresentation.listPath(context));
+        prefs.edit().putString("mediaListDate", "invalid").putLong("mediaListPath", 3).commit();
+        assertFalse(MediaPresentation.listDate(context));
+        assertFalse(MediaPresentation.listPath(context));
+    }
+
     @Test public void damagedPreferencesAndResetLeaveThemeAndSortIntact() {
         prefs.edit().putInt("layoutMode", 3).putString("fit","bad").putInt("columns", Integer.MAX_VALUE)
                 .putInt(MediaPresentation.GAP, -100).putString("showFilenames","bad")
@@ -110,13 +125,16 @@ public class MediaPresentationTest {
         var manual = new MediaPresentation("waterfall", 9, false, true, 4, false);
         manual.save(context);
         MediaPresentation.saveGalleryHeight(context, 208);
+        MediaPresentation.saveListDetails(context, false, true);
         var current = Uri.fromFile(File.createTempFile("fixed-grid-", ".zip", context.getCacheDir()));
         LibraryBackup.export(context, current, false);
         LibraryBackup.restore(context, LibraryBackup.inspect(context, old));
         assertEquals(new MediaPresentation("grid", 4, true, false, 0, true), MediaPresentation.read(context));
+        assertFalse(MediaPresentation.listPath(context));
         assertEquals(148, MediaPresentation.galleryHeightDp(context));
         LibraryBackup.restore(context, LibraryBackup.inspect(context, current));
         assertEquals(208, MediaPresentation.galleryHeightDp(context));
+        assertTrue(MediaPresentation.listPath(context));
         assertEquals(manual, MediaPresentation.read(context));
     }
 }

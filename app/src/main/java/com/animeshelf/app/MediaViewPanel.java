@@ -22,9 +22,10 @@ final class MediaViewPanel {
     private final Runnable refresh;
     private final SearchStyle ui;
     private final AlertDialog dialog;
-    private final LinearLayout adaptation, columnSection, gallerySection;
+    private final LinearLayout adaptation, columnSection, gallerySection, gridDetails, cleanRow, listSection;
     private static final String[] LAYOUTS = {
-            MediaRecyclerView.LAYOUT_GRID, MediaRecyclerView.LAYOUT_WATERFALL, MediaRecyclerView.LAYOUT_JUSTIFIED
+            MediaRecyclerView.LAYOUT_GRID, MediaRecyclerView.LAYOUT_WATERFALL,
+            MediaRecyclerView.LAYOUT_JUSTIFIED, MediaRecyclerView.LAYOUT_INFO
     };
     private static final String[] GRID_GAPS = {"无间距", "紧凑", "标准"};
     private static final String[] GALLERY_GAPS = {"无间距", "2 dp", "4 dp"};
@@ -45,6 +46,8 @@ final class MediaViewPanel {
     };
     private final ScrollView scroll;
     private final CheckBox clean;
+    private CheckBox priority, listDate, listPath;
+    private boolean dateEnabled, pathEnabled;
     private final TextView cleanHint;
     private final SearchSection badges, captions;
     private MediaOverlay overlay;
@@ -69,6 +72,8 @@ final class MediaViewPanel {
         value = MediaPresentation.read(host);
         overlay = MediaOverlay.read(host);
         galleryHeight = MediaPresentation.galleryHeightDp(host);
+        dateEnabled = MediaPresentation.listDate(host);
+        pathEnabled = MediaPresentation.listPath(host);
         ui = new SearchStyle(host);
         dialog = new AlertDialog.Builder(host).create();
         LinearLayout root = TagUi.column(host);
@@ -79,7 +84,7 @@ final class MediaViewPanel {
         title.setAccessibilityHeading(true);
         header.addView(title, Ui.lp(0, -2, 1));
         reset = ui.action(header, "恢复默认", () -> apply(
-                MediaPresentation.DEFAULT, MediaOverlay.DEFAULT, MediaPresentation.DEFAULT_GALLERY_HEIGHT_DP));
+                MediaPresentation.DEFAULT, MediaOverlay.DEFAULT, MediaPresentation.DEFAULT_GALLERY_HEIGHT_DP, false, false));
         ActionStyle.secondary(reset);
         reset.setTextSize(13);
         ActionStyle.compactSize(reset, 0, 34);
@@ -104,12 +109,13 @@ final class MediaViewPanel {
         }
         root.addView(scroll, Ui.lp(-1, -2, 1));
 
-        layouts = choices(fields, "布局", new String[]{"网格", "原比例网格", "等高画廊"}, i ->
+        layouts = choices(fields, "布局", new String[]{"网格", "原比例网格", "等高画廊", "信息列表"}, i ->
                 apply(new MediaPresentation(LAYOUTS[i], value.columns(), value.automatic(), value.fit(),
                         value.gapDp(), value.filenames())));
         layoutIcon(0, "grid");
         layoutIcon(1, "aspectGrid");
         layoutIcon(2, "justifiedGrid");
+        layoutIcon(3, "menu");
         columnSection = TagUi.column(host);
         gallerySection = TagUi.column(host);
         density.addView(columnSection);
@@ -127,29 +133,34 @@ final class MediaViewPanel {
         scaling = choices(adaptation, "图片适配", new String[]{"裁切填充", "完整显示"}, i ->
                 apply(new MediaPresentation(value.layout(), value.columns(), value.automatic(), i == 1,
                         value.gapDp(), value.filenames())));
-        spacing = choices(density, "图片间距", GRID_GAPS, i ->
+        gridDetails = TagUi.column(host);
+        density.addView(gridDetails);
+        listSection = TagUi.column(host);
+        density.addView(listSection);
+        spacing = choices(gridDetails, "图片间距", GRID_GAPS, i ->
                 apply(new MediaPresentation(value.layout(), value.columns(), value.automatic(), value.fit(),
                         i * 2, value.filenames())));
         clean = new CheckBox(host);
         clean.setText("纯净浏览");
         ui.compactOption(clean, 9);
-        clean.setOnClickListener(v -> apply(new MediaOverlay(overlay.badges(), overlay.captions(), clean.isChecked())));
-        var cleanRow = ui.row();
-        cleanRow.setPadding(0, ui.dp(split ? 8 : 13), 0, ui.dp(split ? 0 : 10));
+        clean.setOnClickListener(v -> apply(new MediaOverlay(overlay.badges(), overlay.captions(),
+                clean.isChecked(), overlay.namePriority())));
+        cleanRow = ui.row();
+        cleanRow.setPadding(0, ui.dp(split ? 4 : 13), 0, ui.dp(split ? 0 : 10));
         cleanRow.addView(clean, Ui.lp(-2, -2));
         cleanHint = ui.text("", 12, ui.muted, false);
         cleanHint.setPaddingRelative(ui.dp(10), 0, 0, 0);
         cleanRow.addView(cleanHint, Ui.lp(0, -2, 1));
-        fields.addView(cleanRow);
+        (split ? fields : gridDetails).addView(cleanRow);
         if (split) {
             var divider = Ui.lp(-1, ui.dp(1));
             divider.topMargin = ui.dp(5);
             var line = new View(host);
             line.setBackgroundColor(ui.rule);
-            density.addView(line, divider);
-        } else ui.line(fields, 0);
-        badges = section(density, "badges", "starOutline", "角标显示", true);
-        captions = section(density, "captions", "file", "缩略图信息", false);
+            gridDetails.addView(line, divider);
+        } else ui.line(gridDetails, 0);
+        badges = section(gridDetails, "badges", "starOutline", "角标显示", true);
+        captions = section(gridDetails, "captions", "file", "缩略图信息", false);
         captions.root.getChildAt(1).setVisibility(View.GONE);
         // Changing window bounds can shrink the scroll viewport after the disclosure first opens.
         scroll.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
@@ -208,8 +219,8 @@ final class MediaViewPanel {
                 ui.compactOption(button, ui.narrow && ui.large ? 6 : 9);
                 button.setOnClickListener(v -> {
                     if (open != section || overlay.clean()) return;
-                    apply(badge ? new MediaOverlay(overlay.badges() ^ field.bit(), overlay.captions(), false)
-                            : new MediaOverlay(overlay.badges(), overlay.captions() ^ field.bit(), false));
+                    apply(badge ? new MediaOverlay(overlay.badges() ^ field.bit(), overlay.captions(), false, overlay.namePriority())
+                            : new MediaOverlay(overlay.badges(), overlay.captions() ^ field.bit(), false, false));
                 });
                 options.addView(button, Ui.lp(-2, -2));
             }
@@ -224,6 +235,19 @@ final class MediaViewPanel {
                     button.setTextSize(13);
                     ActionStyle.compactSize(button, 0, 30);
                 }
+            } else {
+                var row = ui.row();
+                row.setPadding(0, ui.dp(8), 0, 0);
+                priority = new CheckBox(host);
+                priority.setText("文件名优先");
+                ui.compactOption(priority, 9);
+                priority.setOnClickListener(v -> apply(new MediaOverlay(overlay.badges(), overlay.captions(),
+                        false, priority.isChecked())));
+                row.addView(priority, Ui.lp(-2, -2));
+                var hint = ui.text("暂时隐藏评分和其他底部信息", 12, ui.muted, false);
+                hint.setPaddingRelative(ui.dp(10), 0, 0, 0);
+                row.addView(hint, Ui.lp(0, -2, 1));
+                editor.addView(row);
             }
             // Show as many options as the window allows, keeping the disclosure in view.
             section.reveal(scroll, 0, () -> open == section && dialog.isShowing());
@@ -232,7 +256,7 @@ final class MediaViewPanel {
     }
 
     private void allBadges(int mask) {
-        if (open == badges && !overlay.clean()) apply(new MediaOverlay(mask, overlay.captions(), false));
+        if (open == badges && !overlay.clean()) apply(new MediaOverlay(mask, overlay.captions(), false, overlay.namePriority()));
     }
 
     private void renderDetails() {
@@ -240,11 +264,14 @@ final class MediaViewPanel {
         clean.setChecked(overlay.clean());
         clean.setSelected(overlay.clean());
         cleanHint.setText(overlay.clean() ? "保留离线、多选和堆叠入口" : "临时隐藏可选角标和信息");
-        details(badges, BADGES, overlay.badges());
-        details(captions, CAPTIONS, overlay.captions());
+        details(badges, BADGES, overlay.visibleBadges());
+        details(captions, CAPTIONS, overlay.visibleCaptions());
         if (open == badges) {
             showAll.setEnabled(overlay.badges() != MediaOverlay.ALL);
             hideAll.setEnabled(overlay.badges() != 0);
+        } else if (open == captions) {
+            priority.setChecked(overlay.namePriority());
+            priority.setSelected(overlay.namePriority());
         }
     }
 
@@ -257,11 +284,14 @@ final class MediaViewPanel {
                 var button = (CheckBox) options.getChildAt(i);
                 button.setChecked(active);
                 button.setSelected(active);
+                boolean masked = overlay.namePriority() && (section == captions || fields[i].bit() == MediaOverlay.RATING);
+                button.setEnabled(!masked);
+                button.setAlpha(masked ? .55f : 1f);
             }
         }
         int count = Integer.bitCount(mask);
         String countLabel = "已选 " + count + " 项";
-        String label = overlay.clean() ? "暂时隐藏" : count == 0 ? "不显示"
+        String label = overlay.clean() ? "暂时隐藏" : section == captions && overlay.namePriority() ? "文件名优先" : count == 0 ? "不显示"
                 : count == fields.length ? "全部显示" : count <= 2 ? names.toString() : countLabel;
         String fallback = !overlay.clean() && count > 0 && count < fields.length ? countLabel : null;
         section.bar.setEnabled(!overlay.clean());
@@ -328,8 +358,18 @@ final class MediaViewPanel {
     }
 
     private void apply(MediaPresentation next, MediaOverlay details, int height) {
+        apply(next, details, height, dateEnabled, pathEnabled);
+    }
+
+    private void apply(MediaPresentation next, MediaOverlay details, int height, boolean date, boolean path) {
         if (!dialog.isShowing() || host.isFinishing() || host.isDestroyed()) return;
-        if (value.equals(next) && overlay.equals(details) && height == galleryHeight) return;
+        if (value.equals(next) && overlay.equals(details) && height == galleryHeight
+                && dateEnabled == date && pathEnabled == path) return;
+        if (dateEnabled != date || pathEnabled != path) {
+            MediaPresentation.saveListDetails(host, date, path);
+            dateEnabled = date;
+            pathEnabled = path;
+        }
         if (galleryHeight != height) {
             MediaPresentation.saveGalleryHeight(host, height);
             galleryHeight = height;
@@ -351,12 +391,47 @@ final class MediaViewPanel {
         }
     }
 
+    private CheckBox listOption(SearchWrap row, String label) {
+        var button = new CheckBox(host);
+        button.setText(label);
+        ui.compactOption(button, 9);
+        row.addView(button, Ui.lp(-2, -2));
+        button.setOnClickListener(v -> apply(value, overlay, galleryHeight, listDate.isChecked(), listPath.isChecked()));
+        return button;
+    }
+
+    private void renderList() {
+        if (listDate == null) {
+            heading(listSection, "附加信息", null);
+            var row = new SearchWrap(host);
+            listSection.addView(row, Ui.lp(-1, -2));
+            listDate = listOption(row, "最后修改日期");
+            listPath = listOption(row, "简短路径");
+        }
+        listDate.setChecked(dateEnabled);
+        listDate.setSelected(dateEnabled);
+        listPath.setChecked(pathEnabled);
+        listPath.setSelected(pathEnabled);
+    }
+
     private void render() {
         boolean natural = MediaRecyclerView.LAYOUT_WATERFALL.equals(value.layout());
         boolean gallery = MediaRecyclerView.LAYOUT_JUSTIFIED.equals(value.layout());
-        mark(layouts, gallery ? 2 : natural ? 1 : 0);
-        columnSection.setVisibility(gallery ? View.GONE : View.VISIBLE);
+        boolean list = MediaRecyclerView.LAYOUT_INFO.equals(value.layout());
+        mark(layouts, list ? 3 : gallery ? 2 : natural ? 1 : 0);
+        columnSection.setVisibility(gallery || list ? View.GONE : View.VISIBLE);
         gallerySection.setVisibility(gallery ? View.VISIBLE : View.GONE);
+        adaptation.setVisibility(natural || gallery || list ? View.GONE : View.VISIBLE);
+        gridDetails.setVisibility(list ? View.GONE : View.VISIBLE);
+        cleanRow.setVisibility(list ? View.GONE : View.VISIBLE);
+        listSection.setVisibility(list ? View.VISIBLE : View.GONE);
+        reset.setEnabled(!value.equals(MediaPresentation.DEFAULT) || !overlay.equals(MediaOverlay.DEFAULT)
+                || galleryHeight != MediaPresentation.DEFAULT_GALLERY_HEIGHT_DP || dateEnabled || pathEnabled);
+        if (list) {
+            collapse();
+            renderList();
+            return;
+        }
         if (gallery) {
             if (galleryDensity == null) {
                 galleryDensity = choices(gallerySection, "画廊密度", new String[]{"紧凑", "标准", "舒适", "大图"},
@@ -374,11 +449,8 @@ final class MediaViewPanel {
         int actual = value.resolvedColumns(host, width);
         columnHint.setText(!value.automatic() && actual != value.columns()
                 ? "已设 " + value.columns() + " 列，当前 " + actual + " 列" : "当前 " + actual + " 列");
-        adaptation.setVisibility(natural || gallery ? View.GONE : View.VISIBLE);
         mark(scaling, value.fit() ? 1 : 0);
         mark(spacing, value.gapDp() / 2);
         renderDetails();
-        reset.setEnabled(!value.equals(MediaPresentation.DEFAULT) || !overlay.equals(MediaOverlay.DEFAULT)
-                || galleryHeight != MediaPresentation.DEFAULT_GALLERY_HEIGHT_DP);
     }
 }

@@ -345,6 +345,7 @@ final class ShuffleGridController {
     boolean loading(){return work!=null;}
     void slide(Anchor anchor){load(Request.SLIDE,anchor,state.expansion,null);}
     void seek(Anchor anchor){load(Request.SEEK,anchor,state.expansion,null);}
+    void cancelSeek(){if(pager.seeking)cancel();}
     // A grid-only redraw can avoid the visible card without calling it a viewed image.
     private ShuffleHistory.Recent recentForDraw(){
         var recent=ShuffleHistory.snapshot();
@@ -446,7 +447,10 @@ final class ShuffleGridController {
         if(signal!=null)TaskUi.worker.execute(signal::cancel);
         main.removeCallbacks(showWait);
         blocking=false;
-        if(pager!=null)pager.seeking=false;
+        if(pager!=null&&pager.seeking){
+            pager.seeking=false;
+            pager.grid.endFastScroll();
+        }
         if(progress!=null)progress.setVisibility(View.GONE);
     }
     private void load(Request request,Anchor anchor,Expansion expansion,Options options){
@@ -553,6 +557,7 @@ final class ShuffleGridController {
                         int pos=page.focus;
                         state.anchor=page.layout.size==0?Anchor.TOP:new Anchor(page.layout.id(pos),pos,to.offset());
                     }
+                    if(request==Request.SEEK)pager.grid.recyclerAdapter().replaceNextWindow();
                     pager.publish(page,to,slide);
                     if(!slide||page.round!=before)session.remember(state.anchor,state.expansion,state.parent);
                     if(!slide || page.round!=before || !selection.picked.isEmpty())mirrorSelection();

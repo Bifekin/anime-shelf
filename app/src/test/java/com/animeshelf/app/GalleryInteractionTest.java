@@ -101,10 +101,19 @@ public class GalleryInteractionTest {
     }
     @Test @Config(sdk=34,qualifiers="w400dp-h850dp-mdpi")
     public void justifiedPagingAndSeekingKeepTheVisibleWindow()throws Exception{
+        checkPaging(MediaRecyclerView.LAYOUT_JUSTIFIED);
+    }
+
+    @Test @Config(sdk=34,qualifiers="w400dp-h850dp-mdpi")
+    public void infoListUsesTheSameBoundedWindowAndSeeksToTheLastRow()throws Exception{
+        checkPaging(MediaRecyclerView.LAYOUT_INFO);
+    }
+
+    private void checkPaging(String layout)throws Exception{
         new ActivitySmokeTest().setup();
         try(var host=Robolectric.buildActivity(Activity.class).setup()){
             Activity activity=host.get();
-            new MediaPresentation(MediaRecyclerView.LAYOUT_JUSTIFIED,1,false,false,2,false).save(activity);
+            new MediaPresentation(layout,3,false,false,2,false).save(activity);
             AppDatabase.get(activity).getWritableDatabase().execSQL(
                     "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<100000)"
                     +" INSERT INTO media(uri,name,date_modified,width,height)"
@@ -124,7 +133,7 @@ public class GalleryInteractionTest {
                 pager.load(query);
                 fixture.drain(pager);
                 layout(grid,360,720);
-                assertTrue(grid.isJustified());
+                assertEquals(layout,grid.layoutMode());
                 assertEquals(100000,pager.total);
                 assertTrue(data.getCount()<=240);
                 for(int target:new int[]{99999,50000,0}){

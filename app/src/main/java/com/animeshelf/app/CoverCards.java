@@ -1,6 +1,7 @@
 package com.animeshelf.app;
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.TextUtils;
@@ -30,7 +31,12 @@ public final class CoverCards {
     static int cardHeight(Context c,ViewGroup parent,int mode,int columns){
         int safeCols=Math.max(1,columns);
         int width=(parent!=null&&parent.getWidth()>0)?parent.getWidth():c.getResources().getDisplayMetrics().widthPixels;
-        return Math.max(Ui.dp(c,64),mode==1?Ui.dp(c,80):mode==2?Ui.dp(c,280):(width-Ui.dp(c,2*(safeCols+1)))/safeCols);
+        if(mode==CategoryView.LIST){
+            var metrics=c.getResources().getDisplayMetrics();
+            int lines=Math.round(android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,38,metrics));
+            return Math.max(Ui.dp(c,80),lines+Ui.dp(c,28));
+        }
+        return Math.max(Ui.dp(c,64),mode==CategoryView.LARGE?Ui.dp(c,280):(width-Ui.dp(c,2*(safeCols+1)))/safeCols);
     }
 
     static int coverSizeBucket(int height){
@@ -60,7 +66,19 @@ public final class CoverCards {
                 Ui.themeText(h.detail,surface);
                 Ui.themeText(h.extra,surface);
             }
-            else{FrameLayout card=new FrameLayout(c);card.addView(h.image,new FrameLayout.LayoutParams(-1,-1));caption.setBackgroundColor(0xa6000000);card.addView(caption,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));root=card;}root.setTag(h);
+            else{
+                FrameLayout card=new FrameLayout(c);
+                card.addView(h.image,new FrameLayout.LayoutParams(-1,-1));
+                if(collectionStyle&&!suffix.isEmpty()){
+                    var shade=new GradientDrawable();
+                    shade.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
+                    shade.setColors(new int[]{0x00000000,0x99000000,0xc6000000},new float[]{0,.27f,1});
+                    caption.setBackground(shade);
+                }else caption.setBackgroundColor(0xa6000000);
+                card.addView(caption,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+                root=card;
+            }
+            root.setTag(h);
         }
         int height=cardHeight(c,parent,mode,columns);
         h.targetHeight=height;
@@ -102,20 +120,24 @@ public final class CoverCards {
             padH=Ui.dp(c,10);
             padV=Ui.dp(c,8);
         }
+        boolean photoTitle=collectionStyle&&!suffix.isEmpty()&&mode!=CategoryView.LIST;
+        int top=photoTitle?padV+Ui.dp(c,4):padV;
         View captionView=(View)h.name.getParent();
-        if(captionView.getPaddingLeft()!=padH||captionView.getPaddingTop()!=padV
+        if(captionView.getPaddingLeft()!=padH||captionView.getPaddingTop()!=top
                 ||captionView.getPaddingRight()!=padH||captionView.getPaddingBottom()!=padV){
-            captionView.setPadding(padH,padV,padH,padV);
+            captionView.setPadding(padH,top,padH,padV);
         }
         root.setForeground(null);root.setActivated(false);
         h.name.setCompoundDrawables(null,null,null,null);
         if(h.badge!=null)h.badge.setVisibility(View.GONE);
         if(h.extra!=null)h.extra.setVisibility(View.GONE);
         h.name.setTextSize(nameSize);
-        int nameGravity=(collectionStyle&&!suffix.isEmpty()&&mode!=CategoryView.LIST)?Gravity.CENTER:Gravity.START;
+        int nameGravity=photoTitle?Gravity.CENTER:Gravity.START;
         if(h.name.getGravity()!=nameGravity)h.name.setGravity(nameGravity);
         h.detail.setTextSize(detailSize);
         Caption captionText=(Caption)h.name;
+        int maxLines=photoTitle&&columns<=3&&captionText.getLineHeight()*2+top+padV<=height/2?2:1;
+        if(captionText.getMaxLines()!=maxLines)captionText.setMaxLines(maxLines);
         captionText.setSuffixColor(mode==CategoryView.LIST?c.getColor(R.color.muted):Caption.DEFAULT_SUFFIX_COLOR);
         captionText.bind(name,suffix);
         if(!TextUtils.equals(h.detail.getText(),detail))h.detail.setText(detail);
@@ -220,6 +242,8 @@ public final class CoverCards {
         Caption(Context c){
             super(c);
             setMaxLines(1);
+            setIncludeFontPadding(false);
+            setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE);
             setHorizontallyScrolling(false);
             setEllipsize(TextUtils.TruncateAt.END);
             setLayoutParams(new LinearLayout.LayoutParams(-1,-2));
@@ -228,7 +252,9 @@ public final class CoverCards {
             this.suffixColor=color;
         }
         void bind(String name,String suffix){
-            this.name=name.replace('\n',' ').replace('\r',' ');
+            name=name.replace('\n',' ').replace('\r',' ');
+            if(this.name.equals(name)&&this.suffix.equals(suffix)&&lastRenderedColor==suffixColor)return;
+            this.name=name;
             this.suffix=suffix;
             applyRendered(this.name+suffix);
         }
@@ -250,18 +276,32 @@ public final class CoverCards {
             String text=name+suffix;
             if(!suffix.isEmpty()&&View.MeasureSpec.getMode(width)!=View.MeasureSpec.UNSPECIFIED){
                 int available=View.MeasureSpec.getSize(width)-getCompoundPaddingLeft()-getCompoundPaddingRight();
-                float nameWidth=available-getPaint().measureText(suffix)*SUFFIX_SCALE;
-                text=caption(nameWidth);
+                float countWidth=(float)Math.ceil(getPaint().measureText(suffix)*SUFFIX_SCALE);
+                float remaining=available-countWidth;
+                text=caption(available,remaining);
             }
             applyRendered(text);
             super.onMeasure(width,height);
         }
-        private String caption(float nameWidth){
-            if(nameWidth<getPaint().measureText("…"))return suffix.trim();
-            int[] end={name.length()};
-            TextUtils.ellipsize(name,getPaint(),nameWidth,TextUtils.TruncateAt.END,false,
+        private String caption(int width,float lastWidth){
+            if(lastWidth<getPaint().measureText("…"))return suffix.trim();
+            String first="",last=name;
+            if(getMaxLines()>1){
+                float total=getPaint().measureText(name);
+                if(total<=lastWidth)return name+suffix;
+                // Balance short titles; reserve the count on the last line before truncating.
+                float target=Math.min(width-1,(total+width-lastWidth)/2);
+                int end=getPaint().breakText(name,true,target,null);
+                if(end>0&&end<name.length()){
+                    if(Character.isLowSurrogate(name.charAt(end)))end--;
+                    first=name.substring(0,end).trim()+"\n";
+                    last=name.substring(end).trim();
+                }
+            }
+            int[] end={last.length()};
+            TextUtils.ellipsize(last,getPaint(),lastWidth,TextUtils.TruncateAt.END,false,
                     (start,stop)->{if(stop>start)end[0]=start;});
-            return end[0]==name.length()?name+suffix:name.substring(0,end[0])+"…"+suffix;
+            return first+(end[0]==last.length()?last:last.substring(0,end[0])+"…")+suffix;
         }
     }
 }

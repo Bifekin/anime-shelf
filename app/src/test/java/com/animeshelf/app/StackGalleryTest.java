@@ -134,6 +134,14 @@ public class StackGalleryTest {
     }
 
     @Test public void individualAndAllStackModesCanBeSwitchedAndCollapsed() throws Exception {
+        checkStackLayouts(MediaRecyclerView.LAYOUT_GRID);
+    }
+
+    @Test public void listUsesTheSameSelectionScopeAndExpandedMembers() throws Exception {
+        checkStackLayouts(MediaRecyclerView.LAYOUT_INFO);
+    }
+
+    private void checkStackLayouts(String layout) throws Exception {
         StackRepositoryTest fixture=new StackRepositoryTest();
         fixture.prepare();
         List<Long> group=new ArrayList<>();
@@ -144,7 +152,9 @@ public class StackGalleryTest {
         fixture.stacks.group(List.of(a.id,b.id),null);
         try(var host=Robolectric.buildActivity(Activity.class).setup()){
             Activity activity=host.get();
+            new MediaPresentation(layout,3,false,false,2,false).save(activity);
             MediaRecyclerView grid=new MediaRecyclerView(activity);
+            assertEquals(layout,grid.layoutMode());
             MediaAdapter adapter=new MediaAdapter(activity);
             grid.setMediaAdapter(adapter);
             activity.setContentView(grid);
@@ -433,14 +443,19 @@ public class StackGalleryTest {
     }
 
     @Test public void denseInlinePaginationTrimsWholeStacksAndUsesTheSlideFastPath() throws Exception {
-        checkDensePaging(false);
+        checkDensePaging(MediaRecyclerView.LAYOUT_GRID);
     }
 
     @Test public void justifiedInlinePaginationKeepsStacksWholeAndSeekSurvivesResize() throws Exception {
-        checkDensePaging(true);
+        checkDensePaging(MediaRecyclerView.LAYOUT_JUSTIFIED);
     }
 
-    private void checkDensePaging(boolean justified) throws Exception {
+    @Test public void infoListInlinePaginationAndSeekKeepStackBoundaries() throws Exception {
+        checkDensePaging(MediaRecyclerView.LAYOUT_INFO);
+    }
+
+    private void checkDensePaging(String layout) throws Exception {
+        boolean justified=MediaRecyclerView.LAYOUT_JUSTIFIED.equals(layout);
         StackRepositoryTest fixture=new StackRepositoryTest();
         fixture.prepare();
         var db=fixture.db.getWritableDatabase();
@@ -458,9 +473,9 @@ public class StackGalleryTest {
 
         try(var host=Robolectric.buildActivity(Activity.class).setup()){
             Activity activity=host.get();
-            if(justified)new MediaPresentation("justified",3,false,false,2,false).save(activity);
+            new MediaPresentation(layout,3,false,false,2,false).save(activity);
             MediaRecyclerView grid=new MediaRecyclerView(activity);
-            assertEquals(justified,grid.isJustified());
+            assertEquals(layout,grid.layoutMode());
             MediaAdapter adapter=new MediaAdapter(activity);
             grid.setMediaAdapter(adapter);
             activity.setContentView(grid);

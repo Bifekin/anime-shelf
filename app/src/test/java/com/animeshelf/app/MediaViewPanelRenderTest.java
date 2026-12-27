@@ -191,7 +191,7 @@ public class MediaViewPanelRenderTest {
                 layout(decor,width,limit);
                 capture(decor,name);
                 Map<String,TextView> choices=options(panel);
-                for (String label:new String[]{"网格","原比例网格","等高画廊","自动","1","2","3","4","5","6",
+                for (String label:new String[]{"网格","原比例网格","等高画廊","信息列表","自动","1","2","3","4","5","6",
                         "裁切填充","完整显示","无间距","紧凑","标准","纯净浏览","恢复默认"})
                     assertTrue(label,choices.containsKey(label));
                 ScrollView scroll=findScroll(panel);
@@ -217,7 +217,7 @@ public class MediaViewPanelRenderTest {
                 assertTrue(captions.performClick());
                 layout(decor,width,limit);
                 choices=options(panel);
-                for (String label:new String[]{"文件名","分辨率","文件大小","最后修改日期"})
+                for (String label:new String[]{"文件名","分辨率","文件大小","最后修改日期","文件名优先"})
                     assertTrue(label,choices.containsKey(label));
                 TextView filename=choices.get("文件名");
                 assertTrue(filename.getLocalVisibleRect(visible));
@@ -312,6 +312,50 @@ public class MediaViewPanelRenderTest {
                 assertEquals(148,MediaPresentation.galleryHeightDp(a));
                 assertEquals(MediaPresentation.DEFAULT,MediaPresentation.read(a));
                 assertEquals(17,reloads[0]);
+
+                layout(decor,width,limit);
+                assertTrue(captions.performClick());
+                layout(decor,width,limit);
+                choices=options(panel);
+                assertTrue(choices.get("分辨率").performClick());
+                assertTrue(choices.get("文件名优先").performClick());
+                layout(decor,width,limit);
+                assertFalse(choices.get("分辨率").isEnabled());
+                assertTrue(((CompoundButton)choices.get("文件名")).isChecked());
+                assertEquals(MediaOverlay.NAME,MediaOverlay.read(a).visibleCaptions());
+                assertEquals(MediaOverlay.RESOLUTION,MediaOverlay.read(a).captions());
+                capture(decor,name+"-priority");
+
+                assertTrue(choices.get("信息列表").performClick());
+                layout(decor,width,limit);
+                choices=options(panel);
+                for (String label:new String[]{"1","纯净浏览","图片间距","无间距","裁切填充","舒适","文件名优先"})
+                    assertFalse(label,choices.containsKey(label));
+                assertTrue(choices.get("信息列表").isSelected());
+                assertFalse(choices.get("最后修改日期").isSelected());
+                assertFalse(choices.get("简短路径").isSelected());
+                assertTrue(choices.get("简短路径").performClick());
+                assertTrue(choices.get("最后修改日期").performClick());
+                assertTrue(MediaPresentation.listPath(a));
+                assertTrue(MediaPresentation.listDate(a));
+                layout(decor,width,limit);
+                capture(decor,name+"-info");
+                assertTrue(choices.get("网格").performClick());
+                layout(decor,width,limit);
+                assertTrue(captions.performClick());
+                layout(decor,width,limit);
+                choices=options(panel);
+                assertTrue(choices.get("文件名优先").isSelected());
+                assertTrue(choices.get("文件名优先").performClick());
+                assertTrue(choices.get("分辨率").isEnabled());
+                assertTrue(choices.get("分辨率").isSelected());
+                assertFalse(choices.get("文件名").isSelected());
+                assertEquals(24,reloads[0]);
+                assertTrue(choices.get("恢复默认").performClick());
+                assertFalse(MediaPresentation.listPath(a));
+                assertFalse(MediaPresentation.listDate(a));
+                assertEquals(MediaOverlay.DEFAULT, MediaOverlay.read(a));
+                assertEquals(25,reloads[0]);
             } finally {
                 dialog.dismiss();
             }
@@ -372,7 +416,7 @@ public class MediaViewPanelRenderTest {
     }
 
     private static void capture(View decor,String name) throws Exception {
-        File folder=new File("build/reports/gallery355");
+        File folder=new File("build/reports/gallery356");
         assertTrue(folder.isDirectory() || folder.mkdirs());
         var bitmap=Bitmap.createBitmap(decor.getWidth(),decor.getHeight(),Bitmap.Config.ARGB_8888);
         try (var out=new FileOutputStream(new File(folder,name+".png"))) {

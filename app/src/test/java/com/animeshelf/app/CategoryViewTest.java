@@ -2,6 +2,8 @@ package com.animeshelf.app;
 
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.view.View;
 import android.widget.GridView;
 import android.widget.PopupWindow;
@@ -13,13 +15,15 @@ import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.util.ReflectionHelpers;
+import java.io.File;
+import java.io.FileOutputStream;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=34,qualifiers="w320dp-h800dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.LEGACY)
 public class CategoryViewTest {
-    @Test public void allCategoryToolbarsOfferThreeViewsAndApplyColumnsFromSubmenu() throws Exception{
+    @Test public void allCategoryToolbarsApplyColumnsAndViewsInOneStep() throws Exception{
         new ActivitySmokeTest().setup();
         Context context=RuntimeEnvironment.getApplication();
         try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,
@@ -30,13 +34,12 @@ public class CategoryViewTest {
                 activity.showSection(section);
                 Object browser=ReflectionHelpers.getField(activity,browsers[section-1]);
                 View grid=browser instanceof View?(browser instanceof GridView || browser instanceof androidx.recyclerview.widget.RecyclerView?(View)browser:ReflectionHelpers.getField(browser,"grid")):ReflectionHelpers.getField(browser,"grid");
-                View button=activity.findViewById(R.id.btnView);
                 openViews(activity,section);
                 PopupWindow modes=latest();
                 assertNotNull(ActivitySmokeTest.text(modes.getContentView(),"更改视图"));
-                TextView tiles=(TextView)ActivitySmokeTest.text(modes.getContentView(),"网格视图");
-                assertNotNull(tiles.getCompoundDrawablesRelative()[2]);
-                assertEquals(14,tiles.getTextSize(),0.01);
+                TextView tiles=(TextView)ActivitySmokeTest.text(modes.getContentView(),"4 列");
+                assertNotNull(ActivitySmokeTest.text(modes.getContentView(),"2 列"));
+                assertNotNull(ActivitySmokeTest.text(modes.getContentView(),"3 列"));
                 assertTrue(tiles.getBackground() instanceof android.graphics.drawable.RippleDrawable);
                 assertEquals(0,tiles.getPaintFlags()&android.graphics.Paint.UNDERLINE_TEXT_FLAG);
                 assertTrue(modes.getWidth()>=192);
@@ -44,20 +47,17 @@ public class CategoryViewTest {
                 assertNotNull(list);
                 assertNotNull(ActivitySmokeTest.text(modes.getContentView(),"大缩略图"));
                 tiles.performClick();
-                PopupWindow columns=latest();
-                assertNotSame(modes,columns);
-                assertFalse(modes.isShowing());
-                assertNotNull(ActivitySmokeTest.text(columns.getContentView(),"2 列"));
-                assertNotNull(ActivitySmokeTest.text(columns.getContentView(),"3 列"));
-                ActivitySmokeTest.text(columns.getContentView(),"4 列").performClick();
                 assertFalse(modes.isShowing());
                 GalleryInteractionTest.layout(grid,320,700);
                 assertEquals(4,columnCount(grid));
                 openViews(activity,section);
+                assertTrue(ActivitySmokeTest.text(latest().getContentView(),"4 列").isSelected());
                 ActivitySmokeTest.text(latest().getContentView(),"大缩略图").performClick();
                 GalleryInteractionTest.layout(grid,320,700);
                 assertEquals(1,columnCount(grid));
                 openViews(activity,section);
+                assertTrue(ActivitySmokeTest.text(latest().getContentView(),"大缩略图").isSelected());
+                assertFalse(ActivitySmokeTest.text(latest().getContentView(),"4 列").isSelected());
                 ActivitySmokeTest.text(latest().getContentView(),section==2?"增强列表视图":"列表视图").performClick();
                 GalleryInteractionTest.layout(grid,320,700);
                 assertEquals(1,columnCount(grid));
@@ -164,6 +164,82 @@ public class CategoryViewTest {
         android.text.style.ForegroundColorSpan[] lColors=lSpanned.getSpans(0,lSpanned.length(),android.text.style.ForegroundColorSpan.class);
         assertEquals(1,lColors.length);
         assertEquals(context.getColor(R.color.muted),lColors[0].getForegroundColor());
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers="zh-rCN-w360dp-h800dp-night-mdpi")
+    public void collectionTitleUsesSpaceOnLargeTilesAndShrinksAgainOnReuse() throws Exception {
+        Context c=RuntimeEnvironment.getApplication();
+        GridView parent=new GridView(c);
+        GalleryInteractionTest.layout(parent,360,620);
+        String title="设定集与角色立绘插画差分特别合集";
+        View card=CoverCards.collection(c,null,parent,CategoryView.GRID,title,123,"",null,3);
+        CoverCards.Holder h=(CoverCards.Holder)card.getTag();
+        int side=h.targetHeight;
+        GalleryInteractionTest.layout(card,side,side);
+        assertEquals(2,h.name.getLineCount());
+        assertTrue(h.name.getText().toString(),h.name.getText().toString().endsWith("… 123"));
+        assertEquals(0,h.name.getLayout().getEllipsisCount(1));
+        assertTrue(((View)h.name.getParent()).getHeight()<=side/2);
+        assertEquals(title+"，123",card.getContentDescription().toString());
+        h.image.setBackgroundColor(0xffc0c7d7);
+        render(card,"collection-three",0xff12161d);
+        assertSame(card,CoverCards.collection(c,card,parent,CategoryView.GRID,title,1,"",null,4));
+        GalleryInteractionTest.layout(card,h.targetHeight,h.targetHeight);
+        assertEquals(1,h.name.getLineCount());
+        assertTrue(h.name.getText().toString().endsWith("… 1"));
+        assertSame(card,CoverCards.collection(c,card,parent,CategoryView.GRID,"角色",8,"",null,2));
+        GalleryInteractionTest.layout(card,h.targetHeight,h.targetHeight);
+        assertEquals(1,h.name.getLineCount());
+        assertEquals("角色 8",h.name.getText().toString());
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers="zh-rCN-w320dp-h640dp-notnight-mdpi",fontScale=1.5f)
+    public void largeTextChoicesStayVisibleAndRememberCategoryIndependently() throws Exception {
+        try(var host=Robolectric.buildActivity(android.app.Activity.class).setup().visible()){
+            var a=host.get();
+            Ui.prepare(a);
+            var anchor=Ui.button(a,"视图");
+            a.setContentView(anchor);
+            var prefs=a.getSharedPreferences("display",0);
+            prefs.edit().putInt("tagView",1).putInt("albumView",0).putInt("albumColumns",3).commit();
+            int[] refreshes={0};
+            PopupWindow popup=CategoryView.TAGS.show(a,anchor,()->refreshes[0]++);
+            View panel=popup.getContentView();
+            panel.measure(View.MeasureSpec.makeMeasureSpec(popup.getWidth(),View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(400,View.MeasureSpec.AT_MOST));
+            panel.layout(0,0,popup.getWidth(),panel.getMeasuredHeight());
+            for(String label:new String[]{"2 列","3 列","4 列","增强列表视图","大缩略图"}){
+                TextView choice=(TextView)ActivitySmokeTest.text(panel,label);
+                assertEquals(label,label.equals("增强列表视图"),choice.isSelected());
+                assertEquals(label,0,choice.getLayout().getEllipsisCount(0));
+                assertTrue(label,choice.getRight()<=((View)choice.getParent()).getWidth());
+            }
+            render(panel,"collection-panel-large",GalleryTone.of(a).card);
+            ActivitySmokeTest.text(panel,"4 列").performClick();
+            assertEquals(1,refreshes[0]);
+            assertEquals(4,CategoryView.TAGS.columnCount(a));
+            assertEquals(3,CategoryView.ALBUMS.columnCount(a));
+            popup=CategoryView.TAGS.show(a,anchor,()->refreshes[0]++);
+            ActivitySmokeTest.text(popup.getContentView(),"4 列").performClick();
+            assertFalse(popup.isShowing());
+            assertEquals(1,refreshes[0]);
+        }
+    }
+
+    private static void render(View view,String name,int background) throws Exception {
+        File folder=new File("build/reports/gallery356");
+        assertTrue(folder.isDirectory()||folder.mkdirs());
+        Bitmap bitmap=Bitmap.createBitmap(view.getWidth(),view.getHeight(),Bitmap.Config.ARGB_8888);
+        try(var out=new FileOutputStream(new File(folder,name+".png"))){
+            Canvas canvas=new Canvas(bitmap);
+            canvas.drawColor(background);
+            view.draw(canvas);
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,out));
+        }finally{
+            bitmap.recycle();
+        }
     }
 
     private static void openViews(MainActivity activity,int section){

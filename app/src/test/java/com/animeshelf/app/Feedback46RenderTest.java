@@ -24,7 +24,7 @@ public class Feedback46RenderTest {
  }
  @Test public void filenamesAtImageBottomKeepRatingsAndBadges()throws Exception{
   MediaBrowseTest f=new MediaBrowseTest();f.setup();try(ActivityController<Activity> h=Robolectric.buildActivity(Activity.class).setup()){Activity a=h.get();Ui.prepare(a);MediaRecyclerView grid=new MediaRecyclerView(a);grid.setMediaColumns(3);MediaAdapter adapter=new MediaAdapter(a);List<Models.MediaItem> rows=new ArrayList<>();for(int n=0;n<9;n++){Models.MediaItem m=f.db.getMedia(f.first);m.id+=n;m.name=n==0?"游戏记录_长文件名_Screenshot_20261031_123456.jpg":n==1?"海边旅行_第一天_最喜欢的一张照片.jpg":"Screenshot_20261031_"+(120000+n)+".jpg";m.rating=5-n%6;m.hasTags=m.metadataPending=m.favorite=true;m.offline=true;rows.add(m);}adapter.setItems(rows);grid.setMediaAdapter(adapter);a.setContentView(grid);LibraryQuery q=new LibraryQuery();q.grouping="none";grid.configure(q);
-   f.c.getSharedPreferences("display",0).edit().putBoolean("showFilenames",true).commit();draw(grid,"filenames-three-columns",360,800);View tile=grid.getChildAt(0);TextView text=tile.findViewById(R.id.mediaFilename);assertEquals(1,text.getLineCount());
+   f.c.getSharedPreferences("display",0).edit().putBoolean("showFilenames",true).commit();draw(grid,"filenames-three-columns",360,800);View tile=grid.getChildAt(0);TextView text=tile.findViewById(R.id.mediaFilename);assertTrue(text.getLineCount()>1);assertTrue(text.getHeight()*2<=tile.getHeight());
    assertEquals(tile.findViewById(R.id.image).getBottom(),text.getBottom());
    assertEquals(tile.getHeight(),text.getBottom());
    assertEquals(View.VISIBLE,tile.findViewById(R.id.badgeRating).getVisibility());

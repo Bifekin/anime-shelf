@@ -389,6 +389,19 @@ public class ShuffleGridTest {
                 assertEquals(1,pager.windowAlignment());
                 assertTrue(pager.screen()>=8&&pager.screen()<=128);
             }
+            new MediaPresentation("info",6,false,false,2,false).save(a);
+            pager.refresh(false);
+            steady(a);
+            assertTrue(pager.grid.isInfoList());
+            assertEquals(1,pager.windowAlignment());
+            for(int target : new int[]{179,0,119}) {
+                pager.seek(target);
+                steady(a);
+                assertSame(order,a.controller.session.round.order());
+                assertTrue(pager.loadedItems()<=ShuffleGridWindow.LIMIT);
+                assertTrue(pager.firstVisibleIndex()<=target&&target<=pager.lastVisible());
+                assertEquals(order.gridId(target),pager.adapter.getItem(pager.page.local(target)).id);
+            }
             new MediaPresentation("grid",6,false,false,2,false).save(a);
             pager.refresh(false);
             steady(a);

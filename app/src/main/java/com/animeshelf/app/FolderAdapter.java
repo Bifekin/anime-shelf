@@ -316,7 +316,9 @@ public class FolderAdapter extends RecyclerView.Adapter<FolderAdapter.Holder> {
         }
 
         if (card.getTag() instanceof CoverCards.Holder) {
-            ((CoverCards.Holder) card.getTag()).itemKey = f.path;
+            CoverCards.Holder info = (CoverCards.Holder) card.getTag();
+            info.itemKey = f.path;
+            if (mode == CategoryView.LIST) info.detail.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         }
         AlbumSelection.mark(card, isSelected(f.path));
 

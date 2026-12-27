@@ -69,7 +69,7 @@ final class EdgeFastScroll extends RecyclerView.ItemDecoration
     private final float handleHeightResting, handleHeightAwoken, handleHeightDrag;
     private final float handleMarginRightResting, handleMarginRightAwoken, handleMarginRightDrag;
     private final float bubbleMarginRight, bubblePadH, bubbleMinHeight, bubbleMaxRadius;
-    private final float bubbleEdgeMargin, bubbleMaxWidth, bubbleSlideOffset;
+    private final float bubbleEdgeMargin, bubbleMaxWidth;
     private final float shadowExpand, shadowOffsetY;
     private final int bubbleMinWidth, bubbleTextPadH, bubbleTextPadV;
 
@@ -95,7 +95,6 @@ final class EdgeFastScroll extends RecyclerView.ItemDecoration
     private float fadeStartAlpha;
     private long fadeStartTime;
     private boolean fadingIn, fadingOut;
-    private float lastBubbleMiddle = -1f;
 
     private StaticLayout cachedLayout;
     private String cachedPreview = "";
@@ -176,7 +175,6 @@ final class EdgeFastScroll extends RecyclerView.ItemDecoration
         bubbleMaxRadius = dp(19);
         bubbleEdgeMargin = dp(8);
         bubbleMaxWidth = dp(240);
-        bubbleSlideOffset = dp(6);
         shadowExpand = dp(2);
         shadowOffsetY = dp(2);
         bubbleMinWidth = dp(28);
@@ -446,7 +444,10 @@ final class EdgeFastScroll extends RecyclerView.ItemDecoration
     }
 
     private void update(float y) {
-        dragFraction = Math.max(0f, Math.min(1f, (y - grabOffset - trackInset) / range()));
+        float nextFraction = Math.max(0f, Math.min(1f, (y - grabOffset - trackInset) / range()));
+        if (nextFraction == dragFraction || (nextFraction > 0 && nextFraction < 1
+                && Math.abs(nextFraction - dragFraction) * range() < dp(1))) return;
+        dragFraction = nextFraction;
         int target = targetPosition();
         if (target != lastScrolledTarget) {
             lastScrolledTarget = target;
@@ -507,16 +508,7 @@ final class EdgeFastScroll extends RecyclerView.ItemDecoration
     public boolean onInterceptTouchEvent(@NonNull RecyclerView recyclerView, @NonNull MotionEvent event) {
         int action = event.getActionMasked();
         if (armed) {
-            if (action == MotionEvent.ACTION_MOVE) {
-                int idx = event.findPointerIndex(activePointer);
-                if (idx >= 0) update(event.getY(idx));
-                return true;
-            }
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
-                    || (action == MotionEvent.ACTION_POINTER_UP && event.getPointerId(event.getActionIndex()) == activePointer)) {
-                finishDrag(action != MotionEvent.ACTION_CANCEL);
-                return true;
-            }
+            onTouchEvent(recyclerView, event);
             return true;
         }
         if (action == MotionEvent.ACTION_DOWN) {
@@ -666,11 +658,8 @@ final class EdgeFastScroll extends RecyclerView.ItemDecoration
         stepBubbleAlpha();
         if (bubbleAlpha <= 0.01f || preview.isEmpty()) return;
 
-        float middle = armed ? (drawTop + curHeight * 0.5f) : (lastBubbleMiddle >= 0f ? lastBubbleMiddle : drawTop + curHeight * 0.5f);
-        if (armed) lastBubbleMiddle = middle;
-
-        float slideX = (1f - bubbleAlpha) * bubbleSlideOffset;
-        float bubbleRight = right - handleWidthDrag - bubbleMarginRight + slideX;
+        float middle = trackInset + dragFraction * range() + handleHeight * 0.5f;
+        float bubbleRight = rv.getWidth() - handleMarginRightDrag - handleWidthDrag - bubbleMarginRight;
         float maxWidth = Math.min(bubbleMaxWidth, bubbleRight - bubbleMarginRight);
         if (maxWidth < bubbleMinWidth) return;
 

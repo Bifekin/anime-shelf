@@ -74,7 +74,7 @@ public class JustifiedGalleryRenderTest {
         return bitmap;
     }
 
-    private static List<Models.MediaItem> sample(Activity host,int count) {
+    static List<Models.MediaItem> sample(Activity host,int count) {
         var rows=new ArrayList<Models.MediaItem>();
         for(int i=0;i<count;i++) {
             int id=i%SHAPES.length;

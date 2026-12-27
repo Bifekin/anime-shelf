@@ -10,6 +10,8 @@ public record MediaPresentation(String layout, int columns, boolean automatic,
     static final String FIXED = "mediaColumnsFixed";
     static final String GAP = "mediaGapDp";
     static final String GALLERY_HEIGHT = "mediaGalleryHeightDp";
+    private static final String LIST_DATE = "mediaListDate";
+    private static final String LIST_PATH = "mediaListPath";
     static final int DEFAULT_GALLERY_HEIGHT_DP = 148;
     private static final int[] GALLERY_HEIGHTS = {100, DEFAULT_GALLERY_HEIGHT_DP, 208, 280};
     static final MediaPresentation DEFAULT = new MediaPresentation(
@@ -23,7 +25,8 @@ public record MediaPresentation(String layout, int columns, boolean automatic,
         int gap = number(p, GAP, MediaRecyclerView.LAYOUT_BORDERLESS.equals(mode) ? 0 : 2);
         if (gap != 0 && gap != 2 && gap != 4) gap = 2;
         String layout = MediaRecyclerView.LAYOUT_WATERFALL.equals(mode)
-                || MediaRecyclerView.LAYOUT_JUSTIFIED.equals(mode) ? mode : DEFAULT.layout;
+                || MediaRecyclerView.LAYOUT_JUSTIFIED.equals(mode)
+                || MediaRecyclerView.LAYOUT_INFO.equals(mode) ? mode : DEFAULT.layout;
         int count = number(p, "columns", 3);
         boolean fixed = flag(p, FIXED, count == 1);
         if (count < 1 || count > (fixed && p.contains(FIXED) ? 12 : 6)) {
@@ -32,6 +35,19 @@ public record MediaPresentation(String layout, int columns, boolean automatic,
         }
         return new MediaPresentation(layout, count, !fixed && count != 1,
                 flag(p, "fit", false), gap, flag(p, "showFilenames", false));
+    }
+
+    public static boolean listDate(Context context) {
+        return flag(context.getSharedPreferences("display", 0), LIST_DATE, false);
+    }
+
+    public static boolean listPath(Context context) {
+        return flag(context.getSharedPreferences("display", 0), LIST_PATH, false);
+    }
+
+    static void saveListDetails(Context context, boolean date, boolean path) {
+        context.getSharedPreferences("display", 0).edit()
+                .putBoolean(LIST_DATE, date).putBoolean(LIST_PATH, path).apply();
     }
 
     private static int number(SharedPreferences p, String key, int fallback) {

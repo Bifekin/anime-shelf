@@ -6,7 +6,9 @@ import android.content.SharedPreferences;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.GridView;
+import android.widget.LinearLayout;
 import android.widget.PopupWindow;
+import android.widget.ScrollView;
 
 /** Presentation options for the collection cards on the main screens. */
 enum CategoryView {
@@ -53,17 +55,53 @@ enum CategoryView {
     PopupWindow show(Activity a,View anchor,Runnable changed){
         SharedPreferences prefs=preferences(a);
         int current=mode(prefs);
-        String[] modes={"网格视图",this==TAGS?"增强列表视图":"列表视图","大缩略图"};
-        ToolbarChoices.Submenu grid=new ToolbarChoices.Submenu(GRID,new String[]{"2 列","3 列","4 列"},
-                current==GRID?columns(prefs,a)-2:-1,choice->{
-                    prefs.edit().putInt(key+"View",GRID).putInt(key+"Columns",choice+2).apply();
-                    changed.run();
-                });
-        return ToolbarChoices.choose(a,anchor,"更改视图",modes,current,Gravity.END,grid,mode->{
-            int stored=this==TAGS?mode+1:mode;
-            prefs.edit().putInt(key+"View",stored).apply();
-            changed.run();
+        int activeColumns=current==GRID?columns(prefs,a):0;
+        SearchStyle ui=new SearchStyle(a);
+        ScrollView scroll=new ScrollView(a);
+        LinearLayout box=TagUi.column(a);
+        scroll.addView(box);
+        box.setPadding(ui.dp(12),ui.dp(10),ui.dp(12),ui.dp(12));
+        var title=ui.text("更改视图",14,ui.ink,true);
+        title.setAccessibilityHeading(true);
+        box.addView(title);
+        SearchWrap grid=new SearchWrap(a),other=new SearchWrap(a);
+        grid.setPadding(0,ui.dp(9),0,ui.dp(8));
+        box.addView(grid);
+        box.addView(other);
+        PopupWindow popup=ToolbarChoices.panel(a,scroll,ui.dp(320));
+        for(int count=2;count<=4;count++){
+            int value=count;
+            choice(grid,count+" 列",activeColumns==count,popup,changed,
+                    ()->prefs.edit().putInt(key+"View",GRID).putInt(key+"Columns",value).apply());
+        }
+        choice(other,this==TAGS?"增强列表视图":"列表视图",current==LIST,popup,changed,()->setMode(prefs,LIST));
+        choice(other,"大缩略图",current==LARGE,popup,changed,()->setMode(prefs,LARGE));
+        int free=View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED);
+        box.measure(free,free);
+        popup.setWidth(Math.min(popup.getWidth(),Math.max(ui.dp(192),box.getMeasuredWidth())));
+        int max=ui.dp(Math.max(88,a.getResources().getConfiguration().screenHeightDp-112));
+        box.measure(View.MeasureSpec.makeMeasureSpec(popup.getWidth(),View.MeasureSpec.EXACTLY),
+                free);
+        if(box.getMeasuredHeight()>max)popup.setHeight(max);
+        popup.showAsDropDown(anchor,0,0,Gravity.END);
+        return popup;
+    }
+
+    private void setMode(SharedPreferences prefs,int value){
+        prefs.edit().putInt(key+"View",this==TAGS?value+1:value).apply();
+    }
+
+    private static void choice(SearchWrap row,String label,boolean active,PopupWindow popup,Runnable changed,Runnable save){
+        var button=new android.widget.TextView(row.getContext());
+        button.setText(label);
+        ActionStyle.choice(button,active);
+        ActionStyle.compactSize(button,52,34);
+        button.setOnClickListener(v->{
+            popup.dismiss();
+            save.run();
+            if(!active)changed.run();
         });
+        row.addView(button,Ui.lp(-2,-2));
     }
 
     private int mode(SharedPreferences prefs){

@@ -31,9 +31,11 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     private long selectionHash;
     private int selectionCount=-1;
     private volatile int generation;
-    private int windowStart,windowEnd,pendingSeek=-1;
+    private int windowStart,windowEnd;
+    private volatile int pendingSeek=-1;
     private boolean pendingSmoothSeek;
     private int pendingSmoothFrom=-1;
+    private Runnable smoothStart;
     private boolean busy,closed,initialized,queryFailed;
     private ScrollIndex index=ScrollIndex.EMPTY;
     private InlineStackOrder expandedOrder;
@@ -1531,6 +1533,19 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         return Math.max(0,Math.min(position-PAGE/2,count-PAGE*2));
     }
 
+    // A drag may have reversed while this slice was queued. Preserve the single
+    // in-flight reader and only start work for the most recent target.
+    private boolean obsoleteSeek(int token,int start,int end){
+        int destination=pendingSeek;
+        if(destination>=start&&destination<end)return false;
+        activity.runOnUiThread(()->{
+            if(!current(token))return;
+            busy=false;
+            requestSeek();
+        });
+        return true;
+    }
+
     private void readWindow(int start,int end,boolean before,boolean seeking,LibraryQuery.PageCursor directAfter){
         int token=generation;
         LibraryQuery spec=query;
@@ -1544,41 +1559,57 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
                 WindowSlice slice=allInline&&seeking?inlineRange(source,start,end,requestedSeek,collapsed)
                         :new WindowSlice(start,end);
                 int pageStart=slice.start(),pageEnd=slice.end();
+                if(seeking&&obsoleteSeek(token,pageStart,pageEnd))return;
                 List<Models.MediaItem> page=readPage(spec,source,pageStart,pageEnd,directAfter);
                 if(token!=generation)return;
                 boolean complete=page.size()==pageEnd-pageStart;
+                if(allInline&&seeking&&obsoleteSeek(token,pageStart,pageEnd))return;
                 Map<Long,List<Models.MediaItem>> members=allInline&&complete
                         ?loadInlineWindow(page,Set.of(),collapsed,spec):Map.of();
                 activity.runOnUiThread(()->{
                     if(!current(token))return;
+                    if(seeking&&obsoleteSeek(token,pageStart,pageEnd))return;
+                    if(!seeking&&(pendingSeek>=0||fastScroll.dragging())){
+                        // The old edge's anchor must not compete with a thumb jump.
+                        busy=false;
+                        requestSeek();
+                        return;
+                    }
                     if(!complete){
                         Position anchor=pendingSeek>=0?positionAt(pendingSeek,0):position();
                         reload(spec,anchor);
                         return;
                     }
                     if(seeking){
-                        if(pendingSeek>=pageStart&&pendingSeek<pageEnd){
-                            int destination=pendingSeek;pendingSeek=-1;
-                            boolean smooth=pendingSmoothSeek;
-                            int from=pendingSmoothFrom;
-                            pendingSmoothSeek=false;pendingSmoothFrom=-1;
-                            windowStart=pageStart;windowEnd=pageEnd;
-                            if(inlineExpandAll)installAutoWindow(page,members,true);
-                            else{
-                                grid.setFirstWindow(pageStart==0);
-                                installWindow(page);
-                            }
-                            if(smooth)smoothMoveTo(destination,from);
-                            else moveTo(destination);
+                        int destination=pendingSeek;pendingSeek=-1;
+                        boolean smooth=pendingSmoothSeek;
+                        int from=pendingSmoothFrom;
+                        pendingSmoothSeek=false;pendingSmoothFrom=-1;
+                        windowStart=pageStart;windowEnd=pageEnd;
+                        if(!smooth){
+                            if(grid.getItemAnimator()!=null)grid.getItemAnimator().endAnimations();
+                            grid.recyclerAdapter().replaceNextWindow();
                         }
-                    }else if(pendingSeek<0){
+                        if(inlineExpandAll)installAutoWindow(page,members,true);
+                        else{
+                            grid.setInlineWindow(null,Map.of(),pageStart==0);
+                            installWindow(page);
+                        }
+                        if(smooth)smoothMoveTo(destination,from);
+                        else{
+                            moveTo(destination);
+                            grid.endFastScroll();
+                        }
+                    }else{
                         if(inlineExpandAll)installInlineAdjacent(pageStart,before,page,members);
                         else installAdjacent(pageStart,pageEnd,before,page);
                     }
                     busy=false;
                     requestSeek();
                 });
-            }catch(Exception error){failed(token,error);}
+            }catch(Exception error){
+                if(!seeking||!obsoleteSeek(token,start,end))failed(token,error);
+            }
         });
     }
 
@@ -1658,6 +1689,18 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
 
     @Override public int totalItems(){return total;}
     @Override public int loadedItems(){return adapter.getCount();}
+    @Override public void cancelPendingSeek(){
+        if(smoothStart!=null){
+            grid.removeCallbacks(smoothStart);
+            smoothStart=null;
+        }
+        if(pendingSeek<0)return;
+        pendingSeek=-1;
+        pendingSmoothSeek=false;
+        pendingSmoothFrom=-1;
+        grid.endFastScroll();
+    }
+
     @Override public int seek(int position){
         if(!initialized||closed||total==0)return firstVisibleIndex();
         int target=Math.max(0,Math.min(total-1,position));
@@ -1698,9 +1741,13 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
                 ?Math.max(0,localTarget-runway)
                 :Math.min(adapter.getCount()-1,localTarget+runway);
         grid.scrollToMedia(localRunway,localRunway==0&&windowStart==0,false);
-        grid.post(()->{
-            if(!closed)grid.smoothScrollToMediaTop(localTarget);
-        });
+        int token=generation;
+        if(smoothStart!=null)grid.removeCallbacks(smoothStart);
+        smoothStart=()->{
+            smoothStart=null;
+            if(current(token)&&pendingSeek<0)grid.smoothScrollToMediaTop(localTarget);
+        };
+        grid.post(smoothStart);
     }
 
     private int moveTo(int target){
@@ -1827,6 +1874,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         activity.runOnUiThread(()->{
             if(!current(token))return;
             busy=false;pendingSeek=-1;firstSearchRevision=null;
+            grid.endFastScroll();
             pendingQuery=null;pendingPosition=null;
             queryFailed=true;
             initialized=selectionToken!=null;

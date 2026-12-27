@@ -23,7 +23,7 @@ final class AlbumPrefix implements MediaRecyclerView.Prefix {
     }
 
     public int count() {
-        return 1 + (albums.size() + grid.mediaColumns() - 1) / grid.mediaColumns();
+        return 1 + (albums.size() + grid.collectionColumns() - 1) / grid.collectionColumns();
     }
 
     public View view(int position, View recycled, ViewGroup parent) {
@@ -43,7 +43,7 @@ final class AlbumPrefix implements MediaRecyclerView.Prefix {
             return heading;
         }
         LinearLayout row = recycled instanceof LinearLayout ? (LinearLayout) recycled : new LinearLayout(activity);
-        int columns = grid.mediaColumns();
+        int columns = grid.collectionColumns();
         int gap = Ui.dp(activity, 2);
         int width = grid.getWidth() > 0 ? grid.getWidth() : activity.getResources().getDisplayMetrics().widthPixels;
         int side = Math.max(Ui.dp(activity, 40), (width - grid.getPaddingLeft() - grid.getPaddingRight() - gap * (columns - 1)) / columns);

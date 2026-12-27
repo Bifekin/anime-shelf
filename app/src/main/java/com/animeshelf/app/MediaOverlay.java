@@ -4,7 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 /** Only optional decorations belong here. Clean browsing masks the preferences without clearing them. */
-public record MediaOverlay(int badges, int captions, boolean clean) {
+public record MediaOverlay(int badges, int captions, boolean clean, boolean namePriority) {
     public static final int FAVORITE = 1, RATING = 2, TAGS = 4, MODEL = 8, METADATA = 16, STACK = 32, VIDEO = 64;
     public static final int ALL = FAVORITE | RATING | TAGS | MODEL | METADATA | STACK | VIDEO;
     public static final int NAME = 1, RESOLUTION = 2, SIZE = 4, DATE = 8;
@@ -12,10 +12,15 @@ public record MediaOverlay(int badges, int captions, boolean clean) {
     private static final String BADGES_KEY = "mediaOptionalBadges";
     private static final String DETAILS_KEY = "mediaCaptionDetails";
     private static final String CLEAN_KEY = "mediaCleanBrowsing";
+    private static final String PRIORITY_KEY = "mediaFilenamePriority";
     public static final MediaOverlay DEFAULT = new MediaOverlay(ALL, 0, false);
 
-    public int visibleBadges() { return clean ? 0 : badges; }
-    public int visibleCaptions() { return clean ? 0 : captions; }
+    public MediaOverlay(int badges, int captions, boolean clean) {
+        this(badges, captions, clean, false);
+    }
+
+    public int visibleBadges() { return clean ? 0 : namePriority ? badges & ~RATING : badges; }
+    public int visibleCaptions() { return clean ? 0 : namePriority ? NAME : captions; }
 
     public static MediaOverlay read(Context context) {
         return read(context.getSharedPreferences("display", Context.MODE_PRIVATE));
@@ -26,8 +31,9 @@ public record MediaOverlay(int badges, int captions, boolean clean) {
         int details = flags(prefs, DETAILS_KEY, DETAILS, 0);
         if (MediaPresentation.flag(prefs, "showFilenames", false)) details |= NAME;
         boolean clean = MediaPresentation.flag(prefs, CLEAN_KEY, false);
-        if (badges == ALL && details == 0 && !clean) return DEFAULT;
-        return new MediaOverlay(badges, details, clean);
+        boolean priority = MediaPresentation.flag(prefs, PRIORITY_KEY, false);
+        if (badges == ALL && details == 0 && !clean && !priority) return DEFAULT;
+        return new MediaOverlay(badges, details, clean, priority);
     }
 
     private static int flags(SharedPreferences prefs, String key, int allowed, int fallback) {
@@ -44,6 +50,6 @@ public record MediaOverlay(int badges, int captions, boolean clean) {
         context.getSharedPreferences("display", Context.MODE_PRIVATE).edit()
                 .putBoolean("showFilenames", (captions & NAME) != 0)
                 .putInt(BADGES_KEY, badges & ALL).putInt(DETAILS_KEY, captions & DETAILS)
-                .putBoolean(CLEAN_KEY, clean).apply();
+                .putBoolean(CLEAN_KEY, clean).putBoolean(PRIORITY_KEY, namePriority).apply();
     }
 }

@@ -106,7 +106,7 @@ public class MediaOverlayTest {
         var bmp = Bitmap.createBitmap(grid.getWidth(),grid.getHeight(),Bitmap.Config.ARGB_8888);
         try {
             grid.draw(new Canvas(bmp));
-            var dir = new File("build/reports/gallery354");
+            var dir = new File("build/reports/gallery356");
             assertTrue(dir.isDirectory() || dir.mkdirs());
             try (var out = new FileOutputStream(new File(dir,name + ".png"))) {
                 assertTrue(bmp.compress(Bitmap.CompressFormat.PNG,100,out));
@@ -201,20 +201,75 @@ public class MediaOverlayTest {
             String[] expected={image(0).name,"8.2 MB","2160×3840","2026-12-28"};
             for (int i=0;i<fields.length;i++) {
                 refresh(grid,new MediaOverlay(0,fields[i],false));
-                assertEquals(expected[i],caption.getText().toString());
-                assertEquals(1,caption.getLineCount());
+                assertEquals(expected[i],caption.getText().toString().replace("\n",""));
+                if (fields[i]!=NAME) assertEquals(1,caption.getLineCount());
+                assertTrue(caption.getHeight()*2<=tile.getHeight());
                 assertEquals(tile.getHeight(),caption.getBottom());
                 assertEquals(View.GONE,tile.findViewById(R.id.badgeFav).getVisibility());
                 if (i==0) capture(grid,"overlay-name");
             }
             refresh(grid,new MediaOverlay(ALL,FULL,false));
-            assertEquals(2,caption.getLineCount());
+            assertEquals(caption.getText().toString().split("\n").length,caption.getLineCount());
+            assertTrue(caption.getText().toString().contains("2160×3840  8.2 MB  2026-12-28"));
             capture(grid,"overlay-two");
             assertEquals(caption.getText().toString().indexOf('\n')+1,caption.getLayout().getLineStart(1));
             grid.setPresentationEnabled(false);
             GalleryInteractionTest.layout(grid,360,520);
             assertEquals(image(0).name,caption.getText().toString());
             assertEquals(View.GONE,tile.findViewById(R.id.badgeRating).getVisibility());
+        }
+    }
+
+    @Test public void filenamesWrapAtThreeColumnsAndPriorityTemporarilyMasksOtherBottomFields() throws Exception {
+        try (var host=Robolectric.buildActivity(Activity.class).setup().visible()) {
+            var grid=grid(host.get(),3);
+            var bounds=visible(grid);
+            var tile=grid.getChildAt(0);
+            TextView caption=tile.findViewById(R.id.mediaFilename);
+            refresh(grid,new MediaOverlay(ALL,NAME,false));
+            assertTrue(caption.getLineCount()>1);
+            assertEquals(image(0).name,caption.getText().toString().replace("\n",""));
+            assertEquals(tile.getHeight(),caption.getBottom());
+            assertTrue(caption.getHeight()*2<=tile.getHeight());
+            assertEquals(View.VISIBLE,tile.findViewById(R.id.badgeRating).getVisibility());
+            capture(grid,"overlay-name-three");
+
+            var priority=new MediaOverlay(ALL,DATE|SIZE,false,true);
+            refresh(grid,priority);
+            assertEquals(bounds,visible(grid));
+            assertEquals(priority,MediaOverlay.read(host.get()));
+            assertEquals(image(0).name,caption.getText().toString().replace("\n",""));
+            assertEquals(View.GONE,tile.findViewById(R.id.badgeRating).getVisibility());
+            assertEquals(View.VISIBLE,tile.findViewById(R.id.badgeOffline).getVisibility());
+            assertEquals(View.VISIBLE,tile.findViewById(R.id.badgeFav).getVisibility());
+            capture(grid,"overlay-name-priority");
+            refresh(grid,new MediaOverlay(ALL,DATE|SIZE,true,true));
+            assertEquals(View.GONE,caption.getVisibility());
+            refresh(grid,new MediaOverlay(ALL,DATE|SIZE,false));
+            assertEquals(View.VISIBLE,tile.findViewById(R.id.badgeRating).getVisibility());
+            assertFalse(caption.getText().toString().contains(".png"));
+            assertTrue(caption.getText().toString().contains("2026-12-28"));
+        }
+    }
+
+    @Test public void longNamesFitHalfTheTileAndRetainSuffixWithoutSplittingSurrogates() throws Exception {
+        try (var host=Robolectric.buildActivity(Activity.class).setup().visible()) {
+            var grid=grid(host.get(),3);
+            var data=grid.mediaAdapter();
+            var item=image(0);
+            item.name="海🎐风".repeat(36)+"_012.webp";
+            data.setItems(List.of(item));
+            refresh(grid,new MediaOverlay(ALL,FULL,false,true));
+            View tile=grid.getChildAt(0);
+            TextView caption=tile.findViewById(R.id.mediaFilename);
+            var text=caption.getText().toString();
+            assertTrue(text,text.contains("…"));
+            assertTrue(text,text.endsWith(".webp"));
+            assertFalse(text.codePoints().anyMatch(cp->cp>=0xd800&&cp<=0xdfff));
+            assertTrue(caption.getHeight()*2<=tile.getHeight());
+            assertTrue(caption.getLineCount()>1);
+            assertEquals(tile.getHeight(),caption.getBottom());
+            capture(grid,"overlay-long-name");
         }
     }
 
@@ -257,7 +312,7 @@ public class MediaOverlayTest {
         prefs.edit().clear().putBoolean("showFilenames",true).commit();
         var old=Uri.fromFile(File.createTempFile("before-captions-", ".zip",c.getCacheDir()));
         LibraryBackup.export(c,old,false);
-        var picked=new MediaOverlay(TAGS|MODEL,DATE|RESOLUTION,true);
+        var picked=new MediaOverlay(TAGS|MODEL,DATE|RESOLUTION,true,true);
         picked.save(c);
         var current=Uri.fromFile(File.createTempFile("captions-", ".zip",c.getCacheDir()));
         LibraryBackup.export(c,current,false);
@@ -266,7 +321,7 @@ public class MediaOverlayTest {
         LibraryBackup.restore(c,LibraryBackup.inspect(c,current));
         assertEquals(picked,MediaOverlay.read(c));
         prefs.edit().putBoolean("showFilenames",true).commit();
-        assertEquals(new MediaOverlay(TAGS|MODEL,DATE|RESOLUTION|NAME,true),MediaOverlay.read(c));
+        assertEquals(new MediaOverlay(TAGS|MODEL,DATE|RESOLUTION|NAME,true,true),MediaOverlay.read(c));
     }
 
     @Test public void malformedMasksReturnToSafeDefaults() {

@@ -44,6 +44,7 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
         float scrollFraction();
         int seek(int position);
         boolean waitingForSeek();
+        void cancelPendingSeek();
         String label(int position);
         default boolean showsFullPath() { return false; }
     }
@@ -64,7 +65,7 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     private final float handleHeightResting, handleHeightAwoken, handleHeightDrag;
     private final float handleMarginRightResting, handleMarginRightAwoken, handleMarginRightDrag;
     private final float bubbleMarginRight, bubblePadH, bubblePadV, bubbleMinHeight, bubbleMaxRadius;
-    private final float bubbleEdgeMargin, bubbleMaxWidthSingle, bubbleMaxWidthPath, bubbleSlideOffset;
+    private final float bubbleEdgeMargin, bubbleMaxWidthSingle, bubbleMaxWidthPath;
     private final float shadowExpand, shadowOffsetY;
     private final int bubbleMinWidth, bubbleTextPadH, bubbleTextPadV, lineStepHeight;
 
@@ -82,14 +83,14 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     private int activePointer = -1;
     private float grabOffset, dragFraction;
     private String preview = "";
-    private boolean scheduled, moved, armed;
+    private boolean scheduled, moved, armed, settling;
+    private int lastRequested = -1;
     private MotionEvent pressed;
 
     private float bubbleAlpha;
     private float fadeStartAlpha;
     private long fadeStartTime;
     private boolean fadingIn, fadingOut;
-    private float lastBubbleMiddle = -1f;
 
     private StaticLayout cachedLayout;
     private String cachedPreview = "";
@@ -139,7 +140,6 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
         bubbleEdgeMargin = dp(8);
         bubbleMaxWidthSingle = dp(240);
         bubbleMaxWidthPath = dp(480);
-        bubbleSlideOffset = dp(6);
         shadowExpand = dp(2);
         shadowOffsetY = dp(2);
         bubbleMinWidth = dp(28);
@@ -182,10 +182,8 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
 
             @Override
             public void onViewDetachedFromWindow(@NonNull View v) {
-                grid.removeCallbacks(idleCollapse);
-                grid.removeCallbacks(hold);
-                grid.removeCallbacks(move);
-                clearGestureExclusion();
+                if (armed || settling) pager.cancelPendingSeek();
+                reset();
             }
         });
     }
@@ -202,6 +200,7 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     int state() { return state; }
     boolean dragging() { return armed; }
     @Override public boolean isDragging() { return dragging(); }
+    @Override public boolean isSeeking() { return pager != null && pager.waitingForSeek(); }
     @Override public boolean onTouch(MotionEvent event) { return touch(event); }
     @Override public void onDraw(Canvas canvas) { draw(canvas); }
 
@@ -213,7 +212,11 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     private int range() { return Math.max(1, grid.getHeight() - 2 * trackInset - handleHeight); }
 
     private float handleTop() {
-        float fraction = dragging() ? dragFraction : (pager != null ? pager.scrollFraction() : 0f);
+        // A jump finishes on the next layout, sometimes after a new page is read.
+        // Never show the previous viewport in between the release and that layout.
+        if (settling && !pager.waitingForSeek() && !grid.isLayoutRequested()
+                && !grid.hasPendingAdapterUpdates()) settling = false;
+        float fraction = dragging() || settling ? dragFraction : (pager != null ? pager.scrollFraction() : 0f);
         return trackInset + fraction * range();
     }
 
@@ -355,17 +358,24 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     boolean touch(MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            if (state == STATE_RESTING || !visible()) return false;
-            float top = handleTop();
-            if (event.getX() < grid.getWidth() - hitWidth
+            boolean canGrab = state != STATE_RESTING && visible();
+            float top = canGrab ? handleTop() : 0f;
+            if (settling) {
+                if (pager.waitingForSeek()) pager.cancelPendingSeek();
+                settling = false;
+            }
+            if (!canGrab || event.getX() < grid.getWidth() - hitWidth
                     || event.getY() < top - hitPadding
                     || event.getY() > top + handleHeight + hitPadding) {
                 return false;
             }
             activePointer = event.getPointerId(0);
             moved = false;
+            lastRequested = -1;
             grabOffset = event.getY() - top;
             dragFraction = (top - trackInset) / range();
+            pager.cancelPendingSeek();
+            grid.stopScroll();
             pressed = MotionEvent.obtain(event);
             grid.removeCallbacks(idleCollapse);
             grid.postDelayed(hold, FAST_SCROLL_ARM_MS);
@@ -388,7 +398,10 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
                 return true;
             }
             update(event.getY(index));
-            if (moved && !scheduled) { scheduled = true; grid.postDelayed(move, 48); }
+            if (moved && !scheduled && targetIndex() != lastRequested) {
+                scheduled = true;
+                grid.postDelayed(move, 48);
+            }
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
                 || action == MotionEvent.ACTION_POINTER_UP && event.getPointerId(event.getActionIndex()) == activePointer) {
             grid.removeCallbacks(move);
@@ -397,6 +410,9 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
             if (wasArmed && action != MotionEvent.ACTION_CANCEL && index >= 0) {
                 update(event.getY(index));
                 if (moved) seek(true);
+                settling = moved;
+            } else if (wasArmed) {
+                pager.cancelPendingSeek();
             }
             finishDrag(wasArmed);
         }
@@ -421,6 +437,7 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     private void arm() {
         if (activePointer == -1 || !visible()) { reset(); return; }
         armed = true;
+        grid.beginFastScroll();
         grid.removeCallbacks(idleCollapse);
         setState(STATE_DRAGGING);
         preview = resolvePreview(pager.firstVisibleIndex(), false);
@@ -448,11 +465,19 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
 
     private void update(float y) {
         float fraction = Math.max(0, Math.min(1, (y - grabOffset - trackInset) / range()));
-        moved |= Math.abs(fraction - dragFraction) * range() >= 1;
+        if (fraction == dragFraction || (fraction > 0 && fraction < 1
+                && Math.abs(fraction - dragFraction) * range() < dp(1))) return;
+        moved = true;
         dragFraction = fraction;
-        if (dragging() && moved && pager != null) {
+        if (dragging() && pager != null) {
+            int target = targetIndex();
+            // Invalidate the previous load now, not at the next throttled request.
+            if (target != lastRequested && pager.waitingForSeek()) {
+                pager.cancelPendingSeek();
+                lastRequested = -1;
+            }
             // Live 120Hz sampled-anchor preview without waiting for the 48ms page-load throttle.
-            String next = resolvePreview(targetIndex(), true);
+            String next = resolvePreview(target, true);
             boolean wasEmpty = preview.isEmpty();
             preview = next;
             if (wasEmpty && !preview.isEmpty() && !fadingIn && bubbleAlpha < 1f) {
@@ -468,8 +493,12 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
     private void seek(boolean release) {
         if (!dragging()) return;
         int target = targetIndex();
+        if (target == lastRequested) return;
+        lastRequested = target;
         int landed = pager.seek(target);
-        preview = resolvePreview(landed, pager.waitingForSeek());
+        // A local scrollToPositionWithOffset is deferred until layout too.
+        // The currently visible section is still the previous one on this frame.
+        preview = resolvePreview(landed, true);
         if (!release) grid.invalidate();
     }
 
@@ -507,6 +536,7 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
         if (pressed != null) { pressed.recycle(); pressed = null; }
         activePointer = -1;
         armed = false;
+        if (wasArmed) grid.endFastScroll();
         if (visible()) {
             setState(STATE_AWOKEN);
             scheduleIdleCollapse();
@@ -533,6 +563,7 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
         grid.removeCallbacks(hold);
         grid.removeCallbacks(idleCollapse);
         scheduled = false;
+        settling = false;
         if (activePointer != -1 && grid.getParent() != null) grid.getParent().requestDisallowInterceptTouchEvent(false);
         if (pressed != null) { pressed.recycle(); pressed = null; }
         activePointer = -1;
@@ -624,11 +655,9 @@ final class MediaFastScroll implements MediaRecyclerView.TouchOverlay {
         stepBubbleAlpha();
         if (bubbleAlpha <= 0.01f || preview.isEmpty()) return;
 
-        float middle = dragging() ? (drawTop + curHeight * 0.5f) : (lastBubbleMiddle >= 0f ? lastBubbleMiddle : drawTop + curHeight * 0.5f);
-        if (dragging()) lastBubbleMiddle = middle;
-
-        float slideX = (1f - bubbleAlpha) * bubbleSlideOffset;
-        float bubbleRight = right - handleWidthDrag - bubbleMarginRight + slideX;
+        // Fade in place. Neither the page's arrival nor the handle's shrink should move the label.
+        float middle = trackInset + dragFraction * range() + handleHeight * 0.5f;
+        float bubbleRight = grid.getWidth() - handleMarginRightDrag - handleWidthDrag - bubbleMarginRight;
         boolean path = pager != null && pager.showsFullPath();
         float maxWidth = Math.min(path ? bubbleMaxWidthPath : bubbleMaxWidthSingle, bubbleRight - bubbleMarginRight);
         if (maxWidth < bubbleMinWidth) return;

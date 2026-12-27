@@ -24,6 +24,7 @@ import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -61,6 +62,108 @@ public class MediaFastScrollTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         layout(grid, 360, 720);
         return pager;
+    }
+
+    private static void touch(MediaRecyclerView grid, long down, int action, float y) {
+        MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 340, y, 0);
+        try {
+            assertTrue(grid.dispatchTouchEvent(event));
+        } finally {
+            event.recycle();
+        }
+    }
+
+    @Test public void stationaryAndReleaseDoNotRepeatASeekOrAnimateTheBubbleAwayFromTheFinger() {
+        try (var host = Robolectric.buildActivity(Activity.class).setup()) {
+            var grid = new MediaRecyclerView(host.get());
+            host.get().setContentView(grid, new ViewGroup.LayoutParams(360, 720));
+            host.visible();
+            layout(grid, 360, 720);
+            class DelayedTarget implements MediaFastScroll.Target {
+                int requests, destination = -1;
+                @Override public int totalItems() { return 100000; }
+                @Override public int loadedItems() { return 100; }
+                @Override public int firstVisibleIndex() { return 0; }
+                @Override public float scrollFraction() { return 0; }
+                @Override public int seek(int position) { requests++; return destination = position; }
+                @Override public boolean waitingForSeek() { return destination >= 0; }
+                @Override public void cancelPendingSeek() { destination = -1; }
+                @Override public String label(int position) { return "Image " + position; }
+            }
+            var target = new DelayedTarget();
+            var scroller = new MediaFastScroll(grid, target);
+            grid.setTouchOverlay(scroller);
+            scroller.scrolled();
+            var loop = Shadows.shadowOf(Looper.getMainLooper());
+            long down = SystemClock.uptimeMillis();
+            touch(grid, down, MotionEvent.ACTION_DOWN, 24);
+            loop.idleFor(120, TimeUnit.MILLISECONDS);
+            touch(grid, down, MotionEvent.ACTION_MOVE, 352);
+            loop.idleFor(130, TimeUnit.MILLISECONDS);
+            int expected = target.destination;
+            assertEquals(50000, expected);
+            for (int i=0; i<4; i++) {
+                touch(grid, down, MotionEvent.ACTION_MOVE, 352 + (i%2)*.35f);
+                loop.idleFor(60, TimeUnit.MILLISECONDS);
+            }
+            Canvas canvas = new Canvas();
+            scroller.draw(canvas);
+            android.graphics.RectF bubble = ReflectionHelpers.getField(scroller, "bubbleRect");
+            android.graphics.RectF before = new android.graphics.RectF(bubble);
+            assertFalse(before.isEmpty());
+            touch(grid, down, MotionEvent.ACTION_UP, 352);
+            loop.idleFor(100, TimeUnit.MILLISECONDS);
+            scroller.draw(canvas);
+            assertEquals(before, bubble);
+            assertTrue("The handle must not jump to the old page before the result arrives",
+                    grid.getSystemGestureExclusionRects().get(0).top > 250);
+            assertEquals(expected, target.destination);
+            assertEquals("A held finger and release do not restart the same read", 1, target.requests);
+        }
+    }
+
+    @Test public void reversedDragDropsOldWindowAndCancellationPreventsLateJumps() throws Exception {
+        new ActivitySmokeTest().setup();
+        try (var host = Robolectric.buildActivity(Activity.class).setup()) {
+            var grid = new MediaRecyclerView(host.get());
+            try (var pager = setupLargePagedGrid(host, grid)) {
+                var loop = Shadows.shadowOf(Looper.getMainLooper());
+                var gates = new CountDownLatch(1);
+                pager.worker.submit(() -> gates.await(10, TimeUnit.SECONDS));
+                pager.fastScroll.scrolled();
+                long down = SystemClock.uptimeMillis();
+                try {
+                    touch(grid, down, MotionEvent.ACTION_DOWN, 24);
+                    loop.idleFor(120, TimeUnit.MILLISECONDS);
+                    touch(grid, down, MotionEvent.ACTION_MOVE, 650);
+                    loop.idleFor(60, TimeUnit.MILLISECONDS);
+                    assertTrue(pager.waitingForSeek());
+                    touch(grid, down, MotionEvent.ACTION_MOVE, 195);
+                    assertFalse("A superseded target is invalid even during throttle", pager.waitingForSeek());
+                } finally {
+                    gates.countDown();
+                }
+                new MediaBrowseTest().drain(pager);
+                assertEquals(0, pager.absolutePosition(0));
+                touch(grid, down, MotionEvent.ACTION_UP, 195);
+                new MediaBrowseTest().drain(pager);
+                layout(grid,360,720);
+                int first = pager.firstVisibleIndex();
+                assertEquals(Math.round(171f / 656 * 17999), first, 3);
+                assertTrue(grid.recyclerAdapter().lastSubmitUsedFastPath());
+                assertFalse(pager.waitingForSeek());
+                down = SystemClock.uptimeMillis();
+                touch(grid, down, MotionEvent.ACTION_DOWN, 195);
+                loop.idleFor(120, TimeUnit.MILLISECONDS);
+                touch(grid, down, MotionEvent.ACTION_MOVE, 680);
+                touch(grid, down, MotionEvent.ACTION_CANCEL, 680);
+                loop.idleFor(300, TimeUnit.MILLISECONDS);
+                new MediaBrowseTest().drain(pager);
+                layout(grid,360,720);
+                assertEquals(first,pager.firstVisibleIndex());
+                assertFalse(pager.waitingForSeek());
+            }
+        }
     }
 
     @Test

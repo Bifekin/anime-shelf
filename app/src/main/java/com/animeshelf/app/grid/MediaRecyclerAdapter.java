@@ -17,6 +17,8 @@ import com.animeshelf.app.MediaAdapter;
 import com.animeshelf.app.MediaCaption;
 import com.animeshelf.app.MediaOverlay;
 import com.animeshelf.app.MediaGroupHeader;
+import com.animeshelf.app.MediaInfoRow;
+import com.animeshelf.app.MediaPresentation;
 import com.animeshelf.app.MediaSections;
 import com.animeshelf.app.Models;
 import com.animeshelf.app.R;
@@ -37,6 +39,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     public static final int TYPE_HEADER = 0;
     public static final int TYPE_MEDIA = 1;
     public static final int TYPE_PREFIX = 2;
+    static final int TYPE_INFO = 3;
     public static final Object PAYLOAD_SELECTION = new Object();
     public static final Object PAYLOAD_DISPLAY = new Object();
     public static final Object PAYLOAD_PREFIX = new Object();
@@ -191,7 +194,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         return x.stackId == y.stackId && x.stackVisibleCount == y.stackVisibleCount && x.stackPrimary==y.stackPrimary
                 && x.rating == y.rating
                 && x.favorite == y.favorite
-                && x.hasTags == y.hasTags
+                && x.hasTags == y.hasTags && x.tagCount == y.tagCount
                 && x.modelRead == y.modelRead
                 && x.metadataPending == y.metadataPending
                 && Objects.equals(x.metadataSaveState, y.metadataSaveState);
@@ -211,6 +214,9 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     private int captionFields;
     private boolean legacyNames;
     private MediaCaption caption;
+    private MediaInfoRow.Style info;
+    private boolean wideList;
+    private boolean replacingWindow;
     private boolean highlightMemberStacks;
 
     private boolean showInlineStackOutline=true;
@@ -370,7 +376,17 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         return lastSubmitFastPath;
     }
 
+    /** The next synchronous publication is a seek, not an edit to the old page. */
+    public void replaceNextWindow() {
+        replacingWindow = true;
+    }
+
+    // A thumb jump replaces the window wholesale. Computing a move diff between unrelated
+    // slices can block the UI, and remove/insert animations would replay the skipped rows.
+    @android.annotation.SuppressLint("NotifyDataSetChanged")
     public void submitList(List<Entry> next) {
+        boolean seek = replacingWindow;
+        replacingWindow = false;
         List<Entry> old = this.entries;
         List<Entry> updated = (next == null || next.isEmpty())
                 ? Collections.emptyList()
@@ -392,6 +408,13 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             int oldSize = old.size();
             this.entries = updated;
             notifyItemRangeRemoved(0, oldSize);
+            return;
+        }
+        if (seek) {
+            updateRows(old, updated);
+            this.entries = updated;
+            lastSubmitFastPath = true;
+            notifyDataSetChanged();
             return;
         }
         if (tryFastAppendOrContentUpdate(old, updated) || tryFastSlideWindow(old,updated)) {
@@ -546,10 +569,32 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         String normalized = MediaRecyclerView.normalizeLayoutMode(mode);
         if (!normalized.equals(this.layoutMode)) {
             this.layoutMode = normalized;
+            if (MediaRecyclerView.LAYOUT_INFO.equals(normalized)) refreshListOptions();
+            else info = null;
             if (!entries.isEmpty()) {
                 notifyItemRangeChanged(0, entries.size(), PAYLOAD_DISPLAY);
             }
         }
+    }
+
+    int infoHeight() { return info.height; }
+    int infoSide() { return info.side; }
+
+    boolean setListWidth(int width) {
+        boolean wide = width >= Ui.dp(context, 600);
+        if (wideList == wide) return false;
+        wideList = wide;
+        return info != null && refreshListOptions();
+    }
+
+    boolean refreshListOptions() {
+        boolean date = MediaPresentation.listDate(context);
+        boolean path = MediaPresentation.listPath(context);
+        if (info != null && info.matches(date, path, wideList)) return false;
+        boolean refresh = info != null;
+        info = new MediaInfoRow.Style(context, date, path, wideList);
+        if (refresh && !entries.isEmpty()) notifyItemRangeChanged(0, entries.size(), PAYLOAD_DISPLAY);
+        return true;
     }
 
     public String layoutMode() {
@@ -575,7 +620,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     }
 
     void setDisplayOptions(boolean fitCenter, MediaOverlay settings, boolean paths) {
-        updateDisplay(fitCenter, settings.visibleBadges(), settings.visibleCaptions(), paths && !settings.clean(), false);
+        updateDisplay(fitCenter, settings.visibleBadges(), settings.visibleCaptions(), paths && !settings.clean() && !settings.namePriority(), false);
     }
 
     private void updateDisplay(boolean fit, int badges, int fields, boolean paths, boolean legacy) {
@@ -714,7 +759,8 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     public int getItemViewType(int position) {
         Entry e = entries.get(position);
         if (e.isPrefix()) return TYPE_PREFIX;
-        return e.header ? TYPE_HEADER : TYPE_MEDIA;
+        if (e.header) return TYPE_HEADER;
+        return info != null ? TYPE_INFO : TYPE_MEDIA;
     }
 
     @Override
@@ -791,15 +837,17 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             return new HeaderHolder(header);
         }
         Context themed = poolContext(parent.getContext());
-        View v = LayoutInflater.from(themed).inflate(R.layout.item_media, parent, false);
-        MediaAdapter.upgradeFadeImage(v);
-        ThumbnailDecorations.initialize(v);
+        View v = viewType == TYPE_INFO ? new MediaInfoRow(themed)
+                : LayoutInflater.from(themed).inflate(R.layout.item_media, parent, false);
+        View thumbnail = v instanceof MediaInfoRow row ? row.tile : v;
+        MediaAdapter.upgradeFadeImage(thumbnail);
+        ThumbnailDecorations.initialize(thumbnail);
         MediaHolder holder = new MediaHolder(v);
         ThumbnailPress.attach(v, holder.image);
         v.setFocusable(true);
         v.setDefaultFocusHighlightEnabled(false);
-        v.setOnFocusChangeListener((tile, focused) -> {
-            if (tile.getParent() instanceof MediaRecyclerView grid) grid.invalidate();
+        v.setOnFocusChangeListener((row, focused) -> {
+            if (row.getParent() instanceof MediaRecyclerView grid) grid.invalidate();
         });
         v.setOnClickListener(view -> {
             MediaRecyclerAdapter owner = holder.owner;
@@ -908,7 +956,8 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             loader.cancel(mh.image);
             mh.image.setImageDrawable(new ColorDrawable(mh.itemView.getContext().getColor(R.color.media_offline)));
         } else {
-            int side = gallery == null ? cellSide : Math.max(gallery.itemWidth(position), gallery.itemHeight(position));
+            int side = info != null ? info.side : gallery == null ? cellSide
+                    : Math.max(gallery.itemWidth(position), gallery.itemHeight(position));
             loader.load(item, mh.image, MediaAdapter.thumbBucket(side));
         }
         mh.bindSelection(selectionMode && selected.contains(item.id));
@@ -950,6 +999,12 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             lp.height = targetHeight;
             mh.itemView.setLayoutParams(lp);
         }
+        if (info != null) {
+            mh.badgeSide = info.side;
+            mh.image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            bindBadges(mh, entry);
+            return;
+        }
         boolean naturalAspect = gallery != null || fitCenter || MediaRecyclerView.LAYOUT_WATERFALL.equals(layoutMode);
         ImageView.ScaleType targetScale = naturalAspect ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP;
         if (mh.image.getScaleType() != targetScale) mh.image.setScaleType(targetScale);
@@ -979,7 +1034,12 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     private void bindBadges(MediaHolder holder, Entry entry) {
         Models.MediaItem item=entry.media;
         boolean stars = !legacyNames || (captionFields == 0 && !showShortPaths);
-        ThumbnailDecorations.bind(holder.itemView, item, holder.badgeSide, stars, true, badgeMask);
+        if (info != null) {
+            ((MediaInfoRow)holder.itemView).bind(item, info);
+            ThumbnailDecorations.bind(holder.tile, item, info.side, false, true, MediaOverlay.VIDEO);
+        } else {
+            ThumbnailDecorations.bind(holder.tile, item, holder.badgeSide, stars, true, badgeMask);
+        }
         boolean highlight = highlightMemberStacks && item.stackId > 0 && entry.expandedStackId == 0;
         long outlineId = entry.expandedStackId > 0 && showInlineStackOutline
                 ? entry.expandedStackId : highlight ? item.stackId : 0;
@@ -1000,7 +1060,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         String label = primary ? "★" : member ? "⧉" : entry.expandedStackCover ? "−" : "⧉ " + item.stackVisibleCount;
         int memberColor = member ? 0xff000000 | holder.boundStackOutlineColor : 0;
         ThumbnailDecorations.bindStackBadge(holder.stackBadge, holder.badgeSide, label, primary,
-                entry.expandedStackCover, memberColor, (badgeMask & MediaOverlay.STACK) != 0);
+                entry.expandedStackCover, memberColor, info == null && (badgeMask & MediaOverlay.STACK) != 0);
         hit.setContentDescription(!expandable?null:entry.expandedStackCover?"收起版本组"
                 :"展开 "+item.stackVisibleCount+" 个可见版本"+(onStackOpen!=null?"，长按打开组视图":""));
         hit.setClickable(expandable);
@@ -1030,6 +1090,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     }
 
     public static final class MediaHolder extends RecyclerView.ViewHolder {
+        final FrameLayout tile;
         public final ImageView image;
         public final View overlay;
         public final TextView filename;
@@ -1047,6 +1108,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
 
         MediaHolder(View v) {
             super(v);
+            tile = v instanceof MediaInfoRow row ? row.tile : (FrameLayout)v;
             image = v.findViewById(R.id.image);
             overlay = v.findViewById(R.id.selectionOverlay);
             filename = v.findViewById(R.id.mediaFilename);
@@ -1087,7 +1149,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             int touchSide = Ui.dp(context, 36);
             stackBadgeHit.setMinimumWidth(touchSide);
             stackBadgeHit.setMinimumHeight(touchSide);
-            ((FrameLayout) itemView).addView(stackBadgeHit, new FrameLayout.LayoutParams(-2, -2,
+            tile.addView(stackBadgeHit, new FrameLayout.LayoutParams(-2, -2,
                     android.view.Gravity.TOP | android.view.Gravity.END));
             stackBadge = ThumbnailDecorations.stackBadge(stackBadgeHit);
             // Pooled holders move between galleries. Resolve the current owner and target at click time.

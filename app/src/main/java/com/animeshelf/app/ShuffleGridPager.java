@@ -185,6 +185,7 @@ final class ShuffleGridPager implements MediaFastScroll.Target {
         return (float)firstVisibleIndex()/(totalItems()-1);
     }
     @Override public boolean waitingForSeek(){return seeking;}
+    @Override public void cancelPendingSeek(){host.cancelSeek();}
     @Override public String label(int position){
         return totalItems()==0?"":Ui.integer(position+1)+" / "+Ui.integer(totalItems());
     }
