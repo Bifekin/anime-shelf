@@ -25,6 +25,8 @@ public final class ThumbnailLoader {
     private ColorDrawable cachedPlaceholderDrawable;
 
     private static final int MAX_DELIVERIES_PER_FRAME=4;
+    // Opaque WebP names only. A genuinely dark clip must not be re-extracted on every scroll.
+    private final LruCache<String,Boolean> checkedPosters=new LruCache<>(512);
     static ThumbnailLoader INSTANCE;
     final Context context;
     final LruCache<String,Bitmap> memory;
@@ -117,15 +119,10 @@ public final class ThumbnailLoader {
     };
 
     private void dropQueuedTask(Runnable dropped){
-        if(dropped instanceof Request){
-            Request req=(Request)dropped;
-            req.cancel.cancel();
-            synchronized(requests){if(requests.get(req.key)==req)requests.remove(req.key);}
-        }else if(dropped instanceof DiskProbe){
-            Request req=((DiskProbe)dropped).request;
-            req.cancel.cancel();
-            synchronized(requests){if(requests.get(req.key)==req)requests.remove(req.key);}
-        }
+        Request req=dropped instanceof Request r?r:dropped instanceof DiskProbe p?p.request:null;
+        if(req==null||req.retryVisibleVideo())return;
+        req.cancel.cancel();
+        synchronized(requests){requests.remove(req.key,req);}
     }
 
     ThreadPoolExecutor newBoundedPool(int threads,int queueCapacity){
@@ -434,6 +431,7 @@ public final class ThumbnailLoader {
     }
 
     void removeEntryLocked(String name){
+        checkedPosters.remove(name);
         Long prev=diskIndex.remove(name);
         if(prev!=null)diskBytes-=prev;
         legacyFiles.remove(name);
@@ -528,6 +526,7 @@ public final class ThumbnailLoader {
         diskIndex.clear();
         prefixIndex.clear();
         legacyFiles.clear();
+        checkedPosters.evictAll();
         diskBytes=0;
         hasLegacyFiles=false;
         diskIndexed=true;
@@ -542,6 +541,28 @@ public final class ThumbnailLoader {
 
     public void load(Models.MediaItem m,ImageView view,int size){
         enqueue(m.uri,m.video,view,size,mediaVersion(m));
+    }
+
+    /** Display-only updates may reuse a tile after its first request has already failed. */
+    public void recoverVideo(Models.MediaItem item,ImageView view,int size){
+        if(!item.video||item.offline||item.uri==null||item.uri.isEmpty()||size<=0
+                ||!(view.getTag() instanceof String previous)
+                ||!(view.getDrawable() instanceof ColorDrawable placeholder)
+                ||placeholder.getColor()!=view.getContext().getColor(R.color.media_placeholder))return;
+        String version=mediaVersion(item);
+        for(int edge:RELOCATION_BUCKETS){
+            if(!previous.equals(key(item.uri,edge,version,true)))continue;
+            synchronized(requests){
+                // A prefetched request or another visible copy may own this key. The
+                // returning tile still needs to subscribe if it was detached during retry.
+                Request active=size==edge?requests.get(previous):null;
+                if(active!=null&&!active.prefetch){
+                    for(WeakReference<ImageView> ref:active.views)if(ref.get()==view)return;
+                }
+            }
+            enqueue(item.uri,true,view,size,version);
+            return;
+        }
     }
 
     public Bitmap peek(Models.MediaItem m,int size){
@@ -771,7 +792,7 @@ public final class ThumbnailLoader {
                     }
                 }
                 if(file!=null){
-                    bitmap=decodeCachedFile(file);
+                    bitmap=request.cached(file);
                     if(bitmap!=null&&reusedPrefix&&!isAcceptablePrefixBitmap(bitmap,request.size)){
                         bitmap=null;
                     }
@@ -806,11 +827,11 @@ public final class ThumbnailLoader {
         return cacheName(request.uri,key(request.uri,request.size,version.substring(0,second),false));
     }
 
-    private static Bitmap decodeCachedFile(File file){
+    private static Bitmap decodeCachedFile(File file,boolean readable){
         try{
             ImageDecoder.Source source=ImageDecoder.createSource(file);
             Bitmap decoded=ImageDecoder.decodeBitmap(source,(decoder,info,src)->{
-                decoder.setAllocator(ImageDecoder.ALLOCATOR_HARDWARE);
+                decoder.setAllocator(readable?ImageDecoder.ALLOCATOR_SOFTWARE:ImageDecoder.ALLOCATOR_HARDWARE);
                 decoder.setMemorySizePolicy(ImageDecoder.MEMORY_POLICY_LOW_RAM);
             });
             if(decoded!=null)return decoded;
@@ -833,6 +854,73 @@ public final class ThumbnailLoader {
         volatile long seq=TASK_SEQ.incrementAndGet();
         volatile boolean prefetch;
         volatile DiskProbe probe;
+        private boolean retried;
+        private String rejectedPoster;
+
+        private Bitmap cached(File file){
+            // Older versions accepted a completely black first frame as a good WebP.
+            // Never read back a hardware bitmap or inspect a chosen frame or a still image.
+            String name=file.getName();
+            if(name.equals(rejectedPoster))return null;
+            boolean check=video&&frameMillis(key)==0&&checkedPosters.get(name)==null;
+            Bitmap bitmap=decodeCachedFile(file,check);
+            if(check&&bitmap!=null){
+                if(VideoPoster.black(bitmap)){
+                    rejectedPoster=name;
+                    return null;
+                }
+                checkedPosters.put(name,Boolean.TRUE);
+            }
+            return bitmap;
+        }
+
+        // The justified row can require a different edge from the prefetched grid. On failure
+        // borrow only the exact same file revision and cover time. Never persist a borrowed size.
+        private Bitmap otherVideoSize(){
+            if(!video||versionless||prefetch||cancel.isCanceled())return null;
+            String prefix=uri+"@"+size+"@";
+            if(!key.startsWith(prefix)||!key.endsWith(FIRST_FRAME_SUFFIX))return null;
+            String suffix=key.substring(prefix.length());
+            for(int i=RELOCATION_BUCKETS.length-1;i>=0;i--){
+                int edge=RELOCATION_BUCKETS[i];
+                if(edge==size||cancel.isCanceled())continue;
+                String other=uri+"@"+edge+"@"+suffix;
+                Bitmap memoryHit=memory.get(other);
+                if(memoryHit!=null&&!memoryHit.isRecycled())return memoryHit;
+                try{
+                    File prior=existingCacheFile(cacheName(uri,other));
+                    Bitmap result=prior==null?null:cached(prior);
+                    if(result!=null)return result;
+                }catch(Exception ignored){ /* Another size may still be usable. */ }
+            }
+            return null;
+        }
+
+        // A transient decoder failure or queue eviction can leave a visible tile with no
+        // further bind. Keep the request registered for cancellation, never the actual View.
+        private boolean retryVisibleVideo(){
+            if(!video||prefetch||retried||cancel.isCanceled())return false;
+            synchronized(requests){
+                if(requests.get(key)!=this||views.isEmpty()||diskWorkers.isShutdown()
+                        ||videoWorkers.isShutdown())return false;
+                retried=true;
+                return main.postDelayed(()->{
+                    synchronized(requests){
+                        if(requests.get(key)!=this||cancel.isCanceled())return;
+                        views.removeIf(ref->{
+                            ImageView v=ref.get();
+                            return v==null||!key.equals(v.getTag())||!v.isAttachedToWindow()||!v.isShown();
+                        });
+                        if(views.isEmpty()||diskWorkers.isShutdown()||videoWorkers.isShutdown()){
+                            requests.remove(key,this);
+                            return;
+                        }
+                        seq=TASK_SEQ.incrementAndGet();
+                        dispatch(this);
+                    }
+                },240);
+            }
+        }
         Request(String k,String u,int s){this(k,u,s,false,false,false);}
         Request(String k,String u,int s,boolean v){this(k,u,s,v,false,false);}
         Request(String k,String u,int s,boolean v,boolean p){this(k,u,s,v,p,false);}
@@ -848,14 +936,14 @@ public final class ThumbnailLoader {
                 String previous = alternateCacheName(this);
                 File existing=existingCacheFile(name);
                 if(existing!=null){
-                    bitmap=decodeCachedFile(existing);
+                    bitmap=cached(existing);
                     if(bitmap!=null)touchDisk(name,existing.length());
                 } else if (previous != null) {
                     File prior = existingCacheFile(previous);
-                    if (prior != null) bitmap = decodeCachedFile(prior);
+                    if (prior != null) bitmap = cached(prior);
                     if (bitmap == null) {
                         File relocated = existingCacheFile(name);
-                        if (relocated != null) bitmap = decodeCachedFile(relocated);
+                        if (relocated != null) bitmap = cached(relocated);
                     }
                 }
                 if(bitmap==null&&!cancel.isCanceled()){
@@ -864,8 +952,16 @@ public final class ThumbnailLoader {
                         needsDiskWrite=true;
                     }
                 }
-            }catch(Exception|OutOfMemoryError ignored){}
+            }catch(OperationCanceledException|SecurityException|OutOfMemoryError unavailable){
+                deliver(null);
+                return;
+            }catch(Exception ignored){}
 
+            if(bitmap==null&&video) {
+                try{bitmap=otherVideoSize();}
+                catch(OutOfMemoryError lowMemory){deliver(null);return;}
+            }
+            if(bitmap==null&&retryVisibleVideo())return;
             if(!deliver(bitmap))return;
 
             if(needsDiskWrite&&bitmap!=null&&!bitmap.isRecycled()
@@ -877,6 +973,8 @@ public final class ThumbnailLoader {
                         if(cancel.isCanceled()||toSave.isRecycled()||diskEpoch!=writeEpoch)return;
                         try{
                             writeDisk(this,toSave,targetFile,writeEpoch);
+                            if(video&&!cancel.isCanceled()&&diskEpoch==writeEpoch&&frameMillis(key)==0)
+                                checkedPosters.put(targetFile.getName(),Boolean.TRUE);
                         }catch(Exception ignored){}
                     });
                 }catch(RejectedExecutionException ignored){}
@@ -953,12 +1051,9 @@ public final class ThumbnailLoader {
 
     private Bitmap videoFrame(Uri uri,int size,long frameMs,CancellationSignal cancel)throws Exception{
         if(cancel!=null)cancel.throwIfCanceled();
-        long timeUs=Math.min(Long.MAX_VALUE/1000L,Math.max(0L,frameMs))*1000L;
         try(android.media.MediaMetadataRetriever reader=new android.media.MediaMetadataRetriever()){
             reader.setDataSource(context,uri);
-            Bitmap frame=reader.getScaledFrameAtTime(timeUs,android.media.MediaMetadataRetriever.OPTION_CLOSEST,size,size);
-            if(cancel!=null)cancel.throwIfCanceled();
-            return frame!=null?frame:reader.getScaledFrameAtTime(timeUs,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,size,size);
+            return VideoPoster.read(reader,size,frameMs,cancel);
         }
     }
 

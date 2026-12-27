@@ -885,8 +885,10 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
                         return;
                     }
                 }
-                if (displayChanged) bindDisplayChrome(mh, e, position);
-                else if (badgesChanged) bindBadges(mh, e);
+                if (displayChanged) {
+                    bindDisplayChrome(mh, e, position);
+                    recoverVideo(mh, e, position);
+                } else if (badgesChanged) bindBadges(mh, e);
                 if (selectionChanged || displayChanged) mh.bindSelection(selectionMode && selected.contains(e.media.id));
                 return;
             }
@@ -960,11 +962,33 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             loader.cancel(mh.image);
             mh.image.setImageDrawable(new ColorDrawable(mh.itemView.getContext().getColor(R.color.media_offline)));
         } else {
-            int side = info != null ? info.side : gallery == null ? cellSide
-                    : Math.max(gallery.itemWidth(position), gallery.itemHeight(position));
-            loader.load(item, mh.image, MediaAdapter.thumbBucket(side));
+            loader.load(item, mh.image, thumbnailBucket(position));
         }
         mh.bindSelection(selectionMode && selected.contains(item.id));
+    }
+
+    private int thumbnailBucket(int position) {
+        int side = info != null ? info.side : gallery == null ? cellSide
+                : Math.max(gallery.itemWidth(position), gallery.itemHeight(position));
+        return MediaAdapter.thumbBucket(side);
+    }
+
+    private void recoverVideo(MediaHolder holder, Entry entry, int position) {
+        Models.MediaItem item = entry.media;
+        if (item != null && item.video && !item.offline
+                && holder.itemView.getTag() instanceof Long id && id == item.id) {
+            loader.recoverVideo(item, holder.image, thumbnailBucket(position));
+        }
+    }
+
+    @Override
+    public void onViewAttachedToWindow(@NonNull RecyclerView.ViewHolder holder) {
+        super.onViewAttachedToWindow(holder);
+        // A cached tile can return to the viewport without another full bind.
+        if (!(holder instanceof MediaHolder mh) || mh.owner != this
+                || !(mh.image.getDrawable() instanceof ColorDrawable)) return;
+        int position = mh.getBindingAdapterPosition();
+        if (position >= 0 && position < entries.size()) recoverVideo(mh, entries.get(position), position);
     }
 
     @Override

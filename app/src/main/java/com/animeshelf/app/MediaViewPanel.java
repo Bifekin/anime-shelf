@@ -109,7 +109,7 @@ final class MediaViewPanel {
         }
         root.addView(scroll, Ui.lp(-1, -2, 1));
 
-        layouts = choices(fields, "布局", new String[]{"网格", "原比例网格", "等高画廊", "信息列表"}, i ->
+        layouts = choices(fields, "布局", new String[]{"网格", "等宽画廊", "等高画廊", "信息列表"}, i ->
                 apply(new MediaPresentation(LAYOUTS[i], value.columns(), value.automatic(), value.fit(),
                         value.gapDp(), value.filenames())));
         layoutIcon(0, "grid");
