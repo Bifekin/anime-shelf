@@ -10,6 +10,8 @@ public record MediaPresentation(String layout, int columns, boolean automatic,
     static final String FIXED = "mediaColumnsFixed";
     static final String GAP = "mediaGapDp";
     static final String GALLERY_HEIGHT = "mediaGalleryHeightDp";
+    private static final String MASONRY_COLUMNS = "mediaMasonryColumns";
+    private static final String PREVIOUS_LAYOUT = "mediaLayoutBeforeMasonry";
     private static final String LIST_DATE = "mediaListDate";
     private static final String LIST_PATH = "mediaListPath";
     static final int DEFAULT_GALLERY_HEIGHT_DP = 148;
@@ -25,6 +27,7 @@ public record MediaPresentation(String layout, int columns, boolean automatic,
         int gap = number(p, GAP, MediaRecyclerView.LAYOUT_BORDERLESS.equals(mode) ? 0 : 2);
         if (gap != 0 && gap != 2 && gap != 4) gap = 2;
         String layout = MediaRecyclerView.LAYOUT_WATERFALL.equals(mode)
+                || MediaRecyclerView.LAYOUT_MASONRY.equals(mode)
                 || MediaRecyclerView.LAYOUT_JUSTIFIED.equals(mode)
                 || MediaRecyclerView.LAYOUT_INFO.equals(mode) ? mode : DEFAULT.layout;
         int count = number(p, "columns", 3);
@@ -84,6 +87,44 @@ public record MediaPresentation(String layout, int columns, boolean automatic,
         return Math.min(count, maxColumns(context, availableWidthPx));
     }
 
+    /** Zero is automatic. Keep a tablet's fixed choice even when its window is temporarily narrow. */
+    static int masonrySelection(Context context) {
+        int fixed = number(context.getSharedPreferences("display", 0), MASONRY_COLUMNS, 0);
+        return fixed >= 1 && fixed <= 12 ? fixed : 0;
+    }
+
+    public static int masonryColumns(Context context, int availableWidthPx) {
+        int count = masonrySelection(context);
+        if (count == 0) {
+            int width = widthDp(context, availableWidthPx);
+            count = width >= 1200 ? 5 : width >= 840 ? 4 : width >= 600 ? 3 : 2;
+        }
+        return Math.min(count, maxColumns(context, availableWidthPx));
+    }
+
+    public static void saveMasonryColumns(Context context, int fixed) {
+        var edit = context.getSharedPreferences("display", 0).edit();
+        if (fixed <= 0) edit.remove(MASONRY_COLUMNS);
+        else edit.putInt(MASONRY_COLUMNS, Math.min(12, fixed));
+        edit.apply();
+    }
+
+    public static String fallbackLayout(Context context) {
+        String previous;
+        try { previous = context.getSharedPreferences("display", 0).getString(PREVIOUS_LAYOUT, null); }
+        catch (ClassCastException badValue) { previous = null; }
+        return MediaRecyclerView.LAYOUT_GRID.equals(previous)
+                || MediaRecyclerView.LAYOUT_JUSTIFIED.equals(previous)
+                || MediaRecyclerView.LAYOUT_INFO.equals(previous) ? previous : MediaRecyclerView.LAYOUT_WATERFALL;
+    }
+
+    public static MediaPresentation forHost(Context context, boolean supportsMasonry) {
+        var selected = read(context);
+        if (supportsMasonry || !MediaRecyclerView.LAYOUT_MASONRY.equals(selected.layout)) return selected;
+        return new MediaPresentation(fallbackLayout(context), selected.columns, selected.automatic,
+                selected.fit, selected.gapDp, selected.filenames);
+    }
+
     /** Small dedicated grids do not inherit single-column or extra-wide browsing modes. */
     public static int compactColumns(Context context) {
         return Math.min(6, Math.max(2, read(context).columns));
@@ -119,8 +160,21 @@ public record MediaPresentation(String layout, int columns, boolean automatic,
     }
 
     void save(Context context) {
-        context.getSharedPreferences("display", 0).edit()
-                .putString("layoutMode", layout).putInt("columns", columns).putBoolean(FIXED, !automatic)
+        save(context, true);
+    }
+
+    void save(Context context, boolean supportsMasonry) {
+        String previous = read(context).layout;
+        var edit = context.getSharedPreferences("display", 0).edit();
+        if (!supportsMasonry && MediaRecyclerView.LAYOUT_MASONRY.equals(previous)) {
+            // A specialist screen can change its own fallback without opting the main gallery out.
+            edit.putString(PREVIOUS_LAYOUT, layout);
+        } else {
+            if (MediaRecyclerView.LAYOUT_MASONRY.equals(layout) && !layout.equals(previous))
+                edit.putString(PREVIOUS_LAYOUT, previous);
+            edit.putString("layoutMode", layout);
+        }
+        edit.putInt("columns", columns).putBoolean(FIXED, !automatic)
                 .putBoolean("fit", fit).putInt(GAP, gapDp).putBoolean("showFilenames", filenames).apply();
     }
 }

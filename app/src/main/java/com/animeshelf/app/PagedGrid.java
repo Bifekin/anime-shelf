@@ -49,6 +49,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     private final Map<Long,Long> selectedInlineCovers=new HashMap<>();
     private LibraryQuery pendingQuery;
     private Position pendingPosition;
+    private Position masonryViewer;
     private java.text.SimpleDateFormat dateLabel;
     private final Date scratchDate=new Date();
     private java.util.function.Consumer<Exception> loadError;
@@ -372,6 +373,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         grid.setVerticalScrollBarEnabled(false);
         scrollListener=new RecyclerView.OnScrollListener(){
             @Override public void onScrollStateChanged(@NonNull RecyclerView view,int state){
+                if(state==RecyclerView.SCROLL_STATE_DRAGGING)masonryViewer=null;
                 if(state==RecyclerView.SCROLL_STATE_IDLE){
                     scrollSettled.run();
                     checkVisibleEdges();
@@ -381,14 +383,14 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
                 int first=grid.firstVisibleAdapterPosition();
                 int last=grid.lastVisibleAdapterPosition();
                 int visible=first>=0&&last>=first?(last-first+1):0;
-                onMediaScroll(first,visible,grid.recyclerAdapter().getItemCount(),dy!=0);
+                onMediaScroll(first,visible,grid.recyclerAdapter().getItemCount(),dy!=0,dy);
             }
         };
         grid.addOnScrollListener(scrollListener);
     }
 
     private int adjacentThreshold(){
-        if(!grid.isJustified())return Math.max(36,grid.mediaColumns()*16);
+        if(!grid.isJustified()&&!grid.isMasonry())return Math.max(36,grid.mediaColumns()*16);
         // Keep roughly a screen and two rows in reserve, without overlapping both page edges.
         return Math.max(24,Math.min(PAGE/2,grid.estimatedScreenItems()+2*grid.estimatedColumns()));
     }
@@ -420,15 +422,23 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     }
 
     void onMediaScroll(int first,int visible,int count,boolean userScrolled){
+        onMediaScroll(first,visible,count,userScrolled,0);
+    }
+
+    private void onMediaScroll(int first,int visible,int count,boolean userScrolled,int dy){
         if(userScrolled)fastScroll.scrolled();
         else fastScroll.syncPosition();
-        int direction=lastScrollFirst<0?1:Integer.compare(first,lastScrollFirst);
+        // A tall tile can stay first as another column advances. A zero-delta callback
+        // after a prepend/trim only renumbers the window; it must not reverse prefetch.
+        boolean masonry=grid.isMasonry();
+        int direction=masonry?Integer.signum(dy):Integer.compare(first,lastScrollFirst);
+        if(lastScrollFirst<0&&direction==0)direction=1;
         lastScrollFirst=first;
         if(visible==0||closed||!initialized||fastScroll.dragging())return;
         if(direction!=0&&pendingSeek<0&&adapter.getCount()>0){
             int lookahead=grid.estimatedColumns()*PerformanceBudget.prefetchRows();
             // The loader takes at most 18 items from start. Keep the nearest items in reverse too.
-            if(grid.isJustified())lookahead=Math.min(18,lookahead);
+            if(grid.isJustified()||masonry)lookahead=Math.min(18,lookahead);
             int start,end;
             if(direction>0){
                 int lastVisible=grid.lastMediaPosition();
@@ -441,7 +451,8 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
             if(start<end&&(start!=lastPrefetchStart||end!=lastPrefetchEnd)){
                 lastPrefetchStart=start;
                 lastPrefetchEnd=end;
-                ThumbnailLoader.get(activity).prefetchRange(adapter.getItems(),start,end,MediaAdapter.thumbBucket(grid.thumbnailSide()));
+                if(masonry)grid.prefetchMediaRange(start,end);
+                else ThumbnailLoader.get(activity).prefetchRange(adapter.getItems(),start,end,MediaAdapter.thumbBucket(grid.thumbnailSide()));
             }
         }
         if(busy||pendingSeek>=0||grid.isSmoothScrolling())return;
@@ -492,7 +503,8 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         int at=index.position(id);
         if(at<0)return;
         int local=at-windowStart;
-        if(local>=0&&local<adapter.getCount()&&local>=grid.firstMediaPosition()&&local<=grid.lastMediaPosition())return;
+        if(local>=0&&local<adapter.getCount()&&(grid.isMasonry()?grid.isMediaVisible(id)
+                :local>=grid.firstMediaPosition()&&local<=grid.lastMediaPosition()))return;
         if(local>=0&&local<adapter.getCount())grid.restoreAnchor(new long[]{id,0});
         else seek(at);
     }
@@ -617,21 +629,38 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     public LibraryQuery activeQuery(){return pendingQuery!=null?pendingQuery:query;}
     public void onLoadError(java.util.function.Consumer<Exception> callback){loadError=callback;}
 
+    // The first visible card in a different column can be a long way from the tap.
+    // Only keep IDs and the pixel offset until the return refresh consumes this anchor.
+    void rememberMasonryViewer(long id,android.view.View thumb){
+        masonryViewer=null;
+        if(!initialized||!grid.isMasonry()||thumb==null||thumb.getParent()!=grid
+                ||!(thumb.getTag() instanceof Long tagged)||tagged!=id||!grid.isMediaVisible(id))return;
+        masonryViewer=mediaPosition(id,thumb.getTop()-grid.getPaddingTop());
+    }
+
     Position position(){
+        if(grid.isMasonry()){
+            if(masonryViewer!=null)return masonryViewer;
+            if(!initialized&&pendingQuery!=null)return pendingPosition;
+        }
         if(!initialized||grid.getChildCount()==0)return null;
         if(windowStart==0&&!grid.canScrollVertically(-1))return new Position(new long[0],0,0,0);
         long[] anchor=grid.scrollAnchor();
         if(anchor==null)return null;
         if(anchor[0]==Long.MIN_VALUE)return new Position(new long[0],0,(int)anchor[1],(int)anchor[2]);
-        int at=index.position(representativeId(anchor[0]));
+        return mediaPosition(anchor[0],(int)anchor[1]);
+    }
+
+    private Position mediaPosition(long id,int offset){
+        int at=index.position(representativeId(id));
         if(at<0)return null;
-        Position nearby=positionAt(at,(int)anchor[1]);
-        if(query.similarClusters())return new Position(nearby.ids,at,-1,nearby.offset,index.similarLeaders.getOrDefault(anchor[0],0L));
+        Position nearby=positionAt(at,offset);
+        if(query.similarClusters())return new Position(nearby.ids,at,-1,nearby.offset,index.similarLeaders.getOrDefault(id,0L));
         int local=at-windowStart;
         long stack=local>=0&&local<baseWindow.size()?baseWindow.get(local).stackId:0;
         if(stack==0)return nearby;
         long[] ids=new long[nearby.ids.length+1];
-        ids[0]=anchor[0];
+        ids[0]=id;
         System.arraycopy(nearby.ids,0,ids,1,nearby.ids.length);
         return new Position(ids,at,-1,nearby.offset,stack);
     }
@@ -969,6 +998,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     }
 
     private void reload(LibraryQuery source,Position position,int interruptRetries,boolean allowPreview){
+        masonryViewer=null;
         grid.removeOnLayoutChangeListener(recheckEdges);
         final boolean measuring="benchmark".equals(BuildConfig.BUILD_TYPE);
         final long started=measuring?android.os.SystemClock.elapsedRealtimeNanos():0L;
@@ -1121,7 +1151,8 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
                         if(anchor!=null&&anchor.prefix()>=0&&grid.hasPrefix())
                             grid.restoreAnchor(new long[]{Long.MIN_VALUE,anchor.prefix(),anchor.offset()});
                         else if(anchor!=null&&anchor.ids().length>0&&!page.isEmpty()){
-                            long oldTop=anchor.ids()[0];
+                            long oldTop=grid.isMasonry()&&position!=null&&position.ids().length>0
+                                    ?position.ids()[0]:anchor.ids()[0];
                             long top=expandedOrder!=null&&expandedOrder.representative(oldTop)==loaded.idAt(fallback)
                                     &&expandedOrder.position(oldTop)>=0?oldTop:loaded.idAt(fallback);
                             grid.restoreAnchor(new long[]{top,anchor.offset()});
@@ -1592,6 +1623,18 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
                         if(grid.hasPendingPosition())grid.addOnLayoutChangeListener(recheckEdges);
                         return;
                     }
+                    if(!seeking&&grid.isMasonry()){
+                        // A reversal during I/O can put the opposite edge on screen. Do not
+                        // republish the old slice or move the anchor away from the new edge.
+                        int first=grid.firstVisibleAdapterPosition(),last=grid.lastVisibleAdapterPosition();
+                        int threshold=adjacentThreshold();
+                        if(first<0||last<first||(before?first>=threshold
+                                :last+1<grid.recyclerAdapter().getItemCount()-threshold)){
+                            busy=false;
+                            checkVisibleEdges();
+                            return;
+                        }
+                    }
                     if(!complete){
                         Position anchor=pendingSeek>=0?positionAt(pendingSeek,0):position();
                         reload(spec,anchor);
@@ -1668,7 +1711,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     private void installAdjacent(int start,int end,boolean before,List<Models.MediaItem> page){
         List<Models.MediaItem> items=baseWindow;
         int trim=Math.max(0,items.size()+page.size()-WINDOW);
-        if(!before&&trim>0&&expandedStacks.isEmpty())trim=grid.firstMediaRowStartAtOrAfter(trim);
+        if(!before&&trim>0&&expandedStacks.isEmpty()&&!grid.isMasonry())trim=grid.firstMediaRowStartAtOrAfter(trim);
         if(!before&&trim==0&&expandedStacks.isEmpty()){
             windowEnd=end;
             List<Models.MediaItem> combined=new ArrayList<>(items);
@@ -1718,10 +1761,12 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
 
     @Override public int seek(int position){
         if(!initialized||closed||total==0)return firstVisibleIndex();
+        masonryViewer=null;
         int target=Math.max(0,Math.min(total-1,position));
         pendingSmoothSeek=false;
         pendingSmoothFrom=-1;
-        int lastSeekable=windowEnd==total?windowEnd:Math.max(windowStart+1,windowEnd-32);
+        int reserve=grid.isMasonry()?Math.max(32,Math.min(PAGE/2,grid.estimatedScreenItems())):32;
+        int lastSeekable=windowEnd==total?windowEnd:Math.max(windowStart+1,windowEnd-reserve);
         if(target>=windowStart&&target<lastSeekable&&!adapter.getItems().isEmpty()){
             pendingSeek=-1;
             return moveTo(target);

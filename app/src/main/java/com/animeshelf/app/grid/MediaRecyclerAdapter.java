@@ -31,7 +31,7 @@ import java.util.function.BiConsumer;
 import java.util.function.IntConsumer;
 
 /**
- * Commercial 120Hz RecyclerView + GridLayoutManager adapter with synchronous DiffUtil,
+ * Shared media adapter for row-based and masonry layouts with synchronous DiffUtil,
  * shared-pool-safe ViewHolder recycling, full-width prefix & group header spans,
  * zero-flicker async fade-in, and targeted selection, display and badge updates.
  */
@@ -45,6 +45,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     public static final Object PAYLOAD_PREFIX = new Object();
     private static final Object PAYLOAD_BADGES = new Object();
     private static final Object PAYLOAD_POSITION = new Object();
+
     private static final int[] STACK_PALETTE = {
             0x38bdf8, 0xf59e0b, 0x10b981, 0xa78bfa, 0xfb7185, 0x2dd4bf
     };
@@ -241,6 +242,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     }
     private boolean showShortPaths;
     private String layoutMode = MediaRecyclerView.LAYOUT_GRID;
+    private boolean masonry;
     private int cellSide = 320;
     private JustifiedRows gallery;
 
@@ -565,6 +567,10 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         }
     }
 
+    int groupHeaderHeight() {
+        return Ui.dp(context, groupReview == null ? MediaGroupHeader.HEIGHT_DP : MediaGroupHeader.REVIEW_HEIGHT_DP);
+    }
+
     public int cellSide() {
         return cellSide;
     }
@@ -573,6 +579,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         String normalized = MediaRecyclerView.normalizeLayoutMode(mode);
         if (!normalized.equals(this.layoutMode)) {
             this.layoutMode = normalized;
+            masonry = MediaRecyclerView.LAYOUT_MASONRY.equals(normalized);
             if (MediaRecyclerView.LAYOUT_INFO.equals(normalized)) refreshListOptions();
             else info = null;
             if (!entries.isEmpty()) {
@@ -606,13 +613,19 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     }
 
     public static int cellHeightFor(Models.MediaItem item, int cellSide, String layoutMode) {
-        if (!MediaRecyclerView.LAYOUT_WATERFALL.equals(layoutMode) || item == null
-                || item.width <= 0 || item.height <= 0) {
-            return cellSide;
-        }
+        if (item == null || item.width <= 0 || item.height <= 0) return cellSide;
+        boolean masonry = MediaRecyclerView.LAYOUT_MASONRY.equals(layoutMode);
+        if (!masonry && !MediaRecyclerView.LAYOUT_WATERFALL.equals(layoutMode)) return cellSide;
         float ratio = (float) item.height / (float) item.width;
-        float clamped = Math.max(0.65f, Math.min(1.85f, ratio));
+        float clamped = masonry ? Math.max(0.4f, Math.min(2.8f, ratio))
+                : Math.max(0.65f, Math.min(1.85f, ratio));
         return Math.max(1, Math.round(cellSide * clamped));
+    }
+
+    /** Match the initial bind and lookahead keys, including tall portraits and rotated videos. */
+    public static int masonryBucket(Models.MediaItem item, int cellSide) {
+        int height = cellHeightFor(item, cellSide, MediaRecyclerView.LAYOUT_MASONRY);
+        return MediaAdapter.thumbBucket(Math.max(cellSide, height));
     }
 
     public void setDisplayOptions(boolean fitCenter, boolean showFilenames) {
@@ -968,6 +981,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     }
 
     private int thumbnailBucket(int position) {
+        if (masonry) return masonryBucket(entries.get(position).media, cellSide);
         int side = info != null ? info.side : gallery == null ? cellSide
                 : Math.max(gallery.itemWidth(position), gallery.itemHeight(position));
         return MediaAdapter.thumbBucket(side);
@@ -1019,7 +1033,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         Models.MediaItem item=entry.media;
         int width = gallery == null ? cellSide : gallery.itemWidth(position);
         int targetHeight = gallery == null ? cellHeightFor(item, cellSide, layoutMode) : gallery.itemHeight(position);
-        mh.badgeSide = gallery == null ? cellSide : Math.min(width, targetHeight);
+        mh.badgeSide = gallery != null || masonry ? Math.min(width, targetHeight) : cellSide;
         ViewGroup.LayoutParams lp = mh.itemView.getLayoutParams();
         if (!(lp instanceof RecyclerView.LayoutParams)) {
             mh.itemView.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, targetHeight));
@@ -1033,7 +1047,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             bindBadges(mh, entry);
             return;
         }
-        boolean naturalAspect = gallery != null || fitCenter || MediaRecyclerView.LAYOUT_WATERFALL.equals(layoutMode);
+        boolean naturalAspect = gallery != null || masonry || fitCenter || MediaRecyclerView.LAYOUT_WATERFALL.equals(layoutMode);
         ImageView.ScaleType targetScale = naturalAspect ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP;
         if (mh.image.getScaleType() != targetScale) mh.image.setScaleType(targetScale);
         int inset = 0;

@@ -42,6 +42,7 @@ public class GalleryActivity extends BaseGalleryActivity {
     private String ruleJson;
     private String folderPath;
     private boolean restoreFolderPosition=true,firstResume=true;
+    private PagedGrid.Position masonryAnchor;
     private boolean nestedFolder;
     private String filter = "all";
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -149,6 +150,17 @@ public class GalleryActivity extends BaseGalleryActivity {
             }
         }
         if(getIntent().hasExtra("query")){mode=original.mode;id=original.id;folderPath=original.folder;ruleJson=original.rule;filter=original.filter;}
+        grid.setMasonrySupported(!managing() && switch (mode) {
+            case "folder", "album", "tag", "tagGroup" -> true;
+            case "filter" -> "all".equals(filter);
+            default -> false;
+        });
+        if(grid.isMasonry()&&savedInstanceState!=null){
+            long[] ids=savedInstanceState.getLongArray("masonryIds");
+            if(ids!=null)masonryAnchor=new PagedGrid.Position(ids,savedInstanceState.getInt("masonryIndex"),
+                    savedInstanceState.getInt("masonryPrefix",-1),savedInstanceState.getInt("masonryOffset"),
+                    savedInstanceState.getLong("masonryStack"));
+        }
         grid.setAdaptiveThumbnails(browsingPage() && !"hidden".equals(filter) && !"trash".equals(filter));
         if("hidden".equals(filter))com.animeshelf.app.hidden.HiddenRecovery.request(db,()->runOnUiThread(()->{
             if(!isFinishing()&&!isDestroyed()&&pager!=null)load();
@@ -669,7 +681,11 @@ public class GalleryActivity extends BaseGalleryActivity {
             }else pager.reorder(q);
             return;
         }
-        if(duplicateResults()){
+        if(masonryAnchor!=null){
+            restoreFolderPosition=false;
+            pager.load(q,masonryAnchor);
+            masonryAnchor=null;
+        }else if(duplicateResults()){
             if(adapter.getCount()==0||grid.getVisibility()!=View.VISIBLE){
                 duplicateStatus("正在载入查找结果","");
                 pager.load(q);
@@ -818,6 +834,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         long[] order=pager.expandedStackOrder(adapter.getItem(position));
         if(order!=null)it.putExtra("stackOrder",order);
         View thumb=grid!=null?grid.findViewWithTag(itemId):null;
+        pager.rememberMasonryViewer(itemId,thumb);
         android.os.Bundle transition=Ui.viewerTransitionBundle(this,thumb);
         if(transition!=null)startActivity(it,transition);else startActivity(it);
     }
@@ -835,6 +852,16 @@ public class GalleryActivity extends BaseGalleryActivity {
     private void export(List<Long> ids) {MetadataQueue.changed(this);}
 
     @Override protected void onSaveInstanceState(Bundle out){
+        if(grid!=null&&grid.isMasonry()&&pager!=null){
+            PagedGrid.Position pos=pager.position();
+            if(pos!=null){
+                out.putLongArray("masonryIds",pos.ids());
+                out.putInt("masonryIndex",pos.index());
+                out.putInt("masonryPrefix",pos.prefix());
+                out.putInt("masonryOffset",pos.offset());
+                out.putLong("masonryStack",pos.stack());
+            }
+        }
         if(sessionView!=null){
             LibraryQuery view=LibraryQuery.parse(sessionView.json());
             if(managing()&&pager!=null){

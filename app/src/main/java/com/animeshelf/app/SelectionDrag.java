@@ -224,6 +224,13 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
         int touchY = (int) Math.max(0, Math.min(grid.getHeight() - 1, y));
         int target = grid.mediaPositionAt(touchX, touchY);
         int edge = edgeZonePx();
+        if (target < 0 && grid.isMasonry()) {
+            // A full-width heading isn't a range endpoint. In a gutter or at the
+            // scroll edge, stay near the finger's column instead of crossing the grid.
+            if (y >= edge && y <= grid.getHeight() - edge && grid.findChildViewUnder(touchX, touchY) != null)
+                return -1;
+            return grid.nearestMediaPosition(touchX, touchY);
+        }
         if (target < 0 && y < edge) target = grid.firstMediaPosition();
         else if (target < 0 && y > grid.getHeight() - edge) target = grid.lastMediaPosition();
         return target;
@@ -282,7 +289,7 @@ public final class SelectionDrag implements MediaRecyclerView.DragSelectHandler 
             return stepPx;
         }
         scrollRemainderPx = 0f;
-        move(dir > 0 ? grid.lastMediaPosition() : grid.firstMediaPosition());
+        move(grid.isMasonry() ? position() : dir > 0 ? grid.lastMediaPosition() : grid.firstMediaPosition());
         return 0;
     }
 

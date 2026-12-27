@@ -23,13 +23,14 @@ final class MediaViewPanel {
     private final SearchStyle ui;
     private final AlertDialog dialog;
     private final LinearLayout adaptation, columnSection, gallerySection, gridDetails, cleanRow, listSection;
-    private static final String[] LAYOUTS = {
+    private static final java.util.List<String> LAYOUTS = java.util.List.of(
             MediaRecyclerView.LAYOUT_GRID, MediaRecyclerView.LAYOUT_WATERFALL,
-            MediaRecyclerView.LAYOUT_JUSTIFIED, MediaRecyclerView.LAYOUT_INFO
-    };
+            MediaRecyclerView.LAYOUT_JUSTIFIED, MediaRecyclerView.LAYOUT_MASONRY,
+            MediaRecyclerView.LAYOUT_INFO);
     private static final String[] GRID_GAPS = {"无间距", "紧凑", "标准"};
     private static final String[] GALLERY_GAPS = {"无间距", "2 dp", "4 dp"};
-    private int galleryHeight;
+    private int galleryHeight, masonryColumns;
+    private final boolean supportsMasonry;
     private SearchWrap galleryDensity;
     private final boolean split;
     private final SearchWrap layouts, counts, scaling, spacing;
@@ -62,14 +63,17 @@ final class MediaViewPanel {
 
     static AlertDialog open(Activity host, View anchor, Runnable refresh) {
         View grid = anchor instanceof MediaRecyclerView ? anchor : host.findViewById(R.id.grid);
-        return new MediaViewPanel(host, grid == null ? 0 : grid.getWidth(), refresh).dialog;
+        return new MediaViewPanel(host, grid == null ? 0 : grid.getWidth(),
+                grid instanceof MediaRecyclerView media && media.supportsMasonry(), refresh).dialog;
     }
 
-    private MediaViewPanel(Activity host, int width, Runnable refresh) {
+    private MediaViewPanel(Activity host, int width, boolean supportsMasonry, Runnable refresh) {
         this.host = host;
         this.width = width;
+        this.supportsMasonry = supportsMasonry;
         this.refresh = refresh;
-        value = MediaPresentation.read(host);
+        value = MediaPresentation.forHost(host, supportsMasonry);
+        masonryColumns = supportsMasonry ? MediaPresentation.masonrySelection(host) : 0;
         overlay = MediaOverlay.read(host);
         galleryHeight = MediaPresentation.galleryHeightDp(host);
         dateEnabled = MediaPresentation.listDate(host);
@@ -84,7 +88,7 @@ final class MediaViewPanel {
         title.setAccessibilityHeading(true);
         header.addView(title, Ui.lp(0, -2, 1));
         reset = ui.action(header, "恢复默认", () -> apply(
-                MediaPresentation.DEFAULT, MediaOverlay.DEFAULT, MediaPresentation.DEFAULT_GALLERY_HEIGHT_DP, false, false));
+                MediaPresentation.DEFAULT, MediaOverlay.DEFAULT, MediaPresentation.DEFAULT_GALLERY_HEIGHT_DP, false, false, 0));
         ActionStyle.secondary(reset);
         reset.setTextSize(13);
         ActionStyle.compactSize(reset, 0, 34);
@@ -109,13 +113,15 @@ final class MediaViewPanel {
         }
         root.addView(scroll, Ui.lp(-1, -2, 1));
 
-        layouts = choices(fields, "布局", new String[]{"网格", "原比例网格", "等高画廊", "信息列表"}, i ->
-                apply(new MediaPresentation(LAYOUTS[i], value.columns(), value.automatic(), value.fit(),
+        layouts = choices(fields, "布局", new String[]{"网格", "原比例网格", "等高画廊", "瀑布流", "信息列表"}, i ->
+                apply(new MediaPresentation(LAYOUTS.get(i), value.columns(), value.automatic(), value.fit(),
                         value.gapDp(), value.filenames())));
         layoutIcon(0, "grid");
         layoutIcon(1, "aspectGrid");
         layoutIcon(2, "justifiedGrid");
-        layoutIcon(3, "menu");
+        if (supportsMasonry) layoutIcon(3, "masonryGrid");
+        else layouts.getChildAt(3).setVisibility(View.GONE);
+        layoutIcon(4, "menu");
         columnSection = TagUi.column(host);
         gallerySection = TagUi.column(host);
         density.addView(columnSection);
@@ -125,9 +131,12 @@ final class MediaViewPanel {
         labels[0] = "自动";
         for (int i = 1; i <= max; i++) labels[i] = Integer.toString(i);
         columnHint = ui.text("", 12, ui.muted, false);
-        counts = choices(columnSection, "每行数量", labels, i ->
-                apply(new MediaPresentation(value.layout(), i == 0 ? 3 : i, i == 0, value.fit(),
-                        value.gapDp(), value.filenames())), columnHint);
+        counts = choices(columnSection, "列数", labels, i -> {
+            if (MediaRecyclerView.LAYOUT_MASONRY.equals(value.layout()))
+                apply(value, overlay, galleryHeight, dateEnabled, pathEnabled, i);
+            else apply(new MediaPresentation(value.layout(), i == 0 ? 3 : i, i == 0, value.fit(),
+                    value.gapDp(), value.filenames()));
+        }, columnHint);
         adaptation = TagUi.column(host);
         fields.addView(adaptation);
         scaling = choices(adaptation, "图片适配", new String[]{"裁切填充", "完整显示"}, i ->
@@ -358,13 +367,17 @@ final class MediaViewPanel {
     }
 
     private void apply(MediaPresentation next, MediaOverlay details, int height) {
-        apply(next, details, height, dateEnabled, pathEnabled);
+        apply(next, details, height, dateEnabled, pathEnabled, masonryColumns);
     }
 
-    private void apply(MediaPresentation next, MediaOverlay details, int height, boolean date, boolean path) {
+    private void apply(MediaPresentation next, MediaOverlay details, int height, boolean date, boolean path, int masonry) {
         if (!dialog.isShowing() || host.isFinishing() || host.isDestroyed()) return;
         if (value.equals(next) && overlay.equals(details) && height == galleryHeight
-                && dateEnabled == date && pathEnabled == path) return;
+                && dateEnabled == date && pathEnabled == path && masonry == masonryColumns) return;
+        if (masonryColumns != masonry) {
+            MediaPresentation.saveMasonryColumns(host, masonry);
+            masonryColumns = masonry;
+        }
         if (dateEnabled != date || pathEnabled != path) {
             MediaPresentation.saveListDetails(host, date, path);
             dateEnabled = date;
@@ -374,10 +387,10 @@ final class MediaViewPanel {
             MediaPresentation.saveGalleryHeight(host, height);
             galleryHeight = height;
         }
-        if (!value.equals(next)) next.save(host);
+        if (!value.equals(next)) next.save(host, supportsMasonry);
         if (!overlay.equals(details)) details.save(host);
         // The filename flag is also consumed by legacy display settings and specialist screens.
-        value = MediaPresentation.read(host);
+        value = MediaPresentation.forHost(host, supportsMasonry);
         overlay = details;
         render();
         refresh.run();
@@ -396,7 +409,8 @@ final class MediaViewPanel {
         button.setText(label);
         ui.compactOption(button, 9);
         row.addView(button, Ui.lp(-2, -2));
-        button.setOnClickListener(v -> apply(value, overlay, galleryHeight, listDate.isChecked(), listPath.isChecked()));
+        button.setOnClickListener(v -> apply(value, overlay, galleryHeight, listDate.isChecked(),
+                listPath.isChecked(), masonryColumns));
         return button;
     }
 
@@ -415,18 +429,19 @@ final class MediaViewPanel {
     }
 
     private void render() {
-        boolean natural = MediaRecyclerView.LAYOUT_WATERFALL.equals(value.layout());
+        boolean masonry = MediaRecyclerView.LAYOUT_MASONRY.equals(value.layout());
         boolean gallery = MediaRecyclerView.LAYOUT_JUSTIFIED.equals(value.layout());
         boolean list = MediaRecyclerView.LAYOUT_INFO.equals(value.layout());
-        mark(layouts, list ? 3 : gallery ? 2 : natural ? 1 : 0);
+        mark(layouts, LAYOUTS.indexOf(value.layout()));
         columnSection.setVisibility(gallery || list ? View.GONE : View.VISIBLE);
         gallerySection.setVisibility(gallery ? View.VISIBLE : View.GONE);
-        adaptation.setVisibility(natural || gallery || list ? View.GONE : View.VISIBLE);
+        adaptation.setVisibility(MediaRecyclerView.LAYOUT_GRID.equals(value.layout()) ? View.VISIBLE : View.GONE);
         gridDetails.setVisibility(list ? View.GONE : View.VISIBLE);
         cleanRow.setVisibility(list ? View.GONE : View.VISIBLE);
         listSection.setVisibility(list ? View.VISIBLE : View.GONE);
         reset.setEnabled(!value.equals(MediaPresentation.DEFAULT) || !overlay.equals(MediaOverlay.DEFAULT)
-                || galleryHeight != MediaPresentation.DEFAULT_GALLERY_HEIGHT_DP || dateEnabled || pathEnabled);
+                || galleryHeight != MediaPresentation.DEFAULT_GALLERY_HEIGHT_DP || dateEnabled || pathEnabled
+                || masonryColumns != 0);
         if (list) {
             collapse();
             renderList();
@@ -445,10 +460,11 @@ final class MediaViewPanel {
             RadioButton button = (RadioButton) spacing.getChildAt(i);
             if (!gaps[i].contentEquals(button.getText())) button.setText(gaps[i]);
         }
-        mark(counts, value.automatic() ? 0 : value.columns());
-        int actual = value.resolvedColumns(host, width);
-        columnHint.setText(!value.automatic() && actual != value.columns()
-                ? "已设 " + value.columns() + " 列，当前 " + actual + " 列" : "当前 " + actual + " 列");
+        int selected = masonry ? masonryColumns : value.automatic() ? 0 : value.columns();
+        mark(counts, selected);
+        int actual = masonry ? MediaPresentation.masonryColumns(host, width) : value.resolvedColumns(host, width);
+        columnHint.setText(selected > 0 && actual != selected
+                ? "已设 " + selected + " 列，当前 " + actual + " 列" : "当前 " + actual + " 列");
         mark(scaling, value.fit() ? 1 : 0);
         mark(spacing, value.gapDp() / 2);
         renderDetails();

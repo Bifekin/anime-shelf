@@ -147,6 +147,11 @@ public final class ToolbarIcons {
                 canvas.drawRect(2,4,14,11,p);canvas.drawRect(16,4,22,11,p);
                 canvas.drawRect(2,13,8,20,p);canvas.drawRect(10,13,22,20,p);
             }
+            else if("masonryGrid".equals(type)){
+                p.setStyle(Paint.Style.FILL);
+                canvas.drawRect(3,2,11,14,p);canvas.drawRect(13,2,21,8,p);
+                canvas.drawRect(3,16,11,22,p);canvas.drawRect(13,10,21,22,p);
+            }
             else if("aspectGrid".equals(type)){
                 p.setStyle(Paint.Style.FILL);
                 canvas.drawRect(3,3,10,8,p);canvas.drawRect(13,3,20,8,p);

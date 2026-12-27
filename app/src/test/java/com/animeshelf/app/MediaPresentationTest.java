@@ -59,6 +59,51 @@ public class MediaPresentationTest {
         assertEquals(6, MediaPresentation.compactColumns(context));
     }
 
+    @Test public void masonryColumnsAutoAdaptAndFixedChoiceSurvivesNarrowLayouts() {
+        var grid = new MediaPresentation("waterfall", 5, false, true, 4, false);
+        grid.save(context);
+        var masonry = new MediaPresentation("masonry", 5, false, true, 4, false);
+        masonry.save(context);
+        assertEquals(masonry, MediaPresentation.forHost(context, true));
+        assertEquals(grid, MediaPresentation.forHost(context, false));
+        assertEquals(5, MediaPresentation.compactColumns(context));
+        assertEquals(5, MediaPresentation.read(context).resolvedColumns(context, 360));
+        assertEquals(2, MediaPresentation.masonryColumns(context, 360));
+        assertEquals(3, MediaPresentation.masonryColumns(context, 600));
+        assertEquals(4, MediaPresentation.masonryColumns(context, 840));
+        assertEquals(5, MediaPresentation.masonryColumns(context, 1200));
+        MediaPresentation.saveMasonryColumns(context, 1);
+        assertEquals(1, MediaPresentation.masonryColumns(context, 1280));
+        assertEquals(5, MediaPresentation.compactColumns(context));
+        MediaPresentation.saveMasonryColumns(context, 10);
+        assertEquals(6, MediaPresentation.masonryColumns(context, 360));
+        assertEquals(10, MediaPresentation.masonryColumns(context, 1200));
+        MediaPresentation.saveMasonryColumns(context, 0);
+        assertEquals(2, MediaPresentation.masonryColumns(context, 360));
+        assertEquals(masonry, MediaPresentation.read(context));
+    }
+
+    @Test public void fallbackIsReadOnlyAndIndependentOfMasonryDensity() {
+        prefs.edit().putString("layoutMode", "masonry").putString("mediaMasonryColumns", "bad").commit();
+        var before = prefs.getAll();
+        assertEquals("waterfall", MediaPresentation.forHost(context, false).layout());
+        assertEquals(2, MediaPresentation.masonryColumns(context, 360));
+        assertEquals(before, prefs.getAll());
+        var gallery = new MediaPresentation("justified", 4, false, false, 2, true);
+        gallery.save(context);
+        var masonry = new MediaPresentation("masonry", 4, false, false, 2, true);
+        masonry.save(context);
+        MediaPresentation.saveMasonryColumns(context, 3);
+        assertEquals(gallery, MediaPresentation.forHost(context, false));
+        var adjusted = new MediaPresentation("masonry", 4, false, false, 0, true);
+        adjusted.save(context);
+        assertEquals("justified", MediaPresentation.fallbackLayout(context));
+        new MediaPresentation("grid", 5, false, true, 4, true).save(context, false);
+        assertEquals("grid", MediaPresentation.forHost(context, false).layout());
+        assertEquals(new MediaPresentation("masonry", 5, false, true, 4, true), MediaPresentation.read(context));
+        assertEquals(3, MediaPresentation.masonryColumns(context, 360));
+    }
+
     @Test public void galleryStepsAreBoundedAndIndependentOfGridSettings() {
         var gallery = new MediaPresentation("justified", 5, false, true, 4, true);
         gallery.save(context);
@@ -124,6 +169,7 @@ public class MediaPresentationTest {
         LibraryBackup.export(context, old, false);
         var manual = new MediaPresentation("waterfall", 9, false, true, 4, false);
         manual.save(context);
+        MediaPresentation.saveMasonryColumns(context, 3);
         MediaPresentation.saveGalleryHeight(context, 208);
         MediaPresentation.saveListDetails(context, false, true);
         var current = Uri.fromFile(File.createTempFile("fixed-grid-", ".zip", context.getCacheDir()));
@@ -131,8 +177,10 @@ public class MediaPresentationTest {
         LibraryBackup.restore(context, LibraryBackup.inspect(context, old));
         assertEquals(new MediaPresentation("grid", 4, true, false, 0, true), MediaPresentation.read(context));
         assertFalse(MediaPresentation.listPath(context));
+        assertEquals(0, MediaPresentation.masonrySelection(context));
         assertEquals(148, MediaPresentation.galleryHeightDp(context));
         LibraryBackup.restore(context, LibraryBackup.inspect(context, current));
+        assertEquals(3, MediaPresentation.masonrySelection(context));
         assertEquals(208, MediaPresentation.galleryHeightDp(context));
         assertTrue(MediaPresentation.listPath(context));
         assertEquals(manual, MediaPresentation.read(context));

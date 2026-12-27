@@ -727,6 +727,7 @@ public class MainActivity extends BaseGalleryActivity {
         PullScanLayout frame = new PullScanLayout(this);
 
         photosGrid = new MediaRecyclerView(this);
+        photosGrid.setMasonrySupported("all".equals(filter));
         photosGrid.setAdaptiveThumbnails(true);
         photosGrid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(this));
         photosGrid.setClipToPadding(false);
@@ -815,6 +816,7 @@ public class MainActivity extends BaseGalleryActivity {
 
     private void filterPhotos() {
         if(photosGrid==null)return;
+        photosGrid.setMasonrySupported("all".equals(filter));
         if(photosPager==null){
             photosPager=new PagedGrid(this,photosGrid,photosAdapter,count->{
                 photoTotal=count;
@@ -886,6 +888,7 @@ public class MainActivity extends BaseGalleryActivity {
         long[] order=photosPager.expandedStackOrder(photosAdapter.getItem(position));
         if(order!=null)it.putExtra("stackOrder",order);
         View thumb=photosGrid!=null?photosGrid.findViewWithTag(photosAdapter.getItem(position).id):null;
+        photosPager.rememberMasonryViewer(itemId,thumb);
         android.os.Bundle transition=Ui.viewerTransitionBundle(this,thumb);
         if(transition!=null)startActivity(it,transition);else startActivity(it);
     }
