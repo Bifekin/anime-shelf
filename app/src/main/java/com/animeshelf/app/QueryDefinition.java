@@ -11,18 +11,39 @@ import static com.animeshelf.app.GlobalSearch.Category;
 /** v3 uses the existing boolean tree. Only typed operands and display settings cross storage boundaries. */
 final class QueryDefinition {
     static final Set<String> fields=Set.of("stack","tagGroup","pending","mediaText");
-    record ViewSpec(String sort,String grouping,boolean ascending,boolean fold){
+    record ViewSpec(String sort,String grouping,boolean ascending,boolean fold,Integer storedPrefix){
+        // Older smart albums inherited the gallery prefix. An explicit one-character choice must still win.
+        ViewSpec{ if(storedPrefix!=null)storedPrefix=MediaSections.prefixChars(storedPrefix); }
+        int namePrefixChars(){return storedPrefix==null?1:storedPrefix;}
+        ViewSpec(String sort,String grouping,boolean ascending,boolean fold){
+            this(sort,grouping,ascending,fold,1);
+        }
         static ViewSpec read(JSONObject value)throws JSONException{
             String sort=value.getString("sort"),group=value.getString("group");
             if(!Set.of("modified","taken","takenModified","name","rating","size","path","date","oldest").contains(sort)
                     ||!Set.of("day","week","month","year","none").contains(group))throw new IllegalArgumentException("不支持的查询显示设置");
-            return new ViewSpec(sort,group,value.getBoolean("asc"),value.getBoolean("fold"));
+            return new ViewSpec(sort,group,value.getBoolean("asc"),value.getBoolean("fold"),
+                    "name".equals(sort)&&!value.has("namePrefixChars")?null:Integer.valueOf(value.optInt("namePrefixChars",1)));
         }
         JSONObject json()throws JSONException{
-            return new JSONObject().put("sort",sort).put("group",grouping).put("asc",ascending).put("fold",fold);
+            JSONObject out=writeTo(new JSONObject());
+            if("name".equals(sort)&&storedPrefix!=null)out.put("namePrefixChars",storedPrefix);
+            return out;
         }
-        void apply(LibraryQuery q){q.sort=sort;q.grouping=grouping;q.ascending=ascending;q.foldStacks=fold;}
-        void apply(SearchSpec s){s.sort=sort;s.grouping=grouping;s.ascending=ascending;s.fold=fold;}
+        JSONObject writeTo(JSONObject out)throws JSONException{
+            out.put("sort",sort).put("group",grouping).put("asc",ascending).put("fold",fold);
+            // Keep the default encoding stable: saved shuffle scopes use the normalized live JSON as a key.
+            if(namePrefixChars()!=1)out.put("namePrefixChars",storedPrefix);
+            return out;
+        }
+        void apply(LibraryQuery q){
+            q.sort=sort;q.grouping=grouping;q.ascending=ascending;q.foldStacks=fold;
+            if(storedPrefix!=null)q.namePrefixChars=storedPrefix;
+        }
+        void apply(SearchSpec s){
+            s.sort=sort;s.grouping=grouping;s.ascending=ascending;s.fold=fold;
+            if(storedPrefix!=null)s.namePrefixChars=storedPrefix;
+        }
     }
     static boolean modern(List<SmartRule.Condition> cs,List<SmartRule.Group> gs){
         for(var c:cs)if(fields.contains(c.field)||"calendarDays".equals(c.op)||"rollingDays".equals(c.op))return true;

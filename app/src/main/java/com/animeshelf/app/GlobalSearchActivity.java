@@ -127,6 +127,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
                 default -> "modified";
             };
             spec.grouping=DisplayOptions.showGroupHeaders(prefs)?prefs.getString("dateGrouping","day"):"none";
+            spec.namePrefixChars=MediaSections.prefixChars(prefs.getInt("namePrefixChars",1));
             spec.ascending=prefs.getBoolean("sortAscending",false);
         }
         if(state==null){
@@ -1181,7 +1182,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             if(raw.size()!=count||pick>0&&!raw.contains(pick))throw new IllegalStateException("匹配范围已变化，请重新核对");
             checkRevision(revision,cancel);
             LibraryQuery q=GlobalSearch.snapshotSubset(db,raw,cancel,current==null?Collections.emptySet():current.exclusive(cancel));
-            q.foldStacks=request.fold;q.sort=request.sort;q.grouping=request.grouping;q.ascending=request.ascending;
+            request.view().apply(q);
             try{checkRevision(revision,cancel);if(features!=null)features.check();}
             catch(RuntimeException e){GlobalSearch.discardSnapshot(db,q.rule);throw e;}
             cancel.setOnCancelListener(()->TaskUi.worker.execute(()->GlobalSearch.discardSnapshot(db,q.rule)));

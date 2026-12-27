@@ -57,7 +57,7 @@ public final class LibraryQuery {
     public static LibraryQuery parse(String s){
         LibraryQuery q=new LibraryQuery();if(s==null)return q;
         try{JSONObject o=new JSONObject(s);q.matchedStack=o.optLong("matchedStack");q.filename=o.optString("filename","");q.mode=o.optString("mode","filter");q.filter=o.optString("filter","all");
-            q.namePrefixChars=Math.max(1,Math.min(8,o.optInt("namePrefixChars",1)));q.grouping=o.optString("grouping","day");q.text=o.optString("text");q.folder=o.optString("folder");q.rule=o.optString("rule");q.id=o.optLong("id");
+            q.namePrefixChars=MediaSections.prefixChars(o.optInt("namePrefixChars",1));q.grouping=o.optString("grouping","day");q.text=o.optString("text");q.folder=o.optString("folder");q.rule=o.optString("rule");q.id=o.optLong("id");
             q.ratingBucket=o.optInt("ratingBucket",-1);q.categoryCover=o.optBoolean("categoryCover",true);q.ascending=o.has("ascending")?o.getBoolean("ascending"):null;q.sort=o.optString("sort","date");q.volume=o.optString("volume");q.descendants=o.optBoolean("descendants");q.nestedFolderView=o.optBoolean("nestedFolderView");q.foldStacks=o.optBoolean("foldStacks");q.similarState=o.optInt("similarState",0);q.onlyPendingSimilar=o.optBoolean("onlyPendingSimilar");q.onlyCrossDirectory=o.optBoolean("onlyCrossDirectory");
             if(o.has("stackScope"))q.stackScope=o.getString("stackScope");
             q.groupFilters(o.optInt("groupConditions",0)|(q.onlyCrossDirectory?CROSS:0));
@@ -445,7 +445,7 @@ public final class LibraryQuery {
         boolean asc=isAscending();String direction=asc?" ASC":" DESC",expr;
         switch(sort){
             case "custom":return "COALESCE(co.position,2147483647) ASC,m.date_modified DESC,m.id DESC";
-            case "name":expr=("none".equals(grouping)?"":"substr(m.name,1,"+Math.max(1,Math.min(8,namePrefixChars))+") COLLATE NOCASE"+direction+",")+"m.sort_name COLLATE BINARY";break;
+            case "name":expr=("none".equals(grouping)?"":MediaSections.groupKeySql(this)+direction+",")+"m.sort_name COLLATE BINARY";break;
             case "size":expr="m.size";break;case "rating":expr="m.rating";break;case "modified":expr="m.date_modified";break;case "taken":expr="m.date_taken";break;
             case "takenModified":expr="m.effective_time";break;
             case "path":expr="m.volume COLLATE NOCASE"+direction+",m.relative_path COLLATE NOCASE"+direction+",m.sort_name COLLATE BINARY";break;

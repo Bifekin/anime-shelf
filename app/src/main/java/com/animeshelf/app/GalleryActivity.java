@@ -738,14 +738,15 @@ public class GalleryActivity extends BaseGalleryActivity {
         LibraryQuery q=browseQuery();
         if(duplicateResults()){q.sort="duplicates";q.grouping="duplicates";return q;}
         if(managing()){SessionSort.copyView(sessionView,q);return q;}
-        if(q.matchedStack==0)DisplayOptions.applyMedia(this,q);
+        boolean localOrder=q.matchedStack==0&&DisplayOptions.applyMedia(this,q);
         boolean flat=false;
         if("smart".equals(q.mode)){
             Models.Album album=q.id>0?AlbumRules.definition(db,q.id):null;
             if(album!=null)q.rule=album.ruleJson;
             SmartRule tree=SmartRule.fromJson(q.rule);
+            flat=tree.view!=null&&!tree.view.fold();
             if(overrideView)SessionSort.copyView(sessionView,q);
-            else if(tree.view!=null){tree.view.apply(q);flat=!tree.view.fold();}
+            else if(tree.view!=null&&!localOrder)tree.view.apply(q);
             pager.onLoadError(error->Ui.toast(this,"条件失效或查询失败 · "+SidecarManager.message(error)));
         }
         pager.albumView(flat);

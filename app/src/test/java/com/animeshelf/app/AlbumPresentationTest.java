@@ -37,7 +37,10 @@ public class AlbumPresentationTest {
             View body=popup.getContentView();
             TextView created=(TextView)ActivitySmokeTest.text(body,"创建时间");
             created.performClick();
+            assertTrue(popup.isShowing());
             assertTrue(created.isSelected());
+            assertTrue(((RadioButton)created).isChecked());
+            assertNull(((RadioButton)created).getButtonDrawable());
             assertEquals(0,created.getPaintFlags()&android.graphics.Paint.UNDERLINE_TEXT_FLAG);
             ActivitySmokeTest.text(body,"降序").performClick();
             assertFalse(popup.isShowing());helper.settle(a);assertEquals("created",a.getSharedPreferences("display",0).getString("albumSort",""));assertFalse(a.getSharedPreferences("display",0).getBoolean("albumAscending",true));

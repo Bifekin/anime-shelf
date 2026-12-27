@@ -16,10 +16,13 @@ public final class DisplayOptions {
         if("manual".equals(q.sort)&&!"album".equals(q.mode))q.sort="modified";
         if("custom".equals(q.sort)&&!CustomOrder.exists(AppDatabase.get(c),q))q.sort="modified";
     }
-    public static void applyMedia(Context c,LibraryQuery q){
-        new MediaSort(c,q).read(q);
+    /** Returns whether this collection has its own saved sort, ahead of the album's view. */
+    public static boolean applyMedia(Context c,LibraryQuery q){
+        MediaSort order=new MediaSort(c,q);
+        order.read(q);
         if("manual".equals(q.sort)&&!"album".equals(q.mode))q.sort="modified";
         if("custom".equals(q.sort)&&!CustomOrder.exists(AppDatabase.get(c),q))q.sort="modified";
+        return order.local();
     }
     static boolean showGroupHeaders(Context c){
         return showGroupHeaders(c.getSharedPreferences("display",0));
@@ -28,7 +31,7 @@ public final class DisplayOptions {
         return prefs.getBoolean("showMediaGroupHeaders",true);
     }
     static void readOrder(SharedPreferences prefs,LibraryQuery q){
-        q.namePrefixChars=Math.max(1,Math.min(4,prefs.getInt("namePrefixChars",1)));
+        q.namePrefixChars=MediaSections.prefixChars(prefs.getInt("namePrefixChars",1));
         q.grouping=showGroupHeaders(prefs)?prefs.getString("dateGrouping","day"):"none";
         q.sort=withoutCaptureSort(prefs);
         q.ascending=prefs.contains("sortAscending")?prefs.getBoolean("sortAscending",false):null;
@@ -50,13 +53,17 @@ public final class DisplayOptions {
                 :album?new String[]{"modified","name","rating","size","path","manual","custom"}
                 :similar?new String[]{"modified","name","rating","size","path"}
                 :new String[]{"modified","name","rating","size","path","custom"};
-        String[] labels=stack?new String[]{"主图优先","最后修改日期","文件名","评分","文件大小","完整路径","自定义排序"}
-                :album?new String[]{"最后修改日期","文件名","评分","文件大小","完整路径","相册手动顺序","自定义排序"}
-                :similar?new String[]{"最后修改日期","文件名","评分","文件大小","完整路径"}
-                :new String[]{"最后修改日期","文件名","评分","文件大小","完整路径","自定义排序"};
+        String[] labels=stack?new String[]{"主图优先","修改时间","文件名","评分","文件大小","完整路径","自定义排序"}
+                :album?new String[]{"修改时间","文件名","评分","文件大小","完整路径","相册手动顺序","自定义排序"}
+                :similar?new String[]{"修改时间","文件名","评分","文件大小","完整路径"}
+                :new String[]{"修改时间","文件名","评分","文件大小","完整路径","自定义排序"};
         String[] units={"day","week","month","year"};
-        String[] intervals={"按日分组","按周分组","按月分组","按年分组"};
-        String[] prefixes={"首字符","前 2 个字符","前 3 个字符","前 4 个字符"};
+        String[] shortUnits={"按日","按周","按月","按年"};
+        String[] intervals=new String[shortUnits.length];
+        for(int i=0;i<shortUnits.length;i++)intervals[i]=shortUnits[i]+"分组";
+        String[] prefixes=new String[MediaSections.MAX_PREFIX];
+        prefixes[0]="首字符";
+        for(int i=1;i<prefixes.length;i++)prefixes[i]="前 "+(i+1)+" 个字符";
         // Keep the saved smart-album view until the user changes an ordering control.
         LibraryQuery view=new LibraryQuery();
         if(displayed==null)order.read(view);
@@ -74,12 +81,13 @@ public final class DisplayOptions {
                 }
                 return edit;
             }
-            final SortPanel panel=new SortPanel(a,anchor,"媒体排序",keys,labels,this::choose,asc->{
+            final SortPanel panel=new SortPanel(a,anchor,a.getString(R.string.sf_sort),keys,labels,this::choose,asc->{
                 editCurrent().putBoolean(order.key("sortAscending"),asc).apply();
                 reload.run();
             });
             final CheckBox grouping=panel.toggle("显示分组",false);
-            final Button groupMode=Ui.button(a,intervals[0]);
+            final Button groupMode=new Button(a,null,0);
+            LinearLayout groupingRow;
             PopupWindow submenu;
 
             boolean customAvailable;
@@ -92,7 +100,7 @@ public final class DisplayOptions {
                 if(similar)return;
                 Button custom=panel.field("custom");
                 custom.setEnabled(false);
-                TextView hint=panel.hintAfter(custom,"请先在「更多」中设置自定义排序");
+                TextView hint=panel.hint("在更多菜单中设置自定义排序");
                 if(scope==null)return;
                 LibraryQuery target=LibraryQuery.parse((displayed!=null?displayed:scope).json());
                 Context app=a.getApplicationContext();
@@ -123,7 +131,7 @@ public final class DisplayOptions {
                 return Math.max(0,Arrays.asList(units).indexOf("none".equals(view.grouping)
                         ?order.string("dateGroupUnit","day"):view.grouping));
             }
-            int prefix(){return Math.max(0,Math.min(3,view.namePrefixChars-1));}
+            int prefix(){return MediaSections.prefixChars(view.namePrefixChars)-1;}
             void render(){
                 String sort=normalizedSort(view.sort);
                 boolean fixed="custom".equals(sort);
@@ -131,28 +139,24 @@ public final class DisplayOptions {
                 boolean ascending=view.ascending!=null?view.ascending:cover||"name".equals(sort)||"manual".equals(sort);
                 panel.render(sort,ascending,fixed);
                 if(similar)return;
+                groupingRow.setVisibility(fixed?View.GONE:View.VISIBLE);
                 boolean checked=!cover&&!fixed&&!"none".equals(view.grouping);
                 SortPanel.checked(grouping,checked);
                 grouping.setEnabled(!cover&&!fixed);
                 boolean date=MediaSections.chronological(sort);
-                groupMode.setText(date?intervals[unit()]:prefixes[prefix()]);
+                String unitLabel=date?shortUnits[unit()]:"前 "+(prefix()+1)+" 字";
+                if(!unitLabel.contentEquals(groupMode.getText()))groupMode.setText(unitLabel);
                 groupMode.setVisibility(date||"name".equals(sort)?View.VISIBLE:View.GONE);
                 groupMode.setEnabled(checked);
             }
             void groups(){
-                groupMode.setSingleLine(false);
-                groupMode.setHorizontallyScrolling(false);
-                ToolbarIcons.Icon arrow=new ToolbarIcons.Icon("down",groupMode.getCurrentTextColor());
-                arrow.setBounds(0,0,Ui.dp(a,14),Ui.dp(a,14));
-                groupMode.setCompoundDrawablesRelative(null,null,arrow,null);
-                groupMode.setCompoundDrawablePadding(Ui.dp(a,4));
-                groupMode.setCompoundDrawableTintList(groupMode.getTextColors());
-                panel.flow(grouping,groupMode);
+                groupingRow=panel.grouping(grouping,groupMode);
                 grouping.setOnClickListener(v->{
                     boolean checked=grouping.isChecked();
                     SharedPreferences.Editor edit=editCurrent()
                             .putString(order.key("dateGrouping"),checked?order.string("dateGroupUnit","day"):"none");
-                    if(checked)edit.putBoolean("showMediaGroupHeaders",true);
+                    if(order.local())edit.putBoolean(order.key("showMediaGroupHeaders"),checked);
+                    else if(checked)edit.putBoolean("showMediaGroupHeaders",true);
                     edit.apply();
                     refresh();
                 });
@@ -170,14 +174,15 @@ public final class DisplayOptions {
             }
             PopupWindow open(){
                 if(!similar){
-                    panel.section("显示选项");
+                    panel.divider();
                     groups();
                 }
                 if(scope!=null&&!similar){
-                    CheckBox local=panel.toggle("排序只在当前界面生效",order.local());
+                    CheckBox local=panel.toggle("仅在当前界面生效",order.local());
                     local.setOnClickListener(v->{
                         order.setLocal(local.isChecked());
-                        if(smart&&order.local())editCurrent().apply();
+                        if(smart&&order.local())editCurrent()
+                                .putBoolean(order.key("showMediaGroupHeaders"),!"none".equals(view.grouping)).apply();
                         SortPanel.checked(local,order.local());
                         refresh();
                     });

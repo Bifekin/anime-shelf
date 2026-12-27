@@ -158,6 +158,52 @@ public final class ActionStyle {
         choice(b,active,true);
     }
 
+    /** Native checked state drives the text, outline and fill without rebuilding faces on each tap. */
+    static void sortOption(android.widget.RadioButton b,SortControls ui,GalleryPalette palette,boolean primary){
+        prepare(b);
+        b.setButtonDrawable(null);
+        b.setFocusable(true);
+        b.setTextSize(primary?14:13);
+        b.setTypeface(primary?MEDIUM:Typeface.DEFAULT);
+        int ink=primary?ui.ink:ui.secondary;
+        int active=primary?palette.onFill:ui.softInk;
+        int fill=primary?palette.fill:ui.soft;
+        int[][] states={{-android.R.attr.state_enabled},{android.R.attr.state_checked},{}};
+        b.setTextColor(new ColorStateList(states,new int[]{ui.muted,active,ink}));
+        int radius=ui.dp(4);
+        var off=Ui.roundRect(Color.TRANSPARENT,radius);
+        off.setStroke(ui.dp(1),colors(ui.edge,ui.ink));
+        var on=Ui.roundRect(fill,radius);
+        on.setStroke(ui.dp(1),colors(primary?fill:GalleryPalette.opaqueBlend(fill,active,.45f),active));
+        var faces=new android.graphics.drawable.StateListDrawable();
+        faces.addState(states[0],Ui.roundRect(GalleryPalette.opaqueBlend(palette.tone.card,ui.muted,.11f),radius));
+        faces.addState(states[1],feedback(on,fill,active,radius));
+        faces.addState(states[2],feedback(off,Color.TRANSPARENT,ink,radius));
+        b.setBackground(faces);
+        int pad=ui.dp(primary?10:8);
+        b.setPadding(pad,0,pad,0);
+        compactSize(b,0,primary?32:30);
+    }
+
+    static void sortToggle(android.widget.CheckBox b,SortControls ui){
+        prepare(b);
+        b.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        b.setTypeface(Typeface.DEFAULT);
+        b.setTextSize(13);
+        b.setTextColor(colors(ui.secondary,ui.ink));
+        b.setButtonTintList(colors(ui.muted,ui.ink));
+        b.setBackground(feedback(Ui.roundRect(Color.TRANSPARENT,ui.dp(4)),Color.TRANSPARENT,ui.secondary,ui.dp(4)));
+        b.setPaddingRelative(ui.dp(3),0,ui.dp(3),0);
+        compactSize(b,0,36);
+    }
+
+    static void sortMenuButton(TextView b,SortControls ui){
+        face(b,Color.TRANSPARENT,ui.secondary,ui.edge,4,8);
+        b.setTypeface(Typeface.DEFAULT);
+        b.setTextSize(13);
+        compactSize(b,0,30);
+    }
+
     static void sortChoice(TextView b,boolean active){
         Context c=b.getContext();
         GalleryPalette p=GalleryPalette.of(c);

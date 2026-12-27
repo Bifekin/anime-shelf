@@ -87,11 +87,11 @@
     <string name="sf_album">相册</string>
     <string name="sf_folder">文件夹</string>
     <string name="sf_origin">来源</string>
-    <string name="sf_sort">排序</string>
+    <string name="sf_sort">排序方式</string>
     <string name="sf_group">分组</string>
     <string name="sf_asc">升序</string>
     <string name="sf_desc">降序</string>
-    <string name="sf_sorts">修改时间,拍摄时间,拍摄或修改时间,名称,评分,大小,路径</string>
+    <string name="sf_sorts">修改时间,拍摄时间,拍摄或修改时间,文件名,评分,文件大小,完整路径</string>
     <string name="sf_groups">不分组,日,周,月,年</string>
     <string name="sf_lookup">查找</string>
     <string name="sf_reset_hint">长按清空筛选</string>
@@ -112,9 +112,10 @@
     <string name="sf_shortcut_five">五星</string>
     <string name="sf_select_all">全选</string>
     <string name="sf_confirm">应用</string>
-    <string name="sf_direction">排序方向</string>
+    <string name="sf_direction">排列方向</string>
     <string name="sf_stack_mode">堆叠显示</string>
-    <string name="sf_by_name">名称首字符</string>
+    <string name="sf_by_name">按文件名</string>
+    <string name="sf_prefix_length">前缀长度</string>
     <string name="sf_by_rating">按评分</string>
     <string name="sf_by_size">大小区间</string>
     <string name="sf_by_folder">所在文件夹</string>

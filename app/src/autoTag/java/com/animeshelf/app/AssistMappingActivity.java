@@ -689,21 +689,22 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         if(p.batch||p.changedOnly){
             SortPanel[] panel=new SortPanel[1];
             String first=p.batch?"hits":"changed";
+            var current=p.query();
             panel[0]=new SortPanel(this,sort,"排序方式",
                     new String[]{first,"feature","tag"},new String[]{p.batch?"命中张数":"本次改动顺序","模型特征名称","图库标签名称"},
                     field->{
                         if(p.batch)p.batchSort=field;else p.changedSort=field;
-                        panel[0].render(field,p.query().asc(),false);
+                        panel[0].render(field,current.asc(),false);
                         query(false);
                     },ascending->{
                         if(p.batch)p.batchAscending=ascending;else p.changedAscending=ascending;
                         query(false);
                     });
-            panel[0].render(p.query().sort(),p.query().asc(),false);
+            panel[0].render(current.sort(),current.asc(),false);
             return panel[0].show(sort);
         }
         String key=sortKey(p);
-        return ToolbarChoices.sort(this,sort,key,SORT_KEYS,SORT_LABELS,true,()->{
+        return ToolbarChoices.sort(this,sort,key,SORT_KEYS,SORT_LABELS,p.sort,p.ascending,()->{
             var prefs=getSharedPreferences("display",0);
             p.sort=prefs.getString(key+"Sort",p.sort);
             p.ascending=prefs.getBoolean(key+"Ascending",true);

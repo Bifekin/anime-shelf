@@ -67,6 +67,13 @@ public class MappingBatchTest {
             tap(root,"模型特征");waitFor(a);
             assertNull(a.batch.result());
             assertTrue(a.list.getHeight()>260);
+            var featureSort=a.openSort();
+            assertTrue(text(featureSort.getContentView(),"模型特征名称").isSelected());
+            assertFalse(text(featureSort.getContentView(),"图库标签名称").isSelected());
+            tap(featureSort.getContentView(),"图库标签名称");waitFor(a);
+            assertEquals("tag",a.page().query().sort());
+            assertTrue(featureSort.isShowing());
+            featureSort.dismiss();
             tap(root,"本批出现");waitFor(a);
             renderer.capture("hits-phone",root,390,844);
             MappingHits data=a.batch.result();
@@ -83,7 +90,10 @@ public class MappingBatchTest {
             assertSame(data,a.batch.result());
             assertNull(containing(root,"blue sky"));
             var sort=a.openSort();
+            assertTrue(text(sort.getContentView(),"命中张数").isSelected());
+            assertTrue(text(sort.getContentView(),"降序").isSelected());
             tap(sort.getContentView(),"升序");waitFor(a);
+            assertFalse(sort.isShowing());
             assertEquals("kimono",((MappingIndex.Word)a.rows.getItem(a.rows.getCount()-1)).key());
             child(root,EditText.class).setText("和服");waitFor(a);
             assertEquals(1,a.rows.getCount());
@@ -131,7 +141,8 @@ public class MappingBatchTest {
             assertTrue(a.page().changedOnly);
             assertEquals(1,a.rows.getCount());
             var panelSort=a.openSort();
-            assertNotNull(containing(panelSort.getContentView(),"本次改动顺序"));
+            assertTrue(text(panelSort.getContentView(),"本次改动顺序").isSelected());
+            assertTrue(text(panelSort.getContentView(),"降序").isSelected());
             panelSort.dismiss();
             host.recreate();waitFor(host.get());
             assertTrue(host.get().session.index.hasChanges());

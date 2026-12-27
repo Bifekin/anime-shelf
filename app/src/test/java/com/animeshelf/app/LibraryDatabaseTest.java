@@ -330,6 +330,69 @@ public class LibraryDatabaseTest {
         LibraryQuery q=new LibraryQuery();q.sort="name";assertEquals(Integer.valueOf(2),MediaSections.counts(db,q).get("i"));q.namePrefixChars=4;assertEquals(Integer.valueOf(2),MediaSections.counts(db,q).get("img_"));q.sort="rating";assertEquals(Integer.valueOf(2),MediaSections.counts(db,q).get("4"));assertEquals(Integer.valueOf(1),MediaSections.counts(db,q).get("0"));
         q.sort="modified";q.grouping="month";int sum=0;for(int count:MediaSections.counts(db,q).values())sum+=count;assertEquals(3,sum);q.grouping="none";assertTrue(MediaSections.counts(db,q).isEmpty());q.grouping="month";q.namePrefixChars=3;LibraryQuery restored=LibraryQuery.parse(q.json());assertEquals("month",restored.grouping);assertEquals(3,restored.namePrefixChars);
     }
+    @Test public void eightCodePointGroupsCountAndSelectAcrossPagesAndFoldedStacks()throws Exception{
+        // The eighth code point distinguishes the groups. A UTF-16 unit split would conflate them.
+        String stem="图集🌙1234";
+        List<Long> ids=new ArrayList<>();
+        SQLiteDatabase sql=db.getWritableDatabase();
+        sql.beginTransaction();
+        try{
+            for(int i=0;i<250;i++){
+                var item=new Models.MediaItem();
+                item.uri="content://test/prefix/"+i;
+                item.name=stem+(i<247?(i%2==0?"A":"a"):"B")+"_"+i+".png";
+                item.volume="primary";
+                item.relativePath="Test/";
+                item.mime="image/png";
+                item.dateModified=i+1;
+                ids.add(db.upsertMedia(item));
+            }
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+        new StackRepository(db).group(ids.subList(0,2),null);
+        LibraryQuery q=new LibraryQuery();
+        q.sort="name";
+        q.namePrefixChars=8;
+        q=LibraryQuery.parse(q.json());
+        assertEquals(8,q.namePrefixChars);
+        assertEquals(Map.of(stem+"a",247,stem+"b",3),MediaSections.counts(db,q));
+        q.foldStacks=true;
+        var counts=MediaSections.counts(db,q);
+        assertEquals(Map.of(stem+"a",246,stem+"b",3),counts);
+        var ordered=q.ids(db);
+        var tail=q.page(db,240,240);
+        var rows=MediaSections.rows(tail,3,q.grouping,q.sort,q.namePrefixChars,counts,TimeZone.getDefault());
+        assertEquals(9,tail.size());
+        var headers=rows.stream().filter(row->row.header).toArray(MediaSections.Row[]::new);
+        assertEquals(2,headers.length);
+        assertEquals(stem+"A",headers[0].label);
+        assertEquals(246,headers[0].count);
+        assertEquals(stem+"B",headers[1].label);
+        assertEquals(3,headers[1].count);
+        assertEquals(ids.subList(247,250),MediaSections.groupIds(db,q,headers[1].key));
+        try(var host=Robolectric.buildActivity(android.app.Activity.class).setup()){
+            var grid=new MediaRecyclerView(host.get());
+            var data=new MediaAdapter(host.get());
+            grid.setMediaAdapter(data);
+            try(var pager=new PagedGrid(host.get(),grid,data,ignored->{})){
+                for(int length:new int[]{7,8}){
+                    q.namePrefixChars=length;
+                    pager.load(q);
+                    drain(pager);
+                    assertEquals(240,data.getCount());
+                    var header=grid.recyclerAdapter().getItem(0);
+                    assertTrue(header.header);
+                    assertEquals(length==7?stem:stem+"A",header.label);
+                    assertEquals(length==7?249:246,header.count);
+                    assertEquals(249,pager.totalItems());
+                }
+                pager.selectGroup(grid.recyclerAdapter().getItem(0).key,null);
+                drain(pager);
+                assertEquals(ordered.subList(0,246),data.getSelectedList());
+                assertEquals(247,data.selected.expandedSize());
+            }
+        }
+    }
     @Test public void pagedGroupsCountAllResultsAndSelectAllNeverIncludesAHeading()throws Exception{
         SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();try{for(int i=0;i<500;i++){Models.MediaItem item=new Models.MediaItem();item.uri="content://test/paged/"+i;item.name="image"+i+".png";item.relativePath="Test/";item.dateAdded=1700000000000L;db.upsertMedia(item);}sql.setTransactionSuccessful();}finally{sql.endTransaction();}
         try(org.robolectric.android.controller.ActivityController<android.app.Activity> activity=Robolectric.buildActivity(android.app.Activity.class).setup()){

@@ -699,6 +699,8 @@ public class AssistNavigationTest {
     }
     @Test public void mappingPageSupportsSortSearchEditAndBulkDelete()throws Exception{
         long sky=f.db.createTag("天空"),scene=f.db.createTag("风景"),night=f.db.createTag("夜景");
+        f.context.getSharedPreferences("display",0).edit().putString("assistFeaturesSort","tag")
+                .putBoolean("assistFeaturesAscending",false).commit();
         f.store.link("blue_sky",sky);f.store.link("sky",sky);f.store.link("cloud",sky);
         f.store.link("scenery",scene);
         f.store.link("night",night);f.store.link("moon",night);
@@ -707,6 +709,15 @@ public class AssistNavigationTest {
             View root=a.findViewById(android.R.id.content);
             ListView table=a.list;
             assertEquals(3,table.getCount());
+            // A detail page starts with its own feature order, independent of the feature tab's last sort.
+            a.details(a.session.snapshot.tags.get(sky));readyMapping(a);
+            PopupWindow detail=a.openSort();
+            assertTrue(ActivitySmokeTest.text(detail.getContentView(),"模型特征名称").isSelected());
+            assertTrue(ActivitySmokeTest.text(detail.getContentView(),"升序").isSelected());
+            ActivitySmokeTest.text(detail.getContentView(),"降序").performClick();readyMapping(a);
+            assertEquals("feature",a.page().sort);
+            assertFalse(a.page().ascending);
+            a.back();readyMapping(a);
             PopupWindow sort=a.openSort();
             ActivitySmokeTest.text(sort.getContentView(),"模型特征数量").performClick();
             ActivitySmokeTest.text(sort.getContentView(),"降序").performClick();readyMapping(a);
@@ -856,7 +867,11 @@ public class AssistNavigationTest {
             Rows rows=recommendationRows(host.get().findViewById(android.R.id.content));assertTrue(indexOf(rows,"乙 · ")<indexOf(rows,"甲 · "));
             PopupWindow sorting=sortMenu(host.get().findViewById(android.R.id.content));
             assertTrue(ActivitySmokeTest.text(sorting.getContentView(),"默认").isSelected());
+            View hint=ActivitySmokeTest.text(sorting.getContentView(),"默认按推荐分，新特征按张数");
+            assertEquals(View.VISIBLE,hint.getVisibility());
             assertTrue(ActivitySmokeTest.text(sorting.getContentView(),"名称").performClick());
+            assertEquals(View.GONE,hint.getVisibility());
+            assertTrue(sorting.isShowing());
             assertTrue(ActivitySmokeTest.text(sorting.getContentView(),"升序").isSelected());
             sorting.dismiss();settle();assertTrue(indexOf(rows,"甲 · ")<indexOf(rows,"乙 · "));
         }
@@ -866,7 +881,10 @@ public class AssistNavigationTest {
             assertTrue(indexOf(rows,"甲 · ")<indexOf(rows,"乙 · "));assertFalse(AssistScanService.running);
             PopupWindow sorting=sortMenu(root);
             assertTrue(ActivitySmokeTest.text(sorting.getContentView(),"名称").isSelected());
+            View hint=ActivitySmokeTest.text(sorting.getContentView(),"默认按推荐分，新特征按张数");
+            assertEquals(View.GONE,hint.getVisibility());
             assertTrue(ActivitySmokeTest.text(sorting.getContentView(),"默认").performClick());
+            assertEquals(View.VISIBLE,hint.getVisibility());
             sorting.dismiss();settle();
             assertTrue(indexOf(rows,"乙 · ")<indexOf(rows,"甲 · "));
             assertFalse(host.get().getSharedPreferences("assist",0).contains("recommendationSort"));

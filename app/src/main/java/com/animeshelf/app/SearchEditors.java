@@ -18,8 +18,6 @@ final class SearchEditors {
     private final SearchDraft d;
     private final SearchSpec spec;
     private final List<Runnable> bindings=new ArrayList<>();
-    private final String[] sorts={"modified","taken","takenModified","name","rating","size","path"};
-    private final String[] groups={"none","day","week","month","year"};
     private String lastUnit;
     private Button originButton;
     void originsChanged(){
@@ -82,10 +80,6 @@ final class SearchEditors {
             caption(header,title);
             if(!panel.display){
                 TextView hint=ui.text(title.equals(ui.title("stack"))?"单选":"可多选",11,ui.muted,false);
-                hint.setGravity(Gravity.END);
-                header.addView(hint,new LinearLayout.LayoutParams(0,-2,1));
-            }else if(title.equals(str(R.string.sf_sort))){
-                TextView hint=ui.text("单选",11,ui.muted,false);
                 hint.setGravity(Gravity.END);
                 header.addView(hint,new LinearLayout.LayoutParams(0,-2,1));
             }
@@ -239,44 +233,25 @@ final class SearchEditors {
     }
     void resetDisplay(){lastUnit="day";refresh();}
     private void display(LinearLayout box){
-        SearchWrap order=section(box,str(R.string.sf_sort));
-        String[] labels=str(R.string.sf_sorts).split(",");
-        for(int i=0;i<sorts.length;i++){
-            String key=sorts[i];
-            option(order,"sort:"+key,labels[i],false,()->key.equals(spec.sort),()->spec.sort=key);
-        }
-        SearchStyle.radioGroup(order,str(R.string.sf_sort));
-        SearchWrap direction=section(box,str(R.string.sf_direction));
-        option(direction,"desc",str(R.string.sf_desc),false,()->!spec.ascending,()->spec.ascending=false);
-        option(direction,"asc",str(R.string.sf_asc),false,()->spec.ascending,()->spec.ascending=true);
-        SearchStyle.radioGroup(direction,str(R.string.sf_direction));
-        SearchWrap grouping=section(box,str(R.string.sf_group));
-        String[] units=str(R.string.sf_groups).split(",");
-        for(int i=0;i<groups.length;i++){
-            String unit=groups[i];
-            var b=option(grouping,"group:"+unit,units[i],false,()->unit.equals(spec.grouping),()->{
-                spec.grouping=unit;
-                if(!unit.equals("none"))lastUnit=unit;
-            });
-            if(i>0)bindings.add(()->b.setVisibility(MediaSections.chronological(spec.sort)?View.VISIBLE:View.GONE));
-        }
-        // For non-date sorts any non-none value enables the sort's own grouping.
-        // Preserve the stored date unit so returning to a date sort restores it.
-        var bySort=option(grouping,"group:bySort","",false,()->!"none".equals(spec.grouping),()->spec.grouping=lastUnit);
+        var controls=new SortControls.Search(host,box,
+                key->{spec.sort=key;refresh();},
+                asc->{spec.ascending=asc;refresh();},
+                unit->{
+                    // Non-date groups preserve the last date unit across sort changes.
+                    spec.grouping="bySort".equals(unit)?lastUnit:unit;
+                    if(!"none".equals(spec.grouping))lastUnit=spec.grouping;
+                    refresh();
+                },
+                chars->{spec.namePrefixChars=chars;refresh();},null);
+        var stacks=controls.extra(str(R.string.sf_stack_mode),
+                new String[]{str(R.string.live_search_fold),str(R.string.live_search_plain)},
+                i->{spec.fold=i==0;refresh();});
+        stacks.buttons[0].setTag("fold");
+        stacks.buttons[1].setTag("plain");
         bindings.add(()->{
-            int label=switch(spec.sort){
-                case "name"->R.string.sf_by_name;case "rating"->R.string.sf_by_rating;
-                case "size"->R.string.sf_by_size;case "path"->R.string.sf_by_folder;
-                default->0;
-            };
-            bySort.setVisibility(label==0?View.GONE:View.VISIBLE);
-            if(label!=0)bySort.setText(label);
+            controls.render(spec.sort,spec.ascending,spec.grouping,spec.namePrefixChars);
+            stacks.select(spec.fold?0:1);
         });
-        SearchStyle.radioGroup(grouping,str(R.string.sf_group));
-        SearchWrap stacks=section(box,str(R.string.sf_stack_mode));
-        option(stacks,"fold",str(R.string.live_search_fold),false,()->spec.fold,()->spec.fold=true);
-        option(stacks,"plain",str(R.string.live_search_plain),false,()->!spec.fold,()->spec.fold=false);
-        SearchStyle.radioGroup(stacks,str(R.string.sf_stack_mode));
     }
     private LinearLayout presets;
     private void preset(LinearLayout box,String title,String group,String min,String max){

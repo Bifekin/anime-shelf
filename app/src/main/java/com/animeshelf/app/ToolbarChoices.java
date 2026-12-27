@@ -27,24 +27,45 @@ final class ToolbarChoices {
     static PopupWindow sort(Activity a,View anchor,String category,String[] keys,String[] labels,
                             boolean defaultAscending,Runnable changed){
         SharedPreferences prefs=a.getSharedPreferences("display",0);
+        String current=prefs.getString(category+"Sort",keys[0]);
+        if("album".equals(category)&&"modified".equals(current))current="created";
+        if(!java.util.Arrays.asList(keys).contains(current))current=keys[0];
+        return sort(a,anchor,category,keys,labels,current,prefs.getBoolean(category+"Ascending",defaultAscending),
+                false,changed);
+    }
+
+    // Mapping subpages can have a different live order than the last one stored for the category.
+    static PopupWindow sort(Activity a,View anchor,String category,String[] keys,String[] labels,
+                            String current,boolean ascending,Runnable changed){
+        return sort(a,anchor,category,keys,labels,current,ascending,true,changed);
+    }
+
+    private static PopupWindow sort(Activity a,View anchor,String category,String[] keys,String[] labels,
+                                    String current,boolean ascending,boolean localView,Runnable changed){
+        SharedPreferences prefs=a.getSharedPreferences("display",0);
         String fieldKey=category+"Sort",directionKey=category+"Ascending";
-        SortPanel[] holder=new SortPanel[1];
-        Runnable render=()->{
-            String current=prefs.getString(fieldKey,keys[0]);
-            if("album".equals(category)&&"modified".equals(current))current="created";
-            if(!java.util.Arrays.asList(keys).contains(current))current=keys[0];
-            holder[0].render(current,prefs.getBoolean(directionKey,defaultAscending),false);
-        };
-        SortPanel panel=holder[0]=new SortPanel(a,anchor,"排序方式",keys,labels,key->{
-            prefs.edit().putString(fieldKey,key).apply();
-            render.run();
-            changed.run();
-        },ascending->{
-            prefs.edit().putBoolean(directionKey,ascending).apply();
-            changed.run();
-        });
-        render.run();
-        return panel.show(anchor);
+        class Choices {
+            String selected=current;
+            final SortPanel panel=new SortPanel(a,anchor,a.getString(R.string.sf_sort),keys,labels,
+                    this::field,this::direction);
+            void field(String key){
+                selected=key;
+                var edit=prefs.edit().putString(fieldKey,key);
+                if(localView)edit.putBoolean(directionKey,ascending);
+                edit.apply();
+                panel.render(selected,ascending,false);
+                changed.run();
+            }
+            void direction(boolean asc){
+                var edit=prefs.edit().putBoolean(directionKey,asc);
+                if(localView)edit.putString(fieldKey,selected);
+                edit.apply();
+                changed.run();
+            }
+        }
+        var choices=new Choices();
+        choices.panel.render(current,ascending,false);
+        return choices.panel.show(anchor);
     }
 
     static PopupWindow choose(Activity a,View anchor,String[] labels,int current,IntConsumer selected){

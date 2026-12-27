@@ -44,6 +44,15 @@ public class MediaSectionsTest {
         rows=MediaSections.rows(items,3,"day","rating",1,Collections.emptyMap(),TimeZone.getTimeZone("UTC"));assertEquals("5 星",rows.get(0).label);assertEquals("4 星",rows.get(2).label);assertEquals("未评分",rows.get(4).label);
         rows=MediaSections.rows(items,2,"none","date",1,Collections.emptyMap(),TimeZone.getTimeZone("UTC"));assertEquals(2,rows.size());assertFalse(rows.get(0).header);assertEquals(3,rows.get(1).end);
     }
+    @Test public void namePrefixesCountUpToEightCodePointsWithoutSplittingSurrogates(){
+        String name="集🌙影A2b📌C-tail.jpg";
+        String[] prefixes={"集","集🌙","集🌙影","集🌙影a","集🌙影a2","集🌙影a2b","集🌙影a2b📌","集🌙影a2b📌c"};
+        for(int n=1;n<=8;n++)assertEquals(prefixes[n-1],MediaSections.prefix(name,n));
+        assertEquals(prefixes[0],MediaSections.prefix(name,0));
+        assertEquals(prefixes[7],MediaSections.prefix(name,Integer.MAX_VALUE));
+        assertEquals("短🌙",MediaSections.prefix("短🌙",8));
+        assertEquals("",MediaSections.prefix(null,8));
+    }
     @Test public void weeksBeginOnMondayAcrossYearBoundaries(){
         List<Models.MediaItem> items=Arrays.asList(media(1,"sun","2027-01-03T12:00:00Z"),
                 media(2,"mon","2026-12-28T12:00:00Z"),media(3,"prev","2026-12-27T12:00:00Z"));

@@ -767,26 +767,33 @@ final class AssistBatchPresenter {
     void sortMenu(View anchor){
         String[] keys={"default","confidence","name","count"};
         String[] labels={"默认","置信度","名称","推荐张数"};
-        SortPanel[] holder=new SortPanel[1];
-        Runnable update=()->holder[0].render(home.sortChosen?keys[state.recommendationSort+1]:keys[0],
-                !home.descending,!home.sortChosen);
-        SortPanel panel=holder[0]=new SortPanel(activity,anchor,"推荐标签排序",keys,labels,key->{
-            int sort=Arrays.asList(keys).indexOf(key)-1;
-            if(sort<0){
-                home.sortChosen=false;
-                state.recommendationSort=AssistRank.SORT_CONFIDENCE;
-                home.descending=true;
-                activity.getSharedPreferences("assist",0).edit()
-                        .remove("recommendationSort").remove("recommendationDescending").apply();
-                render();
-            }else if(!home.sortChosen||sort!=state.recommendationSort){
-                chooseSort(sort,sort!=AssistRank.SORT_NAME);
+        class RecommendationSort {
+            final SortPanel panel=new SortPanel(activity,anchor,"推荐标签排序",keys,labels,this::select,
+                    ascending->chooseSort(state.recommendationSort,!ascending));
+            final TextView explanation=panel.hint("默认按推荐分，新特征按张数");
+
+            void update(){
+                explanation.setVisibility(home.sortChosen?View.GONE:View.VISIBLE);
+                panel.render(home.sortChosen?keys[state.recommendationSort+1]:keys[0],
+                        !home.descending,!home.sortChosen);
             }
-            update.run();
-        },ascending->chooseSort(state.recommendationSort,!ascending));
-        panel.hintAfter(panel.field("default"),"默认按推荐分，新特征按张数");
-        update.run();
-        panel.show(anchor);
+
+            void select(String key){
+                int sort=Arrays.asList(keys).indexOf(key)-1;
+                if(sort<0){
+                    home.sortChosen=false;
+                    state.recommendationSort=AssistRank.SORT_CONFIDENCE;
+                    home.descending=true;
+                    activity.getSharedPreferences("assist",0).edit()
+                            .remove("recommendationSort").remove("recommendationDescending").apply();
+                    render();
+                }else chooseSort(sort,sort!=AssistRank.SORT_NAME);
+                update();
+            }
+        }
+        var menu=new RecommendationSort();
+        menu.update();
+        menu.panel.show(anchor);
     }
 
     private void chooseSort(int sort,boolean descending){

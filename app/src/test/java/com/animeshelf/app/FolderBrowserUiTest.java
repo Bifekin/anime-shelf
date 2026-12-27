@@ -53,7 +53,8 @@ public class FolderBrowserUiTest {
                 new Intent(c,MainActivity.class).putExtra("section",4)).setup()){
             host.get().findViewById(R.id.btnSort).performClick();
             PopupWindow options=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getLatestPopupWindow();
-            assertNotNull(ActivitySmokeTest.text(options.getContentView(),"媒体排序"));
+            assertNotNull(ActivitySmokeTest.text(options.getContentView(),"排序方式"));
+            assertTrue(((RadioButton)ActivitySmokeTest.text(options.getContentView(),"修改时间")).isChecked());
             options.dismiss();
         }
     }
@@ -64,14 +65,19 @@ public class FolderBrowserUiTest {
             View body=sort.getContentView();
             TextView name=(TextView)ActivitySmokeTest.text(body,"名称");
             TextView modified=(TextView)ActivitySmokeTest.text(body,"修改时间");
-            assertFalse(name instanceof RadioButton);
+            assertTrue(name instanceof RadioButton);
+            assertTrue(((RadioButton)name).isChecked());
+            assertNull(((RadioButton)name).getButtonDrawable());
             assertTrue(sort.getWidth()>=192);
             assertTrue(name.isSelected());
             assertEquals(0,name.getPaintFlags()&Paint.UNDERLINE_TEXT_FLAG);
             modified.performClick();
             assertEquals("modified",c.getSharedPreferences("display",0).getString("folderSort",""));
             assertTrue(modified.isSelected());
+            assertTrue(((RadioButton)modified).isChecked());
             assertFalse(name.isSelected());
+            assertFalse(((RadioButton)name).isChecked());
+            assertTrue(sort.isShowing());
             assertEquals(0,modified.getPaintFlags()&Paint.UNDERLINE_TEXT_FLAG);
             ActivitySmokeTest.text(body,"降序").performClick();
             assertFalse(sort.isShowing());assertFalse(c.getSharedPreferences("display",0).getBoolean("folderAscending",true));

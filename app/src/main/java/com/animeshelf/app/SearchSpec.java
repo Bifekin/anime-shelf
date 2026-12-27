@@ -10,10 +10,11 @@ import static com.animeshelf.app.GlobalSearch.Category;
 /** Only typed values cross the activity boundary. SQL is always derived in-process. */
 final class SearchSpec {
     String term="",sort="modified",grouping="none";
+    int namePrefixChars=1;
     boolean ascending,fold=true,legacy;
     String advanced="";
     long parent;
-    QueryDefinition.ViewSpec view(){return new QueryDefinition.ViewSpec(sort,grouping,ascending,fold);}
+    QueryDefinition.ViewSpec view(){return new QueryDefinition.ViewSpec(sort,grouping,ascending,fold,namePrefixChars);}
     void replaceTree(SmartRule tree){
         term="";filters.clear();legacy=false;fields.clear();fields.addAll(new SearchSpec().fields);
         advanced=tree.toJson();
@@ -44,8 +45,7 @@ final class SearchSpec {
         try{
             JSONArray names=new JSONArray();
             for(var field:fields)names.put(field.name());
-            return new JSONObject().put("text",term).put("sort",sort).put("group",grouping)
-                    .put("asc",ascending).put("fold",fold).put("fields",names)
+            return view().writeTo(new JSONObject().put("text",term)).put("fields",names)
                     .put("schema",legacy?1:2).put("advanced",advanced).put("parent",parent)
                     .put("filters",new JSONObject(filters)).toString();
         }catch(JSONException e){throw new IllegalArgumentException(e);}
@@ -60,6 +60,7 @@ final class SearchSpec {
             if(s.legacy&&!o.optString("advanced").isEmpty())throw new IllegalArgumentException("旧格式不支持组合条件");
             if(!s.legacy){s.advanced=o.getString("advanced");s.parent=o.getLong("parent");}
             s.term=o.getString("text");s.sort=o.getString("sort");s.grouping=o.getString("group");
+            s.namePrefixChars=MediaSections.prefixChars(o.optInt("namePrefixChars",1));
             s.ascending=o.getBoolean("asc");s.fold=o.getBoolean("fold");
             s.fields.clear();
             JSONArray values=o.getJSONArray("fields");
@@ -76,7 +77,7 @@ final class SearchSpec {
     LibraryQuery query(){
         var q=new LibraryQuery();
         q.mode="globalSearch";q.rule="live:"+json();q.categoryCover=false;
-        q.sort=sort;q.grouping=grouping;q.ascending=ascending;q.foldStacks=fold;
+        view().apply(q);
         return q;
     }
 

@@ -128,7 +128,8 @@ final class SearchDraft {
     boolean valid(){return valid(COMMON)&&valid(FIELDS)&&valid(SCOPE)&&ADVANCED.stream().allMatch(this::valid);}
     boolean same(SearchSpec other){
         return spec.filters.equals(other.filters)&&spec.fields.equals(other.fields)&&spec.sort.equals(other.sort)
-                &&spec.grouping.equals(other.grouping)&&spec.ascending==other.ascending&&spec.fold==other.fold;
+                &&spec.grouping.equals(other.grouping)&&spec.namePrefixChars==other.namePrefixChars
+                &&spec.ascending==other.ascending&&spec.fold==other.fold;
     }
     String summary(String row,String width,String height,String unit){
         if(!valid(row))return "";

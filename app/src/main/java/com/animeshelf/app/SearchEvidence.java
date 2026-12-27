@@ -223,7 +223,7 @@ final class SearchEvidence {
         var q=GlobalSearch.snapshotSubset(db,selected,stop,guarded);
         try{
             stop.throwIfCanceled();check();
-            q.sort=spec.sort;q.grouping=spec.grouping;q.ascending=spec.ascending;q.foldStacks=spec.fold;
+            spec.view().apply(q);
             return q;
         }catch(RuntimeException e){GlobalSearch.discardSnapshot(db,q.rule);throw e;}
     }

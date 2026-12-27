@@ -15,7 +15,28 @@ public final class MediaSections {
     public static boolean supported(String sort){return chronological(sort)||Arrays.asList("name","rating","size","path","duplicates",SIMILAR_GROUPS).contains(sort);}
     public static long timestamp(Models.MediaItem item,String sort){switch(sort){case "taken":return item.dateTaken;case "modified":return item.dateModified;case "takenModified":return item.dateTaken>0?item.dateTaken:item.dateModified;default:return item.dateModified;}}
     static String expression(String sort){switch(sort){case "taken":return "m.date_taken";case "modified":return "m.date_modified";case "takenModified":return "m.effective_time";default:return "m.date_modified";}}
-    public static String prefix(String name,int chars){if(name==null||name.isEmpty())return "";int end=name.offsetByCodePoints(0,Math.min(Math.max(1,Math.min(8,chars)),name.codePointCount(0,name.length())));return name.substring(0,end).toLowerCase(Locale.ROOT);}
+    static final int MAX_PREFIX=8;
+    static int prefixChars(int value){return Math.max(1,Math.min(MAX_PREFIX,value));}
+    public static String prefix(String name,int chars){
+        if(name==null||name.isEmpty())return "";
+        int end=0;
+        for(int left=prefixChars(chars);left>0&&end<name.length();left--)
+            end+=Character.charCount(name.codePointAt(end));
+        return prefixKey(name.substring(0,end));
+    }
+    // SQLite NOCASE folds ASCII only. Use that exact rule for both the group key and its label,
+    // otherwise e.g. Ａ, Ｂ, ａ can produce two sections that share a count and a selection.
+    static String prefixKey(String value){return asciiCase(value,'A','a');}
+    private static String asciiCase(String value,char from,char to){
+        char[] result=null;
+        for(int i=0;i<value.length();i++){
+            int offset=value.charAt(i)-from;
+            if(offset<0||offset>=26)continue;
+            if(result==null)result=value.toCharArray();
+            result[i]=(char)(to+offset);
+        }
+        return result==null?value:new String(result);
+    }
     static int bucket(long size){return size<102400?0:size<1048576?1:size<5242880?2:size<20971520?3:4;}
     public static String key(Models.MediaItem item,String unit,String sort,int chars,SimpleDateFormat format){
         if(item.similarLeader>0)return Long.toString(item.similarLeader);
@@ -32,7 +53,7 @@ public final class MediaSections {
         }
     }
     public static String label(String key,String sort){
-        if("name".equals(sort))return key.trim().isEmpty()?"名称未知":key.toUpperCase(Locale.ROOT);
+        if("name".equals(sort))return key.trim().isEmpty()?"名称未知":asciiCase(key,'a','A');
         if("rating".equals(sort)){int rating=Integer.parseInt(key);return rating<=0?"未评分":rating+" 星";}
         if("size".equals(sort))return new String[]{"小于 100 KB","100 KB – 1 MB","1 – 5 MB","5 – 20 MB","20 MB 以上"}[Integer.parseInt(key)];
         if("path".equals(sort)){int split=key.indexOf('|');String volume=split<0?"":key.substring(0,split),path=split<0?key:key.substring(split+1);return ("primary".equals(volume)?"内部存储":"存储卡 "+volume)+(path.isEmpty()?"":" / "+path);}
@@ -128,7 +149,7 @@ public final class MediaSections {
         switch(query.sort){
             case "duplicates":return "d.hash";
             case SIMILAR_GROUPS:return "g.leader";
-            case "name":return "substr(m.name,1,"+Math.max(1,Math.min(8,query.namePrefixChars))+")";
+            case "name":return "substr(m.name,1,"+prefixChars(query.namePrefixChars)+") COLLATE NOCASE";
             case "rating":return "m.rating";
             case "size":return "CASE WHEN m.size<102400 THEN 0 WHEN m.size<1048576 THEN 1 WHEN m.size<5242880 THEN 2 WHEN m.size<20971520 THEN 3 ELSE 4 END";
             case "path":return "m.volume||'|'||m.folder_key";
@@ -148,7 +169,7 @@ public final class MediaSections {
         try(Cursor cursor=db.getReadableDatabase().rawQuery(sql,source.args().toArray(new String[0]))){
             while(cursor.moveToNext()){
                 String value=cursor.isNull(0)?"":cursor.getString(0);
-                if(!query.similarClusters()&&"name".equals(query.sort))value=value.toLowerCase(Locale.ROOT);
+                if(!query.similarClusters()&&"name".equals(query.sort))value=prefixKey(value);
                 out.merge(value,cursor.getInt(1),Integer::sum);
             }
         }
@@ -159,12 +180,10 @@ public final class MediaSections {
         if(groupKey==null||"none".equals(query.grouping)||!supported(query.sort))return ids;
         LibraryQuery.Browse filter=query.browse(db);
         String keyExpr=groupKeySql(query);
-        String target="name".equals(query.sort)?groupKey.toLowerCase(Locale.ROOT):groupKey;
-        String matchExpr="name".equals(query.sort)
-                ?"lower(COALESCE(CAST(("+keyExpr+") AS TEXT),''))"
-                :"COALESCE(CAST(("+keyExpr+") AS TEXT),'')";
+        String matchExpr="COALESCE(CAST(("+keyExpr+") AS TEXT),'')";
+        if("name".equals(query.sort)&&!query.similarClusters())matchExpr+=" COLLATE NOCASE";
         List<String> args=new ArrayList<>(filter.args());
-        args.add(target);
+        args.add(groupKey);
         String from=filter.from();
         if(query.similarClusters()){
             try{from=query.from(List.of(Long.parseLong(groupKey)));}

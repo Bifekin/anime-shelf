@@ -141,6 +141,41 @@ public class PersonalVisualTest {
         try{exercise("large","dark",360,780);}finally{RuntimeEnvironment.setFontScale(1);}
     }
 
+    @Test @Config(qualifiers="zh-rCN-w320dp-h640dp-night-mdpi",fontScale=1.5f)
+    public void narrowSortKeepsLongFieldsReadableAndRemembersDirection()throws Exception{
+        try(var host=Robolectric.buildActivity(PersonalActivity.class,intent()).setup()){
+            var a=host.get();
+            View root=a.findViewById(android.R.id.content);
+            layout(root,320,640);
+            View trigger=description(root,"排序");
+            assertTrue(trigger.performClick());
+            var app=Shadows.shadowOf(RuntimeEnvironment.getApplication());
+            var popup=app.getLatestPopupWindow();
+            var panel=popup.getContentView();
+            assertTrue(popup.getWidth()>0&&popup.getWidth()<=320);
+            visual.capture("personal-sort-filters",panel,popup.getWidth(),520);
+            for(String label:List.of("图库标签名称","已识别图片数","排除数量","升序","降序")){
+                var field=(android.widget.TextView)ActivitySmokeTest.text(panel,label);
+                assertNotNull(label,field);
+                assertNotNull(label,field.getLayout());
+                for(int line=0;line<field.getLineCount();line++)
+                    assertEquals(label,0,field.getLayout().getEllipsisCount(line));
+            }
+            assertTrue(ActivitySmokeTest.text(panel,"图库标签名称").isSelected());
+            assertTrue(ActivitySmokeTest.text(panel,"排除数量").performClick());
+            assertTrue(popup.isShowing());
+            assertTrue(ActivitySmokeTest.text(panel,"降序").performClick());
+            assertFalse(popup.isShowing());
+            layout(root,320,640);
+            assertEquals(id,a.list.getAdapter().getItemId(0));
+            assertTrue(trigger.performClick());
+            var reopened=app.getLatestPopupWindow();
+            assertTrue(ActivitySmokeTest.text(reopened.getContentView(),"排除数量").isSelected());
+            assertTrue(ActivitySmokeTest.text(reopened.getContentView(),"降序").isSelected());
+            reopened.dismiss();
+        }
+    }
+
     @Test public void changesSurviveRotationAndUndoDoesNotDropLevel()throws Exception{
         PersonalSettings.save(f.store,List.of(id),true,1);
         try(var host=Robolectric.buildActivity(PersonalActivity.class,intent()).setup()){

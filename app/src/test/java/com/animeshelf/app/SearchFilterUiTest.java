@@ -237,6 +237,33 @@ public class SearchFilterUiTest {
             assertTrue(new SearchHistory(app).recent.isEmpty());
         }
     }
+    @Test public void filenamePrefixSurvivesRecreationAndOnlyApplyCommitsIt(){
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var a=host.get();var original=sample();original.namePrefixChars=1;a.apply(original);
+            var p=show(a,SearchDraft.DISPLAY);
+            find(p,"sort:name").performClick();find(p,"group:bySort").performClick();
+            assertTrue(checked(p,"prefix:1"));
+            for(int n=1;n<=8;n++){
+                var choice=(RadioButton)find(p,"prefix:"+n);
+                assertNull(choice.getButtonDrawable());
+                choice.performClick();
+                assertEquals(n,p.draft.spec.namePrefixChars);
+            }
+            assertRadioGroupAccessibility((ViewGroup)find(p,"prefix:8").getParent(),8,7);
+            assertEquals(1,original.namePrefixChars);
+            host.recreate();a=host.get();p=a.panel;
+            assertTrue(checked(p,"sort:name"));assertTrue(checked(p,"prefix:8"));
+            find(p,"apply").performClick();
+            SearchSpec committed=ReflectionHelpers.getField(a,"spec");
+            assertEquals(8,committed.namePrefixChars);
+            p=show(a,SearchDraft.DISPLAY);assertTrue(checked(p,"prefix:8"));
+            find(p,"prefix:2").performClick();find(p,"cancel").performClick();
+            p=show(a,SearchDraft.DISPLAY);assertTrue(checked(p,"prefix:8"));
+            find(p,"reset").performClick();
+            assertEquals(1,p.draft.spec.namePrefixChars);assertTrue(checked(p,"group:none"));
+            find(p,"cancel").performClick();assertEquals(8,committed.namePrefixChars);
+        }
+    }
     @Test public void displayIsIndependentAndGroupingTracksSort(){
         try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
             var a=host.get();var original=sample();original.grouping="week";a.apply(original);
@@ -500,7 +527,9 @@ public class SearchFilterUiTest {
             ViewGroup groupBy=(ViewGroup)find(p,"group:none").getParent();
             int initialGroup=checked(p,"group:none")?0:1;
             assertRadioGroupAccessibility(sortGroup,7,0);
-            assertRadioGroupAccessibility(dirGroup,2,0);
+            assertEquals("asc",dirGroup.getChildAt(0).getTag());
+            assertEquals("desc",dirGroup.getChildAt(1).getTag());
+            assertRadioGroupAccessibility(dirGroup,2,1);
             assertRadioGroupAccessibility(foldGroup,2,0);
             assertRadioGroupAccessibility(groupBy,5,initialGroup);
 

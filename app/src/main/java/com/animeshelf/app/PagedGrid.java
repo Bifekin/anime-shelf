@@ -1376,7 +1376,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
                 }
                 if(collectSections){
                     String key=rows.isNull(sectionColumn)?"":rows.getString(sectionColumn);
-                    if("name".equals(spec.sort))key=key.toLowerCase(Locale.ROOT);
+                    if("name".equals(spec.sort)&&!spec.similarClusters())key=MediaSections.prefixKey(key);
                     sectionCounts.merge(key,1,Integer::sum);
                 }
                 if(n==ids.length){

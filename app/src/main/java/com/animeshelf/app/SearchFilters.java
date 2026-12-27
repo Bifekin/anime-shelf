@@ -43,7 +43,7 @@ final class SearchFilters {
         sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout root=TagUi.column(host);
         root.setTag("filterCard");
-        root.setBackground(ui.shape(ui.bg,12,0));
+        root.setBackground(ui.shape(display?GalleryTone.of(host).card:ui.bg,12,0));
         root.setPadding(0,ui.dp(8),0,ui.dp(14));
         root.setClickable(true);
         // Anchor to the available viewport, independently of the expanded section.
@@ -67,9 +67,9 @@ final class SearchFilters {
                 int margin=ui.dp(ui.narrow?12:16);
                 int cardWidth=Math.min(ui.dp(640),Math.max(0,w-2*margin));
                 int limit=Math.round(h*(h<ui.dp(400)?.94f:.78f));
-                cardTop=(h-limit)/2;
                 root.measure(MeasureSpec.makeMeasureSpec(cardWidth,MeasureSpec.EXACTLY),
-                        MeasureSpec.makeMeasureSpec(limit,MeasureSpec.EXACTLY));
+                        MeasureSpec.makeMeasureSpec(limit,display?MeasureSpec.AT_MOST:MeasureSpec.EXACTLY));
+                cardTop=(h-root.getMeasuredHeight())/2;
                 setMeasuredDimension(w,full);
             }
             @Override protected void onLayout(boolean changed,int l,int t,int r,int b){
@@ -154,6 +154,7 @@ final class SearchFilters {
         ++layoutVersion;
         if(display){
             SearchSpec defaults=new SearchSpec();draft.spec.sort=defaults.sort;draft.spec.grouping=defaults.grouping;
+            draft.spec.namePrefixChars=defaults.namePrefixChars;
             draft.spec.ascending=defaults.ascending;draft.spec.fold=defaults.fold;editors.resetDisplay();return;
         }
         collapse();draft.reset();more=false;editors.reset();refresh();

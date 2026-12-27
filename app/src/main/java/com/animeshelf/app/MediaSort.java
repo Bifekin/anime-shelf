@@ -77,7 +77,8 @@ final class MediaSort {
             if(prefs.contains(shared("sortAscending")))edit.putBoolean(prefix+"sortAscending",prefs.getBoolean(shared("sortAscending"),false));
             else edit.remove(prefix+"sortAscending");
         }else{
-            edit.remove(prefix+"enabled").remove(prefix+"namePrefixChars").remove(prefix+"sortAscending");
+            edit.remove(prefix+"enabled").remove(prefix+"namePrefixChars").remove(prefix+"sortAscending")
+                    .remove(prefix+"showMediaGroupHeaders");
             for(String name:strings)edit.remove(prefix+name);
         }
         edit.apply();
@@ -85,8 +86,9 @@ final class MediaSort {
     }
 
     void read(LibraryQuery q){
-        q.namePrefixChars=Math.max(1,Math.min(4,number("namePrefixChars",1)));
-        q.grouping=DisplayOptions.showGroupHeaders(prefs)?string("dateGrouping","day"):"none";
+        q.namePrefixChars=MediaSections.prefixChars(number("namePrefixChars",1));
+        boolean headers=DisplayOptions.showGroupHeaders(prefs)||local&&bool("showMediaGroupHeaders",false);
+        q.grouping=headers?string("dateGrouping","day"):"none";
         q.sort=sort();
         if("stack".equals(q.sort))q.grouping="none";
         q.ascending=prefs.contains(key("sortAscending"))?bool("sortAscending",false):null;

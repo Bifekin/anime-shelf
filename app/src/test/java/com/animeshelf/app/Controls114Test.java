@@ -36,6 +36,14 @@ public class Controls114Test {
         return result;
     }
 
+    private RadioButton choice(View root,String name,boolean checked){
+        RadioButton button=(RadioButton)item(root,name);
+        assertNull(name,button.getButtonDrawable());
+        assertEquals(name,checked,button.isChecked());
+        assertEquals(name,checked,button.isSelected());
+        return button;
+    }
+
     private void settle() throws Exception {
         TaskUi.interactionWorker.submit(()->{}).get(10,TimeUnit.SECONDS);
         Shadows.shadowOf(Looper.getMainLooper()).idle();
@@ -47,7 +55,7 @@ public class Controls114Test {
                 View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.AT_MOST));
             root.layout(0,0,width,root.getMeasuredHeight());
         }
-        checkText(root);
+        checkText(root,ActivitySmokeTest.text(root,"排序方式")!=null);
         // Capture the settled native check mark, not the first frame of its transition.
         root.jumpDrawablesToCurrentState();
         String output=System.getProperty("controlsScreens");
@@ -65,12 +73,13 @@ public class Controls114Test {
             assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,stream));
         }finally{bitmap.recycle();}
     }
-    private void checkText(View v){
+    private void checkText(View v,boolean sortPanel){
         if(v.getVisibility()!=View.VISIBLE)return;
         if(v instanceof Button b){
             boolean dialogAction=b.getId()==android.R.id.button1||b.getId()==android.R.id.button2
                     ||b.getId()==android.R.id.button3;
-            assertTrue(b.getText().toString(),b.getHeight()>=Ui.dp(b.getContext(),dialogAction?36:b instanceof CompoundButton?48:34));
+            int min=sortPanel?(b instanceof CheckBox?36:30):dialogAction?36:b instanceof CompoundButton?48:34;
+            assertTrue(b.getText().toString(),b.getHeight()>=Ui.dp(b.getContext(),min));
             if(dialogAction){
                 var lp=(ViewGroup.MarginLayoutParams)b.getLayoutParams();
                 assertTrue(b.getHeight()+lp.topMargin+lp.bottomMargin>=Ui.dp(b.getContext(),48));
@@ -79,12 +88,16 @@ public class Controls114Test {
                 assertTrue(b.getTop()>=bar.getPaddingTop());
                 assertTrue(b.getBottom()<=bar.getHeight()-bar.getPaddingBottom());
             }
-            if(b instanceof CompoundButton toggle)assertNotNull(toggle.getButtonDrawable());
+            if(sortPanel&&b instanceof RadioButton radio){
+                assertNull(radio.getButtonDrawable());
+                assertEquals(radio.isChecked(),radio.isSelected());
+                assertEquals(radio.isEnabled(),radio.getBackground().getCurrent() instanceof RippleDrawable);
+            }else if(b instanceof CompoundButton toggle)assertNotNull(toggle.getButtonDrawable());
             else assertTrue(b.getText().toString(),b.getBackground() instanceof RippleDrawable);
             assertNotNull(b.getLayout());
             for(int i=0;i<b.getLineCount();i++)assertEquals(b.getText().toString(),0,b.getLayout().getEllipsisCount(i));
         }
-        if(v instanceof ViewGroup g)for(int i=0;i<g.getChildCount();i++)checkText(g.getChildAt(i));
+        if(v instanceof ViewGroup g)for(int i=0;i<g.getChildCount();i++)checkText(g.getChildAt(i),sortPanel);
     }
 
     private void panel(String name,String mode,String accent,String tone) throws Exception {
@@ -102,20 +115,36 @@ public class Controls114Test {
             View root=popup.getContentView();
             boolean stack="stack".equals(mode);
             boolean similar="similarClusters".equals(mode);
-            assertTrue(item(root,stack?"主图优先":"最后修改日期").isSelected());
-            assertTrue(item(root,stack?"升序":"降序").isSelected());
+            assertNotNull(item(root,"排序方式"));
+            assertNull(ActivitySmokeTest.text(root,"显示选项"));
+            var current=choice(root,stack?"主图优先":"修改时间",true);
+            var direction=choice(root,stack?"升序":"降序",true);
+            choice(root,stack?"降序":"升序",false);
+            current.performClick();
+            assertEquals(0,reloads[0]);
+            assertTrue(popup.isShowing());
             assertTrue(popup.getWidth()<=a.getResources().getDisplayMetrics().widthPixels-16);
             if(!similar){
-                assertFalse(item(root,"自定义排序").isEnabled());
-                assertTrue(item(root,"请先在「更多」中设置自定义排序").getVisibility()==View.VISIBLE);
-                assertNotNull(((CheckBox)item(root,"显示分组")).getButtonDrawable());
-                assertNotNull(((CheckBox)item(root,"排序只在当前界面生效")).getButtonDrawable());
+                assertFalse(choice(root,"自定义排序",false).isEnabled());
+                assertEquals(View.VISIBLE,item(root,"在更多菜单中设置自定义排序").getVisibility());
+                CheckBox grouping=(CheckBox)item(root,"显示分组");
+                assertNotNull(grouping.getButtonDrawable());
+                assertEquals(!stack,grouping.isEnabled());
+                assertEquals(!stack,grouping.isChecked());
+                if(!stack)assertTrue(item(root,"按日").isEnabled());
+                assertNotNull(((CheckBox)item(root,"仅在当前界面生效")).getButtonDrawable());
             }else{
-                for(String s:List.of("显示分组","排序只在当前界面生效","自定义排序"))
+                for(String s:List.of("显示分组","仅在当前界面生效","自定义排序"))
                     assertNull(ActivitySmokeTest.text(root,s));
             }
             int max=a.getResources().getConfiguration().screenHeightDp-96;
             draw(root,name,popup.getWidth(),max);
+            assertTrue(current.getTextSize()>direction.getTextSize());
+            if(a.getResources().getConfiguration().fontScale==1f){
+                assertEquals(Ui.dp(a,32),current.getHeight());
+                assertEquals(Ui.dp(a,30),direction.getHeight());
+                if(!similar)assertEquals(Ui.dp(a,36),item(root,"显示分组").getHeight());
+            }
             assertTrue(item(root,"评分").getWidth()<popup.getWidth()/2);
             assertTrue(item(root,"升序").getWidth()<popup.getWidth()/2);
             assertNull(ActivitySmokeTest.text(root,"保留缩略图原始比例"));
@@ -126,16 +155,21 @@ public class Controls114Test {
                 draw(root,name+"-bottom",popup.getWidth(),max);
             }
             if(!similar){
-                item(root,"排序只在当前界面生效").performClick();
+                item(root,"仅在当前界面生效").performClick();
                 assertTrue(new MediaSort(a,q).local());
             }
-            item(root,"文件名").performClick();
-            assertTrue(item(root,"文件名").isSelected());
-            assertTrue(item(root,"升序").isSelected());
+            choice(root,"文件名",false).performClick();
+            choice(root,"文件名",true).performClick();
+            assertEquals(similar?1:2,reloads[0]);
+            assertFalse(current.isChecked());
+            choice(root,"升序",true);
+            choice(root,"降序",false);
             assertTrue(popup.isShowing());
             if(!similar){
+                assertTrue(item(root,"前 1 字").isEnabled());
                 item(root,"显示分组").performClick();
-                assertFalse(item(root,"首字符").isEnabled());
+                assertFalse(item(root,"前 1 字").isEnabled());
+                assertFalse(((CheckBox)item(root,"显示分组")).isChecked());
                 assertFalse(item(root,"显示分组").isSelected());
             }
             assertFalse(prefs.getBoolean("fit",false));
@@ -168,14 +202,24 @@ public class Controls114Test {
         try(var h=Robolectric.buildActivity(Activity.class).setup()){
             Activity a=h.get();
             Button anchor=Ui.button(a,"排序");a.setContentView(anchor);
-            PopupWindow p=DisplayOptions.show(a,anchor,scope,()->{});
+            int[] reloads={0};
+            PopupWindow p=DisplayOptions.show(a,anchor,scope,()->reloads[0]++);
             settle();
-            TextView custom=item(p.getContentView(),"自定义排序");
+            View root=p.getContentView();
+            RadioButton custom=choice(root,"自定义排序",false);
             assertTrue(custom.isEnabled());
             custom.performClick();
-            assertTrue(custom.isSelected());
-            assertFalse(item(p.getContentView(),"升序").isShown());
+            choice(root,"自定义排序",true).performClick();
+            assertEquals(1,reloads[0]);
+            assertTrue(p.isShowing());
+            for(String label:List.of("排列方向","升序","降序","显示分组"))
+                assertFalse(label,item(root,label).isShown());
+            assertTrue(item(root,"仅在当前界面生效").isShown());
             assertEquals("custom",new MediaSort(a,scope).sort());
+            item(root,"修改时间").performClick();
+            assertTrue(item(root,"显示分组").isShown());
+            assertTrue(item(root,"升序").isShown());
+            assertEquals(2,reloads[0]);
             p.dismiss();
         }
     }
@@ -233,7 +277,10 @@ public class Controls114Test {
             PopupWindow p=DisplayOptions.show(a,anchor,scope,displayed,()->reloads[0]++);
             settle();
             View root=p.getContentView();
-            assertTrue(item(root,"文件名").isSelected());
+            String shared=prefs.getString("sort",null);
+            choice(root,"文件名",true).performClick();
+            assertArrayEquals(new int[]{0,0},reloads);
+            assertEquals(shared,prefs.getString("sort",null));
             assertNull(ActivitySmokeTest.text(root,"保留缩略图原始比例"));
             item(root,"降序").performClick();
             assertArrayEquals(new int[]{1,0},reloads);
@@ -346,14 +393,22 @@ public class Controls114Test {
             Activity a=h.get();Ui.prepare(a);
             Button anchor=Ui.button(a,"排序");a.setContentView(anchor);
             prefs.edit().putString("albumSort","modified").commit();
+            int[] reloads={0};
             var popup=ToolbarChoices.sort(a,anchor,"album",new String[]{"name","created","count"},
-                    new String[]{"名称","创建时间","媒体数量"},true,()->{});
-            assertTrue(item(popup.getContentView(),"创建时间").isSelected());
+                    new String[]{"名称","创建时间","媒体数量"},true,()->reloads[0]++);
+            choice(popup.getContentView(),"创建时间",true).performClick();
+            assertEquals(0,reloads[0]);
             draw(popup.getContentView(),"05-album",popup.getWidth(),580);
             TextView count=item(popup.getContentView(),"媒体数量");
             assertTrue(count.getWidth()<popup.getWidth()/2);
             assertEquals(item(popup.getContentView(),"名称").getTop(),count.getTop());
-            popup.dismiss();
+            count.performClick();
+            choice(popup.getContentView(),"媒体数量",true).performClick();
+            assertEquals(1,reloads[0]);
+            assertTrue(popup.isShowing());
+            choice(popup.getContentView(),"升序",true).performClick();
+            assertEquals(2,reloads[0]);
+            assertFalse(popup.isShowing());
             int[] events={0};
             AlertDialog dialog=new GalleryDialogBuilder(a,true).setTitle("移入回收站")
                     .setMessage("将移动 3 张图片及其标注文件，可从回收站恢复。")
