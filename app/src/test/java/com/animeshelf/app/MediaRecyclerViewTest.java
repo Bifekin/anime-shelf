@@ -507,6 +507,67 @@ public class MediaRecyclerViewTest {
     }
 
     @Test @Config(qualifiers="w360dp-h720dp-mdpi")
+    public void galleryPinchFollowsFocusWithoutOverwritingColumnsOrSelection() {
+        var c = RuntimeEnvironment.getApplication();
+        c.getSharedPreferences("display", 0).edit().clear().apply();
+        new MediaPresentation(MediaRecyclerView.LAYOUT_JUSTIFIED, 5, false, true, 2, true).save(c);
+        var grid = new MediaRecyclerView(c);
+        var query = new LibraryQuery();
+        query.grouping = "none";
+        grid.configure(query);
+        var bridge = new MediaAdapter(c);
+        List<Models.MediaItem> items = sampleItems(90);
+        for (int i = 0; i < items.size(); i++) {
+            var m = items.get(i);
+            m.offline = true;
+            m.width = i % 3 == 0 ? 160 : 90;
+            m.height = 120;
+        }
+        bridge.setItems(items);
+        grid.setMediaAdapter(bridge);
+        grid.setItemAnimator(null);
+        GalleryInteractionTest.layout(grid, 360, 640);
+        grid.scrollToMedia(40, false, false);
+        GalleryInteractionTest.layout(grid, 360, 640);
+        int focus = grid.mediaPositionAt(267, 270);
+        assertTrue(focus >= 40);
+        long id = items.get(focus).id;
+        bridge.setSelectionMode(true);
+        bridge.toggle(id);
+        GalleryInteractionTest.layout(grid, 360, 640);
+        var list = grid.recyclerAdapter().getCurrentList();
+        long down = android.os.SystemClock.uptimeMillis();
+        spread(grid, down, MotionEvent.ACTION_DOWN, 0, 24);
+        spread(grid, down, MotionEvent.ACTION_POINTER_DOWN | 1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT, 10, 24);
+        spread(grid, down, MotionEvent.ACTION_MOVE, 20, 92);
+        spread(grid, down, MotionEvent.ACTION_MOVE, 30, 126);
+        spread(grid, down, MotionEvent.ACTION_CANCEL, 40, 126);
+        GalleryInteractionTest.layout(grid, 360, 640);
+        assertEquals(208, MediaPresentation.galleryHeightDp(c));
+        assertSame(list, grid.recyclerAdapter().getCurrentList());
+        View focused = grid.findViewWithTag(id);
+        assertNotNull(focused);
+        assertTrue(focused.getTop() <= 270 && focused.getBottom() >= 270);
+        assertEquals(Set.of(id), bridge.getSelected());
+        assertEquals(5, MediaPresentation.read(c).columns());
+        assertTrue(grid.estimatedColumns() <= 2);
+        assertTrue(grid.gridLayoutManager().getColumnCountForAccessibility(null,null) < 8);
+        for (int i = 0; i < 30; i++) {
+            grid.stepPinchColumns(i % 2 == 0 ? 6 : 4);
+            GalleryInteractionTest.layout(grid, 360, 640);
+            assertSame(list, grid.recyclerAdapter().getCurrentList());
+        }
+        long anchor = grid.scrollAnchor()[0];
+        new MediaPresentation("grid", 5, false, true, 2, true).save(c);
+        grid.refreshPresentation();
+        GalleryInteractionTest.layout(grid, 360, 640);
+        assertFalse(grid.isJustified());
+        assertEquals(5, grid.gridLayoutManager().getSpanCount());
+        assertNotNull(grid.findViewWithTag(anchor));
+        assertEquals(Set.of(id), bridge.getSelected());
+    }
+
+    @Test @Config(qualifiers="w360dp-h720dp-mdpi")
     public void fixedTabletColumnsSurviveNarrowWindowAndLocalPickerPinch() {
         Context context = RuntimeEnvironment.getApplication();
         MediaPresentation.saveColumns(context, 9);

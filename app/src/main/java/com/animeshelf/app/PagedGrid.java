@@ -377,7 +377,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
                     int visible=first>=0&&last>=first?(last-first+1):0;
                     if(visible>0&&!closed&&initialized&&!fastScroll.dragging()&&!busy&&pendingSeek<0){
                         int count=grid.recyclerAdapter().getItemCount();
-                        int threshold=Math.max(36,grid.mediaColumns()*16);
+                        int threshold=adjacentThreshold();
                         if(first<threshold&&windowStart>0)requestAdjacent(true);
                         else if(first+visible>=count-threshold&&windowEnd<total)requestAdjacent(false);
                     }
@@ -393,6 +393,12 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         grid.addOnScrollListener(scrollListener);
     }
 
+    private int adjacentThreshold(){
+        if(!grid.isJustified())return Math.max(36,grid.mediaColumns()*16);
+        // Keep roughly a screen and two rows in reserve, without overlapping both page edges.
+        return Math.max(24,Math.min(PAGE/2,grid.estimatedScreenItems()+2*grid.estimatedColumns()));
+    }
+
     void onMediaScroll(int first,int visible,int count){
         onMediaScroll(first,visible,count,true);
     }
@@ -404,8 +410,9 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         lastScrollFirst=first;
         if(visible==0||closed||!initialized||fastScroll.dragging())return;
         if(direction!=0&&pendingSeek<0&&adapter.getCount()>0){
-            int cols=Math.max(1,grid.mediaColumns());
-            int lookahead=cols*PerformanceBudget.prefetchRows();
+            int lookahead=grid.estimatedColumns()*PerformanceBudget.prefetchRows();
+            // The loader takes at most 18 items from start. Keep the nearest items in reverse too.
+            if(grid.isJustified())lookahead=Math.min(18,lookahead);
             int start,end;
             if(direction>0){
                 int lastVisible=grid.lastMediaPosition();
@@ -418,11 +425,11 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
             if(start<end&&(start!=lastPrefetchStart||end!=lastPrefetchEnd)){
                 lastPrefetchStart=start;
                 lastPrefetchEnd=end;
-                ThumbnailLoader.get(activity).prefetchRange(adapter.getItems(),start,end,MediaAdapter.thumbBucket(grid.mediaSide()));
+                ThumbnailLoader.get(activity).prefetchRange(adapter.getItems(),start,end,MediaAdapter.thumbBucket(grid.thumbnailSide()));
             }
         }
         if(busy||pendingSeek>=0||grid.isSmoothScrolling())return;
-        int threshold=Math.max(36,grid.mediaColumns()*16);
+        int threshold=adjacentThreshold();
         if(first<threshold&&windowStart>0)requestAdjacent(true);
         else if(first+visible>=count-threshold&&windowEnd<total)requestAdjacent(false);
     }
@@ -984,7 +991,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         busy=true;initialized=false;
         pendingQuery=spec;
         pendingPosition=position;
-        int previewSize=live?Math.max(48,Math.min(96,grid.mediaColumns()*18)):PAGE;
+        int previewSize=live?Math.max(48,Math.min(96,grid.estimatedColumns()*18)):PAGE;
         boolean lead=allowPreview&&live&&position==null&&firstSearchPage!=null;
         Runnable resume=lead&&deferSearchIndex!=null?()->{
                     if(current(token))reload(spec,null,interruptRetries,false);
@@ -1580,7 +1587,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         int lastMedia=grid.lastMediaPosition();
         if(lastMedia>=0){
             // The user can reverse direction while the adjacent page is loading.
-            int threshold=Math.max(36,grid.mediaColumns()*16);
+            int threshold=adjacentThreshold();
             if(before?grid.firstMediaPosition()>=threshold:lastMedia+1<adapter.getCount()-threshold)return;
         }
         int oldSize=baseWindow.size();
@@ -1686,7 +1693,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     private void smoothMoveTo(int target,int from){
         if(adapter.getCount()==0)return;
         int localTarget=localPosition(target);
-        int runway=Math.max(grid.mediaColumns()*5,12);
+        int runway=Math.min(PAGE/3,Math.max(grid.estimatedColumns()*5,12));
         int localRunway=from>=0&&from<target
                 ?Math.max(0,localTarget-runway)
                 :Math.min(adapter.getCount()-1,localTarget+runway);

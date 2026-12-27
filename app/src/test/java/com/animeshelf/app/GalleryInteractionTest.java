@@ -99,6 +99,61 @@ public class GalleryInteractionTest {
             }
         }
     }
+    @Test @Config(sdk=34,qualifiers="w400dp-h850dp-mdpi")
+    public void justifiedPagingAndSeekingKeepTheVisibleWindow()throws Exception{
+        new ActivitySmokeTest().setup();
+        try(var host=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=host.get();
+            new MediaPresentation(MediaRecyclerView.LAYOUT_JUSTIFIED,1,false,false,2,false).save(activity);
+            AppDatabase.get(activity).getWritableDatabase().execSQL(
+                    "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<100000)"
+                    +" INSERT INTO media(uri,name,date_modified,width,height)"
+                    +" SELECT 'content://mixed/'||n,'image'||n,n,"
+                    +" CASE n%5 WHEN 0 THEN 180 WHEN 1 THEN 640 WHEN 2 THEN 320 WHEN 3 THEN 0 ELSE 256 END,320 FROM seq");
+            var grid=new MediaRecyclerView(activity);
+            var data=new MediaAdapter(activity);
+            grid.setMediaAdapter(data);
+            grid.setItemAnimator(null);
+            activity.setContentView(grid,new ViewGroup.LayoutParams(360,720));
+            host.visible();
+            try(var pager=new PagedGrid(activity,grid,data,count->{})){
+                var query=new LibraryQuery();
+                query.sort="modified";
+                query.grouping="none";
+                var fixture=new MediaBrowseTest();
+                pager.load(query);
+                fixture.drain(pager);
+                layout(grid,360,720);
+                assertTrue(grid.isJustified());
+                assertEquals(100000,pager.total);
+                assertTrue(data.getCount()<=240);
+                for(int target:new int[]{99999,50000,0}){
+                    pager.seek(target);
+                    fixture.drain(pager);
+                    layout(grid,360,720);
+                    assertTrue(pager.firstVisibleIndex()<=target);
+                    assertTrue(pager.absolutePosition(grid.lastMediaPosition())>=target);
+                    if(target==99999)assertEquals(1f,pager.scrollFraction(),.001f);
+                    assertTrue(data.getCount()<=960);
+                }
+                for(boolean before:new boolean[]{false,false,false,false,true,true}){
+                    int start=pager.absolutePosition(0),end=pager.absolutePosition(data.getCount()-1);
+                    grid.setSelectionFromTop(before?8:grid.recyclerAdapter().getItemCount()-2,0);
+                    layout(grid,360,720);
+                    long at=pager.firstVisibleIndex();
+                    pager.onMediaScroll(grid.firstVisibleAdapterPosition(),grid.getChildCount(),
+                            grid.recyclerAdapter().getItemCount(),false);
+                    fixture.drain(pager);
+                    layout(grid,360,720);
+                    if(before)assertTrue(pager.absolutePosition(0)<start);
+                    else assertTrue(pager.absolutePosition(data.getCount()-1)>end);
+                    assertTrue(data.getCount()<=960);
+                    assertTrue(pager.firstVisibleIndex()<=at&&pager.absolutePosition(grid.lastMediaPosition())>=at);
+                }
+            }
+        }
+    }
+
     @Test public void sequentialPagingBoundsLoadedRowsAndKeepsTheRangeAnchorAcrossEvictions()throws Exception{
         new ActivitySmokeTest().setup();
         try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){

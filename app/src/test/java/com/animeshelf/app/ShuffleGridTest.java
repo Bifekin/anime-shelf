@@ -360,6 +360,43 @@ public class ShuffleGridTest {
         ShufflePanelTest.draw(a.findViewById(android.R.id.content),name,360,800);
     }
 
+    @Test public void justifiedDensityAndSeekingReuseTheDraw()throws Exception{
+        for(int i=1;i<=180;i++)make(i,false);
+        f.db.getWritableDatabase().execSQL("UPDATE media SET width=CASE id%3 WHEN 0 THEN 320 WHEN 1 THEN 128 ELSE 256 END,height=240");
+        new MediaPresentation(com.animeshelf.app.grid.MediaRecyclerView.LAYOUT_JUSTIFIED,6,false,false,2,false).save(f.context);
+        try(var host=grid(false)){
+            var a=host.get();
+            var pager=a.controller.pager;
+            var order=a.controller.session.round.order();
+            assertEquals(1,pager.windowAlignment());
+            assertTrue(pager.grid.isJustified());
+            assertTrue(pager.loadedItems()<pager.totalItems());
+            for(int at:new int[]{179,0,135,15,95}){
+                pager.seek(at);
+                steady(a);
+                assertSame(order,a.controller.session.round.order());
+                assertTrue(pager.loadedItems()<=ShuffleGridWindow.LIMIT);
+                assertTrue("target="+at+", first="+pager.firstVisibleIndex()+", last="+pager.lastVisible(),
+                        pager.firstVisibleIndex()<=at&&at<=pager.lastVisible());
+                assertEquals(order.gridId(at),pager.adapter.getItem(pager.page.local(at)).id);
+            }
+            for(int height:new int[]{100,280,148}){
+                MediaPresentation.saveGalleryHeight(a,height);
+                pager.refresh(false);
+                steady(a);
+                assertSame(order,a.controller.session.round.order());
+                assertEquals(6,MediaPresentation.read(a).columns());
+                assertEquals(1,pager.windowAlignment());
+                assertTrue(pager.screen()>=8&&pager.screen()<=128);
+            }
+            new MediaPresentation("grid",6,false,false,2,false).save(a);
+            pager.refresh(false);
+            steady(a);
+            assertEquals(6,pager.windowAlignment());
+            assertSame(order,a.controller.session.round.order());
+        }
+    }
+
     @Test public void restoreFirstRowThenFollowTheDisplayedImageAcrossPageBoundaries()throws Exception{
         for(int i=1;i<=360;i++)make(i,false);
         try(var host=grid(false)){

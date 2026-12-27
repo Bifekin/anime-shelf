@@ -233,6 +233,18 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     private boolean showShortPaths;
     private String layoutMode = MediaRecyclerView.LAYOUT_GRID;
     private int cellSide = 320;
+    private JustifiedRows gallery;
+
+    void setGallery(JustifiedRows next) {
+        if (gallery == next) return;
+        gallery = next;
+        if (gallery != null) gallery.replace(Collections.emptyList(), entries);
+        if (!entries.isEmpty()) notifyItemRangeChanged(0, entries.size(), PAYLOAD_DISPLAY);
+    }
+
+    private void updateRows(List<Entry> old, List<Entry> updated) {
+        if (gallery != null) gallery.replace(old, updated);
+    }
     private boolean lastSubmitFastPath;
     private IntConsumer onMediaClick;
     private IntConsumer onMediaLongClick;
@@ -368,12 +380,14 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             return;
         }
         if (old.isEmpty()) {
+            updateRows(old, updated);
             lastSubmitFastPath = true;
             this.entries = updated;
             notifyItemRangeInserted(0, updated.size());
             return;
         }
         if (updated.isEmpty()) {
+            updateRows(old, updated);
             lastSubmitFastPath = true;
             int oldSize = old.size();
             this.entries = updated;
@@ -386,8 +400,11 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         }
         lastSubmitFastPath = false;
         DiffUtil.DiffResult diff = DiffUtil.calculateDiff(new EntryDiffCallback(old, updated), true);
+        updateRows(old, updated);
         this.entries = updated;
         diff.dispatchUpdatesTo(this);
+        // Moved neighbours can have new geometry even if their own metadata is unchanged.
+        if (gallery != null) notifyItemRangeChanged(0, updated.size(), PAYLOAD_DISPLAY);
     }
 
     /**
@@ -415,7 +432,9 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
                 return false;
             }
         }
+        int from = gallery != null && newSize > oldSize ? gallery.append(updated) : oldSize;
         this.entries = updated;
+        if (from < oldSize) notifyItemRangeChanged(from, oldSize - from, PAYLOAD_DISPLAY);
         if (changedHeaders != null) {
             for (int pos : changedHeaders) {
                 notifyItemChanged(pos);
@@ -470,6 +489,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
                 if(entry.isPrefix()||(entry.header?oldHeaders.contains(entry.key):oldMedia.contains(entry.media.id)))return false;
             }
         }
+        updateRows(old,updated);
         entries=updated;
         if(keepHeader){
             if(oldHeader>0)notifyItemRangeRemoved(0,oldHeader);
@@ -478,6 +498,15 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         }else notifyItemRangeRemoved(0,oldStart);
         if(tail<updated.size())notifyItemRangeInserted(tail,updated.size()-tail);
 
+        if (gallery != null) {
+            // All retained positions shifted. Also refresh the two boundary rows if they changed.
+            if (overlap > 0) notifyItemRangeChanged(newStart, overlap, PAYLOAD_DISPLAY);
+            for (int i = newStart; i < tail; i++) {
+                Entry e = updated.get(i);
+                if (e.header && !areEntriesSameContent(old.get(oldStart + i - newStart), e)) notifyItemChanged(i);
+            }
+            return true;
+        }
         int pos=newStart;
         while(pos<tail){
             Object payload=slidePayload(old.get(oldStart+pos-newStart),updated.get(pos));
@@ -503,7 +532,6 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         int clamped = Math.max(1, sidePx);
         if (this.cellSide != clamped) {
             this.cellSide = clamped;
-            updateCaption();
             if (!entries.isEmpty()) {
                 notifyItemRangeChanged(0, entries.size(), PAYLOAD_DISPLAY);
             }
@@ -567,7 +595,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
 
     private void updateCaption() {
         caption = legacyNames || (captionFields == 0 && !showShortPaths)
-                ? null : new MediaCaption(context, cellSide, captionFields, showShortPaths);
+                ? null : new MediaCaption(context, captionFields, showShortPaths);
     }
 
     public void setListeners(IntConsumer onClick, IntConsumer onLongClick) {
@@ -805,7 +833,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
                         return;
                     }
                 }
-                if (displayChanged) bindDisplayChrome(mh, e);
+                if (displayChanged) bindDisplayChrome(mh, e, position);
                 else if (badgesChanged) bindBadges(mh, e);
                 if (selectionChanged || displayChanged) mh.bindSelection(selectionMode && selected.contains(e.media.id));
                 return;
@@ -872,7 +900,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         mh.itemView.setContentDescription(original?mh.originalBadge.getText()+" · "+item.name:item.name);
         ThumbnailPress.reset(mh.image);
         mh.image.setAlpha(1f);
-        bindDisplayChrome(mh, e);
+        bindDisplayChrome(mh, e, position);
         if (item.offline) {
             if (mh.image instanceof MediaAdapter.FadeImageView) {
                 ((MediaAdapter.FadeImageView) mh.image).prepareForBind(false);
@@ -880,7 +908,8 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
             loader.cancel(mh.image);
             mh.image.setImageDrawable(new ColorDrawable(mh.itemView.getContext().getColor(R.color.media_offline)));
         } else {
-            loader.load(item, mh.image, MediaAdapter.thumbBucket(cellSide));
+            int side = gallery == null ? cellSide : Math.max(gallery.itemWidth(position), gallery.itemHeight(position));
+            loader.load(item, mh.image, MediaAdapter.thumbBucket(side));
         }
         mh.bindSelection(selectionMode && selected.contains(item.id));
     }
@@ -909,19 +938,24 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         super.onViewRecycled(holder);
     }
 
-    private void bindDisplayChrome(MediaHolder mh, Entry entry) {
+    private void bindDisplayChrome(MediaHolder mh, Entry entry, int position) {
         Models.MediaItem item=entry.media;
-        int targetHeight = cellHeightFor(item, cellSide, layoutMode);
+        int width = gallery == null ? cellSide : gallery.itemWidth(position);
+        int targetHeight = gallery == null ? cellHeightFor(item, cellSide, layoutMode) : gallery.itemHeight(position);
+        mh.badgeSide = gallery == null ? cellSide : Math.min(width, targetHeight);
         ViewGroup.LayoutParams lp = mh.itemView.getLayoutParams();
-        if (!(lp instanceof RecyclerView.LayoutParams) || lp.height != targetHeight) {
+        if (!(lp instanceof RecyclerView.LayoutParams)) {
             mh.itemView.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, targetHeight));
+        } else if (lp.height != targetHeight) {
+            lp.height = targetHeight;
+            mh.itemView.setLayoutParams(lp);
         }
-        boolean naturalAspect = fitCenter || MediaRecyclerView.LAYOUT_WATERFALL.equals(layoutMode);
+        boolean naturalAspect = gallery != null || fitCenter || MediaRecyclerView.LAYOUT_WATERFALL.equals(layoutMode);
         ImageView.ScaleType targetScale = naturalAspect ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP;
         if (mh.image.getScaleType() != targetScale) mh.image.setScaleType(targetScale);
         int inset = 0;
         if (caption != null) {
-            inset = caption.bind(mh.filename, item, targetHeight);
+            inset = caption.bind(mh.filename, item, targetHeight, width);
         } else if (legacyNames && (captionFields != 0 || showShortPaths)) {
             if (mh.filename.getTag(R.id.mediaFilename) != null) MediaCaption.clear(mh.filename, true);
             String text = showShortPaths ? MediaAdapter.shortPath(item) : item.name;
@@ -945,7 +979,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
     private void bindBadges(MediaHolder holder, Entry entry) {
         Models.MediaItem item=entry.media;
         boolean stars = !legacyNames || (captionFields == 0 && !showShortPaths);
-        ThumbnailDecorations.bind(holder.itemView, item, cellSide, stars, true, badgeMask);
+        ThumbnailDecorations.bind(holder.itemView, item, holder.badgeSide, stars, true, badgeMask);
         boolean highlight = highlightMemberStacks && item.stackId > 0 && entry.expandedStackId == 0;
         long outlineId = entry.expandedStackId > 0 && showInlineStackOutline
                 ? entry.expandedStackId : highlight ? item.stackId : 0;
@@ -965,7 +999,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         hit.setVisibility(View.VISIBLE);
         String label = primary ? "★" : member ? "⧉" : entry.expandedStackCover ? "−" : "⧉ " + item.stackVisibleCount;
         int memberColor = member ? 0xff000000 | holder.boundStackOutlineColor : 0;
-        ThumbnailDecorations.bindStackBadge(holder.stackBadge, cellSide, label, primary,
+        ThumbnailDecorations.bindStackBadge(holder.stackBadge, holder.badgeSide, label, primary,
                 entry.expandedStackCover, memberColor, (badgeMask & MediaOverlay.STACK) != 0);
         hit.setContentDescription(!expandable?null:entry.expandedStackCover?"收起版本组"
                 :"展开 "+item.stackVisibleCount+" 个可见版本"+(onStackOpen!=null?"，长按打开组视图":""));
@@ -1003,6 +1037,7 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         final View rating;
         MediaRecyclerAdapter owner;
         int boundMediaIndex = -1;
+        int badgeSide;
 
         FrameLayout stackBadgeHit;
         TextView stackBadge;

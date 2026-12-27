@@ -9,6 +9,9 @@ public record MediaPresentation(String layout, int columns, boolean automatic,
                                 boolean fit, int gapDp, boolean filenames) {
     static final String FIXED = "mediaColumnsFixed";
     static final String GAP = "mediaGapDp";
+    static final String GALLERY_HEIGHT = "mediaGalleryHeightDp";
+    static final int DEFAULT_GALLERY_HEIGHT_DP = 148;
+    private static final int[] GALLERY_HEIGHTS = {100, DEFAULT_GALLERY_HEIGHT_DP, 208, 280};
     static final MediaPresentation DEFAULT = new MediaPresentation(
             MediaRecyclerView.LAYOUT_GRID, 3, true, false, 2, false);
 
@@ -19,7 +22,8 @@ public record MediaPresentation(String layout, int columns, boolean automatic,
         catch (ClassCastException badValue) { mode = DEFAULT.layout; }
         int gap = number(p, GAP, MediaRecyclerView.LAYOUT_BORDERLESS.equals(mode) ? 0 : 2);
         if (gap != 0 && gap != 2 && gap != 4) gap = 2;
-        String layout = MediaRecyclerView.LAYOUT_WATERFALL.equals(mode) ? mode : DEFAULT.layout;
+        String layout = MediaRecyclerView.LAYOUT_WATERFALL.equals(mode)
+                || MediaRecyclerView.LAYOUT_JUSTIFIED.equals(mode) ? mode : DEFAULT.layout;
         int count = number(p, "columns", 3);
         boolean fixed = flag(p, FIXED, count == 1);
         if (count < 1 || count > (fixed && p.contains(FIXED) ? 12 : 6)) {
@@ -67,6 +71,30 @@ public record MediaPresentation(String layout, int columns, boolean automatic,
     /** Small dedicated grids do not inherit single-column or extra-wide browsing modes. */
     public static int compactColumns(Context context) {
         return Math.min(6, Math.max(2, read(context).columns));
+    }
+
+    /** Gallery density is independent of the user's fixed or automatic grid column setting. */
+    public static int galleryHeightDp(Context context) {
+        int value = number(context.getSharedPreferences("display", 0), GALLERY_HEIGHT, DEFAULT_GALLERY_HEIGHT_DP);
+        return GALLERY_HEIGHTS[galleryHeightIndex(value)];
+    }
+
+    public static void saveGalleryHeight(Context context, int dp) {
+        context.getSharedPreferences("display", 0).edit()
+                .putInt(GALLERY_HEIGHT, GALLERY_HEIGHTS[galleryHeightIndex(dp)]).apply();
+    }
+
+    static int galleryHeightIndex(int dp) {
+        for (int i = 0; i < GALLERY_HEIGHTS.length; i++) if (dp == GALLERY_HEIGHTS[i]) return i;
+        return 1;
+    }
+
+    static int galleryHeightAt(int index) {
+        return GALLERY_HEIGHTS[Math.max(0, Math.min(index, GALLERY_HEIGHTS.length - 1))];
+    }
+
+    public static int stepGalleryHeight(int currentDp, int direction) {
+        return galleryHeightAt(galleryHeightIndex(currentDp) + Integer.signum(direction));
     }
 
     public static void saveColumns(Context context, int fixed) {

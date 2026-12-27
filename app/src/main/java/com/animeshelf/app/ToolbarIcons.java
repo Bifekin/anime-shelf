@@ -142,6 +142,11 @@ public final class ToolbarIcons {
             else if("copy".equals(type)){canvas.drawRoundRect(8,7,21,21,2,2,p);Path back=new Path();back.moveTo(16,4);back.lineTo(16,2);back.lineTo(3,2);back.lineTo(3,16);back.lineTo(5,16);canvas.drawPath(back,p);}
             else if("edit".equals(type)){Path path=new Path();path.moveTo(4,16);path.lineTo(16,4);path.lineTo(20,8);path.lineTo(8,20);path.lineTo(3,21);path.close();canvas.drawPath(path,p);canvas.drawLine(13,7,17,11,p);}
             else if("sort".equals(type)){canvas.drawLine(3,6,21,6,p);canvas.drawLine(3,12,16,12,p);canvas.drawLine(3,18,10,18,p);}
+            else if("justifiedGrid".equals(type)){
+                p.setStyle(Paint.Style.FILL);
+                canvas.drawRect(2,4,14,11,p);canvas.drawRect(16,4,22,11,p);
+                canvas.drawRect(2,13,8,20,p);canvas.drawRect(10,13,22,20,p);
+            }
             else if("aspectGrid".equals(type)){
                 p.setStyle(Paint.Style.FILL);
                 canvas.drawRect(3,3,10,8,p);canvas.drawRect(13,3,20,8,p);

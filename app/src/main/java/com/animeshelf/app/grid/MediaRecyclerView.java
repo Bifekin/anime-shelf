@@ -18,6 +18,7 @@ import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.view.ViewGroup;
 import androidx.annotation.NonNull;
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.LinearSmoothScroller;
 import androidx.recyclerview.widget.RecyclerView;
@@ -50,6 +51,7 @@ import java.util.function.Supplier;
  */
 public final class MediaRecyclerView extends RecyclerView {
     public static final String LAYOUT_GRID = "grid";
+    public static final String LAYOUT_JUSTIFIED = "justified";
     public static final String LAYOUT_BORDERLESS = "borderless";
     public static final String LAYOUT_WATERFALL = "waterfall";
     private static final int LEGACY_MAX_COLUMNS = 6;
@@ -65,6 +67,7 @@ public final class MediaRecyclerView extends RecyclerView {
     }
 
     public static String normalizeLayoutMode(String mode) {
+        if (LAYOUT_JUSTIFIED.equals(mode)) return LAYOUT_JUSTIFIED;
         if (LAYOUT_BORDERLESS.equals(mode)) return LAYOUT_BORDERLESS;
         if (LAYOUT_WATERFALL.equals(mode)) return LAYOUT_WATERFALL;
         return LAYOUT_GRID;
@@ -118,11 +121,14 @@ public final class MediaRecyclerView extends RecyclerView {
     private MediaPresentation presentation;
     private boolean presentationEnabled = true;
     private boolean localColumns;
+    private boolean pendingPosition;
     private final ScaleGestureDetector pinchDetector;
 
     private MediaAdapter media;
     private long dataVersion = -1;
     private int columns = 3;
+    private JustifiedRows gallery;
+    private int galleryDp;
     private String layoutMode = LAYOUT_GRID;
     private int namePrefixChars = 1;
     private String grouping = "day";
@@ -208,7 +214,7 @@ public final class MediaRecyclerView extends RecyclerView {
         if (!readyForDetails()) return;
         // A pending layout will schedule another pass itself.
         if (isLayoutRequested() || hasPendingAdapterUpdates()) return;
-        if (PerformanceBudget.prefetchRows() == 0 || (columns >= 5 && computeCellSide() <= 320)) {
+        if (PerformanceBudget.prefetchRows() == 0 || (estimatedColumns() >= 5 && thumbnailSide() <= 320)) {
             pauseDetails(true);
             return;
         }
@@ -237,6 +243,7 @@ public final class MediaRecyclerView extends RecyclerView {
     }
 
     @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        pendingPosition = false;
         super.onLayout(changed, l, t, r, b);
         if (adaptiveThumbnails) scheduleDetails();
     }
@@ -299,8 +306,29 @@ public final class MediaRecyclerView extends RecyclerView {
         this.layoutMode = presentation.layout();
         this.recyclerAdapter = new MediaRecyclerAdapter(context);
         this.recyclerAdapter.setLayoutMode(this.layoutMode);
-        this.layoutManager = new GridLayoutManager(context, columns);
-        this.layoutManager.setSpanSizeLookup(recyclerAdapter.createSpanLookup(columns));
+        this.layoutManager = new GridLayoutManager(context, columns) {
+            @Override public boolean supportsPredictiveItemAnimations() {
+                // Gallery spans refer to the published window, never to the previous item positions.
+                return gallery == null && super.supportsPredictiveItemAnimations();
+            }
+
+            @Override public int getColumnCountForAccessibility(Recycler recycler, State state) {
+                return gallery != null ? gallery.widestRow() : super.getColumnCountForAccessibility(recycler,state);
+            }
+
+            @Override public void onInitializeAccessibilityNodeInfoForItem(Recycler recycler, State state,
+                    View child, AccessibilityNodeInfoCompat info) {
+                super.onInitializeAccessibilityNodeInfoForItem(recycler, state, child, info);
+                int pos = getPosition(child);
+                if (gallery == null || pos < 0 || pos >= recyclerAdapter.getItemCount()) return;
+                // The layout uses pixels as spans. Describe the real row and column to TalkBack.
+                boolean mediaTile = recyclerAdapter.getItem(pos).isMedia();
+                info.setCollectionItemInfo(AccessibilityNodeInfoCompat.CollectionItemInfoCompat.obtain(
+                        gallery.getSpanGroupIndex(pos, gallery.width), 1, pos - gallery.start(pos),
+                        mediaTile ? 1 : gallery.widestRow(), !mediaTile, child.isSelected()));
+            }
+        };
+        configureSpans();
         this.layoutManager.setRecycleChildrenOnDetach(true);
 
         setLayoutManager(layoutManager);
@@ -351,6 +379,13 @@ public final class MediaRecyclerView extends RecyclerView {
             public boolean onScale(@NonNull ScaleGestureDetector detector) {
                 pinchAccumulator *= detector.getScaleFactor();
                 pinchFocusY = detector.getFocusY();
+                if (gallery != null) {
+                    if (pinchAccumulator > 1.24f || pinchAccumulator < .80f) {
+                        stepGalleryDensity(pinchAccumulator > 1f ? 1 : -1);
+                        pinchAccumulator = 1f;
+                    }
+                    return true;
+                }
                 float enlarge = columns == 2 ? 1.48f : 1.24f;
                 if (pinchAccumulator > enlarge && columns > (presentationEnabled ? 1 : 2)) {
                     pinchAccumulator = 1f;
@@ -432,8 +467,55 @@ public final class MediaRecyclerView extends RecyclerView {
         recyclerAdapter.invalidatePrefixViews(prefixCount());
     }
 
+    /** Fixed grid preferences also drive category prefix rows, even in gallery mode. */
     public int mediaColumns() {
         return columns;
+    }
+
+    public boolean isJustified() { return gallery != null; }
+
+    public int estimatedColumns() {
+        if (gallery == null) return columns;
+        return Math.max(1, Math.min(32, Math.round((float) (gallery.width + gallery.gap)
+                / (gallery.target + gallery.gap))));
+    }
+
+    public int thumbnailSide() {
+        return gallery == null ? computeCellSide() : gallery.target;
+    }
+
+    public int estimatedScreenItems() {
+        int height = getHeight() > 0 ? getHeight() : getResources().getDisplayMetrics().heightPixels;
+        int viewport = Math.max(1, height - getPaddingTop() - getPaddingBottom());
+        if (gallery != null) {
+            int count = gallery.estimate(viewport);
+            if (count > 0) return count;
+        }
+        int stride = Math.max(1, thumbnailSide() + effectiveGapPx());
+        return estimatedColumns() * Math.max(1, (viewport + stride - 1) / stride);
+    }
+
+    private int availableWidth() {
+        int width = getWidth() > 0 ? getWidth() : getResources().getDisplayMetrics().widthPixels;
+        return Math.max(1, width - getPaddingLeft() - getPaddingRight());
+    }
+
+    private void configureSpans() {
+        boolean justified = LAYOUT_JUSTIFIED.equals(layoutMode);
+        galleryDp = justified ? MediaPresentation.galleryHeightDp(getContext()) : 0;
+        gallery = justified ? new JustifiedRows(availableWidth(), effectiveGapPx(),
+                Ui.dp(getContext(), galleryDp), Ui.dp(getContext(), 44)) : null;
+        recyclerAdapter.setGallery(gallery);
+        layoutManager.setSpanCount(justified ? gallery.width : columns);
+        layoutManager.setSpanSizeLookup(justified ? gallery : recyclerAdapter.createSpanLookup(columns));
+    }
+
+    private void stepGalleryDensity(int direction) {
+        int next = MediaPresentation.stepGalleryHeight(galleryDp, direction);
+        if (next == galleryDp) return;
+        MediaPresentation.saveGalleryHeight(getContext(), next);
+        triggerColumnHaptic();
+        applyGeometry(columns, layoutMode, gapPx, false);
     }
 
     public String layoutMode() {
@@ -490,10 +572,19 @@ public final class MediaRecyclerView extends RecyclerView {
     // A change of span never changes the sequence of headers, stack members or media.
     // Reuse the adapter window rather than rebuilding the entries and diffing the whole page.
     private void applyGeometry(int count, String layout, int gap, boolean resized) {
-        if (!resized && columns == count && layoutMode.equals(layout) && gapPx == gap) return;
+        boolean galleryChange = LAYOUT_JUSTIFIED.equals(layout) && (gallery == null
+                || galleryDp != MediaPresentation.galleryHeightDp(getContext())
+                || availableWidth() != gallery.width || gap != gallery.gap);
+        if (!resized && !galleryChange && columns == count && layoutMode.equals(layout) && gapPx == gap) return;
         pauseDetails(false);
-        long[] anchor = scrollAnchor();
-        int oldSide = recyclerAdapter.cellSide();
+        // A page seek can be issued between measurements. Do not replace its pending target
+        // with the old visible row while fitting a new width.
+        long[] anchor = resized && pendingPosition ? null : scrollAnchor();
+        int oldHeight = recyclerAdapter.cellSide();
+        int anchorPos = layoutManager.findFirstVisibleItemPosition();
+        if (gallery != null && anchorPos >= 0 && anchorPos < recyclerAdapter.getItemCount()) {
+            oldHeight = Math.max(1, gallery.itemHeight(anchorPos));
+        }
         int oldGap = effectiveGapPx();
         gapPx = gap;
         if (!layoutMode.equals(layout)) {
@@ -506,10 +597,9 @@ public final class MediaRecyclerView extends RecyclerView {
             setPadding(edge, getPaddingTop() == oldGap ? edge : getPaddingTop(),
                     edge, getPaddingBottom() == oldGap ? edge : getPaddingBottom());
         }
-        if (columns != count) {
+        if (columns != count || galleryChange || (gallery != null && !LAYOUT_JUSTIFIED.equals(layout))) {
             columns = count;
-            layoutManager.setSpanCount(columns);
-            layoutManager.setSpanSizeLookup(recyclerAdapter.createSpanLookup(columns));
+            configureSpans();
         }
         int side = computeCellSide();
         recyclerAdapter.setCellSide(side);
@@ -521,19 +611,27 @@ public final class MediaRecyclerView extends RecyclerView {
             for (int i = 0; i < items.size(); i++) {
                 var entry = items.get(i);
                 if (!entry.isMedia() || entry.media.id != pinchId) continue;
-                int height = MediaRecyclerAdapter.cellHeightFor(entry.media, side, layoutMode);
+                int height = gallery == null ? MediaRecyclerAdapter.cellHeightFor(entry.media, side, layoutMode)
+                        : gallery.itemHeight(i);
                 setSelectionFromTop(i, Math.round(pinchFocusY - getPaddingTop() - pinchFraction * height));
                 return;
             }
         }
-        if (anchor != null && anchor[0] != Long.MIN_VALUE && anchor[1] < 0 && side != oldSide) {
-            // A clipped one-column tile must remain visible even after switching to six columns.
-            anchor[1] = Math.max(1 - side, Math.round(anchor[1] * (float) side / oldSide));
+        if (anchor != null && anchor[0] != Long.MIN_VALUE && anchor[1] < 0) {
+            int height = gallery != null && anchorPos >= 0 && anchorPos < recyclerAdapter.getItemCount()
+                    ? gallery.itemHeight(anchorPos) : side;
+            if (height > 0 && height != oldHeight) {
+                anchor[1] = Math.max(1 - height, Math.round(anchor[1] * (float) height / oldHeight));
+            }
         }
         restoreAnchor(anchor);
     }
 
     public void stepPinchColumns(int next) {
+        if (gallery != null) {
+            stepGalleryDensity(Integer.compare(columns, next));
+            return;
+        }
         int clamped = Math.max(presentationEnabled ? 1 : 2, Math.min(maxColumns(), next));
         if (clamped == columns) return;
         if (presentationEnabled) {
@@ -760,6 +858,10 @@ public final class MediaRecyclerView extends RecyclerView {
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
         syncOptions();
+        if (gallery != null && getWidth() > 0 && gallery.width != availableWidth()) {
+            // A parent may change horizontal insets without changing the window width.
+            applyGeometry(columns, layoutMode, gapPx, true);
+        }
         super.onMeasure(widthSpec, heightSpec);
     }
 
@@ -802,7 +904,7 @@ public final class MediaRecyclerView extends RecyclerView {
                 col=0;
                 continue;
             }
-            if (col == 0 && e.mediaIndex >= minimum) return e.mediaIndex;
+            if ((gallery != null ? gallery.startsRow(i) : col == 0) && e.mediaIndex >= minimum) return e.mediaIndex;
             col = (col + 1) % Math.max(1, columns);
         }
         return minimum;
@@ -893,6 +995,7 @@ public final class MediaRecyclerView extends RecyclerView {
     public void setSelectionFromTop(int position, int offset) {
         if (position < 0 || position >= recyclerAdapter.getItemCount()) return;
         stopScroll();
+        pendingPosition = true;
         layoutManager.scrollToPositionWithOffset(position, offset);
     }
 
@@ -913,7 +1016,7 @@ public final class MediaRecyclerView extends RecyclerView {
                 col=0;
                 continue;
             }
-            if (col == 0) currentRowStart = e.mediaIndex;
+            if (gallery != null ? gallery.startsRow(i) : col == 0) currentRowStart = e.mediaIndex;
             if (e.mediaIndex <= position) {
                 targetAdapterPos = i;
                 rowStartMedia = currentRowStart;
@@ -926,7 +1029,8 @@ public final class MediaRecyclerView extends RecyclerView {
         if (end) {
             int viewport = (getHeight() > 0 ? getHeight() : getResources().getDisplayMetrics().heightPixels)
                     - getPaddingTop() - getPaddingBottom();
-            offset = Math.max(0, viewport - computeCellSide() - effectiveGapPx());
+            int height = gallery == null ? computeCellSide() : gallery.itemHeight(targetAdapterPos);
+            offset = Math.max(0, viewport - height - effectiveGapPx());
         }
         setSelectionFromTop(targetAdapterPos, offset);
         return rowStartMedia;
@@ -953,7 +1057,7 @@ public final class MediaRecyclerView extends RecyclerView {
                 col=0;
                 continue;
             }
-            if (col == 0) currentRowStartAdapter = i;
+            if (gallery != null ? gallery.startsRow(i) : col == 0) currentRowStartAdapter = i;
             if (e.media.id == mediaId) {
                 smoothScrollToAdapterRowTop(currentRowStartAdapter);
                 return true;
@@ -975,7 +1079,7 @@ public final class MediaRecyclerView extends RecyclerView {
                 col=0;
                 continue;
             }
-            if (col == 0) currentRowStartAdapter = i;
+            if (gallery != null ? gallery.startsRow(i) : col == 0) currentRowStartAdapter = i;
             if (e.mediaIndex <= mediaIndex) {
                 targetRowAdapter = currentRowStartAdapter;
             }
@@ -993,7 +1097,7 @@ public final class MediaRecyclerView extends RecyclerView {
         stopScroll();
         locatingSmoothScroll = true;
         int firstVisible = layoutManager.findFirstVisibleItemPosition();
-        int runwayItems = Math.max(columns * 5, 12);
+        int runwayItems = Math.max(estimatedColumns() * 5, 12);
         if (firstVisible >= 0 && Math.abs(targetRowAdapterPos - firstVisible) > runwayItems) {
             int runwayPos = targetRowAdapterPos > firstVisible
                     ? Math.max(0, targetRowAdapterPos - runwayItems)
@@ -1263,7 +1367,8 @@ public final class MediaRecyclerView extends RecyclerView {
             // PagedGrid owns directional lookahead while attached.
             if (pagedHost != null || dy == 0 || media == null || media.getCount() == 0) return;
             if (touchOverlay != null && touchOverlay.isDragging()) return;
-            int lookahead = Math.max(1, columns) * PerformanceBudget.prefetchRows();
+            int lookahead = estimatedColumns() * PerformanceBudget.prefetchRows();
+            if (gallery != null) lookahead = Math.min(18, lookahead);
             int start;
             int end;
             if (dy > 0) {
@@ -1277,7 +1382,7 @@ public final class MediaRecyclerView extends RecyclerView {
             if (start < end && (start != lastPrefetchStart || end != lastPrefetchEnd)) {
                 lastPrefetchStart = start;
                 lastPrefetchEnd = end;
-                loader.prefetchRange(media.getItems(), start, end, MediaAdapter.thumbBucket(computeCellSide()));
+                loader.prefetchRange(media.getItems(), start, end, MediaAdapter.thumbBucket(thumbnailSide()));
             }
         }
     }
@@ -1292,6 +1397,12 @@ public final class MediaRecyclerView extends RecyclerView {
             int type = recyclerAdapter.getItemViewType(pos);
             if (type == MediaRecyclerAdapter.TYPE_HEADER || type == MediaRecyclerAdapter.TYPE_PREFIX) {
                 outRect.set(0, 0, 0, gap);
+                return;
+            }
+            if (gallery != null) {
+                int end = gallery.endInset(pos);
+                if (getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) outRect.set(end, 0, 0, gap);
+                else outRect.set(0, 0, end, gap);
                 return;
             }
             if (gap == 0) {

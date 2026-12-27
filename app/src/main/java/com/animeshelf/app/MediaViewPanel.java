@@ -22,7 +22,14 @@ final class MediaViewPanel {
     private final Runnable refresh;
     private final SearchStyle ui;
     private final AlertDialog dialog;
-    private final LinearLayout adaptation;
+    private final LinearLayout adaptation, columnSection, gallerySection;
+    private static final String[] LAYOUTS = {
+            MediaRecyclerView.LAYOUT_GRID, MediaRecyclerView.LAYOUT_WATERFALL, MediaRecyclerView.LAYOUT_JUSTIFIED
+    };
+    private static final String[] GRID_GAPS = {"无间距", "紧凑", "标准"};
+    private static final String[] GALLERY_GAPS = {"无间距", "2 dp", "4 dp"};
+    private int galleryHeight;
+    private SearchWrap galleryDensity;
     private final boolean split;
     private final SearchWrap layouts, counts, scaling, spacing;
     private record Field(int bit, String label) {}
@@ -61,6 +68,7 @@ final class MediaViewPanel {
         this.refresh = refresh;
         value = MediaPresentation.read(host);
         overlay = MediaOverlay.read(host);
+        galleryHeight = MediaPresentation.galleryHeightDp(host);
         ui = new SearchStyle(host);
         dialog = new AlertDialog.Builder(host).create();
         LinearLayout root = TagUi.column(host);
@@ -70,7 +78,8 @@ final class MediaViewPanel {
         TextView title = ui.text("更改视图", 17, ui.ink, true);
         title.setAccessibilityHeading(true);
         header.addView(title, Ui.lp(0, -2, 1));
-        reset = ui.action(header, "恢复默认", () -> apply(MediaPresentation.DEFAULT, MediaOverlay.DEFAULT));
+        reset = ui.action(header, "恢复默认", () -> apply(
+                MediaPresentation.DEFAULT, MediaOverlay.DEFAULT, MediaPresentation.DEFAULT_GALLERY_HEIGHT_DP));
         ActionStyle.secondary(reset);
         reset.setTextSize(13);
         ActionStyle.compactSize(reset, 0, 34);
@@ -95,17 +104,22 @@ final class MediaViewPanel {
         }
         root.addView(scroll, Ui.lp(-1, -2, 1));
 
-        layouts = choices(fields, "布局", new String[]{"网格", "原比例网格"}, i ->
-                apply(new MediaPresentation(i == 0 ? MediaRecyclerView.LAYOUT_GRID : MediaRecyclerView.LAYOUT_WATERFALL,
-                        value.columns(), value.automatic(), value.fit(), value.gapDp(), value.filenames())));
+        layouts = choices(fields, "布局", new String[]{"网格", "原比例网格", "等高画廊"}, i ->
+                apply(new MediaPresentation(LAYOUTS[i], value.columns(), value.automatic(), value.fit(),
+                        value.gapDp(), value.filenames())));
         layoutIcon(0, "grid");
         layoutIcon(1, "aspectGrid");
+        layoutIcon(2, "justifiedGrid");
+        columnSection = TagUi.column(host);
+        gallerySection = TagUi.column(host);
+        density.addView(columnSection);
+        density.addView(gallerySection);
         int max = MediaPresentation.maxColumns(host, width);
         String[] labels = new String[max + 1];
         labels[0] = "自动";
         for (int i = 1; i <= max; i++) labels[i] = Integer.toString(i);
         columnHint = ui.text("", 12, ui.muted, false);
-        counts = choices(density, "每行数量", labels, i ->
+        counts = choices(columnSection, "每行数量", labels, i ->
                 apply(new MediaPresentation(value.layout(), i == 0 ? 3 : i, i == 0, value.fit(),
                         value.gapDp(), value.filenames())), columnHint);
         adaptation = TagUi.column(host);
@@ -113,7 +127,7 @@ final class MediaViewPanel {
         scaling = choices(adaptation, "图片适配", new String[]{"裁切填充", "完整显示"}, i ->
                 apply(new MediaPresentation(value.layout(), value.columns(), value.automatic(), i == 1,
                         value.gapDp(), value.filenames())));
-        spacing = choices(density, "图片间距", new String[]{"无间距", "紧凑", "标准"}, i ->
+        spacing = choices(density, "图片间距", GRID_GAPS, i ->
                 apply(new MediaPresentation(value.layout(), value.columns(), value.automatic(), value.fit(),
                         i * 2, value.filenames())));
         clean = new CheckBox(host);
@@ -262,7 +276,8 @@ final class MediaViewPanel {
         icon.setBounds(0, 0, ui.dp(16), ui.dp(16));
         var button = (RadioButton) layouts.getChildAt(index);
         button.setCompoundDrawablesRelative(icon, null, null, null);
-        button.setCompoundDrawablePadding(ui.dp(5));
+        button.setCompoundDrawablePadding(ui.dp(split ? 4 : 5));
+        if (split) button.setPaddingRelative(ui.dp(6), button.getPaddingTop(), ui.dp(6), button.getPaddingBottom());
     }
 
     private void heading(LinearLayout parent, String label, TextView hint) {
@@ -305,16 +320,20 @@ final class MediaViewPanel {
     }
 
     private void apply(MediaPresentation next) {
-        apply(next, overlay);
+        apply(next, overlay, galleryHeight);
     }
 
     private void apply(MediaOverlay next) {
-        apply(value, next);
+        apply(value, next, galleryHeight);
     }
 
-    private void apply(MediaPresentation next, MediaOverlay details) {
+    private void apply(MediaPresentation next, MediaOverlay details, int height) {
         if (!dialog.isShowing() || host.isFinishing() || host.isDestroyed()) return;
-        if (value.equals(next) && overlay.equals(details)) return;
+        if (value.equals(next) && overlay.equals(details) && height == galleryHeight) return;
+        if (galleryHeight != height) {
+            MediaPresentation.saveGalleryHeight(host, height);
+            galleryHeight = height;
+        }
         if (!value.equals(next)) next.save(host);
         if (!overlay.equals(details)) details.save(host);
         // The filename flag is also consumed by legacy display settings and specialist screens.
@@ -334,15 +353,32 @@ final class MediaViewPanel {
 
     private void render() {
         boolean natural = MediaRecyclerView.LAYOUT_WATERFALL.equals(value.layout());
-        mark(layouts, natural ? 1 : 0);
+        boolean gallery = MediaRecyclerView.LAYOUT_JUSTIFIED.equals(value.layout());
+        mark(layouts, gallery ? 2 : natural ? 1 : 0);
+        columnSection.setVisibility(gallery ? View.GONE : View.VISIBLE);
+        gallerySection.setVisibility(gallery ? View.VISIBLE : View.GONE);
+        if (gallery) {
+            if (galleryDensity == null) {
+                galleryDensity = choices(gallerySection, "画廊密度", new String[]{"紧凑", "标准", "舒适", "大图"},
+                        i -> apply(value, overlay, MediaPresentation.galleryHeightAt(i)));
+            }
+            mark(galleryDensity, MediaPresentation.galleryHeightIndex(galleryHeight));
+        }
+        // In gallery mode "紧凑" and "标准" are density options. Show the actual gap instead.
+        String[] gaps = gallery ? GALLERY_GAPS : GRID_GAPS;
+        for (int i = 1; i < gaps.length; i++) {
+            RadioButton button = (RadioButton) spacing.getChildAt(i);
+            if (!gaps[i].contentEquals(button.getText())) button.setText(gaps[i]);
+        }
         mark(counts, value.automatic() ? 0 : value.columns());
         int actual = value.resolvedColumns(host, width);
         columnHint.setText(!value.automatic() && actual != value.columns()
                 ? "已设 " + value.columns() + " 列，当前 " + actual + " 列" : "当前 " + actual + " 列");
-        adaptation.setVisibility(natural ? View.GONE : View.VISIBLE);
+        adaptation.setVisibility(natural || gallery ? View.GONE : View.VISIBLE);
         mark(scaling, value.fit() ? 1 : 0);
         mark(spacing, value.gapDp() / 2);
         renderDetails();
-        reset.setEnabled(!value.equals(MediaPresentation.DEFAULT) || !overlay.equals(MediaOverlay.DEFAULT));
+        reset.setEnabled(!value.equals(MediaPresentation.DEFAULT) || !overlay.equals(MediaOverlay.DEFAULT)
+                || galleryHeight != MediaPresentation.DEFAULT_GALLERY_HEIGHT_DP);
     }
 }

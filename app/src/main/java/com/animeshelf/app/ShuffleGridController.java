@@ -466,7 +466,7 @@ final class ShuffleGridController {
         var before=session.round;
         var recent=draw?recentForDraw():null;
         boolean restore=draw&&scope==null&&before.order()==null;
-        int columns=pager.grid.mediaColumns();
+        int columns=pager.windowAlignment();
         int capacity=slide?pager.slideCapacity():pager.screen()*2;
         var overlap=slide?pager.page:null;
         var dirty=draw?Set.<Long>of():Set.copyOf(session.dirty);

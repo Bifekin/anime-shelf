@@ -71,7 +71,13 @@ final class ShuffleGridPager implements MediaFastScroll.Target {
         grid.postOnAnimation(fill);
     }
 
+    // A justified row has no global modulus. Keep its slice independent of saved grid columns.
+    int windowAlignment(){
+        return grid.isJustified()?1:grid.mediaColumns();
+    }
+
     int screen(){
+        if(grid.isJustified())return Math.min(128,Math.max(8,grid.estimatedScreenItems()+2*grid.estimatedColumns()));
         int cols=grid.mediaColumns();
         int height=grid.getHeight()>0?grid.getHeight():host.activity.getResources().getDisplayMetrics().heightPixels;
         int side=Math.max(1,grid.mediaSide());
@@ -92,10 +98,12 @@ final class ShuffleGridPager implements MediaFastScroll.Target {
             // A partially unreadable window can have fewer visible tiles than one
             // screen. Do not repeatedly ask for the exact same slice while idle.
             int capacity=slideCapacity();
-            int cols=grid.mediaColumns();
+            int cols=windowAlignment();
             int start=ShuffleGridWindow.start(visible.position(),capacity,page.layout.size,cols);
-            if(start!=page.start||Math.min(start+capacity+cols-1,page.layout.size)!=page.end)
-                host.slide(visible);
+            int end=Math.min(start+capacity+cols-1,page.layout.size);
+            // A new mix of aspect ratios can lower the estimate without exposing any new item.
+            if(grid.isJustified()&&start>=page.start&&end<=page.end)return;
+            if(start!=page.start||end!=page.end)host.slide(visible);
         }
     }
 

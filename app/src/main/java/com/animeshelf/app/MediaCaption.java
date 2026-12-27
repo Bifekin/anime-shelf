@@ -15,30 +15,33 @@ import static com.animeshelf.app.MediaOverlay.*;
 /** Text for the existing translucent bottom overlay. Never alters the media or grid measurements. */
 public final class MediaCaption {
     private static final String UNKNOWN = "—";
-    private final int fields, width, fontPx;
+    private final int fields, horizontalInset, normalFont, minFont;
+    private int width;
     private final boolean path;
     private final Calendar calendar;
     private final StringBuilder buffer = new StringBuilder(80);
     private int lines;
 
-    public MediaCaption(Context context, int side, int fields, boolean path) {
+    public MediaCaption(Context context, int fields, boolean path) {
         this.fields = fields;
         this.path = path;
         // Match item_media's 10sp and 2dp insets. Limit only the very smallest artwork.
-        width = Math.max(1, side - 2 * Ui.dp(context, 2) - Ui.dp(context, 6));
-        int normal = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10,
+        horizontalInset = 2 * Ui.dp(context, 2) + Ui.dp(context, 6);
+        normalFont = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10,
                 context.getResources().getDisplayMetrics()));
-        fontPx = Math.min(normal, Math.max(Ui.dp(context, 9), side / 5));
+        minFont = Ui.dp(context, 9);
         calendar = has(DATE) ? Calendar.getInstance() : null;
     }
 
     private boolean has(int field) { return (fields & field) != 0; }
 
     /** Return the actual overlay height, used only to keep stars above the text. */
-    public int bind(TextView label, Models.MediaItem item, int imageHeight) {
+    public int bind(TextView label, Models.MediaItem item, int imageHeight, int side) {
+        width = Math.max(1, side - horizontalInset);
+        int fontPx = Math.min(normalFont, Math.max(minFont, side / 5));
+        if (label.getTextSize() != fontPx) label.setTextSize(TypedValue.COMPLEX_UNIT_PX, fontPx);
         if (label.getTag(R.id.mediaFilename) != this) {
             label.setTag(R.id.mediaFilename, this);
-            label.setTextSize(TypedValue.COMPLEX_UNIT_PX, fontPx);
             label.setFallbackLineSpacing(false);
         }
         int lineHeight = Math.max(1, label.getLineHeight());

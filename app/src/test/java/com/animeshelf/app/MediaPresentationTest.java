@@ -59,6 +59,36 @@ public class MediaPresentationTest {
         assertEquals(6, MediaPresentation.compactColumns(context));
     }
 
+    @Test public void galleryStepsAreBoundedAndIndependentOfGridSettings() {
+        var gallery = new MediaPresentation("justified", 5, false, true, 4, true);
+        gallery.save(context);
+        assertEquals(gallery, MediaPresentation.read(context));
+        assertEquals(148, MediaPresentation.galleryHeightDp(context));
+        int[] targets = {100,148,208,280};
+        for (int i = 0; i < targets.length; i++) {
+            int current = targets[i];
+            MediaPresentation.saveGalleryHeight(context, current);
+            assertEquals(current, MediaPresentation.galleryHeightDp(context));
+            assertEquals(current, MediaPresentation.stepGalleryHeight(current, 0));
+            assertEquals(targets[Math.min(3, i + 1)], MediaPresentation.stepGalleryHeight(current, 1));
+            assertEquals(targets[Math.max(0, i - 1)], MediaPresentation.stepGalleryHeight(current, -1));
+            assertEquals(gallery, MediaPresentation.read(context));
+        }
+        MediaPresentation.saveColumns(context, 2);
+        assertEquals(280, MediaPresentation.galleryHeightDp(context));
+        assertEquals(2, MediaPresentation.compactColumns(context));
+    }
+
+    @Test public void invalidGalleryPreferencesUseStandardDensity() {
+        prefs.edit().putString(MediaPresentation.GALLERY_HEIGHT, "broken").commit();
+        assertEquals(148, MediaPresentation.galleryHeightDp(context));
+        prefs.edit().putInt(MediaPresentation.GALLERY_HEIGHT, 99).commit();
+        assertEquals(148, MediaPresentation.galleryHeightDp(context));
+        MediaPresentation.saveGalleryHeight(context, Integer.MAX_VALUE);
+        assertEquals(148, MediaPresentation.galleryHeightDp(context));
+        assertEquals(MediaPresentation.DEFAULT, MediaPresentation.read(context));
+    }
+
     @Test public void damagedPreferencesAndResetLeaveThemeAndSortIntact() {
         prefs.edit().putInt("layoutMode", 3).putString("fit","bad").putInt("columns", Integer.MAX_VALUE)
                 .putInt(MediaPresentation.GAP, -100).putString("showFilenames","bad")
@@ -79,11 +109,14 @@ public class MediaPresentationTest {
         LibraryBackup.export(context, old, false);
         var manual = new MediaPresentation("waterfall", 9, false, true, 4, false);
         manual.save(context);
+        MediaPresentation.saveGalleryHeight(context, 208);
         var current = Uri.fromFile(File.createTempFile("fixed-grid-", ".zip", context.getCacheDir()));
         LibraryBackup.export(context, current, false);
         LibraryBackup.restore(context, LibraryBackup.inspect(context, old));
         assertEquals(new MediaPresentation("grid", 4, true, false, 0, true), MediaPresentation.read(context));
+        assertEquals(148, MediaPresentation.galleryHeightDp(context));
         LibraryBackup.restore(context, LibraryBackup.inspect(context, current));
+        assertEquals(208, MediaPresentation.galleryHeightDp(context));
         assertEquals(manual, MediaPresentation.read(context));
     }
 }

@@ -81,13 +81,17 @@ public class StackGalleryTest {
                         activity,grid,pager.query,()->{},()->{},pager,null);
                 var popup=show.get();
                 var items=popup.getMenu();
-                assertEquals(7,items.size());
+                assertEquals(6,items.size());
+                assertEquals("更改视图",items.getItem(0).getTitle());
+                assertNull(items.findItem(1)); // filenames belong in the presentation panel
                 assertEquals("随机浏览",items.findItem(R.id.navigationShuffle).getTitle());
-                var expand=items.getItem(4);
-                var collapse=items.getItem(5);
+                var expand=items.getItem(3);
+                var collapse=items.getItem(4);
+                assertEquals(94,expand.getItemId());
+                assertEquals(91,collapse.getItemId());
                 assertEquals("展开所有堆叠",expand.getTitle());
                 assertEquals("收起所有堆叠",collapse.getTitle());
-                assertNotEquals(items.getItem(3).getGroupId(),expand.getGroupId());
+                assertNotEquals(items.getItem(2).getGroupId(),expand.getGroupId());
                 assertEquals(expand.getGroupId(),collapse.getGroupId());
                 assertFalse(collapse.isEnabled());
                 var children=expand.getSubMenu();
@@ -101,14 +105,14 @@ public class StackGalleryTest {
                 assertTrue(pager.isInlineExpandAll());
 
                 popup=show.get();
-                children=popup.getMenu().getItem(4).getSubMenu();
+                children=popup.getMenu().findItem(94).getSubMenu();
                 assertNotNull(children);
                 assertFalse(children.getItem(0).isEnabled());
                 assertTrue(children.performIdentifierAction(93,0));
                 popup.dismiss();idlePager(pager);
                 assertFalse(pager.query.foldStacks);
                 popup=show.get();
-                children=popup.getMenu().getItem(4).getSubMenu();
+                children=popup.getMenu().findItem(94).getSubMenu();
                 assertNotNull(children);
                 assertTrue(children.getItem(0).isEnabled());
                 assertFalse(children.getItem(1).isEnabled());
@@ -429,6 +433,14 @@ public class StackGalleryTest {
     }
 
     @Test public void denseInlinePaginationTrimsWholeStacksAndUsesTheSlideFastPath() throws Exception {
+        checkDensePaging(false);
+    }
+
+    @Test public void justifiedInlinePaginationKeepsStacksWholeAndSeekSurvivesResize() throws Exception {
+        checkDensePaging(true);
+    }
+
+    private void checkDensePaging(boolean justified) throws Exception {
         StackRepositoryTest fixture=new StackRepositoryTest();
         fixture.prepare();
         var db=fixture.db.getWritableDatabase();
@@ -437,6 +449,7 @@ public class StackGalleryTest {
             db.execSQL("WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<4100)"
                     +" INSERT INTO media(id,uri,name,date_modified,relative_path)"
                     +" SELECT n,'content://dense/'||n,'image-'||n,1+n,'Dense/' FROM ids");
+            if(justified)db.execSQL("UPDATE media SET height=120,width=CASE id%3 WHEN 0 THEN 90 WHEN 1 THEN 160 ELSE 100 END");
             db.execSQL("INSERT INTO media_stacks(id,cover_media_id,created_at,updated_at)"
                     +" SELECT (id+4)/5,id,0,0 FROM media WHERE (id-1)%5=0");
             db.execSQL("INSERT INTO media_stack_items(media_id,stack_id) SELECT id,(id+4)/5 FROM media");
@@ -445,7 +458,9 @@ public class StackGalleryTest {
 
         try(var host=Robolectric.buildActivity(Activity.class).setup()){
             Activity activity=host.get();
+            if(justified)new MediaPresentation("justified",3,false,false,2,false).save(activity);
             MediaRecyclerView grid=new MediaRecyclerView(activity);
+            assertEquals(justified,grid.isJustified());
             MediaAdapter adapter=new MediaAdapter(activity);
             grid.setMediaAdapter(adapter);
             activity.setContentView(grid);
@@ -468,7 +483,10 @@ public class StackGalleryTest {
                     assertNotNull(anchor);
                     pager.onMediaScroll(rows-1,1,rows,false);
                     idlePager(pager);
-                    assertTrue("page "+page,grid.recyclerAdapter().lastSubmitUsedFastPath());
+                    assertTrue("page "+page+" before="+tail+" now="+adapter.getItem(adapter.getCount()-1).id
+                            +" anchor="+anchor[0]+" first="+grid.firstMediaPosition()+" last="+grid.lastMediaPosition()
+                            +" range="+pager.absolutePosition(0)+".."+pager.absolutePosition(adapter.getCount()-1)
+                            +" count="+adapter.getCount()+" layout="+grid.layoutMode(),grid.recyclerAdapter().lastSubmitUsedFastPath());
                     assertTrue("page "+page+" contains "+adapter.getCount()+" images",
                             adapter.getCount()<=PagedGrid.MAX_INLINE_DISPLAY);
                     assertTrue(adapter.getItems().stream().anyMatch(item->item.id==anchor[0]));

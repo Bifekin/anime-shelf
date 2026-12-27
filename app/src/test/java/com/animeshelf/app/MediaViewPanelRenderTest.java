@@ -107,6 +107,60 @@ public class MediaViewPanelRenderTest {
         }
     }
 
+    @Test public void galleryModeRemembersDensityAndRestoresGridColumnAndFit() {
+        try (var host=Robolectric.buildActivity(Activity.class).setup().visible()) {
+            Activity a=host.get();
+            a.getSharedPreferences("display",0).edit().clear().commit();
+            var grid=new MediaPresentation("grid",5,false,true,2,true);
+            grid.save(a);
+            Ui.prepare(a);
+            var anchor=Ui.button(a,"更改视图");
+            a.setContentView(anchor);
+            int[] reloads={0};
+            var dialog=DisplayOptions.views(a,anchor,()->reloads[0]++);
+            try {
+                View decor=dialog.getWindow().getDecorView();
+                View panel=decor.findViewWithTag("media-view-panel");
+                layout(decor,360,752);
+                assertTrue(options(panel).get("等高画廊").performClick());
+                layout(decor,360,752);
+                var choices=options(panel);
+                assertTrue(choices.get("标准").isSelected());
+                assertTrue(choices.get("舒适").performClick());
+                assertTrue(choices.get("4 dp").performClick());
+                assertEquals(new MediaPresentation("justified",5,false,true,4,true), MediaPresentation.read(a));
+                assertEquals(208,MediaPresentation.galleryHeightDp(a));
+                assertEquals(3,reloads[0]);
+            } finally {
+                dialog.dismiss();
+            }
+            dialog=DisplayOptions.views(a,anchor,()->reloads[0]++);
+            try {
+                View decor=dialog.getWindow().getDecorView();
+                View panel=decor.findViewWithTag("media-view-panel");
+                layout(decor,360,752);
+                var choices=options(panel);
+                assertTrue(choices.get("等高画廊").isSelected());
+                assertTrue(choices.get("舒适").isSelected());
+                assertTrue(choices.get("4 dp").isSelected());
+                assertTrue(choices.get("网格").performClick());
+                layout(decor,360,752);
+                choices=options(panel);
+                assertFalse(choices.containsKey("大图"));
+                assertTrue(choices.get("5").isSelected());
+                assertTrue(choices.get("完整显示").isSelected());
+                assertTrue(choices.get("标准").isSelected());
+                assertEquals(208,MediaPresentation.galleryHeightDp(a));
+                assertTrue(choices.get("恢复默认").performClick());
+                assertEquals(MediaPresentation.DEFAULT,MediaPresentation.read(a));
+                assertEquals(148,MediaPresentation.galleryHeightDp(a));
+                assertEquals(5,reloads[0]);
+            } finally {
+                dialog.dismiss();
+            }
+        }
+    }
+
     private static void check(String name, boolean light, boolean shortWindow) throws Exception {
         try (var host=Robolectric.buildActivity(Activity.class).setup().visible()) {
             Activity a=host.get();
@@ -137,7 +191,7 @@ public class MediaViewPanelRenderTest {
                 layout(decor,width,limit);
                 capture(decor,name);
                 Map<String,TextView> choices=options(panel);
-                for (String label:new String[]{"网格","原比例网格","自动","1","2","3","4","5","6",
+                for (String label:new String[]{"网格","原比例网格","等高画廊","自动","1","2","3","4","5","6",
                         "裁切填充","完整显示","无间距","紧凑","标准","纯净浏览","恢复默认"})
                     assertTrue(label,choices.containsKey(label));
                 ScrollView scroll=findScroll(panel);
@@ -238,6 +292,26 @@ public class MediaViewPanelRenderTest {
                 assertEquals(MediaOverlay.DEFAULT, MediaOverlay.read(a));
                 assertFalse(MediaPresentation.read(a).filenames());
                 assertEquals(14,reloads[0]);
+
+                scroll.scrollTo(0,0);
+                assertTrue(choices.get("等高画廊").performClick());
+                layout(decor,width,limit);
+                choices=options(panel);
+                for (String label:new String[]{"自动","1","6","裁切填充","完整显示"})
+                    assertFalse(label,choices.containsKey(label));
+                for (String label:new String[]{"紧凑","标准","舒适","大图","无间距","2 dp","4 dp","纯净浏览"})
+                    assertTrue(label,choices.containsKey(label));
+                assertTrue(choices.get("标准").isSelected());
+                assertTrue(choices.get("2 dp").isSelected());
+                assertTrue(choices.get("等高画廊").isSelected());
+                assertTrue(choices.get("大图").performClick());
+                assertEquals(280,MediaPresentation.galleryHeightDp(a));
+                assertEquals(16,reloads[0]);
+                capture(decor,name+"-justified");
+                assertTrue(choices.get("恢复默认").performClick());
+                assertEquals(148,MediaPresentation.galleryHeightDp(a));
+                assertEquals(MediaPresentation.DEFAULT,MediaPresentation.read(a));
+                assertEquals(17,reloads[0]);
             } finally {
                 dialog.dismiss();
             }
@@ -298,7 +372,7 @@ public class MediaViewPanelRenderTest {
     }
 
     private static void capture(View decor,String name) throws Exception {
-        File folder=new File("build/reports/gallery354");
+        File folder=new File("build/reports/gallery355");
         assertTrue(folder.isDirectory() || folder.mkdirs());
         var bitmap=Bitmap.createBitmap(decor.getWidth(),decor.getHeight(),Bitmap.Config.ARGB_8888);
         try (var out=new FileOutputStream(new File(folder,name+".png"))) {
