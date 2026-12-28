@@ -47,7 +47,7 @@ public final class SettingsUi {
     }
 
     public static void showHelp(Activity a,String title,String message){
-        new GalleryDialogBuilder(a).setTitle(title).setMessage(message).setPositiveButton("知道了",null).show();
+        ContextHelp.explain(a,title,message,null);
     }
 
     public static TextView section(Context c,String text){

@@ -179,6 +179,8 @@ public final class AssistActivity extends BaseGalleryActivity {
         status = Ui.muted(this, "");
         Ui.themeText(status, Color.TRANSPARENT);
         statusRow.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+        statusRow.addView(ContextHelp.guide(this,"推荐标签",
+                "置信度是模型给出的匹配分。调高门槛会减少候选，低分也可能是正确标签。\n\n点标签逐张核对，快速核对中点「确认并继续」加入本批。仅切换到下一项不会记为忽略。\n\n点「应用标注」确认后才写入图库，保存到 XMP 还要另行保存元数据。",AppGuideActivity.Topic.ASSIST));
         retry = Ui.button(this, "重试");
         retry.setVisibility(View.GONE);
         retry.setOnClickListener(v -> refresh());

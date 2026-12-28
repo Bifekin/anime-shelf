@@ -76,7 +76,10 @@ final class SortPanel {
         mode.setCompoundDrawablesRelative(null,null,arrow,null);
         mode.setCompoundDrawablePadding(dp(4));
         mode.setCompoundDrawableTintList(mode.getTextColors());
-        row.addView(check,Ui.lp(0,-2,1));
+        var field=new android.widget.FrameLayout(host);
+        field.addView(ContextHelp.beside(check,ContextHelp.tip(host,"显示分组",
+                "按排序字段分组。时间可选日、周、月或年，文件名可选前 1～8 字。主图优先时不分组。")));
+        row.addView(field,Ui.lp(0,-2,1));
         row.addView(mode,Ui.lp(-2,-2));
         body.addView(row,Ui.lp(-1,-2));
         return row;

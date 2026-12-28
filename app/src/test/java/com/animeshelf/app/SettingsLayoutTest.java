@@ -81,7 +81,7 @@ public class SettingsLayoutTest {
         assertRemoved(a);
         Set<View> distinct=new HashSet<>();
         for(String name:names)assertTrue(name,distinct.add(action(a,name)));
-        assertEquals(entry,names.length,actions(a.body).size());
+        assertEquals(entry,names.length,actions(a.body).stream().filter(v->!(v instanceof ContextHelp)).count());
         a.onBackPressed();
         assertEquals(ToolsActivity.Page.HOME,a.page);
         return distinct.size();

@@ -96,7 +96,12 @@ public final class PersonalActivity extends BaseGalleryActivity {
         summary=ui.text("正在读取图库标签…",13,ui.muted,false);
         Ui.themeText(summary,Color.TRANSPARENT);
         summary.setPadding(ui.side,ui.dp(8),ui.side,ui.dp(8));
-        home.addView(summary);
+        var referenceStatus=ui.row();
+        referenceStatus.setPaddingRelative(0,0,ui.dp(8),0);
+        referenceStatus.addView(summary,Ui.lp(0,-2,1));
+        referenceStatus.addView(ContextHelp.guide(this,"个性化推荐",
+                "先给至少两张有代表性的图片正式标注同一个普通标签，并完成 Haruka 识别。开启后，可从本批选区中找出与样图相似的图片。\n\n「匹配」表示与参考图的相似程度，百分比表示模型置信度。调整推荐倾向只影响候选，不会改写已有标注。",AppGuideActivity.Topic.ASSIST));
+        home.addView(referenceStatus);
         ui.line(home,0);
         var line=new BrowseProgress(this);
         home.addView(line,MATCH_PARENT,BrowseProgress.height(this));

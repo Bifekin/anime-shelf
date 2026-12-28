@@ -25,7 +25,14 @@ final class SearchFilters {
     private int layoutVersion;
 
     private void add(LinearLayout parent,String key,String glyph){
-        rows.put(key,new SearchSection(ui,parent,key,glyph,ui.title(key),"advanced".equals(key),()->toggle(key)));
+        var row=new SearchSection(ui,parent,key,glyph,ui.title(key),"advanced".equals(key),()->toggle(key));
+        rows.put(key,row);
+        if(FIELDS.equals(key)){
+            row.title.setPaddingRelative(row.title.getPaddingStart(),row.title.getPaddingTop(),0,row.title.getPaddingBottom());
+            row.bar.addView(ContextHelp.tip(host,ui.title(key),draft.spec.legacy
+                    ?"长按只选该字段，再次长按恢复常规字段。切换新版后可查模型特征。"
+                    :"可多选。长按只选一项，再长按恢复常规字段。模型特征查已有识别结果的原文和中文译名，无需先打标。"),2);
+        }
     }
 
     SearchFilters(GlobalSearchActivity host,SearchSpec committed,String target,Bundle state){
@@ -81,7 +88,12 @@ final class SearchFilters {
         viewport.setOnClickListener(v->sheet.cancel());
         LinearLayout top=ui.row();top.setPadding(ui.dp(19),0,ui.dp(10),0);root.addView(top);
         TextView heading=ui.text(ui.str(display?R.string.sf_display:R.string.live_search_filter),18,ui.ink,true);
-        heading.setTag("panelTitle");top.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
+        heading.setTag("panelTitle");
+        var headingBox=new FrameLayout(host);
+        top.addView(headingBox,Ui.lp(0,-2,1));
+        if(display)headingBox.addView(heading);
+        else headingBox.addView(ContextHelp.beside(heading,ContextHelp.tip(host,"搜索筛选",
+                "同一类的多个选项命中一个即可，不同类别需要同时满足。堆叠状态单选。点「应用筛选」才生效，取消会放弃本次调整。")));
         Button reset=ui.action(top,ui.str(R.string.live_search_reset),this::reset);
         reset.setTag("reset");reset.setTextColor(ui.accent);ui.line(root,0);
         scroll=new ScrollView(host);scroll.setVerticalScrollBarEnabled(false);

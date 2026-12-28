@@ -183,6 +183,17 @@ public final class MediaBrowseUi {
                 OfflineMedia.start(a,true,null,false);return true;
             });
         }
+        if("offline".equals(query.filter)||"trash".equals(query.filter)){
+            boolean trash="trash".equals(query.filter);
+            String title=trash?"回收站说明":"离线媒体说明";
+            items.add(2,98,23,title).setOnMenuItemClickListener(item->{
+                ContextHelp.explain(a,title,trash
+                        ?"默认按删除时间从新到旧排列。还原时会核对原目录及重名冲突。文件身份不符或清理记录损坏时，会保留问题项。\n\n永久删除无法撤销。图库备份不包含回收站媒体，卸载或清除应用数据会丢失回收项。"
+                        :"接回存储或恢复授权后，下拉复查已记录的离线图片。要查找新离线项，请用「完整检查媒体」。\n\n有历史摘要时会核对内容。暂时无法读取时保留原记录，稍后可重试。缺少摘要时需核对大小和修改时间。",
+                        trash?AppGuideActivity.Topic.VAULT:AppGuideActivity.Topic.LIBRARY);
+                return true;
+            });
+        }
         if("pending".equals(query.filter)){
             items.add(2,5,22,"元数据任务");
         }

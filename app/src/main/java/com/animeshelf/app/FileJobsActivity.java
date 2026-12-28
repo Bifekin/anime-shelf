@@ -77,11 +77,11 @@ public final class FileJobsActivity extends BaseGalleryActivity {
     }
 
     private void showHelp(){
-        SettingsUi.showHelp(this,"文件任务说明",
+        ContextHelp.explain(this,"文件任务说明",
                 "• 主界面执行复制、移动时不会弹窗打断；遇到同名文件冲突时，冲突项会安全保留在此处供集中处理。\n\n"
                         +"• 同名不同后缀图片（如 a.jpg 与 a.png）共享同一份 a.xmp，移动/复制时会自动无损合并标签（并集）、收藏（任一保留）与评分（取高分）。\n\n"
                         +"• 进入失败任务详情后，点击任意失败项可查看来源/目标完整路径与处理建议；顶部胶囊支持批量「编号重试」「跳过并结束」「安全覆盖（旧目标先入私有回收站）」。\n\n"
-                        +"• 颜色含义：绿色表示已完成，黄色表示已跳过或已暂停，红色表示重名冲突或失败，蓝色表示处理中。");
+                        +"• 颜色含义：绿色表示已完成，黄色表示已跳过或已暂停，红色表示重名冲突或失败，蓝色表示处理中。\n\n中断后先核对文件操作，再继续未完成项目。文件位置或内容改变时，请重新扫描并选择。",AppGuideActivity.Topic.TASKS);
     }
 
     @Override protected void onPause(){resumed=false;generation++;loading=false;handler.removeCallbacks(poll);super.onPause();}

@@ -183,6 +183,13 @@ public class ToolsActivity extends BaseGalleryActivity {
     private void section(String title){
         body.addView(SettingsRows.section(this,title));
     }
+    private void section(String title,ContextHelp help){
+        TextView label=SettingsRows.section(this,title);
+        label.setPaddingRelative(label.getPaddingStart(),0,0,0);
+        var line=ContextHelp.beside(label,help);
+        line.setPadding(0,Ui.dp(this,4),0,0);
+        body.addView(line);
+    }
     private <T extends android.view.View> T add(String key,T row){
         scroll.identify(row,key);
         body.addView(row);
@@ -312,10 +319,11 @@ public class ToolsActivity extends BaseGalleryActivity {
                 shown->prefs.edit().putBoolean(key,!shown).apply());
         shortcuts.hintWhenOff(getString(R.string.settings_hide_home_shortcuts_hint));
         add(key,shortcuts);
-        section("缩略图浏览");
+        section("缩略图浏览",ContextHelp.tip(this,"缩略图浏览",
+                "显示分组标题时，分组依据跟随排序字段。原地展开堆叠高亮用边框区分不同堆叠。记住浏览位置可在返回文件夹时回到上次浏览的位置。"));
         toggle("显示分组标题",null,"showMediaGroupHeaders",true);
-        toggle("原地展开堆叠高亮","用边框区分不同堆叠",DisplayOptions.PREF_INLINE_STACK_OUTLINE,true);
-        toggle("记住浏览位置","返回文件夹时回到上次浏览的位置","rememberFolderPosition",false);
+        toggle("原地展开堆叠高亮",null,DisplayOptions.PREF_INLINE_STACK_OUTLINE,true);
+        toggle("记住浏览位置",null,"rememberFolderPosition",false);
         section("大图与标注");
         toggle("评级后自动切换下一张",null,"advanceRating",false);
         toggle("快速打标后自动切换下一张",null,"autoAdvanceQuickTag",false);
@@ -371,19 +379,21 @@ public class ToolsActivity extends BaseGalleryActivity {
                 }).show());
     }
     private void organize(){
-        section("整理规则");
-        button(R.string.origin_title,getString(R.string.origin_description),()->OriginSettings.open(this));
-        button(R.string.auto_stack_title,getString(R.string.auto_stack_hint),()->StackUi.autoGroup(this));
-        section("工具");
-        button(R.string.settings_duplicates,getString(R.string.settings_duplicates_hint),this::duplicates);
-        button("图片堆叠",getString(R.string.settings_similar_hint),
+        section("整理规则",ContextHelp.tip(this,"整理规则",
+                getString(R.string.origin_description)+"\n同名多格式自动堆叠可将同目录下的同名图片版本收在一起。"));
+        button(R.string.origin_title,null,()->OriginSettings.open(this));
+        button(R.string.auto_stack_title,null,()->StackUi.autoGroup(this));
+        section("工具",ContextHelp.tip(this,"文件整理工具",
+                "查找完全相同的文件会校验文件内容。图片堆叠按视觉相似度推荐分组，外观相似的图片可能是不同版本。"));
+        button(R.string.settings_duplicates,null,this::duplicates);
+        button("图片堆叠",null,
                 ()->startActivity(new Intent(this,com.animeshelf.app.imagesearch.SimilarImagesActivity.class)));
-        button(R.string.settings_large_files,getString(R.string.settings_large_files_hint),()->openFilter("large",getString(R.string.settings_large_files_title)));
+        button(R.string.settings_large_files,null,()->openFilter("large",getString(R.string.settings_large_files_title)));
     }
     private void models(){
         modelRow=detail(R.string.settings_model_management,getString(R.string.settings_model_management_hint),
                 ()->startActivity(new Intent(this,ModelManagementActivity.class)),v->modelDetail=v);
-        button("Haruka Base 448 翻译词典","中查英 / 英查中 · 离线双语标签词典查询",
+        button("Haruka Base 448 翻译词典","离线中英互查",
                 ()->startActivity(new Intent(this,com.animeshelf.app.HarukaDictionaryActivity.class)));
     }
     private void refreshModelSummary(){
@@ -403,7 +413,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         });
     }
     private void help(){
-        button(R.string.settings_app_guide,getString(R.string.settings_app_guide_hint),
+        button(R.string.settings_app_guide,null,
                 ()->startActivity(new Intent(this,AppGuideActivity.class)));
         detail(R.string.settings_diagnostics,lastAlert.isEmpty()?getString(R.string.settings_diagnostics_empty):lastAlert,
                 this::showDiagnostics,v->diagnosisDetail=v);
@@ -686,7 +696,9 @@ public class ToolsActivity extends BaseGalleryActivity {
     }
 
     private void backupContents(){
-        section("备份");button("备份","图库数据、元数据、标签组、相册、封面、排序和显示设置",this::backupDialog);
+        section("备份",ContextHelp.guide(this,"备份内容",
+                "图库备份包含元数据、标签组、相册、封面、排序和显示设置。\n\n缩略图、模型推荐结果和以图搜图索引可以按需勾选，恢复后能减少重复计算。下方显示当前缓存占用，实际大小以导出为准。\n\n原媒体、XMP 和保险箱需要另行备份。",AppGuideActivity.Topic.BACKUP));
+        button("备份","原媒体、XMP 和保险箱需另行备份",this::backupDialog);
 
         LinearLayout cacheCard=new LinearLayout(this);
         cacheCard.setOrientation(LinearLayout.VERTICAL);
@@ -716,7 +728,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         body.addView(cacheCard,cacheLp);
 
         section("迁移");button("准备文件夹","在包含图片或视频的目录写入隐藏迁移记录",()->DisplayOptions.plain(new GalleryDialogBuilder(this).setTitle("准备文件夹").setMessage("将固定目录标识写入隐藏的 .AnimeShelf.ini，并校验文件内容。目录整体迁移时，请将隐藏记录、媒体和 XMP 一起复制。新设备还原时勾选「执行文件夹迁移」，应用可按原目录身份直接定位文件。").setPositiveButton("确定",(d,n)->transfer.prepare(this)).setNegativeButton("取消",null).show()));
-        section("还原");button("还原","自动还原备份中的数据，可使用目录记录加快匹配",()->showRestore());
+        section("还原");button("还原","可使用目录记录加快匹配",()->showRestore());
     }
     private String formatCacheBreakdown(CacheStats stats){
         String thumbLine=getString(R.string.backup_cache_thumbs,

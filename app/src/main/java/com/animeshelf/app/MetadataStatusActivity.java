@@ -165,10 +165,10 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
     void confirmSave(){if(!loadingProgress)MetadataSave.confirm(this,run);}
 
     private void showHelp(){
-        SettingsUi.showHelp(this,"元数据任务说明",
+        ContextHelp.explain(this,"元数据任务说明",
                 "• 点击右上角「保存」图标可批量写回全部未保存改动；右上角更多菜单支持「清理空 XMP」（仅清理无标签、未收藏、未评级的冗余空文件）。\n\n"
                         +"• 点击红色冲突项可进入连续差异核对（支持保留图库 / 采用外部 / 自动合并）；长按任意冲突项可开启多选批量处理。\n\n"
-                        +"• 颜色含义：绿色表示已保存，黄色表示待处理或已跳过，红色表示外部冲突或写入失败，蓝色表示正在处理。");
+                        +"• 颜色含义：绿色表示已保存，黄色表示待处理或已跳过，红色表示外部冲突或写入失败，蓝色表示正在处理。\n\n采用外部只导入 XMP 中提供的字段。还原磁盘数据是另一项操作，确认外部 XMP 不存在时会清除图库暂存的标注。",AppGuideActivity.Topic.METADATA);
     }
 
     private void toggleMultiSelect(){

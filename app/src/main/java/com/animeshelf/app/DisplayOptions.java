@@ -137,6 +137,8 @@ public final class DisplayOptions {
                 boolean checked=!cover&&!fixed&&!"none".equals(view.grouping);
                 SortPanel.checked(grouping,checked);
                 grouping.setEnabled(!cover&&!fixed);
+                String groupLabel=cover?"主图优先不分组":"显示分组";
+                if(!groupLabel.contentEquals(grouping.getText()))grouping.setText(groupLabel);
                 boolean date=MediaSections.chronological(sort);
                 String unitLabel=date?shortUnits[unit()]:"前 "+(prefix()+1)+" 字";
                 if(!unitLabel.contentEquals(groupMode.getText()))groupMode.setText(unitLabel);
@@ -180,7 +182,8 @@ public final class DisplayOptions {
                         SortPanel.checked(local,order.local());
                         refresh();
                     });
-                    panel.body.addView(local,new LinearLayout.LayoutParams(-1,-2));
+                    panel.body.addView(ContextHelp.beside(local,ContextHelp.tip(a,"仅在当前界面生效",
+                            "开启后，当前范围单独记住排序和分组。关闭后重新沿用共用设置。")));
                 }
                 checkCustom();
                 render();

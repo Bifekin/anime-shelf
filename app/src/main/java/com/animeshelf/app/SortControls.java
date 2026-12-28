@@ -40,7 +40,10 @@ final class SortControls {
         title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         title.setAccessibilityHeading(true);
         title.setPadding(0,dp(10),0,dp(8));
-        body.addView(title);
+        if(Arrays.asList(keys).contains("collected")){
+            body.addView(ContextHelp.beside(title,ContextHelp.tip(host,"时间排序",
+                    "收录时间保留首次记录的文件修改时间，不一定是下载时间。修改时间跟随文件变化。\n拍摄时间只看原始拍摄信息，缺失排在末尾。拍摄优先在缺失时改用修改时间。")));
+        }else body.addView(title);
         fields = new Group(heading,labels,true,i -> choose.accept(keys[i]));
         for(int i=0;i<keys.length;i++) fields.buttons[i].setTag("sort:"+keys[i]);
         direction = secondary(host.getString(R.string.sf_direction),

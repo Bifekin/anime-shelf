@@ -75,15 +75,7 @@ final class SearchEditors {
         ActionStyle.compactSize(b,0,32);
     }
     private SearchWrap section(LinearLayout box,String title){
-        if(title!=null){
-            var header=line(box);
-            caption(header,title);
-            if(!panel.display){
-                TextView hint=ui.text(title.equals(ui.title("stack"))?"单选":"可多选",11,ui.muted,false);
-                hint.setGravity(Gravity.END);
-                header.addView(hint,new LinearLayout.LayoutParams(0,-2,1));
-            }
-        }
+        if(title!=null)caption(box,title);
         SearchWrap wrap=new SearchWrap(host);box.addView(wrap);
         return wrap;
     }
@@ -225,12 +217,6 @@ final class SearchEditors {
             });
             wrap.addView(chip,new LinearLayout.LayoutParams(-2,-2));
         }
-
-        TextView tip=ui.text(spec.legacy?"长按只选该字段，再次长按恢复常规字段。切换新版后可查模型特征。"
-                :"可多选。长按只选一项，再长按恢复常规字段。\n模型特征查原文和中文译名，无需先打标。",
-                12,ui.muted,false);
-        tip.setPadding(0,ui.dp(6),0,ui.dp(2));
-        box.addView(tip);
     }
     void resetDisplay(){lastUnit="day";refresh();}
     private void display(LinearLayout box){

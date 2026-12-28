@@ -291,7 +291,7 @@ public class UiPolishAndBackupStatsTest {
             tools.onBackPressed();
             SettingsLayoutTest.enter(tools,"备份与还原",ToolsActivity.Page.BACKUP);
             SettingsLayoutTest.settle();
-            assertNotNull(SettingsLayoutTest.text(tools.body, "缓存数据占用参考（辅助决定备份勾选项）"));
+            assertNotNull(SettingsLayoutTest.text(tools.body, "缓存占用"));
 
             // 4. Verify backup dialog checkboxes display computed cache sizes
             tools.backupDialog();

@@ -169,7 +169,13 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         summary.setBaselineAligned(false);
         summary.setPaddingRelative(dp(10),dp(2),dp(10),dp(6));
         status.setPadding(0,dp(3),0,dp(5));
-        summary.addView(status,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout info=new LinearLayout(this);
+        info.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        info.addView(status,new LinearLayout.LayoutParams(0,-2,1));
+        info.addView(com.animeshelf.app.ContextHelp.guide(this,"图片堆叠",
+                "图片范围可指定或排除文件夹，包含其子目录。刷新分组会复用已有索引。\n\n筛选中的「补充已有堆叠」会把新增散图和已有成员比较，不限于封面。补入后保留原封面和顺序。\n\n相似分组只供核对。表情或构图相近也可能是不同作品，堆叠不会自动删除这些差分图。",
+                com.animeshelf.app.AppGuideActivity.Topic.IMAGE_SEARCH));
+        summary.addView(info,new LinearLayout.LayoutParams(-1,-2));
         SearchWrap actions=new SearchWrap(this);
         summary.addView(actions,new LinearLayout.LayoutParams(-1,-2));
         panel=new StackScopePanel(this,new ImageSearchIndex(AppDatabase.get(this)),this::changeScope);

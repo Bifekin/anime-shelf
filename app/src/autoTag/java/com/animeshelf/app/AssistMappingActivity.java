@@ -202,7 +202,12 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         summary=Ui.muted(this,"");
         summary.setPadding(ui.side,dp(6),ui.side,dp(7));summary.setTextColor(ui.muted);
         Ui.themeText(summary,Color.TRANSPARENT);
-        root.addView(summary);
+        var mappingStatus=ui.row();
+        mappingStatus.setPaddingRelative(0,0,ui.dp(8),0);
+        mappingStatus.addView(summary,Ui.lp(0,-2,1));
+        mappingStatus.addView(ContextHelp.guide(this,"标签映射",
+                "手动关联优先。一个模型词只能手动关联一个图库标签，多个词可以指向同一个标签。\n\n未手动关联时，按原词或把下划线换成空格后匹配名称与别名。仅译名相同不会自动关联。解除手动关联后仍可能同名匹配。\n\n本次忽略只对当前页面有效，全局忽略跨选区保存。可在「忽略与不符合」中恢复。",AppGuideActivity.Topic.ASSIST));
+        root.addView(mappingStatus);
         ui.line(root,0);
         var body=new FrameLayout(this);
         list=new SafeFastScrollListView(this);

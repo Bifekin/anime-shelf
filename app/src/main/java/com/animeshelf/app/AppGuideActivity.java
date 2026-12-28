@@ -8,7 +8,7 @@ import android.widget.TextView;
 /** Offline guide with a topic index and a saved reading position. */
 public final class AppGuideActivity extends BaseGalleryActivity {
     @Override boolean browsingPage(){return true;}
-    private enum Topic {
+    public enum Topic {
         LIBRARY("图库浏览", "扫描、图片来源、文件夹、书签与全局搜索"),
         TAGS("标签与相册", "批量标注、封面与智能规则"),
         ASSIST("模型推荐标签", "Haruka、标签映射、个性化推荐和确认规则"),
@@ -53,6 +53,10 @@ public final class AppGuideActivity extends BaseGalleryActivity {
         page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(page);
         SettingsUi.chrome(this, page);
+        if (state == null) {
+            String requested = getIntent().getStringExtra("guideTopic");
+            for (Topic item : Topic.values()) if (item.name().equals(requested)) topic = item;
+        }
         if (state != null) indexPosition = state.getInt("indexPosition");
         if (state != null && state.getString("topic") != null) {
             topic = Topic.valueOf(state.getString("topic"));
@@ -154,6 +158,7 @@ public final class AppGuideActivity extends BaseGalleryActivity {
         entry("长标题","左上角的标签名、标签组、相册名和文件名等标题放不下时会自动滚动，首尾之间留一段空白。短标题保持静止，关闭系统动画后长标题以省略号显示。");
         entry("快速滚动","在媒体网格、等高画廊和信息列表中，手指拖动可精确浏览，轻甩后自然滑行，再次按下即可停住。自动补页时继续滑行。主动跳转、更改排序或切换布局时按新位置显示。快速划过缩略图不会触发按压缩放，轻点仍直接打开大图。\n\n在缩略图右侧按住滑块，等它高亮后再拖动，可按整个结果集跳转。选择完整路径排序时，气泡显示从存储根目录开始的文件路径。松手后按最后一次拖动的位置定位，气泡原地淡出。跨页读取时可重新拖动到其他位置。");
         entry("组缩略图","相册、标签、文件夹和评分都支持用图片或视频设置缩略图，视频显示首帧。默认缩略图取自该组媒体排序后的第一项，空组显示黑色封面。嵌套文件夹按直属媒体取图。手动设置的缩略图在切换排序时保持，选择「恢复默认缩略图」可重新跟随排序。旧版相册曾把首张加入的图片存为固定封面；如需让这些相册跟随排序，也可使用此操作。");
+        entry("按需帮助","点功能名或分组旁的圆圈问号查看说明，鼠标悬停可预览短说明，键盘选中问号后按回车打开。再点问号、轻点空白处或按返回键可关闭气泡。长说明可滚动阅读，点「查看 APP 指南」进入相关章节。查看说明不会修改选项或应用草稿。");
         entry("操作按钮与筛选","页内的翻页、重置和预览等文字可以直接点击。按住文字按钮时，整个按钮都会高亮。弹窗中，确认或应用使用主题色填充，取消使用中性细边框，删除、覆盖或移入回收站使用警示色。筛选标签用底色和边框区分选中状态。任务接受安全停止后，停止按钮会变灰，已完成部分保留。");
         entry("设置首页的异常提示","打开设置后，应用会在后台读取本机保留的次元相册日志。有记录时，首页「帮助与诊断」一行会显示崩溃次数、最近一次崩溃时间及卡顿次数。崩溃和卡顿日志合计最多保留 10 份，无法分类的旧记录只显示数量。这里不统计系统或其他应用的故障，也不显示异常正文和文件路径。");
         entry("诊断与崩溃日志","「设置 → 帮助与诊断 → 诊断与崩溃日志」可查看、复制摘要，或点「导出诊断包」选择新的本地 ZIP 文件。包含版本、设备型号、媒体和标签等数量、缓存大小，以及最近至多 10 份崩溃或卡顿日志中的异常类型与调用栈。每份最多读 256 KiB，省略异常正文、媒体路径、自定义线程名和授权链接。不能确认目标为空时停止保存。分享前请自行复核，清空日志不会删除已导出的文件。");

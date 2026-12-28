@@ -282,6 +282,8 @@ public class SmartAlbumActivity extends BaseGalleryActivity {
             add.setCompoundDrawablePadding(style.dp(4));
             add.setPaddingRelative(style.dp(3),0,style.dp(8),0);
             if(d==0){
+                actions.addView(ContextHelp.guide(SmartAlbumActivity.this,"智能相册条件",
+                        "全部满足要求每个条件都成立，任意满足只需符合其中一个。条件组可以嵌套，选择排除会反转整组的匹配结果。\n\n图库范围限定媒体类别和存储位置。文件夹只匹配本层，嵌套文件夹包含子目录。来源相册可选普通或智能相册。",AppGuideActivity.Topic.TAGS));
                 Ui.themeText(add,style.bg);
                 ThemeLayers.icon(more,style.bg);
             }

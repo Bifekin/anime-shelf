@@ -52,7 +52,7 @@ final class MediaViewPanel {
     private SearchWrap captionDates, listDates;
     private int listDateField;
     private boolean pathEnabled;
-    private final TextView cleanHint;
+
     private final SearchSection badges, captions;
     private MediaOverlay overlay;
     private SearchSection open;
@@ -105,7 +105,7 @@ final class MediaViewPanel {
         var density = fields;
         if (split) {
             var pane = new LinearLayout(host);
-            pane.setPaddingRelative(ui.side, 0, ui.side, ui.dp(8));
+            pane.setPaddingRelative(ui.side, 0, ui.side, ui.dp(4));
             density = TagUi.column(host);
             pane.addView(fields, Ui.lp(0, -2, 0.42f));
             pane.addView(density, Ui.lp(0, -2, 0.58f));
@@ -160,9 +160,8 @@ final class MediaViewPanel {
         cleanRow = ui.row();
         cleanRow.setPadding(0, ui.dp(split ? 4 : 13), 0, ui.dp(split ? 0 : 10));
         cleanRow.addView(clean, Ui.lp(-2, -2));
-        cleanHint = ui.text("", 12, ui.muted, false);
-        cleanHint.setPaddingRelative(ui.dp(10), 0, 0, 0);
-        cleanRow.addView(cleanHint, Ui.lp(0, -2, 1));
+        cleanRow.addView(ContextHelp.tip(host, "纯净浏览",
+                "临时隐藏可选角标、缩略图信息和短路径，保留离线状态、多选和堆叠入口。关闭后恢复原有显示设置。"));
         (split ? fields : gridDetails).addView(cleanRow);
         if (split) {
             var divider = Ui.lp(-1, ui.dp(1));
@@ -192,6 +191,9 @@ final class MediaViewPanel {
     private SearchSection section(LinearLayout parent, String key, String icon, String title, boolean badge) {
         var section = new SearchSection(ui, parent, key, icon, title, () -> toggle(badge ? badges : captions));
         section.bar.setPadding(0, 0, 0, 0);
+        section.bar.addView(ContextHelp.tip(host, title, badge
+                ? "可单独选择角标。隐藏可选角标仍保留离线状态、多选和堆叠入口。开启文件名优先时暂时隐藏评分。"
+                : "文字叠加在缩略图底部。文件名、分辨率和大小可组合，日期只能选一种。纯净浏览开启时请先关闭它。"), 2);
         section.bar.setMinimumHeight(ui.dp(split ? 30 : 41));
         if (ui.narrow && ui.large) {
             section.title.setTextSize(14);
@@ -202,6 +204,8 @@ final class MediaViewPanel {
             section.title.setPaddingRelative(ui.dp(8), 0, ui.dp(6), 0);
             section.value.setPaddingRelative(0, 0, ui.dp(6), 0);
         }
+        section.title.setPaddingRelative(section.title.getPaddingStart(), section.title.getPaddingTop(),
+                0, section.title.getPaddingBottom());
         return section;
     }
 
@@ -262,9 +266,8 @@ final class MediaViewPanel {
                 priority.setOnClickListener(v -> apply(new MediaOverlay(overlay.badges(), overlay.captions(),
                         false, priority.isChecked())));
                 row.addView(priority, Ui.lp(-2, -2));
-                var hint = ui.text("暂时隐藏评分和其他底部信息", 12, ui.muted, false);
-                hint.setPaddingRelative(ui.dp(10), 0, 0, 0);
-                row.addView(hint, Ui.lp(0, -2, 1));
+                row.addView(ContextHelp.tip(host, "文件名优先",
+                        "暂时隐藏评分和其他底部信息，尽量显示完整文件名。文字最多占缩略图的一半，关闭后恢复原选择。"));
                 editor.addView(row);
             }
             // Show as many options as the window allows, keeping the disclosure in view.
@@ -281,7 +284,6 @@ final class MediaViewPanel {
         if (overlay.clean()) collapse();
         clean.setChecked(overlay.clean());
         clean.setSelected(overlay.clean());
-        cleanHint.setText(overlay.clean() ? "保留离线、多选和堆叠入口" : "临时隐藏可选角标和信息");
         details(badges, BADGES, overlay.visibleBadges());
         details(captions, CAPTIONS, overlay.visibleCaptions());
         if (open == badges) {

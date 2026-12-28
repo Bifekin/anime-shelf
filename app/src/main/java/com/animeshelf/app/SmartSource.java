@@ -121,7 +121,9 @@ final class SmartSource {
         }
 
         private RuleChoice addChoice(String title,String[] labels){
-            root.addView(SettingsUi.section(activity,title));
+            var heading=SettingsUi.section(activity,title);
+            heading.setPaddingRelative(0,heading.getPaddingTop(),0,heading.getPaddingBottom());
+            root.addView(heading);
             RuleChoice choice=new RuleChoice(new SearchStyle(activity),labels);
             root.addView(choice,new LinearLayout.LayoutParams(-1,-2));
             return choice;

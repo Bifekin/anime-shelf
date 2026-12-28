@@ -124,7 +124,6 @@
     <string name="settings_privacy_enabled">已开启</string>
     <string name="settings_privacy_disabled">已关闭</string>
     <string name="auto_stack_title">同名多格式自动堆叠</string>
-    <string name="auto_stack_hint">将同目录的同名图片版本收在一起</string>
     <string name="auto_stack_find">查找同名多格式图片</string>
     <string name="auto_stack_summary">找到 %1$d 组同目录同名图片。</string>
     <string name="auto_stack_scan">扫描图库时自动配对</string>
@@ -139,10 +138,7 @@
     <string name="settings_excluded_folders">排除、包含文件夹</string>
     <string name="settings_excluded_folders_hint">设置图库显示的文件夹范围和点号排除规则</string>
     <string name="settings_duplicates">查找完全相同的文件</string>
-    <string name="settings_duplicates_hint">校验文件内容并查看重复图片</string>
-    <string name="settings_similar_hint">按组查看图库中的相似图片</string>
     <string name="settings_large_files">大文件（20MB 以上）</string>
-    <string name="settings_large_files_hint">浏览占用空间较大的媒体文件</string>
     <string name="settings_large_files_title">大文件</string>
     <string name="settings_startup_view">启动画面</string>
     <string name="settings_theme">主题预设</string>
@@ -154,7 +150,6 @@
     <string name="settings_clear_thumb_cache_hint">释放缓存空间，缩略图会按需重新生成</string>
     <string name="settings_clear_thumb_cache_done">已清理，缩略图会按需重建</string>
     <string name="settings_app_guide">APP 指南</string>
-    <string name="settings_app_guide_hint">操作用法、XMP 元数据、文件整理与备份规则</string>
     <string name="settings_diagnostics">诊断与崩溃日志</string>
     <string name="settings_diagnostics_with_file">诊断与崩溃日志 (%1$s)</string>
     <string name="settings_diagnostics_empty">查看诊断摘要，暂无异常或卡顿记录</string>
@@ -268,7 +263,7 @@
     <string name="settings_diagnostics_export_error">无法保存诊断包，请选择可写入的新建本地文件</string>
     <string name="settings_diagnostics_copy_short">复制摘要</string>
     <string name="settings_diagnostics_clear_short">清空日志</string>
-    <string name="backup_cache_title">缓存数据占用参考（辅助决定备份勾选项）</string>
+    <string name="backup_cache_title">缓存占用</string>
     <string name="backup_cache_calculating">正在计算缓存大小…</string>
     <string name="backup_cache_thumbs">缩略图缓存：%1$s（%2$s 项）</string>
     <string name="backup_cache_models">模型推荐数据缓存：%1$s（%2$s 项）</string>
