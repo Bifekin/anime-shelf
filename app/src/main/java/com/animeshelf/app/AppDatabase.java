@@ -220,6 +220,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             LibrarySchema.ensureBrowseIndexes(db);
             VideoDimensions.ensureIndex(db);
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_offline_id ON media(id) WHERE offline=1");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_trash_time ON media(deleted,trashed_at DESC,id DESC) WHERE deleted=1");
             db.execSQL("CREATE INDEX IF NOT EXISTS media_missing_folder_key ON media(folder_key) WHERE folder_key IS NULL OR folder_key=''");
             DuplicateFiles.ensure(db);
             GlobalSearch.ensure(db);
@@ -1306,7 +1307,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         private final Cursor c;
         private final int id, uri, hash, volume, documentParent, duration, coverFrame, dateTaken, offline;
         private final int stack, primary, visibleCount, hidden, metadataRead, path, name, relativePath, mime;
-        private final int size, dateAdded, dateModified, dateCollected, width, height, video, favorite, rating, analyzed, gps;
+        private final int size, dateAdded, dateModified, dateCollected, trashedAt, width, height, video, favorite, rating, analyzed, gps;
         private final int leader, similarFlags, similarExisting, repDate, repSize, repRating, repName, repPath;
 
         MediaReader(Cursor c) {
@@ -1334,6 +1335,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             dateAdded = c.getColumnIndexOrThrow("date_added");
             dateModified = c.getColumnIndexOrThrow("date_modified");
             dateCollected = c.getColumnIndexOrThrow("date_collected");
+            trashedAt = c.getColumnIndex("trashed_at");
             width = c.getColumnIndexOrThrow("width");
             height = c.getColumnIndexOrThrow("height");
             video = c.getColumnIndexOrThrow("is_video");
@@ -1385,6 +1387,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             m.dateAdded = c.getLong(dateAdded);
             m.dateModified = c.getLong(dateModified);
             m.dateCollected = c.getLong(dateCollected);
+            if(trashedAt>=0)m.trashedAt=c.getLong(trashedAt);
             m.width = c.getInt(width);
             m.height = c.getInt(height);
             m.video = c.getInt(video) == 1;

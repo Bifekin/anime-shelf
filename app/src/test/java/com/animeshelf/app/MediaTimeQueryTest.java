@@ -97,6 +97,33 @@ public class MediaTimeQueryTest {
         }
     }
 
+    @Test public void trashClockIsLocalAndStableAcrossEqualTimesAndUnknowns(){
+        long a=image("a",10,11L,0L),b=image("b",20,22L,0L),c=image("c",30,33L,0L);
+        long d=image("d",40,44L,0L),e=image("e",50,55L,0L),f=image("f",60,66L,0L);
+        sql.execSQL("UPDATE media SET deleted=1,trashed_at=CASE id WHEN "+a+" THEN 300000000 WHEN "+b
+                +" THEN 100000000 WHEN "+c+" THEN 300000000 WHEN "+d+" THEN 0 WHEN "+e+" THEN NULL ELSE 200000000 END");
+        var q=new LibraryQuery();q.filter="trash";
+        var order=new MediaSort(db.context(),q);
+        order.read(q);
+        assertEquals("trashed",q.sort);assertFalse(q.isAscending());
+        check(q,List.of(c,a,f,b,d,e));
+        try(var plan=sql.rawQuery("EXPLAIN QUERY PLAN SELECT m.id FROM media m WHERE m.deleted=1 AND m.hidden=0 ORDER BY "+q.order()+" LIMIT 240",null)){
+            StringBuilder details=new StringBuilder();
+            while(plan.moveToNext())details.append(plan.getString(3));
+            assertTrue(details.toString(),details.toString().contains("idx_media_trash_time"));
+            assertFalse(details.toString().contains("TEMP B-TREE"));
+        }
+        assertEquals(4,MediaSections.counts(db,q).size());
+        var normal=new MediaSort(db.context(),new LibraryQuery());
+        assertNotEquals(order.key("sort"),normal.key("sort"));
+        order.prefs.edit().putBoolean(order.key("sortAscending"),true).apply();
+        new MediaSort(db.context(),q).read(q);
+        check(q,List.of(b,f,a,c,e,d));
+        assertNotEquals("trashed",normal.sort());
+        assertEquals("删除时间",SortControls.mediaFields(false,false,false,true,true).labels()[0]);
+        assertFalse(Arrays.asList(SortControls.mediaFields(false,false,false,true).keys()).contains("trashed"));
+    }
+
     @Test public void headingsCountsAndGroupSelectionUseTheSameLocalDate()throws Exception{
         ZoneId zone=ZoneId.systemDefault();
         long monday=LocalDate.of(2025,12,29).atStartOfDay(zone).toInstant().toEpochMilli();

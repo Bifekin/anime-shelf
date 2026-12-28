@@ -42,7 +42,7 @@ public final class Models {
         public long dateAdded;
         public long dateModified;
         /** First reliable file modification time in this library (epoch ms), or zero. */
-        public long dateCollected;
+        public long dateCollected,trashedAt;
         public int width;
         public int height;
         public boolean video;

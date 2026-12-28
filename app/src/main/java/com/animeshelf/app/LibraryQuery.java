@@ -454,7 +454,7 @@ public final class LibraryQuery {
             case "custom":return "COALESCE(co.position,2147483647) ASC,m.date_modified DESC,m.id DESC";
             case "name":expr=("none".equals(grouping)?"":MediaSections.groupKeySql(this)+direction+",")+"m.sort_name COLLATE BINARY";break;
             case "size":expr="m.size";break;case "rating":expr="m.rating";break;
-            case "date":case "oldest":case "modified":case "collected":case "taken":case "takenModified":
+            case "date":case "oldest":case "modified":case "collected":case "taken":case "trashed":case "takenModified":
                 expr=MediaSections.expression(sort);
                 if(asc)return ascendingTime(expr,"m.id");
                 break;
@@ -516,7 +516,7 @@ public final class LibraryQuery {
     public boolean supportsKeyset(){
         if("duplicates".equals(mode)||similarClusters()||stackCoverOrder())return false;
         switch(sort){
-            case "date":case "modified":case "oldest":case "collected":case "taken":case "takenModified":case "size":case "rating":
+            case "date":case "modified":case "oldest":case "collected":case "taken":case "trashed":case "takenModified":case "size":case "rating":
                 return true;
             case "name":
                 return "none".equals(grouping);

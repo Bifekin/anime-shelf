@@ -484,7 +484,8 @@ public class FileOperations {
     long transferLocked(Models.MediaItem m,StorageAccess.Ref dest,String name,boolean move,int targetState,String operation,TaskUi.Progress p)throws Exception{
         return transferLocked(m,dest,name,move,targetState,operation,p,null);
     }
-    private long transferLocked(Models.MediaItem m,StorageAccess.Ref dest,String name,boolean move,int targetState,String operation,TaskUi.Progress p,String legacyTrashUri)throws Exception{
+    private long transferLocked(Models.MediaItem m,StorageAccess.Ref dest,String name,boolean move,int targetState,String operation,TaskUi.Progress p,JSONObject archiveRecord)throws Exception{
+        String legacyTrashUri=archiveRecord==null?null:archiveRecord.optString("oldUri",null);
         if(m==null)throw new IOException("图片记录已不存在，请刷新后重试");
         // Read all three guards for this file in the same SQLite snapshot.
         int sourceState;
@@ -559,6 +560,13 @@ public class FileOperations {
         StorageAccess.Ref canonical=from.named(sourceCanonical),full=sourceFull==null?null:from.named(sourceFull);
         StorageAccess.Ref xmp=SidecarManager.paired(storage,canonical,full);boolean legacy=full!=null&&xmp!=null&&xmp.token().equals(full.token());
         if(image==null)throw new IOException("图片或 XMP 不可读取");
+        if(archiveRecord!=null){
+            TrashIdentity identity=new TrashIdentity();
+            identity.load(archiveRecord);
+            identity.verify(this,image,true);
+            if(xmp!=null)identity.verify(this,xmp,false);
+            identity.requireComplete();
+        }
         String targetXmp=legacy?fullName:canonicalName;
         String alternate=legacy?canonicalName:fullName;
         if(to.named(alternate)!=null)
@@ -1080,7 +1088,7 @@ public class FileOperations {
         Models.MediaItem original=new Models.MediaItem();original.path=old.getString("oldPath");original.volume=old.getString("oldVolume");original.relativePath=old.getString("oldRelative");original.documentParent=old.optString("oldParent");
         StorageAccess.Ref target=storage.writableDirectory(original);
         String restoreName=overrideName!=null&&!overrideName.isEmpty()?overrideName:old.getString("oldName");
-        transferLocked(m,target,restoreName,true,0,"RESTORE",p,old.optString("oldUri",null));
+        transferLocked(m,target,restoreName,true,0,"RESTORE",p,old);
         }
     }
     StorageAccess.Ref resolveRestoreDirectory(Models.MediaItem m)throws Exception{
@@ -1115,8 +1123,19 @@ public class FileOperations {
         try(Cursor c=db.getReadableDatabase().rawQuery("SELECT id,operation,status,payload,media_id FROM file_journal WHERE "+RECOVERABLE+(mediaId==0?"":" AND media_id=?")+" ORDER BY id",mediaId==0?null:new String[]{""+mediaId})){
             while(c.moveToNext())jobs.add(new Object[]{c.getLong(0),c.getString(1),c.getString(2),c.getString(3),c.getLong(4)});
         }
+        int blockedPurges=0;
         for(Object[] row:jobs){
-            if(p!=null)p.check();JSONObject data=new JSONObject((String)row[3]);String status=(String)row[2],operation=(String)row[1];
+            if(p!=null)p.check();
+            String status=(String)row[2],operation=(String)row[1];
+            if("PURGE".equals(operation)&&"PURGING".equals(status)){
+                try{new TrashPurger(context).purge((Long)row[4],p);recovered++;}
+                catch(Exception blocked){
+                    if(mediaId!=0||p!=null&&p.cancelled||Thread.currentThread().isInterrupted())throw blocked;
+                    blockedPurges++;
+                }
+                continue;
+            }
+            JSONObject data=new JSONObject((String)row[3]);
             if(ImageEditStorage.EDIT.equals(operation)){
                 if(ImageEditStorage.heldForBatch((Long)row[0])){
                     if(mediaId!=0)throw new IOException("图片正在批量旋转");
@@ -1126,7 +1145,6 @@ public class FileOperations {
                 recovered++;
                 continue;
             }
-            if("PURGE".equals(operation)&&"PURGING".equals(status)){new TrashPurger(context).purge((Long)row[4],p);recovered++;continue;}
             if("STAGING".equals(status)){
                 rollback((Long)row[0],data);
                 state((Long)row[0],"ROLLED_BACK");
@@ -1150,7 +1168,9 @@ public class FileOperations {
                 }state((Long)row[0],"COMPLETE");recordMediaChanges(data,!"COPY".equals(operation));
             }
             SidecarManager.locationGeneration++;recovered++;
-        }return recovered;
+        }
+        if(blockedPurges>0)throw new IOException("已处理 "+recovered+" 项，另有 "+blockedPurges+" 条永久删除记录无法完成，请核对剩余文件");
+        return recovered;
         }
     }
 }

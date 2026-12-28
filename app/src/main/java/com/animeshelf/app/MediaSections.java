@@ -11,11 +11,12 @@ public final class MediaSections {
         public final boolean header;public final int start,end;public final String key,label;public final int count;
         Row(boolean h,int s,int e,String k,String l,int n){header=h;start=s;end=e;key=k;label=l;count=n;}
     }
-    private static final Set<String> TIMES=Set.of("date","oldest","modified","collected","taken","takenModified");
+    private static final Set<String> TIMES=Set.of("date","oldest","modified","trashed","collected","taken","takenModified");
     public static boolean chronological(String sort){return sort!=null&&TIMES.contains(sort);}
     public static boolean supported(String sort){return chronological(sort)||Arrays.asList("name","rating","size","path","duplicates",SIMILAR_GROUPS).contains(sort);}
     public static long timestamp(Models.MediaItem item,String sort){
         return switch(sort){
+            case "trashed" -> item.trashedAt;
             case "collected" -> item.dateCollected;
             case "taken" -> item.dateTaken;
             case "takenModified" -> LibrarySchema.validTime(item.dateTaken)>0?item.dateTaken:item.dateModified;
@@ -24,6 +25,7 @@ public final class MediaSections {
     }
     static String expression(String sort){
         return switch(sort){
+            case "trashed" -> "m.trashed_at";
             case "collected" -> "m.date_collected";
             case "taken" -> "m.date_taken";
             case "takenModified" -> "m.effective_time";

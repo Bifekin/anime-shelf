@@ -75,6 +75,96 @@ public class TrashDeletionTest {
         for(long id:ids)assertEquals(destination,new File(db.getMedia(id).path).getParentFile());
     }
 
+    @Test public void historyLookupRetainsUnselectedAndLaterAlbumEditsAcrossPages()throws Exception{
+        var jobs=FileJobs.get(context);
+        List<Long> ids=new ArrayList<>();
+        for(int i=0;i<65;i++)ids.add(media("page-"+i+".png").id);
+        var keep=media("kept.png");
+        long album=db.createAlbum("history",null,false,null);
+        List<Long> members=new ArrayList<>(ids);members.add(keep.id);
+        new LibraryOps(context).addAlbum(album,members,null);
+        AlbumMembers.change(context,album,members,true);
+        jobs.run(jobs.create("TRASH",ids,null),s->{});
+        String task=jobs.create("PURGE",ids,null);
+        jobs.run(task,s->{
+            if(s.startsWith("65 /"))db.getWritableDatabase().execSQL(
+                    "INSERT INTO edit_history(created_at,kind,payload) VALUES(0,'late',?)",
+                    new Object[]{"{\"id\":"+ids.get(64)+"}"});
+        });
+        assertEquals("COMPLETE",jobs.summary(task).status);
+        assertEquals(2,count("edit_history"));
+        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT payload FROM edit_history ORDER BY id",null)){
+            assertTrue(c.moveToNext());
+            JSONArray added=new JSONObject(c.getString(0)).getJSONArray("added");
+            assertEquals(1,added.length());assertEquals(keep.id,added.getLong(0));
+            assertTrue(c.moveToNext());
+            JSONArray removed=new JSONObject(c.getString(0)).getJSONArray("removed");
+            assertEquals(1,removed.length());assertEquals(keep.id,removed.getJSONObject(0).getLong("id"));
+            assertTrue(removed.getJSONObject(0).has("position"));
+        }
+    }
+
+    @Test public void timestampOnlyDriftUsesSavedDigestButReplacementIsRejected()throws Exception{
+        var file=media("drift.png");
+        var ref=new StorageAccess.Ref(null,new File(file.path));
+        var files=new FileOperations(context);
+        JSONObject saved=files.proof(ref);
+        JSONObject record=new JSONObject().put("destImage",ref.token()).put("destImageProof",saved);
+        var identity=new TrashIdentity();identity.load(record);
+        assertTrue(ref.file.setLastModified(ref.file.lastModified()-60000));
+        assertEquals(saved.getString("sha256"),identity.verify(files,ref,true).getString("sha256"));
+        identity.load(record);
+        Files.write(ref.file.toPath(),new byte[(int)ref.file.length()]);
+        assertTrue(ref.file.setLastModified(ref.file.lastModified()-120000));
+        assertThrows(IOException.class,()->identity.verify(files,ref,true));
+        assertTrue(ref.file.isFile());
+    }
+
+    @Test public void damagedManifestOnlyBlocksItsOwnBatchItem()throws Exception{
+        var jobs=FileJobs.get(context);
+        List<Long> ids=new ArrayList<>();
+        for(int i=0;i<FileJobs.BULK_THRESHOLD;i++)ids.add(media("guard-"+i+".png").id);
+        jobs.run(jobs.create("TRASH",ids,null),s->{});
+        var blocked=db.getMedia(ids.get(0));
+        var files=new FileOperations(context);
+        var bucket=TrashPurger.privateDirectory(context,blocked);
+        long log=files.journal(blocked.id,"PURGE",bucket,bucket,new JSONObject(),"PURGING");
+        db.getWritableDatabase().execSQL("UPDATE file_journal SET payload='{' WHERE id="+log);
+        String task=jobs.create("PURGE",ids,null);
+        jobs.run(task,s->{});
+        assertEquals(1,jobs.summary(task).failed);
+        assertEquals(ids.size()-1,jobs.summary(task).done);
+        assertTrue(new File(blocked.path).isFile());assertTrue(db.getMedia(blocked.id)!=null);
+        assertEquals(1,android.database.DatabaseUtils.longForQuery(db.getReadableDatabase(),
+                "SELECT COUNT(*) FROM file_journal WHERE operation='PURGE' AND media_id="+blocked.id,null));
+    }
+
+    @Test public void malformedCleanupFieldsAreRejectedBeforeDeletingAnyFile()throws Exception{
+        var m=media("missing-field.png");
+        var files=new FileOperations(context);
+        files.trash(m,null);
+        var archived=db.getMedia(m.id);
+        JSONObject data=start(archived);
+        data.remove("uris");
+        db.getWritableDatabase().execSQL("UPDATE file_journal SET payload=? WHERE operation='PURGE' AND media_id=?",
+                new Object[]{data.toString(),m.id});
+        assertThrows(Exception.class,()->new TrashPurger(context).purge(m.id,null));
+        assertTrue(new File(archived.path).exists());assertNotNull(db.getMedia(m.id));
+    }
+
+    @Test public void replacementCannotBeAdoptedForRestoreOrPermanentDeletion()throws Exception{
+        var m=media("changed-before.png");
+        var files=new FileOperations(context);
+        files.trash(m,null);
+        var archived=db.getMedia(m.id);
+        File path=new File(archived.path);
+        byte[] replacement={4,8,12};
+        Files.write(path.toPath(),replacement);
+        assertThrows(IOException.class,()->files.restore(archived,null));
+        assertThrows(IOException.class,()->new TrashPurger(context).purge(m.id,null));
+        assertArrayEquals(replacement,Files.readAllBytes(path.toPath()));assertFalse(new File(m.path).exists());
+    }
+
     @Test public void bulkTrashAndPurgeKeepUnselectedAndFailedFilesAndResumeAfterInterruption()throws Exception{
         List<Long> ids=new ArrayList<>();
         for(int i=0;i<FileJobs.BULK_THRESHOLD+1;i++)ids.add(media("purge-"+i+".png").id);

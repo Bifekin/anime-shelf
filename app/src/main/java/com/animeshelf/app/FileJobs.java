@@ -759,6 +759,14 @@ public final class FileJobs extends SQLiteOpenHelper {
             int total=summary(task).total;
             boolean bulk=total>=BULK_THRESHOLD,failed=false;
             files.bulk=bulk;
+            if(purger!=null&&!selective&&total>WORK_PAGE&&total<=20000){
+                Set<Long> candidates=new HashSet<>();
+                try(Cursor c=getReadableDatabase().rawQuery("SELECT media_id FROM items WHERE task_id=?"
+                        +" AND status NOT IN('DONE','SKIPPED')",new String[]{task})){
+                    while(c.moveToNext())candidates.add(c.getLong(0));
+                }
+                purger.indexHistory(candidates,p);
+            }
             for(int after=-1;!p.cancelled&&!stopRequested(task)&&taskEpoch==epoch(context);){
                 List<Item> page=readItems(task,true,0,WORK_PAGE,after,onlyItemIds);
                 if(page.isEmpty())break;

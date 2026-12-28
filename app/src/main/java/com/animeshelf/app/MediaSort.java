@@ -8,7 +8,7 @@ final class MediaSort {
     final SharedPreferences prefs;
     private final String prefix;
     private boolean local;
-    private final boolean stack,album,similar;
+    private final boolean stack,album,similar,trash;
 
     MediaSort(Context context,LibraryQuery scope){
         this(context.getSharedPreferences("display",0),scope,true);
@@ -19,8 +19,9 @@ final class MediaSort {
         stack=scope!=null&&"stack".equals(scope.mode);
         album=scope!=null&&"album".equals(scope.mode);
         similar=scope!=null&&"similarClusters".equals(scope.mode);
+        trash=scope!=null&&"trash".equals(scope.filter);
         prefix=scope==null?null:stack?"mediaSort:stack:"+scope.id+":":"mediaSort:"+scopeKey(scope)+":";
-        local=useLocal&&prefix!=null&&prefs.getBoolean(prefix+"enabled",false);
+        local=trash||useLocal&&prefix!=null&&prefs.getBoolean(prefix+"enabled",false);
     }
 
     record StackOrders(LibraryQuery shared,java.util.Map<Long,LibraryQuery> overrides) {
@@ -60,13 +61,14 @@ final class MediaSort {
     boolean bool(String name,boolean fallback){return prefs.getBoolean(key(name),fallback);}
 
     String sort(){
-        String sort=DisplayOptions.normalizedSort(string("sort",stack?"stack":"modified"));
+        String sort=DisplayOptions.normalizedSort(string("sort",trash?"trashed":stack?"stack":"modified"));
+        if(!trash&&"trashed".equals(sort))return "modified";
         if(similar&&!java.util.Set.of("modified","name","rating","size","path").contains(sort))return "modified";
         return "manual".equals(sort)&&!album?"modified":sort;
     }
 
     void setLocal(boolean enabled){
-        if(prefix==null||local==enabled)return;
+        if(trash||prefix==null||local==enabled)return;
         SharedPreferences.Editor edit=prefs.edit();
         String[] strings={"sort","dateGrouping","dateGroupUnit"};
         String[] defaults={stack?"stack":"modified","day","day"};
@@ -87,7 +89,7 @@ final class MediaSort {
 
     void read(LibraryQuery q){
         q.namePrefixChars=MediaSections.prefixChars(number("namePrefixChars",1));
-        boolean headers=DisplayOptions.showGroupHeaders(prefs)||local&&bool("showMediaGroupHeaders",false);
+        boolean headers=trash?bool("showMediaGroupHeaders",true):DisplayOptions.showGroupHeaders(prefs)||local&&bool("showMediaGroupHeaders",false);
         q.grouping=headers?string("dateGrouping","day"):"none";
         q.sort=sort();
         if("stack".equals(q.sort))q.grouping="none";

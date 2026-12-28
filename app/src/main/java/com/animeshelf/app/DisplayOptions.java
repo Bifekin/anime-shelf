@@ -49,7 +49,8 @@ public final class DisplayOptions {
         boolean stack=scope!=null&&"stack".equals(scope.mode);
         boolean album=scope!=null&&"album".equals(scope.mode);
         boolean similar=scope!=null&&"similarClusters".equals(scope.mode);
-        var fields=SortControls.mediaFields(stack,album,similar,!similar);
+        boolean trash=scope!=null&&"trash".equals(scope.filter);
+        var fields=SortControls.mediaFields(stack,album,similar,!similar,trash);
         String[] units={"day","week","month","year"};
         String[] shortUnits={"按日","按周","按月","按年"};
         String[] intervals=new String[shortUnits.length];
@@ -170,7 +171,7 @@ public final class DisplayOptions {
                     panel.divider();
                     groups();
                 }
-                if(scope!=null&&!similar){
+                if(scope!=null&&!similar&&!trash){
                     CheckBox local=panel.toggle("仅在当前界面生效",order.local());
                     local.setOnClickListener(v->{
                         order.setLocal(local.isChecked());
@@ -194,7 +195,7 @@ public final class DisplayOptions {
         return normalized;
     }
     static String normalizedSort(String sort){
-        return switch(sort){case "collected","taken","takenModified","name","rating","size","path","custom","manual","stack" -> sort;default -> "modified";};
+        return switch(sort){case "trashed","collected","taken","takenModified","name","rating","size","path","custom","manual","stack" -> sort;default -> "modified";};
     }
     static AlertDialog views(Activity a,View anchor,Runnable refresh){
         return MediaViewPanel.open(a,anchor,refresh);
