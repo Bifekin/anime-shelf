@@ -57,7 +57,10 @@ public class ContextHelpTest {
                 boolean initial=clean.isChecked();
                 ContextHelp first=help(root,"纯净浏览"),second=help(root,"角标显示");
                 assertTrue(first.isFocusable());
-                assertTrue(first.getWidth()>=32);
+                assertEquals(Ui.dp(a,32),first.getWidth());
+                assertEquals(Ui.dp(a,32),first.getHeight());
+                assertEquals(Ui.dp(a,10),first.getDrawable().getBounds().width());
+                assertEquals(Ui.dp(a,10),first.getDrawable().getBounds().height());
                 first.performClick();
                 assertTrue(first.isSelected());
                 second.performClick();

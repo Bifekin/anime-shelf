@@ -65,8 +65,10 @@ public final class ContextHelp extends ImageButton {
         setContentDescription(name+"使用说明");
         setBackground(ActionStyle.feedback(Ui.roundRect(Color.TRANSPARENT,dp(6)),Color.TRANSPARENT,accent,dp(6)));
         setScaleType(ScaleType.FIT_CENTER);
-        setPaddingRelative(dp(4),dp(6),dp(8),dp(6));
-        setLayoutParams(Ui.lp(dp(32),dp(32)));
+        // Keep the small mark close to its label without shrinking the hit target.
+        int target=dp(32),mark=dp(10),start=dp(5),top=(target-mark)/2;
+        setPaddingRelative(start,top,target-mark-start,target-mark-top);
+        setLayoutParams(Ui.lp(target,target));
         setFocusable(true);
         setPointerIcon(PointerIcon.getSystemIcon(c,PointerIcon.TYPE_HAND));
         if(details!=null)setTooltipText(name+"使用说明");
