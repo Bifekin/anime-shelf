@@ -186,7 +186,7 @@ final class ScanDirectories {
     private int reconcileLocalFolder(ScanFolder folder,Map<String,LocalEntry> media)throws Exception{
         // Phase 1: Slim read-only query outside LOCK & write transaction.
         Map<String,SlimRow> previous=new HashMap<>();
-        List<Long> toOffline=new ArrayList<>();
+        List<OfflineMedia.Version> toOffline=new ArrayList<>();
         try(Cursor c=scanner.db.getReadableDatabase().rawQuery(
                 "SELECT id,name,uri,path,offline,date_modified,size FROM media WHERE deleted=0 AND hidden=0 AND "+folder.where()
                         +" ORDER BY offline DESC,id",folder.args())){
@@ -199,7 +199,7 @@ final class ScanDirectories {
                 previous.put(row.name,row);
                 if(!row.offline&&!scanner.transfers.protects(row.id)&&!media.containsKey(row.name)
                         &&row.path!=null&&!row.path.isEmpty()&&!new File(row.path).isFile()){
-                    toOffline.add(row.id);
+                    toOffline.add(new OfflineMedia.Version(row.id,row.uri,row.path,row.size,row.dateModified));
                 }
             }
         }
@@ -209,6 +209,7 @@ final class ScanDirectories {
             scanner.check();
             if(scanner.transfers.hides(entry.path))continue;
             SlimRow prev=previous.get(entry.name);
+            if(prev!=null&&scanner.transfers.protects(prev.id))continue;
             if(prev!=null&&!prev.offline){
                 if(prev.dateModified!=entry.modified||prev.size!=entry.size){
                     toUpdate.add(new UpdateTarget(prev.id,entry));
@@ -229,13 +230,17 @@ final class ScanDirectories {
             writeTransactions++;
             try{
                 if(!toOffline.isEmpty()){
-                    scanner.batchUpdateOffline(sql,toOffline,1);
+                    scanner.batchUpdateOffline(sql,toOffline);
                 }
                 for(UpdateTarget target:toUpdate){
                     scanner.check();
                     if(scanner.transfers.hides(target.entry.path))continue;
                     Models.MediaItem item=scanner.db.getMedia(target.id);
-                    if(item==null||item.offline)continue;
+                    SlimRow before=previous.get(target.entry.name);
+                    if(item==null||item.offline||scanner.transfers.protects(item.id)
+                            ||!Objects.equals(before.path,item.path)||!Objects.equals(before.uri,item.uri)
+                            ||before.size!=item.size||before.dateModified!=item.dateModified
+                            ||!target.entry.name.equals(item.name))continue;
                     int excluded=rules.isExcluded(item.volume,item.relativePath,null,item.name)?1:0;
                     item.dateTaken=MediaScanner.priorCaptureForScan(item,target.entry.modified,target.entry.size,item.video,excluded);
                     item.dateModified=target.entry.modified;

@@ -773,7 +773,11 @@ public class MainActivity extends BaseGalleryActivity {
 
         content.addView(root);
         loadPhotos();
-        if("offline".equals(filter))OfflineMedia.request(this);
+    }
+
+    @Override void requestPullScan(){
+        if(tab==0&&"offline".equals(filter))OfflineMedia.start(this,false,null,true);
+        else super.requestPullScan();
     }
 
     private void addChip(LinearLayout parent, String key, String label) {

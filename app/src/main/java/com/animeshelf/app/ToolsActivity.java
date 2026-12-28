@@ -860,7 +860,7 @@ public class ToolsActivity extends BaseGalleryActivity {
             if(permissionDetail!=null)updateHint(permissionDetail,permissionHint());
             if(StorageAccess.allFilesAccess()){
                 MetadataQueue.changed(this);
-                Ui.toast(this,"统一授权已开启，可管理本机图片及标注文件");
+                OfflineMedia.start(this,false,null,false);
             }else Ui.toast(this,"尚未开启统一文件授权");
             return;
         }

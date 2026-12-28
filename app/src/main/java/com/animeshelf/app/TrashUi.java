@@ -1,6 +1,5 @@
 package com.animeshelf.app;
 import android.app.Activity;
-import android.content.Intent;
 import android.database.Cursor;
 import java.util.*;
 
@@ -16,6 +15,67 @@ public final class TrashUi {
         List<Long> ids=selection instanceof ShuffleGrant?selection:new ArrayList<>(new LinkedHashSet<>(selection));if(ids.isEmpty()){Ui.toast(activity,"请先选择图片");return;}
         AppDatabase db=AppDatabase.get(activity);
         SelectionUi.check(activity,ids,()->inspect(db,ids),state->confirmChecked(activity,db,ids,state,whole));
+    }
+
+    record OfflineSelection(List<Long> ids,int tagged,int pending,int stacked) {}
+
+    static OfflineSelection inspectOffline(AppDatabase db,List<Long> ids){
+        int tagged=0,pending=0,stacked=0;
+        var eligible=new ArrayList<Long>();
+        for(int offset=0;offset<ids.size();offset+=SELECTION_PAGE){
+            String[] args=selectionPage(ids,offset);
+            try(Cursor rows=db.getReadableDatabase().rawQuery(
+                    "SELECT id,tag_count,EXISTS(SELECT 1 FROM sidecar_jobs WHERE media_id=media.id AND status<>'SAVED'),stack_id"
+                    +" FROM media WHERE offline=1 AND "+OfflineIdentity.ELIGIBLE+" AND id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
+                while(rows.moveToNext()){
+                    eligible.add(rows.getLong(0));
+                    if(rows.getInt(1)>0)tagged++;
+                    pending+=rows.getInt(2);
+                    if(rows.getLong(3)>0)stacked++;
+                }
+            }
+        }
+        return new OfflineSelection(eligible,tagged,pending,stacked);
+    }
+
+    static void confirmOffline(Activity a,List<Long> selection){
+        var ids=new ArrayList<>(new LinkedHashSet<>(selection));
+        var db=AppDatabase.get(a);
+        TaskUi.loadRead(a,"核对离线记录",()->inspectOffline(db,ids),stats->{
+            int count=stats.ids.size();
+            if(count==0){Ui.toast(a,"没有可移除的离线记录，已跳过 "+ids.size()+" 项");return;}
+            String msg=stats.tagged+" 张含正式标签，"+stats.pending+" 张有待保存元数据，"+stats.stacked+" 张属于图片堆叠。"
+                    +(count<ids.size()?"\n已排除 "+(ids.size()-count)+" 项已恢复或受保护的记录。":"")
+                    +"\n\n将移除对应图库记录及关联。磁盘上的原始文件不会被删除。";
+            Ui.confirmDanger(a,"移除 "+count+" 条离线记录",msg,()->
+                    TaskUi.run(a,"移除离线记录",p->removeOffline(db,stats.ids,p),()->BaseGalleryActivity.clearSubmittedSelection(a,ids)));
+        });
+    }
+
+    static String removeOffline(AppDatabase db,List<Long> ids,TaskUi.Progress p){
+        var sql=db.getWritableDatabase();
+        int done=0,removed=0,online=0;
+        String stop="";
+        try{
+            while(done<ids.size()){
+                if(p.cancelled){stop="已停止 · ";break;}
+                String[] args=selectionPage(ids,done);
+                String scope="id IN("+BulkMetadataEdit.marks(args.length)+")";
+                int count,returned;
+                sql.beginTransactionNonExclusive();
+                try{
+                    returned=(int)android.database.DatabaseUtils.longForQuery(sql,
+                            "SELECT COUNT(*) FROM media WHERE offline=0 AND deleted=0 AND "+scope,args);
+                    count=sql.delete("media","offline=1 AND "+OfflineIdentity.ELIGIBLE+" AND "+scope,args);
+                    sql.setTransactionSuccessful();
+                }finally{sql.endTransaction();}
+                removed+=count;online+=returned;done+=args.length;
+                p.set("已处理 "+done+" / "+ids.size()+" 项");
+            }
+        }catch(android.database.SQLException e){stop="移除中断 · ";}
+        finally{if(removed>0)OfflineMedia.changed(db.context());}
+        return stop+"已移除 "+removed+" 条记录，已恢复在线 "+online+" 张，其他跳过 "+(done-removed-online)
+                +" 项，未处理 "+(ids.size()-done)+" 项。磁盘文件保留。";
     }
 
     private record State(int offline,int trashed) {}
@@ -39,18 +99,7 @@ public final class TrashUi {
         }
         int offline=state.offline,trashed=state.trashed;
         if(offline>0&&offline<ids.size()){Ui.toast(activity,"请分别处理离线记录和可用媒体");return;}
-        if(offline==ids.size()){
-            Ui.confirmDanger(activity,"删除离线记录","仅移除所选离线记录及其图库关联，不删除磁盘文件或已恢复的图片。",()->
-                    TaskUi.notice(activity,"移除离线记录",p->{
-                        for(int offset=0;offset<ids.size();offset+=SELECTION_PAGE){
-                            p.check();String[] args=selectionPage(ids,offset);
-                            db.getWritableDatabase().delete("media","offline=1 AND deleted=0 AND id IN("+BulkMetadataEdit.marks(args.length)+")",args);
-                        }
-                        activity.sendBroadcast(new Intent(activity.getPackageName()+".FILES_CHANGED").setPackage(activity.getPackageName()));
-                        return "已移除离线记录，磁盘文件保留";
-                    },()->BaseGalleryActivity.clearSubmittedSelection(activity,ids)));
-            return;
-        }
+        if(offline==ids.size()){confirmOffline(activity,ids);return;}
         if(trashed==ids.size()){purge(activity,ids);return;}
         if(trashed>0){Ui.toast(activity,"请分别选择图库图片或回收站图片");return;}
         String description=whole==null?"":StackUi.scopeSummary(activity,whole,ids.size())+"\n";

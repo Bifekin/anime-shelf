@@ -446,31 +446,22 @@ public class AppDatabase extends SQLiteOpenHelper {
 
     long upsertMedia(Models.MediaItem m, Integer excluded) {
         SQLiteDatabase db = getWritableDatabase();
+        if(db.inTransaction())return writeMedia(db,m,excluded);
+        db.beginTransactionNonExclusive();
+        try{
+            long id=writeMedia(db,m,excluded);
+            db.setTransactionSuccessful();
+            return id;
+        }finally{db.endTransaction();}
+    }
+
+    private long writeMedia(SQLiteDatabase db,Models.MediaItem m,Integer excluded){
         if(m.uri!=null&&m.uri.startsWith("content://media/")){
-            try(Cursor known=db.rawQuery("SELECT uri,document_parent FROM media WHERE volume=? COLLATE NOCASE AND folder_key=? AND name=? AND hidden=0 AND offline=0 AND (uri LIKE 'content://%/document/%' OR uri LIKE 'file:%') LIMIT 2",new String[]{m.volume,FolderUtils.normalize(m.relativePath),m.name})){
+            try(Cursor known=db.rawQuery("SELECT uri,document_parent FROM media WHERE volume=? COLLATE NOCASE AND folder_key=? AND name=? AND deleted=0 AND hidden=0 AND offline=0 AND (uri LIKE 'content://%/document/%' OR uri LIKE 'file:%') LIMIT 2",new String[]{m.volume,FolderUtils.normalize(m.relativePath),m.name})){
                 if(known.moveToFirst()){String uri=known.getString(0),parent=known.getString(1);if(!known.moveToNext()){m.uri=uri;m.documentParent=parent;}}
             }
         }
-        // A restore may receive a new MediaStore ID. Rebind only an unambiguous
-        // matching offline identity, keeping annotations and album references.
-        String restoredDigest=null;
-        try(Cursor occupied=db.rawQuery("SELECT id FROM media WHERE uri=?",new String[]{m.uri})){
-            if(!occupied.moveToFirst())try(Cursor old=db.rawQuery("SELECT id,hash FROM media WHERE deleted=0 AND hidden=0 AND offline=1"
-                    +" AND uri NOT LIKE 'offline:migration-proof/%' AND volume=? COLLATE NOCASE AND folder_key=? AND name=? AND size=?"
-                    +" AND (uri LIKE 'restored://media/%' AND length(hash)=64 OR hash IS NULL AND date_modified=?"
-                    +" OR uri NOT LIKE 'restored://media/%' AND date_modified=?) LIMIT 2",
-                    new String[]{m.volume,FolderUtils.normalize(m.relativePath),m.name,""+m.size,""+m.dateModified,""+m.dateModified})){
-                if(old.moveToFirst()){
-                    long restored=old.getLong(0);
-                    String proof=old.getString(1);
-                    if(!old.moveToNext()){
-                        boolean hasProof=BackupMedia.validDigest(proof);
-                        if(hasProof)restoredDigest=BackupMedia.verifyIncoming(context,m,proof);
-                        if(!hasProof||restoredDigest!=null)db.execSQL("UPDATE media SET uri=? WHERE id=?",new Object[]{m.uri,restored});
-                    }
-                }
-            }
-        }
+        String restoredDigest=OfflineIdentity.prepare(context,db,m);
         ContentValues v = new ContentValues();
         v.put("uri", m.uri);
         v.put("volume",m.volume);

@@ -175,6 +175,14 @@ public final class MediaBrowseUi {
             });
         if(query.id>0&&"tag".equals(query.mode))
             items.add(2,7,21,"查找待补标图片");
+        if("offline".equals(query.filter)){
+            items.add(2,96,20,"重新检查全部离线媒体").setOnMenuItemClickListener(item->{
+                OfflineMedia.start(a,false,null,false);return true;
+            });
+            items.add(2,97,21,"完整检查媒体").setOnMenuItemClickListener(item->{
+                OfflineMedia.start(a,true,null,false);return true;
+            });
+        }
         if("pending".equals(query.filter)){
             items.add(2,5,22,"元数据任务");
         }

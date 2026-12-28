@@ -66,6 +66,7 @@ public final class StorageAccess {
         if((data.getFlags()&Intent.FLAG_GRANT_WRITE_URI_PERMISSION)!=0)
             context.getContentResolver().takePersistableUriPermission(data.getData(),Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         else context.getContentResolver().takePersistableUriPermission(data.getData(),Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        OfflineMedia.granted(context,data.getData());
     }
     public List<Uri> roots(){
         List<Uri> result=new ArrayList<>();

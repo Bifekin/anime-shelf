@@ -273,6 +273,9 @@ public final class SelectionUi {
                 share.setOnClickListener(v->StackUi.withScope(a,ids.get(),query.get(),chosen->share(a,chosen)));
                 delete.setOnClickListener(v->{
                     List<Long> selected=ids.get();
+                    if("offline".equals(query.get().filter)){
+                        TrashUi.confirmOffline(a,selected);return;
+                    }
                     Boolean whole=StackUi.targets(selected)==null?null:StackUi.wholeGroupEnabled(a);
                     StackUi.withScope(a,selected,query.get(),chosen->TrashUi.confirm(a,chosen,whole));
                 });

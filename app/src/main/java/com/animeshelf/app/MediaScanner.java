@@ -184,7 +184,7 @@ public final class MediaScanner {
                 if(images)found+=scanCollection(MediaStore.Images.Media.getContentUri(volume),false,internal,full?0:last,token,cb,full?null:affected);
                 if(videos)found+=scanCollection(MediaStore.Video.Media.getContentUri(volume),true,internal,full?0:last,token,cb,full?null:affected);
                 if(!images||!videos)db.getWritableDatabase().execSQL(
-                        "UPDATE media SET offline=1 WHERE volume=? AND is_video=? AND hidden=0 AND offline=0 AND id NOT IN(SELECT media_id FROM hidden_records WHERE state<>1) AND uri LIKE 'content://media/%'",
+                        "UPDATE media SET offline=1 WHERE volume=? AND is_video=? AND hidden=0 AND offline=0 AND id NOT IN(SELECT media_id FROM hidden_records WHERE state<>1) AND uri LIKE 'content://media/%'"+OfflineIdentity.UNPROTECTED,
                         new Object[]{internal,images?1:0});
                 checkpoints.put(volume,state);
             }
@@ -413,10 +413,10 @@ public final class MediaScanner {
         }
         Arrays.sort(accessibleIds,0,accessibleCount);
         int prefixLen=prefix.length();
-        List<Long> toOffline=new ArrayList<>();
+        List<OfflineMedia.Version> toOffline=new ArrayList<>();
         // Only a successful metadata/readability check in indexBatch may bring an offline row
         // back online. An incremental ID-only query cannot establish file identity or access.
-        try(Cursor previous=db.getReadableDatabase().rawQuery("SELECT id,uri,relative_path FROM media WHERE volume=? AND is_video=? "
+        try(Cursor previous=db.getReadableDatabase().rawQuery("SELECT id,uri,relative_path,path,size,date_modified FROM media WHERE volume=? AND is_video=? "
                 +"AND deleted=0 AND hidden=0 AND offline=0 AND uri LIKE ?",new String[]{volume,video?"1":"0",prefix+"%"})){
             while(previous.moveToNext()){
                 check();
@@ -426,14 +426,15 @@ public final class MediaScanner {
                 boolean present=mediaStoreId>=0&&Arrays.binarySearch(accessibleIds,0,accessibleCount,mediaStoreId)>=0;
                 if(present)continue;
                 if(affected!=null)affected.add(new ScanFolder(volume,previous.getString(2)));
-                toOffline.add(id);
+                toOffline.add(new OfflineMedia.Version(id,previous.getString(1),previous.getString(3),
+                        previous.getLong(4),previous.getLong(5)));
             }
         }
         if(!toOffline.isEmpty()){
             synchronized(SidecarManager.LOCK){
                 sql.beginTransactionNonExclusive();
                 try{
-                    batchUpdateOffline(sql,toOffline,1);
+                    batchUpdateOffline(sql,toOffline);
                     sql.setTransactionSuccessful();
                 }finally{sql.endTransaction();}
             }
@@ -478,21 +479,14 @@ public final class MediaScanner {
         }
         return value;
     }
-    void batchUpdateOffline(SQLiteDatabase sql,List<Long> ids,int offline)throws Exception{
-        for(int off=0;off<ids.size();off+=256){
+    void batchUpdateOffline(SQLiteDatabase sql,List<OfflineMedia.Version> missing)throws Exception{
+        for(int start=0;start<missing.size();start+=256){
             check();
-            int end=Math.min(ids.size(),off+256);
-            List<Long> chunk=new ArrayList<>(end-off);
-            for(int i=off;i<end;i++){
-                long id=ids.get(i);
-                if(!transfers.protects(id))chunk.add(id);
-            }
-            if(chunk.isEmpty())continue;
-            if(pairing!=null&&offline==1)pairing.beforeOffline(sql,chunk);
-            Object[] args=new Object[chunk.size()+1];
-            args[0]=offline;
-            for(int i=0;i<chunk.size();i++)args[i+1]=chunk.get(i);
-            sql.execSQL("UPDATE media SET offline=? WHERE deleted=0 AND hidden=0 AND id IN("+BulkMetadataEdit.marks(chunk.size())+")",args);
+            var rows=missing.subList(start,Math.min(missing.size(),start+256));
+            var current=OfflineMedia.unchanged(sql,rows,transfers);
+            if(current.isEmpty())continue;
+            if(pairing!=null)pairing.beforeOffline(sql,current);
+            OfflineMedia.markMissing(sql,current);
         }
     }
     boolean readableNow(Models.MediaItem m)throws Exception{
@@ -614,6 +608,7 @@ public final class MediaScanner {
             int found=0;
             for(Models.MediaItem m:candidates){
                 ExistingRow row=existingMap.get(m.uri);
+                if(row!=null&&transfers.protects(row.id))continue;
                 boolean unchanged=row!=null&&row.offline==0&&row.scanToken!=0
                         &&Objects.equals(m.name,row.name)
                         &&m.size==row.size
@@ -652,9 +647,6 @@ public final class MediaScanner {
                             affected.add(folder);
                         }
                     }
-                    if(row!=null&&row.offline==1&&(!Objects.equals(m.name,row.name)||m.size!=row.size||m.dateModified!=row.dateModified)){
-                        sql.execSQL("UPDATE media SET uri=? WHERE id=?",new Object[]{"offline:"+UUID.randomUUID(),row.id});
-                    }
                     int excluded=rules.isExcluded(m.volume,m.relativePath,null,m.name)?1:0;
                     String incomingUri=m.uri;
                     m.id=db.upsertMedia(m,excluded);
@@ -677,12 +669,6 @@ public final class MediaScanner {
     }
     int indexBatch(List<Models.MediaItem> batch,long token)throws Exception{
         return indexBatch(batch,token,null,false,null,null,null);
-    }
-    void reconcileIdentity(Models.MediaItem incoming){
-        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT id,name,size,date_modified,offline FROM media WHERE uri=?",new String[]{incoming.uri})){
-            if(c.moveToFirst()&&c.getInt(4)==1&&(!incoming.name.equals(c.getString(1))||incoming.size!=c.getLong(2)||incoming.dateModified!=c.getLong(3)))
-                db.getWritableDatabase().execSQL("UPDATE media SET uri=? WHERE id=?",new Object[]{"offline:"+UUID.randomUUID(),c.getLong(0)});
-        }
     }
     int scanTree(Uri tree,String id,Callback cb,Set<String> visited,int depth)throws Exception{
         return scanTree(tree,id,cb,visited,depth,true);
@@ -754,6 +740,7 @@ public final class MediaScanner {
             int found=0;
             for(Models.MediaItem m:candidates){
                 ExistingRow row=existingMap.get(m.uri);
+                if(row!=null&&transfers.protects(row.id))continue;
                 boolean unchanged=row!=null&&row.offline==0
                         &&Objects.equals(m.name,row.name)
                         &&m.size==row.size
@@ -777,16 +764,21 @@ public final class MediaScanner {
                     check();
                     int excluded=rules.isExcluded(m.volume,rel,folderKey,m.name)?1:0;
                     boolean alias=false;
-                    try(Cursor existing=sql.rawQuery("SELECT id,uri FROM media WHERE hidden=0 AND volume=? COLLATE NOCASE AND folder_key=? AND name=? AND size=? AND (offline=0 OR date_modified=?) AND uri NOT LIKE 'offline:%'",
-                            new String[]{volume,folderKey,m.name,""+m.size,""+m.dateModified})){
-                        if(existing.moveToFirst()){
-                            long media=existing.getLong(0);Models.MediaItem previous=db.getMedia(media);
+                    // Returning rows must use the same proof check as local and MediaStore scans.
+                    try(Cursor existing=sql.rawQuery("SELECT id FROM media WHERE hidden=0 AND deleted=0 AND offline=0"
+                            +" AND volume=? COLLATE NOCASE AND folder_key=? AND name=? AND size=?"
+                            +" AND (uri=? OR NOT EXISTS(SELECT 1 FROM media WHERE uri=?)) LIMIT 2",
+                            new String[]{volume,folderKey,m.name,""+m.size,m.uri,m.uri})){
+                        if(existing.moveToFirst()&&existing.getCount()==1){
+                            long media=existing.getLong(0);
+                            if(transfers.protects(media))continue;
+                            Models.MediaItem previous=db.getMedia(media);
                             if(previous!=null){
                                 alias=!previous.offline;
                                 m.width=previous.width;m.height=previous.height;m.duration=previous.duration;
                                 m.dateTaken=priorCaptureForScan(previous,m.dateModified,m.size,m.video,excluded);
                             }
-                            sql.execSQL("UPDATE media SET document_parent=?,uri=?,offline=0 WHERE id=?",new Object[]{parentUri,m.uri,media});
+                            sql.execSQL("UPDATE media SET document_parent=?,uri=? WHERE id=? AND offline=0",new Object[]{parentUri,m.uri,media});
                         }
                     }
                     ExistingRow row=existingMap.get(m.uri);
@@ -808,7 +800,7 @@ public final class MediaScanner {
         synchronized(SidecarManager.LOCK){
             SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
             try{
-                List<Long> missing=new ArrayList<>();
+                List<OfflineMedia.Version> missing=new ArrayList<>();
                 for(Models.MediaItem before:previous){
                     check();
                     if(seen.contains(before.uri)||transfers.protects(before.id))continue;
@@ -817,9 +809,9 @@ public final class MediaScanner {
                     if(current==null||current.offline||!Objects.equals(current.uri,before.uri)
                             ||!Objects.equals(current.documentParent,parent))continue;
                     if(current.path!=null&&new File(current.path).isFile())continue;
-                    missing.add(current.id);
+                    missing.add(OfflineMedia.Version.of(before));
                 }
-                batchUpdateOffline(sql,missing,1);
+                batchUpdateOffline(sql,missing);
                 sql.setTransactionSuccessful();
             }finally{sql.endTransaction();}
         }

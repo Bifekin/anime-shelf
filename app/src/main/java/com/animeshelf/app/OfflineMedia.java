@@ -1,59 +1,200 @@
 package com.animeshelf.app;
+
+import android.app.Activity;
 import android.content.*;
 import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
 import android.net.Uri;
-import android.os.*;
-import android.provider.MediaStore;
+import android.provider.DocumentsContract;
 import java.io.*;
 import java.util.*;
 
-/** Read-only availability checks. Missing records retain all library relationships. */
+/** Bounded checks against the indexed identities. No EXIF, thumbnail state or model lookups. */
 final class OfflineMedia {
- static final java.util.concurrent.ExecutorService executor=java.util.concurrent.Executors.newSingleThreadExecutor();
- private static boolean checking;
- private static long lastCompleted=-60_000;
- static void request(Context context){
-  if(checking||SystemClock.elapsedRealtime()-lastCompleted<60_000)return;
-  checking=true;
-  Context app=context.getApplicationContext();
-  executor.execute(()->{
-   int changed=0;
-   try{changed=reconcile(app);}
-   catch(Exception error){android.util.Log.w("OfflineMedia","Availability check failed",error);}
-   finally{
-    int updated=changed;
-    new Handler(Looper.getMainLooper()).post(()->{
-     checking=false;
-     lastCompleted=SystemClock.elapsedRealtime();
-     if(updated>0)app.sendBroadcast(new Intent(app.getPackageName()+".FILES_CHANGED").setPackage(app.getPackageName()));
-    });
-   }
-  });
- }
- static boolean available(Context c,Models.MediaItem m)throws Exception{
-  Uri uri=Uri.parse(m.uri);
-  if("content".equals(uri.getScheme())&&"media".equals(uri.getAuthority())&&Build.VERSION.SDK_INT>=30){
-   Bundle args=new Bundle();args.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED,MediaStore.MATCH_INCLUDE);
-   try(Cursor q=c.getContentResolver().query(uri,new String[]{MediaStore.MediaColumns.IS_TRASHED},args,null)){if(q!=null&&q.moveToFirst()&&q.getInt(0)!=0)return false;}
-   catch(IllegalArgumentException|SecurityException unsupported){}
-  }
-  // Probe the indexed URI, never a thumbnail or image decoder. A corrupt but
-  // accessible image remains online; cached thumbnails are irrelevant.
-  if("file".equals(uri.getScheme())&&m.path!=null&&!m.path.isEmpty()){
-   File local=new File(m.path);
-   if(uri.equals(Uri.fromFile(local)))try(InputStream in=new FileInputStream(local)){return true;}catch(FileNotFoundException|SecurityException missing){return false;}
-  }
-  try(ParcelFileDescriptor fd=c.getContentResolver().openFileDescriptor(uri,"r")){return fd!=null;}
-  catch(FileNotFoundException|SecurityException missing){return false;}
- }
- interface Probe {boolean available(Models.MediaItem m)throws Exception;}
- static int reconcile(Context c)throws Exception{return reconcile(c,m->available(c,m));}
- static int reconcile(Context c,Probe probe)throws Exception{
-  AppDatabase db=AppDatabase.get(c);long after=0;int changed=0;
-  while(true){if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("已停止核对");List<Models.MediaItem> rows=db.rawMedia("SELECT * FROM media WHERE id>? AND deleted=0 AND excluded=0 AND hidden=0 AND offline=0 AND id NOT IN(SELECT media_id FROM hidden_records WHERE state<>1) ORDER BY id LIMIT 128",new String[]{""+after});if(rows.isEmpty())break;
-   for(Models.MediaItem m:rows){after=m.id;if(probe.available(m))continue;
-    synchronized(SidecarManager.LOCK){ContentValues v=new ContentValues();v.put("offline",1);changed+=db.getWritableDatabase().update("media",v,"id=? AND uri=? AND path=? AND date_modified=? AND deleted=0 AND hidden=0 AND offline=0 AND NOT EXISTS(SELECT 1 FROM hidden_records h WHERE h.media_id=media.id AND h.state<>1) AND NOT EXISTS(SELECT 1 FROM file_journal j WHERE j.media_id=media.id AND j.status IN('STAGING','COMMITTED','PURGING'))",new String[]{""+m.id,m.uri,m.path,""+m.dateModified});}
-   }
-  }return changed;
- }
+    static final int PAGE=256;
+    record Version(long id,String uri,String path,long size,long modified){
+        static Version of(Models.MediaItem m){return new Version(m.id,m.uri,m.path,m.size,m.dateModified);}
+        static Version read(Cursor c){return new Version(c.getLong(0),c.getString(1),c.getString(2),c.getLong(3),c.getLong(4));}
+    }
+
+    // Called under the same write transaction as the batch update and pairing bookkeeping.
+    static List<Long> unchanged(SQLiteDatabase db,List<Version> rows,TransferVisibility transfers){
+        List<Long> ids=new ArrayList<>(rows.size());
+        if(rows.isEmpty())return ids;
+        Map<Long,Version> expected=new HashMap<>();
+        String[] args=new String[rows.size()];
+        int n=0;
+        for(Version row:rows){expected.put(row.id,row);args[n++]=Long.toString(row.id);}
+        try(Cursor c=db.rawQuery("SELECT id,uri,path,size,date_modified FROM media WHERE id IN("
+                +BulkMetadataEdit.marks(n)+") AND offline=0 AND "+OfflineIdentity.ELIGIBLE,args)){
+            while(c.moveToNext()){
+                Version now=Version.read(c);
+                if(now.equals(expected.get(now.id))&&!transfers.protects(now.id))ids.add(now.id);
+            }
+        }
+        return ids;
+    }
+
+    static int markMissing(SQLiteDatabase db,List<Long> ids){
+        if(ids.isEmpty())return 0;
+        var values=new ContentValues();values.put("offline",1);
+        return db.update("media",values,"offline=0 AND id IN("+BulkMetadataEdit.marks(ids.size())+") AND "
+                +OfflineIdentity.ELIGIBLE,ids.stream().map(String::valueOf).toArray(String[]::new));
+    }
+
+    interface Probe {boolean available(Models.MediaItem image)throws Exception;}
+    static boolean available(Context c,Models.MediaItem m)throws Exception{return new OfflineProbe(c).available(m);}
+    static int reconcile(Context c,Probe probe)throws Exception{
+        return run(c,false,null,new TaskUi.Progress(null,null),probe).missing;
+    }
+
+    static final class Result {
+        int checked,missing,restored,skipped,failed;
+        boolean cancelled;
+        String summary(){
+            return (cancelled?"已停止 · ":"")+"已检查 "+checked+" 项，恢复 "+restored+" 项，新增离线 "+missing+" 项"
+                    +(skipped>0?"，跳过 "+skipped+" 项":"")+(failed>0?"，检查失败 "+failed+" 项":"");
+        }
+    }
+
+    static void granted(Context context,Uri root){
+        if(root==null||!"com.android.externalstorage.documents".equals(root.getAuthority())
+                ||!DocumentsContract.isTreeUri(root))return;
+        if(ScanFolder.fromDocument(DocumentsContract.getTreeDocumentId(root))==null)return;
+        Context app=context.getApplicationContext();
+        TaskUi.worker.execute(()->{
+            try{
+                run(app,false,null,new TaskUi.Progress(null,null),null,root);
+            }catch(Exception error){android.util.Log.w("OfflineMedia","目录复查未完成",error);}
+        });
+    }
+
+    static void start(Activity a,boolean full,List<Long> selection,boolean pull){
+        List<Long> ids=selection==null?null:new ArrayList<>(new LinkedHashSet<>(selection));
+        TaskUi.run(a,full?"完整检查媒体":ids==null?"重新检查离线媒体":"重新检查所选媒体",p->{
+            Result result=run(a.getApplicationContext(),full,ids,p,null);
+            if(pull&&!result.cancelled&&(MediaScanner.canRead(a,false)||MediaScanner.canRead(a,true)
+                    ||!new StorageAccess(a).roots().isEmpty())&&!ScanService.request(a))
+                return result.summary()+"。快速扫描未启动，请重试。";
+            return result.summary();
+        },ids==null?null:()->BaseGalleryActivity.clearSubmittedSelection(a,ids));
+    }
+
+    static void changed(Context c){
+        c.sendBroadcast(new Intent(c.getPackageName()+".FILES_CHANGED").setPackage(c.getPackageName()));
+    }
+
+    // Walk the rowid range once. An offline/sort index would re-sort the tail on each page.
+    private static List<Models.MediaItem> page(SQLiteDatabase sql,String scope,String[] args){
+        var list=new ArrayList<Models.MediaItem>();
+        try(Cursor c=sql.rawQuery("SELECT id,uri,path,size,date_modified,offline,name,volume,relative_path,is_video,hash,width,height"
+                +" FROM media NOT INDEXED WHERE "+scope+" AND "+OfflineIdentity.ELIGIBLE+" ORDER BY id LIMIT "+PAGE,args)){
+            while(c.moveToNext()){
+                var m=new Models.MediaItem();
+                m.id=c.getLong(0);m.uri=c.getString(1);m.path=c.getString(2);m.size=c.getLong(3);
+                m.dateModified=c.getLong(4);m.offline=c.getInt(5)!=0;m.name=c.getString(6);
+                m.volume=c.getString(7);m.relativePath=c.getString(8);m.video=c.getInt(9)!=0;m.hash=c.getString(10);
+                m.width=c.getInt(11);m.height=c.getInt(12);
+                list.add(m);
+            }
+        }
+        return list;
+    }
+
+    static Result run(Context c,boolean full,List<Long> ids,TaskUi.Progress p,Probe custom)throws Exception{
+        return run(c,full,ids,p,custom,null);
+    }
+
+    private static Result run(Context c,boolean full,List<Long> ids,TaskUi.Progress p,Probe custom,Uri grant)throws Exception{
+        String tree=grant==null?null:DocumentsContract.getTreeDocumentId(grant);
+        var library=AppDatabase.get(c);
+        var sql=library.getWritableDatabase();
+        var transfers=new TransferVisibility(library);
+        var probe=new OfflineProbe(c);
+        var result=new Result();
+        var rules=FolderRules.Matcher.load(c,sql);
+        long last=0;
+        String filter=custom!=null?"offline=0 AND ":full?"":"offline=1 AND ";
+        long end=android.database.DatabaseUtils.longForQuery(sql,"SELECT IFNULL(MAX(id),0) FROM media",null);
+        try{
+            for(int offset=0;ids==null||offset<ids.size();offset+=PAGE){
+                if(p.cancelled||Thread.currentThread().isInterrupted()){result.cancelled=true;break;}
+                List<Models.MediaItem> rows;
+                if(ids!=null){
+                    String[] args=ids.subList(offset,Math.min(offset+PAGE,ids.size())).stream().map(String::valueOf).toArray(String[]::new);
+                    rows=page(sql,"offline=1 AND id IN("+BulkMetadataEdit.marks(args.length)+")",args);
+                    result.skipped+=args.length-rows.size();
+                }else{
+                    rows=page(sql,filter+"id>? AND id<=?",new String[]{""+last,""+end});
+                    if(rows.isEmpty())break;
+                    last=rows.get(rows.size()-1).id;
+                }
+                p.set("已检查 "+result.checked+" 项 · 已恢复 "+result.restored+" 项");
+                if(custom==null)probe.prepare(rows,p);
+                var missing=new ArrayList<Version>();
+                var returning=new ArrayList<Models.MediaItem>();
+                for(var m:rows){
+                    if(p.cancelled||Thread.currentThread().isInterrupted()){result.cancelled=true;break;}
+                    try{
+                        if(tree!=null&&ScanDirectories.documentId(tree,new ScanFolder(m.volume,m.relativePath))==null)continue;
+                        if(transfers.protects(m.id)||transfers.hides(m.path)||rules.isExcluded(m)){
+                            result.skipped++;continue;
+                        }
+                        if(m.offline){
+                            if(probe.returned(m,p,grant))returning.add(m);
+                        }else if(!(custom!=null?custom.available(m):probe.available(m)))missing.add(Version.of(m));
+                    }catch(Exception problem){
+                        if(p.cancelled||Thread.currentThread().isInterrupted()){result.cancelled=true;break;}
+                        result.failed++;
+                    }
+                    result.checked++;
+                    if((result.checked&63)==0)p.set("已检查 "+result.checked+" 项 · 已恢复 "+result.restored+" 项");
+                }
+                if(result.cancelled||p.cancelled||Thread.currentThread().isInterrupted()){result.cancelled=true;break;}
+                if(missing.isEmpty()&&returning.isEmpty())continue;
+                synchronized(SidecarManager.LOCK){
+                    sql.beginTransactionNonExclusive();
+                    int lost=0,back=0;
+                    try{
+                        lost=markMissing(sql,unchanged(sql,missing,transfers));
+                        for(var m:returning){
+                            if(transfers.protects(m.id)||transfers.hides(m.path))continue;
+                            back+=restore(sql,m,grant);
+                        }
+                        sql.setTransactionSuccessful();
+                    }finally{sql.endTransaction();}
+                    result.missing+=lost;result.restored+=back;
+                    result.skipped+=missing.size()+returning.size()-lost-back;
+                }
+            }
+        }finally{
+            if(result.missing+result.restored>0)changed(c);
+        }
+        return result;
+    }
+
+    private static int restore(SQLiteDatabase sql,Models.MediaItem m,Uri grant){
+        var match=OfflineIdentity.candidate(sql,m);
+        if(match==null||match.id()!=m.id||!Objects.equals(match.uri(),m.uri)
+                ||!Objects.equals(match.hash(),m.hash)||match.modified()!=m.dateModified)return 0;
+        var values=new ContentValues();
+        values.put("offline",0);
+        String location=OfflineProbe.location(m,grant);
+        if(grant!=null&&!location.equals(m.uri)){
+            String parent=ScanDirectories.documentId(DocumentsContract.getTreeDocumentId(grant),
+                    new ScanFolder(m.volume,m.relativePath));
+            values.put("document_parent",DocumentsContract.buildDocumentUriUsingTree(grant,parent).toString());
+        }
+        values.put("uri",location);
+        int updated=sql.update("media",values,"id=? AND path IS ? AND offline=1 AND "+OfflineIdentity.ELIGIBLE
+                +" AND NOT EXISTS(SELECT 1 FROM media live WHERE live.id<>? AND live.uri=?)"
+                +" AND NOT EXISTS(SELECT 1 FROM media live WHERE live.volume=? COLLATE NOCASE AND live.folder_key=?"
+                +" AND live.name=? AND live.deleted=0 AND live.offline=0)",
+                new String[]{""+m.id,m.path,""+m.id,location,m.volume,FolderUtils.normalize(m.relativePath),m.name});
+        if(updated>0&&BackupMedia.validDigest(m.hash)){
+            m.uri=location;
+            BackupMedia.attachDerived(sql,m.id,m.hash,m);
+        }
+        return updated;
+    }
 }

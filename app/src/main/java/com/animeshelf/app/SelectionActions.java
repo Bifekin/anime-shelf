@@ -105,6 +105,11 @@ final class SelectionActions {
             popup.show();
             return;
         }
+        if("offline".equals(q.filter)){
+            menu.add(1,96,0,"重新检查所选媒体").setOnMenuItemClickListener(item->{
+                OfflineMedia.start(a,false,ids,false);return true;
+            });
+        }
         boolean hasAny=!ids.isEmpty(),single=ids.size()==1;
         boolean canHide=options.canHide,canRestore=options.canRestore,canEdit=options.images>0;
         if(canHide)menu.add(4,12,31,"隐藏所选媒体");

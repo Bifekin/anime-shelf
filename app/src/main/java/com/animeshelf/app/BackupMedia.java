@@ -487,16 +487,6 @@ final class BackupMedia {
         try (SQLiteStatement statement=db.compileStatement(sql)) { return (int)statement.simpleQueryForLong(); }
     }
 
-    static String verifyIncoming(Context context,Models.MediaItem incoming,String expected) {
-        byte[] buffer=new byte[HASH_BUFFER_BYTES];
-        try {
-            File local=incoming.path==null||incoming.path.isEmpty()?null:new File(incoming.path);
-            String actual=local!=null&&local.isFile()?verifyFile(local,incoming.size,null,buffer)
-                    :StorageAccess.hash(context,Uri.parse(incoming.uri),Thread.currentThread()::isInterrupted,buffer);
-            return expected.equals(actual)?actual:null;
-        } catch (Exception unavailable) { return null; }
-    }
-
     static void attachDerived(SQLiteDatabase db,long id,String digest,Models.MediaItem image) {
         ContentValues values=new ContentValues();
         values.put("uri",image.uri);
