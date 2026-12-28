@@ -33,6 +33,96 @@ public class OfflineChecksTest {
         return f.db.getMedia(m.id);
     }
 
+    @Test public void datedCopyReturnsThroughEitherPathWithoutLosingExif()throws Exception{
+        for(boolean targeted:new boolean[]{false,true}){
+            var m=offline("recheck-"+targeted+".png",true);
+            long id=m.id;
+            f.db.setRating(id,5);
+            sql.execSQL("UPDATE media SET date_taken=987654321,width=888,height=1234,metadata_done=1 WHERE id="+id);
+            File file=new File(m.path);
+            assertTrue(file.setLastModified(m.dateModified-60000));
+            if(targeted)assertEquals(1,OfflineMedia.run(f.context,false,List.of(id),progress,null).restored);
+            else{
+                m.dateModified=file.lastModified();m.dateTaken=0;m.width=0;m.height=0;
+                assertEquals(id,f.db.upsertMedia(m));
+            }
+            var restored=f.db.getMedia(id);
+            assertFalse(restored.offline);assertEquals(1000,restored.dateCollected);
+            assertEquals(file.lastModified(),restored.dateModified);assertEquals(987654321,restored.dateTaken);
+            assertEquals(888,restored.width);assertEquals(1234,restored.height);
+            assertEquals(5,restored.rating);
+            assertEquals(987654321,f.scalar("SELECT effective_time FROM media WHERE id="+id));
+        }
+    }
+
+    @Test public void changedDateWithoutDigestRemainsOffline()throws Exception{
+        var m=offline("unverified.png",false);
+        assertTrue(new File(m.path).setLastModified(m.dateModified-60000));
+        assertEquals(0,OfflineMedia.run(f.context,false,null,progress,null).restored);
+        assertTrue(f.db.getMedia(m.id).offline);
+    }
+
+    @Test public void manyOfflineRowsStillVerifyAndReuseTheRightOwner()throws Exception{
+        sql.execSQL("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1025)"
+                +" INSERT INTO media(uri,name,offline) SELECT 'offline:missing/'||n,'missing-'||n,1 FROM seq");
+        var m=offline("many.png",true);
+        long before=m.id;
+        assertTrue(new File(m.path).setLastModified(m.dateModified-60000));
+        var scanner=new MediaScanner(f.context,f.db);
+        assertEquals(1,scanner.indexBatch(List.of(m),123,null,false));
+        assertEquals(before,m.id);assertFalse(f.db.getMedia(before).offline);
+        assertEquals(1025,f.scalar("SELECT count(*) FROM media WHERE offline=1"));
+    }
+
+    @Test public void failedOrShortProviderReadKeepsIdentityAndRetryDoesNotDuplicate()throws Exception{
+        var m=offline("timeout.png",true);
+        long id=m.id;
+        byte[] bytes=Files.readAllBytes(new File(m.path).toPath());
+        m.uri="content://media/external_primary/images/media/102";
+        sql.execSQL("UPDATE media SET uri=?,rating=4 WHERE id=?",new Object[]{m.uri,id});
+        var scanner=new MediaScanner(f.context,f.db);
+        var resolver=org.robolectric.Shadows.shadowOf(f.context.getContentResolver());
+        for(int n=0;n<3;n++){
+            int attempt=n;
+            resolver.registerInputStreamSupplier(Uri.parse(m.uri),()->{
+                assertFalse(sql.inTransaction());assertFalse(Thread.holdsLock(SidecarManager.LOCK));
+                if(attempt==0)throw new IllegalStateException("temporary");
+                return new ByteArrayInputStream(attempt==1?new byte[]{1}:bytes);
+            });
+            assertEquals(n==2?1:0,scanner.indexBatch(List.of(m),123,null,false));
+            assertEquals(1,f.scalar("SELECT COUNT(*) FROM media"));
+            var saved=f.db.getMedia(id);
+            assertEquals(n!=2,saved.offline);assertEquals(m.uri,saved.uri);assertEquals(4,saved.rating);
+        }
+    }
+
+    @Test public void staleProofAndCancelledReadCannotChangeTheRow()throws Exception{
+        var m=offline("stale.png",true);
+        var proof=OfflineIdentity.preflight(f.context,sql,m,()->false);
+        assertEquals(OfflineIdentity.Result.RETRY,OfflineIdentity.preflight(f.context,sql,m,()->true).result());
+        var scanner=new MediaScanner(f.context,f.db);
+        sql.beginTransaction();
+        try{
+            sql.execSQL("UPDATE media SET date_modified=date_modified+1 WHERE id="+m.id);
+            assertFalse(scanner.writeScanned(sql,m,0,proof));
+        }finally{sql.endTransaction();}
+        assertTrue(new File(m.path).setLastModified(m.dateModified-60000));
+        sql.beginTransaction();
+        try{assertFalse(scanner.writeScanned(sql,m,0,proof));}finally{sql.endTransaction();}
+        assertTrue(f.db.getMedia(m.id).offline);
+    }
+
+    @Test public void sparseChecksUsePartialIndexOnly()throws Exception{
+        String query=OfflineMedia.pageSql("offline=1 AND id>? AND id<=?",true);
+        StringBuilder plan=new StringBuilder();
+        try(var c=sql.rawQuery("EXPLAIN QUERY PLAN "+query,new String[]{"0","100000"})){
+            while(c.moveToNext())plan.append(c.getString(3));
+        }
+        assertTrue(plan.toString(),plan.toString().contains("idx_media_offline_id"));
+        assertFalse(plan.toString().contains("TEMP B-TREE"));
+        assertFalse(OfflineMedia.pageSql("id>? AND id<=?",false).contains("idx_media_offline_id"));
+    }
+
     @Test public void sameUriReplacementIsNewAndOriginalKeepsMetadata()throws Exception{
         var m=offline("replaced.png",false);
         f.db.setRating(m.id,5);f.db.addTagToMedia(m.id,"角色","MANUAL",1);
@@ -92,9 +182,9 @@ public class OfflineChecksTest {
         var first=offline("first.png",true);var second=offline("second.png",false);
         var lost=f.media("lost.png");assertTrue(new File(lost.path).delete());
         assertNotNull(OfflineIdentity.candidate(sql,first));
-        assertTrue("local digest",OfflineIdentity.verifies(f.context,first,OfflineIdentity.candidate(sql,first),progress));
+        assertEquals(OfflineIdentity.Result.SAME,OfflineIdentity.preflight(f.context,sql,first,()->false).result());
         assertEquals(new File(first.path).lastModified(),first.dateModified);
-        assertTrue("available",new OfflineProbe(f.context).returned(first,progress,null));
+        assertNotNull("available",new OfflineProbe(f.context).returned(first,progress,null));
         var selected=OfflineMedia.run(f.context,false,List.of(first.id),progress,null);
         assertEquals(selected.summary(),1,selected.restored);
         assertTrue(f.db.getMedia(second.id).offline);assertFalse(f.db.getMedia(lost.id).offline);

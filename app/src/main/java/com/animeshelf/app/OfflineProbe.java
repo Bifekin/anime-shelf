@@ -111,44 +111,45 @@ final class OfflineProbe {
         catch(FileNotFoundException|SecurityException denied){return false;}
     }
 
-    boolean returned(Models.MediaItem item,TaskUi.Progress p,Uri grant)throws IOException{
+    OfflineIdentity.Proof returned(Models.MediaItem item,TaskUi.Progress p,Uri grant)throws IOException{
         if(item.uri.startsWith("offline:migration-proof/")||item.size<=0
-                ||ScanDirectories.hidden(context,item.relativePath)||TrashPurger.trashPath(item.relativePath))return false;
+                ||ScanDirectories.hidden(context,item.relativePath)||TrashPurger.trashPath(item.relativePath))return null;
         Uri uri=Uri.parse(location(item,grant));
         File path=item.path==null||item.path.isEmpty()?null:new File(item.path);
+        long saved=item.dateModified;
         boolean local="file".equals(uri.getScheme());
         if(local){
             if(path==null||!path.isAbsolute()||!Uri.fromFile(path).equals(uri)&&!path.equals(new File(uri.getPath()))
                     ||!path.getName().equals(item.name)||!path.isFile()||!path.canRead()
-                    ||!path.getCanonicalFile().equals(path))return false;
-            if(path.length()!=item.size||path.lastModified()!=item.dateModified)return false;
+                    ||!path.getCanonicalFile().equals(path))return null;
+            if(path.length()!=item.size)return null;
+            item.dateModified=path.lastModified();
         }else if("content".equals(uri.getScheme())){
             boolean system="media".equals(uri.getAuthority());
             String[] cols=system?new String[]{"_display_name","_size","date_modified","relative_path"}
                     :new String[]{"_display_name","_size","last_modified"};
             try(Cursor q=resolver.query(uri,cols,null,null,null)){
                 if(q==null)throw new IOException("媒体服务未返回数据");
-                if(!q.moveToFirst()||!item.name.equals(q.getString(0))||item.size!=q.getLong(1))return false;
+                if(!q.moveToFirst()||!item.name.equals(q.getString(0))||item.size!=q.getLong(1))return null;
                 long time=q.getLong(2);
                 if(system){
-                    if(!FolderUtils.normalize(item.relativePath).equals(FolderUtils.normalize(q.getString(3))))return false;
+                    if(!FolderUtils.normalize(item.relativePath).equals(FolderUtils.normalize(q.getString(3))))return null;
                     time*=1000;
                     if(path!=null&&path.isFile()&&path.length()==item.size)time=path.lastModified();
                 }
-                if(time!=item.dateModified||q.moveToNext())return false;
-            }catch(SecurityException revoked){return false;}
-            if(!(system?available(item):readable(uri)))return false;
-        }else return false;
+                if(q.moveToNext())return null;
+                item.dateModified=LibrarySchema.validTime(time);
+            }catch(SecurityException revoked){return null;}
+            if(!(system?available(item):readable(uri)))return null;
+        }else return null;
         if(path!=null){
             for(File dir=path.getParentFile();dir!=null;dir=dir.getParentFile()){
-                if(new File(dir,".nomedia").exists()||new File(dir,VaultRepository.HEADER).exists())return false;
+                if(new File(dir,".nomedia").exists()||new File(dir,VaultRepository.HEADER).exists())return null;
             }
         }
-        String original=item.uri;
-        try{
-            item.uri=uri.toString();
-            return OfflineIdentity.verifies(context,item,
-                    new OfflineIdentity.Match(item.id,original,item.hash,item.dateModified),p);
-        }finally{item.uri=original;}
+        var before=new OfflineIdentity.Match(item.id,item.uri,item.hash,saved,item.path);
+        var proof=OfflineIdentity.verify(context,item,before,uri.toString(),()->p.cancelled);
+        if(proof.result()==OfflineIdentity.Result.RETRY)throw new IOException("暂时无法核实文件");
+        return proof.result()==OfflineIdentity.Result.SAME?proof:null;
     }
 }

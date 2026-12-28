@@ -8,7 +8,7 @@ import java.util.*;
 
 final class SelectionActions {
     static String coverLabel(LibraryQuery q){if(q.ratingBucket>=0)return "设置为评级的缩略图";if("modelRecommendations".equals(q.mode))return "设置为模型推荐的缩略图";if("tag".equals(q.mode))return "设置为标签的缩略图";if("album".equals(q.mode)||"smart".equals(q.mode))return "设置为相册的缩略图";return "设置为文件夹的缩略图";}
-    private record Options(int archived,boolean canHide,boolean canRestore,boolean sameDirectory,
+    private record Options(int archived,boolean offline,boolean canHide,boolean canRestore,boolean sameDirectory,
                            int images,StackRepository.MemberTarget target,Models.MediaItem image) {}
 
     private static Options inspect(AppDatabase library,List<Long> ids,LibraryQuery q,boolean random){
@@ -17,7 +17,7 @@ final class SelectionActions {
         String run=null;
         boolean removable=!ids.isEmpty()&&StackUi.targets(ids)==null&&(random||!"stack".equals(q.mode))
                 &&!"trash".equals(q.filter)&&!"offline".equals(q.filter);
-        boolean canHide=false,canRestore=false,sameDirectory=ids.size()>1;
+        boolean canHide=false,canRestore=false,sameDirectory=ids.size()>1,offline=false;
         String directory=null;
         int validImages=0,archived=0;
         for(int start=0;start<ids.size();start+=400){
@@ -29,7 +29,7 @@ final class SelectionActions {
                     +" WHERE m.id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
                 while(rows.moveToNext()){
                     if(rows.getInt(7)!=0){if(smart)archived++;continue;}
-                    if(rows.getInt(8)!=0)continue;
+                    if(rows.getInt(8)!=0){offline=true;continue;}
                     if(rows.getInt(2)==0){
                         if(rows.getInt(0)==0)canHide=true;else canRestore=true;
                     }
@@ -58,8 +58,8 @@ final class SelectionActions {
             if(size>=ids.size()&&size>=2)target=new StackRepository.MemberTarget(stack,leader,run,size,
                     FileJobs.epoch(library.context()),com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision());
         }
-        Models.MediaItem image=ids.size()==1?new ImageSearchIndex(library).media(ids.get(0)):null;
-        return new Options(archived,canHide,canRestore,sameDirectory,validImages,target,image);
+        Models.MediaItem image=!offline&&ids.size()==1?new ImageSearchIndex(library).media(ids.get(0)):null;
+        return new Options(archived,offline,canHide,canRestore,sameDirectory,validImages,target,image);
     }
 
     static PopupMenu show(Activity a,View anchor,List<Long> selection,LibraryQuery source,Runnable done){
@@ -91,6 +91,20 @@ final class SelectionActions {
         });
     }
 
+    private static void ratings(Activity a,Menu menu,List<Long> ids,LibraryQuery q,Runnable done,ShuffleActions shuffle){
+        SubMenu ratings=menu.addSubMenu(3,R.id.btnRating,20,"设置评分");
+        ratings.getItem().setEnabled(!ids.isEmpty());
+        for(int n=0;n<=5;n++){
+            int value=n;
+            ratings.add(Menu.NONE,100+value,value,value==0?"清除评级":value+" 星")
+                    .setOnMenuItemClickListener(item->{
+                        if(shuffle!=null)shuffle.rating((ShuffleGrant)ids,value);
+                        else StackUi.withScope(a,ids,q,chosen->BatchMenu.value(a,chosen,value,null,done));
+                        return true;
+                    });
+        }
+    }
+
     private static void populate(Activity a,PopupMenu popup,AppDatabase library,List<Long> ids,
                                  LibraryQuery q,Runnable done,Options options,ShuffleActions shuffle){
         Menu menu=popup.getMenu();
@@ -105,10 +119,17 @@ final class SelectionActions {
             popup.show();
             return;
         }
-        if("offline".equals(q.filter)){
+        if("offline".equals(q.filter)||options.offline){
+            if(shuffle!=null){Ui.toast(a,"选区已变化，请重新选择");return;}
+            menu.add(1,7,1,"详情").setOnMenuItemClickListener(item->{
+                direct(a,q,7,ids,done);return true;
+            });
             menu.add(1,96,0,"重新检查所选媒体").setOnMenuItemClickListener(item->{
                 OfflineMedia.start(a,false,ids,false);return true;
             });
+            ratings(a,menu,ids,q,done,null);
+            popup.show();
+            return;
         }
         boolean hasAny=!ids.isEmpty(),single=ids.size()==1;
         boolean canHide=options.canHide,canRestore=options.canRestore,canEdit=options.images>0;
@@ -133,17 +154,7 @@ final class SelectionActions {
         if(canEdit&&!"hidden".equals(q.filter)&&!"trash".equals(q.filter)&&!"offline".equals(q.filter))
             menu.add(3,48,19,R.string.origin_set);
         menu.add(6,5,49,"还原磁盘上的元数据").setEnabled(hasAny);
-        SubMenu ratings=menu.addSubMenu(3,R.id.btnRating,20,"设置评分");
-        ratings.getItem().setEnabled(hasAny);
-        for(int n=0;n<=5;n++){
-            int value=n;
-            ratings.add(Menu.NONE,100+value,value,value==0?"清除评级":value+" 星")
-                    .setOnMenuItemClickListener(item->{
-                        if(shuffle!=null)shuffle.rating((ShuffleGrant)ids,value);
-                        else StackUi.withScope(a,ids,q,chosen->BatchMenu.value(a,chosen,value,null,done));
-                        return true;
-                    });
-        }
+        ratings(a,menu,ids,q,done,shuffle);
         if("album".equals(q.mode))menu.add(6,44,48,"移出当前相册");
         if(!groupedMode&&shuffle==null)menu.add(3,2,22,"设置自定义排序").setEnabled(hasAny);
         if(hasCover)menu.add(3,6,23,coverLabel(q)).setEnabled(single);

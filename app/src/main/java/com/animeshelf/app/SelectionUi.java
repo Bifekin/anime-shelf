@@ -72,6 +72,22 @@ public final class SelectionUi {
         final java.util.function.Supplier<LibraryQuery> query;
         volatile long readGeneration;
         StackSelection selection;
+        LinearLayout top;
+        void files(boolean restricted,boolean offlineOnly){
+            int visibility=restricted?GONE:VISIBLE;
+            findViewById(R.id.btnFileTools).setVisibility(visibility);
+            findViewById(R.id.btnViewerSave).setVisibility(visibility);
+            if(top==null)return;
+            View remove=top.findViewById(R.id.btnDelete);
+            if(remove==null)return;
+            top.findViewById(R.id.btnShare).setVisibility(visibility);
+            top.findViewById(R.id.btnSlideshow).setVisibility(visibility);
+            remove.setVisibility(restricted&&!offlineOnly?GONE:VISIBLE);
+            remove.setTag(R.id.btnDelete,offlineOnly);
+            String label=offlineOnly?"移除离线记录":"删除所选图片";
+            remove.setContentDescription(label);
+            remove.setTooltipText(label);
+        }
         SelectionBar(Activity a,java.util.function.Supplier<List<Long>> ids,
                      java.util.function.Supplier<LibraryQuery> query){
             super(a);
@@ -98,11 +114,14 @@ public final class SelectionUi {
             int available=MeasureSpec.getMode(widthSpec)==MeasureSpec.UNSPECIFIED?Integer.MAX_VALUE:
                     Math.max(0,MeasureSpec.getSize(widthSpec)-2*edge);
             int count=getChildCount();
-            int iconWidth=Math.min(cell,available/count);
+            int visible=0;
+            for(int i=0;i<count;i++)if(getChildAt(i).getVisibility()!=GONE)visible++;
+            int iconWidth=Math.min(cell,available/Math.max(1,visible));
             int needed=0;
             boolean labels=true;
             for(int i=0;i<count;i++){
                 ViewerButton item=(ViewerButton)getChildAt(i);
+                if(item.getVisibility()==GONE)continue;
                 needed+=item.labelledWidth();
                 if(item.getLineHeight()>cell-edge*2)labels=false;
             }
@@ -273,7 +292,7 @@ public final class SelectionUi {
                 share.setOnClickListener(v->StackUi.withScope(a,ids.get(),query.get(),chosen->share(a,chosen)));
                 delete.setOnClickListener(v->{
                     List<Long> selected=ids.get();
-                    if("offline".equals(query.get().filter)){
+                    if("offline".equals(query.get().filter)||Boolean.TRUE.equals(v.getTag(R.id.btnDelete))){
                         TrashUi.confirmOffline(a,selected);return;
                     }
                     Boolean whole=StackUi.targets(selected)==null?null:StackUi.wholeGroupEnabled(a);
@@ -302,7 +321,7 @@ public final class SelectionUi {
     }
 
     static void updateScope(LinearLayout row, StackSelection selection, LinearLayout actions) {
-        if(actions instanceof SelectionBar bar)bar.selection=selection;
+        if(actions instanceof SelectionBar bar){bar.selection=selection;bar.top=row;}
         if(row.getChildAt(0) instanceof StackScopePill pill){
             pill.actions=actions;
             pill.bind(selection);
@@ -418,6 +437,21 @@ public final class SelectionUi {
         button.requestLayout();
     }
 
+    private record SmartState(boolean favorite,int offline) {}
+    // Read the availability bit with the favorite summary, never probe files on selection.
+    private static SmartState smartState(AppDatabase db,List<Long> ids,java.util.function.BooleanSupplier current){
+        int favorites=0,offline=0;
+        for(int offset=0;offset<ids.size();offset+=400){
+            if(!current.getAsBoolean())return null;
+            String[] args=ids.subList(offset,Math.min(ids.size(),offset+400)).stream().map(String::valueOf).toArray(String[]::new);
+            try(var c=db.getReadableDatabase().rawQuery("SELECT SUM(favorite),SUM(offline) FROM media NOT INDEXED"
+                    +" WHERE deleted=0 AND id IN("+BulkMetadataEdit.marks(args.length)+")",args)){
+                if(c.moveToFirst()){favorites+=c.getInt(0);offline+=c.getInt(1);}
+            }
+        }
+        return new SmartState(favorites==ids.size(),offline);
+    }
+
     public static void enabled(LinearLayout row,boolean enabled){
         enabled(row,enabled,false);
     }
@@ -427,6 +461,14 @@ public final class SelectionUi {
         long token=++bar.readGeneration;
         ViewerButton heart=bar.findViewById(R.id.btnFav);
         if(!enabled){bindFavorite(heart,false);return;}
+        LibraryQuery scopeQuery=bar.query.get();
+        boolean smart=scopeQuery!=null&&"smart".equals(scopeQuery.mode);
+        if(scopeQuery!=null&&"offline".equals(scopeQuery.filter))bar.files(true,true);
+        else if(smart&&bar.top!=null){
+            // Stale actions must not submit a file operation while the selection changes.
+            for(int key:new int[]{R.id.btnFileTools,R.id.btnViewerSave})bar.findViewById(key).setEnabled(false);
+            buttonsEnabled(bar.top,false);
+        }
         // All-favorite reads do not need to sort the selection in visual order.
         List<Long> chosen=frozen?bar.ids.get():bar.selection==null?snapshot(bar.ids.get()):
                 bar.selection.snapshot(new ArrayList<>(bar.selection));
@@ -443,9 +485,17 @@ public final class SelectionUi {
                 AppDatabase db=AppDatabase.get(app);
                 List<Long> targets=scope==null?chosen:new StackRepository(db).expand(
                         chosen,cards.stacks,LibraryQuery.parse(scope),current);
-                boolean all=favoritePreview(db,targets,current);
+                SmartState state=smart?smartState(db,targets,current):null;
+                boolean all=smart?state!=null&&state.favorite:favoritePreview(db,targets,current);
                 if(current.getAsBoolean())heart.post(()->{
-                    if(current.getAsBoolean())bindFavorite(heart,all);
+                    if(!current.getAsBoolean())return;
+                    if(state!=null){
+                        boolean only=state.offline>0&&state.offline==targets.size();
+                        bar.files(state.offline>0,only);
+                        for(int key:new int[]{R.id.btnFileTools,R.id.btnViewerSave})bar.findViewById(key).setEnabled(state.offline==0);
+                        if(bar.top!=null)buttonsEnabled(bar.top,true);
+                    }
+                    bindFavorite(heart,all);
                 });
             }catch(RuntimeException unavailable){
                 // Keep the neutral action. A tap still rechecks the current selection on the worker.

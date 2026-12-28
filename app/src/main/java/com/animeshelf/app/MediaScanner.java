@@ -41,6 +41,54 @@ public final class MediaScanner {
     }
     String mediaPath(String volume,String relative,String name){return new File(new File(storageRoot(volume),relative==null?"":relative),name).getAbsolutePath();}
     public volatile boolean cancelled;
+    private final Set<String> deferredVolumes=new HashSet<>();
+    private int deferredChecks;
+
+    // Per scan, shortlist names only (never file contents or verification decisions).
+    // A missing/stale hint cannot grant a restore: prepare() rechecks every owner in the transaction.
+    private Set<String> offlineNames;
+    private boolean manyOffline;
+
+    private Map<Models.MediaItem,OfflineIdentity.Proof> preflight(List<Models.MediaItem> rows)throws Exception{
+        SQLiteDatabase sql=db.getReadableDatabase();
+        if(offlineNames==null){
+            offlineNames=new HashSet<>();
+            try(Cursor c=sql.rawQuery("SELECT name,hash FROM media INDEXED BY idx_media_offline_id"
+                    +" WHERE offline=1 AND id>0 ORDER BY id LIMIT 1025",null)){
+                manyOffline=c.getCount()>1024;
+                if(!manyOffline)while(c.moveToNext()){
+                    if(!c.isNull(1)&&!c.getString(1).isEmpty())offlineNames.add(c.getString(0));
+                }
+            }
+        }
+        if(!manyOffline&&offlineNames.isEmpty())return Collections.emptyMap();
+        // When many files are offline, let the batched URI lookup exclude ordinary online rows.
+        Map<String,ExistingRow> existing=manyOffline?existingRows(rows):Collections.emptyMap();
+        Map<Models.MediaItem,OfflineIdentity.Proof> proofs=new IdentityHashMap<>();
+        for(var m:rows){
+            check();
+            if(!manyOffline&&!offlineNames.contains(m.name))continue;
+            var row=existing.get(m.uri);
+            if(row!=null&&(row.offline==0||transfers.protects(row.id)))continue;
+            if(m.path.contains("/.AnimeShelfHidden/")||transfers.hides(m.path))continue;
+            var proof=OfflineIdentity.preflight(context,sql,m,()->cancelled);
+            if(proof!=null)proofs.put(m,proof);
+        }
+        return proofs;
+    }
+
+    boolean writeScanned(SQLiteDatabase sql,Models.MediaItem item,int excluded,OfflineIdentity.Proof proof)throws Exception{
+        check();
+        try{
+            item.id=db.writeMedia(sql,item,excluded,proof);
+            return true;
+        }catch(OfflineIdentity.Retry unavailable){
+            deferredChecks++;
+            offlineNames=null;
+            deferredVolumes.add(item.volume);
+            return false;
+        }
+    }
     boolean verifyAllMetadata;
     long metadataDirectoryListings,metadataSidecarReads,metadataWriteTransactions;
     long fastReconcileSkips,fullReconcileRuns;
@@ -49,7 +97,8 @@ public final class MediaScanner {
     final AtomicLong mediaOpenCount=new AtomicLong();
     public volatile String phase="扫描媒体";
     final EnumMap<SidecarManager.ScanImport,Integer> metadata=new EnumMap<>(SidecarManager.ScanImport.class);
-    String metadataSummary(){return "XMP 更新 "+metadata.getOrDefault(SidecarManager.ScanImport.IMPORTED,0)+" · 无变化 "+metadata.getOrDefault(SidecarManager.ScanImport.UNCHANGED,0)+" · 未找到 "+metadata.getOrDefault(SidecarManager.ScanImport.NO_FILE,0)+" · 冲突 "+metadata.getOrDefault(SidecarManager.ScanImport.CONFLICT,0)+" · 失败 "+metadata.getOrDefault(SidecarManager.ScanImport.FAILED,0);}
+    String metadataSummary(){return "XMP 更新 "+metadata.getOrDefault(SidecarManager.ScanImport.IMPORTED,0)+" · 无变化 "+metadata.getOrDefault(SidecarManager.ScanImport.UNCHANGED,0)+" · 未找到 "+metadata.getOrDefault(SidecarManager.ScanImport.NO_FILE,0)+" · 冲突 "+metadata.getOrDefault(SidecarManager.ScanImport.CONFLICT,0)+" · 失败 "+metadata.getOrDefault(SidecarManager.ScanImport.FAILED,0)
+            +(deferredChecks==0?"":"\n离线核验暂缓 "+deferredChecks+" 次，请恢复访问后重新检查");}
 
     public MediaScanner(Context c,AppDatabase d){context=c.getApplicationContext();db=d;transfers=new TransferVisibility(d);}
     void check()throws InterruptedIOException{if(cancelled||Thread.currentThread().isInterrupted())throw new InterruptedIOException("扫描已暂停，已有进度已保存");}
@@ -150,6 +199,7 @@ public final class MediaScanner {
     }
     void scan(boolean full,Set<String> requestedFolders,Callback cb){
         try{
+            deferredVolumes.clear();deferredChecks=0;offlineNames=null;
             verifyAllMetadata=full;
             if(!full&&autoPairEnabled())pairing=new StackRepository.ScanNames(transfers,
                     ()->cancelled||Thread.currentThread().isInterrupted());
@@ -204,6 +254,8 @@ public final class MediaScanner {
             ModelRecommendationArchive.reconnect(context,db,()->cancelled||Thread.currentThread().isInterrupted());
             check();
             for(Map.Entry<String,VolumeState> entry:checkpoints.entrySet()){
+                String volume=entry.getKey();
+                if(deferredVolumes.contains(MediaStore.VOLUME_EXTERNAL_PRIMARY.equals(volume)?"primary":volume))continue;
                 VolumeState state=entry.getValue();
                 if(state.limited&&!state.version.equals(volumeState(entry.getKey()).version))
                     throw new IOException("系统授权的媒体范围已变化，请重新刷新图库");
@@ -220,7 +272,7 @@ public final class MediaScanner {
             if(found>500)db.optimizePlanner();
             MetadataQueue.changed(context);cb.onDone(found);
         }catch(Exception e){cb.onError(SidecarManager.message(e));}
-        finally{pairing=null;}
+        finally{pairing=null;offlineNames=null;}
     }
     private boolean autoPairEnabled(){
         return context.getSharedPreferences("display",0).getBoolean("autoStackSameName",false);
@@ -593,6 +645,7 @@ public final class MediaScanner {
         if(skippedOut!=null)skippedOut[0]+=(batch.size()-readable.size());
         if(readable.isEmpty())return 0;
         FolderRules.Matcher rules=folderRules();
+        var proofs=preflight(readable);
         synchronized(SidecarManager.LOCK){
             List<Models.MediaItem> candidates=new ArrayList<>(readable.size());
             for(Models.MediaItem m:readable){
@@ -649,7 +702,10 @@ public final class MediaScanner {
                     }
                     int excluded=rules.isExcluded(m.volume,m.relativePath,null,m.name)?1:0;
                     String incomingUri=m.uri;
-                    m.id=db.upsertMedia(m,excluded);
+                    if(!writeScanned(sql,m,excluded,proofs.get(m))){
+                        if(skippedOut!=null)skippedOut[0]++;
+                        continue;
+                    }
                     // A MediaStore alias rebound to an existing local/SAF row is not a new file.
                     if(row!=null||Objects.equals(incomingUri,m.uri))trackPairChange(row,m,excluded);
                     if(excluded==0&&!m.video&&(row==null||!Objects.equals(m.name,row.name)
@@ -727,6 +783,7 @@ public final class MediaScanner {
         if(readable.isEmpty())return 0;
         String folderKey=FolderUtils.normalize(rel);
         FolderRules.Matcher rules=folderRules();
+        var proofs=preflight(readable);
         synchronized(SidecarManager.LOCK){
             List<Models.MediaItem> candidates=new ArrayList<>(readable.size());
             for(Models.MediaItem m:readable){
@@ -782,7 +839,7 @@ public final class MediaScanner {
                         }
                     }
                     ExistingRow row=existingMap.get(m.uri);
-                    m.id=db.upsertMedia(m,excluded);
+                    if(!writeScanned(sql,m,excluded,alias?null:proofs.get(m)))continue;
                     if(row!=null||!alias)trackPairChange(row,m,excluded);
                     if(excluded==0&&!m.video&&(row==null||!Objects.equals(m.name,row.name)
                             ||!Objects.equals(m.relativePath,row.relativePath)||m.size!=row.size

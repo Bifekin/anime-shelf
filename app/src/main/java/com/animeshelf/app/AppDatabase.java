@@ -219,6 +219,7 @@ public class AppDatabase extends SQLiteOpenHelper {
             LibrarySchema.ensureCacheCoverColumns(db);
             LibrarySchema.ensureBrowseIndexes(db);
             VideoDimensions.ensureIndex(db);
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_offline_id ON media(id) WHERE offline=1");
             db.execSQL("CREATE INDEX IF NOT EXISTS media_missing_folder_key ON media(folder_key) WHERE folder_key IS NULL OR folder_key=''");
             DuplicateFiles.ensure(db);
             GlobalSearch.ensure(db);
@@ -446,22 +447,24 @@ public class AppDatabase extends SQLiteOpenHelper {
 
     long upsertMedia(Models.MediaItem m, Integer excluded) {
         SQLiteDatabase db = getWritableDatabase();
-        if(db.inTransaction())return writeMedia(db,m,excluded);
+        if(db.inTransaction())return writeMedia(db,m,excluded,null);
+        var proof=Thread.holdsLock(SidecarManager.LOCK)?null:OfflineIdentity.preflight(context,db,m,()->false);
         db.beginTransactionNonExclusive();
         try{
-            long id=writeMedia(db,m,excluded);
+            long id=writeMedia(db,m,excluded,proof);
             db.setTransactionSuccessful();
             return id;
         }finally{db.endTransaction();}
     }
 
-    private long writeMedia(SQLiteDatabase db,Models.MediaItem m,Integer excluded){
+    long writeMedia(SQLiteDatabase db,Models.MediaItem m,Integer excluded,OfflineIdentity.Proof proof){
+        if(!db.inTransaction())throw new IllegalStateException("媒体更新需要写事务");
         if(m.uri!=null&&m.uri.startsWith("content://media/")){
             try(Cursor known=db.rawQuery("SELECT uri,document_parent FROM media WHERE volume=? COLLATE NOCASE AND folder_key=? AND name=? AND deleted=0 AND hidden=0 AND offline=0 AND (uri LIKE 'content://%/document/%' OR uri LIKE 'file:%') LIMIT 2",new String[]{m.volume,FolderUtils.normalize(m.relativePath),m.name})){
                 if(known.moveToFirst()){String uri=known.getString(0),parent=known.getString(1);if(!known.moveToNext()){m.uri=uri;m.documentParent=parent;}}
             }
         }
-        String restoredDigest=OfflineIdentity.prepare(context,db,m);
+        String restoredDigest=OfflineIdentity.prepare(db,m,proof);
         ContentValues v = new ContentValues();
         v.put("uri", m.uri);
         v.put("volume",m.volume);
@@ -508,7 +511,14 @@ public class AppDatabase extends SQLiteOpenHelper {
                 u.put("offline",0);
                 if (excluded != null) u.put("excluded", excluded);
                 boolean sameType = (c.getInt(4) != 0) == m.video;
-                boolean sameRevision = sameType && oldModified == m.dateModified && c.getLong(3) == m.size;
+                boolean sameRevision = sameType && (oldModified == m.dateModified || restoredDigest!=null) && c.getLong(3) == m.size;
+                if(restoredDigest!=null&&sameRevision){
+                    // Directory listings may not supply dimensions, duration or EXIF.
+                    if(c.getInt(6)>0&&c.getInt(7)>0){m.width=c.getInt(6);m.height=c.getInt(7);}
+                    if(c.getLong(8)>0)m.duration=c.getLong(8);
+                    if(c.getLong(10)>0)m.dateTaken=c.getLong(10);
+                    if(m.dateModified<=0)m.dateModified=oldModified;
+                }
                 // A provider alias may have no capture time although EXIF was already decoded.
                 // Only reuse it for an unchanged file at the same location, never a reused URI.
                 if(sameRevision && m.dateTaken==0 && c.getLong(10)>0

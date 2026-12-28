@@ -84,18 +84,23 @@ final class OfflineMedia {
         c.sendBroadcast(new Intent(c.getPackageName()+".FILES_CHANGED").setPackage(c.getPackageName()));
     }
 
-    // Walk the rowid range once. An offline/sort index would re-sort the tail on each page.
-    private static List<Models.MediaItem> page(SQLiteDatabase sql,String scope,String[] args){
+    // Only sparse rechecks use the partial index. Full and selected checks seek the rowid.
+    static String pageSql(String scope,boolean offlineOnly){
+        String access=offlineOnly?"INDEXED BY idx_media_offline_id":"NOT INDEXED";
+        return "SELECT id,uri,path,size,date_modified,offline,name,volume,relative_path,is_video,hash,width,height,date_taken"
+                +" FROM media "+access+" WHERE "+scope+" AND "+OfflineIdentity.ELIGIBLE+" ORDER BY id LIMIT "+PAGE;
+    }
+
+    private static List<Models.MediaItem> page(SQLiteDatabase sql,String scope,String[] args,boolean offlineOnly){
         var list=new ArrayList<Models.MediaItem>();
-        try(Cursor c=sql.rawQuery("SELECT id,uri,path,size,date_modified,offline,name,volume,relative_path,is_video,hash,width,height"
-                +" FROM media NOT INDEXED WHERE "+scope+" AND "+OfflineIdentity.ELIGIBLE+" ORDER BY id LIMIT "+PAGE,args)){
+        try(Cursor c=sql.rawQuery(pageSql(scope,offlineOnly),args)){
             while(c.moveToNext()){
                 var m=new Models.MediaItem();
                 m.id=c.getLong(0);m.uri=c.getString(1);m.path=c.getString(2);m.size=c.getLong(3);
                 m.dateModified=c.getLong(4);m.offline=c.getInt(5)!=0;m.name=c.getString(6);
                 m.volume=c.getString(7);m.relativePath=c.getString(8);m.video=c.getInt(9)!=0;m.hash=c.getString(10);
                 m.width=c.getInt(11);m.height=c.getInt(12);
-                list.add(m);
+                m.dateTaken=c.getLong(13);list.add(m);
             }
         }
         return list;
@@ -122,17 +127,17 @@ final class OfflineMedia {
                 List<Models.MediaItem> rows;
                 if(ids!=null){
                     String[] args=ids.subList(offset,Math.min(offset+PAGE,ids.size())).stream().map(String::valueOf).toArray(String[]::new);
-                    rows=page(sql,"offline=1 AND id IN("+BulkMetadataEdit.marks(args.length)+")",args);
+                    rows=page(sql,"offline=1 AND id IN("+BulkMetadataEdit.marks(args.length)+")",args,false);
                     result.skipped+=args.length-rows.size();
                 }else{
-                    rows=page(sql,filter+"id>? AND id<=?",new String[]{""+last,""+end});
+                    rows=page(sql,filter+"id>? AND id<=?",new String[]{""+last,""+end},!full&&custom==null);
                     if(rows.isEmpty())break;
                     last=rows.get(rows.size()-1).id;
                 }
                 p.set("已检查 "+result.checked+" 项 · 已恢复 "+result.restored+" 项");
                 if(custom==null)probe.prepare(rows,p);
                 var missing=new ArrayList<Version>();
-                var returning=new ArrayList<Models.MediaItem>();
+                var returning=new LinkedHashMap<Models.MediaItem,OfflineIdentity.Proof>();
                 for(var m:rows){
                     if(p.cancelled||Thread.currentThread().isInterrupted()){result.cancelled=true;break;}
                     try{
@@ -141,7 +146,8 @@ final class OfflineMedia {
                             result.skipped++;continue;
                         }
                         if(m.offline){
-                            if(probe.returned(m,p,grant))returning.add(m);
+                            var proof=probe.returned(m,p,grant);
+                            if(proof!=null)returning.put(m,proof);
                         }else if(!(custom!=null?custom.available(m):probe.available(m)))missing.add(Version.of(m));
                     }catch(Exception problem){
                         if(p.cancelled||Thread.currentThread().isInterrupted()){result.cancelled=true;break;}
@@ -157,9 +163,9 @@ final class OfflineMedia {
                     int lost=0,back=0;
                     try{
                         lost=markMissing(sql,unchanged(sql,missing,transfers));
-                        for(var m:returning){
+                        for(var m:returning.keySet()){
                             if(transfers.protects(m.id)||transfers.hides(m.path))continue;
-                            back+=restore(sql,m,grant);
+                            back+=restore(sql,m,grant,returning.get(m));
                         }
                         sql.setTransactionSuccessful();
                     }finally{sql.endTransaction();}
@@ -173,13 +179,16 @@ final class OfflineMedia {
         return result;
     }
 
-    private static int restore(SQLiteDatabase sql,Models.MediaItem m,Uri grant){
+    private static int restore(SQLiteDatabase sql,Models.MediaItem m,Uri grant,OfflineIdentity.Proof proof){
         var match=OfflineIdentity.candidate(sql,m);
-        if(match==null||match.id()!=m.id||!Objects.equals(match.uri(),m.uri)
-                ||!Objects.equals(match.hash(),m.hash)||match.modified()!=m.dateModified)return 0;
+        String location=OfflineProbe.location(m,grant);
+        if(!proof.before().equals(match)||!proof.current(m,location))return 0;
         var values=new ContentValues();
         values.put("offline",0);
-        String location=OfflineProbe.location(m,grant);
+        if(m.dateModified>0&&m.dateModified!=match.modified()){
+            values.put("date_modified",m.dateModified);
+            values.put("effective_time",m.dateTaken>0?m.dateTaken:m.dateModified);
+        }else if(m.dateModified<=0)m.dateModified=match.modified();
         if(grant!=null&&!location.equals(m.uri)){
             String parent=ScanDirectories.documentId(DocumentsContract.getTreeDocumentId(grant),
                     new ScanFolder(m.volume,m.relativePath));

@@ -183,9 +183,25 @@ final class ScanDirectories {
         return found;
     }
 
+    private static Models.MediaItem localItem(LocalEntry entry,String volume,String relativePath){
+        Models.MediaItem item=new Models.MediaItem();
+        item.name=entry.name;
+        item.path=entry.path;
+        item.uri=Uri.fromFile(entry.file).toString();
+        item.volume=volume;
+        item.relativePath=relativePath;
+        item.dateModified=entry.modified;
+        item.dateAdded=entry.modified;
+        item.size=entry.size;
+        item.mime=entry.mime;
+        item.video=entry.mime.startsWith("video/");
+        return item;
+    }
+
     private int reconcileLocalFolder(ScanFolder folder,Map<String,LocalEntry> media)throws Exception{
         // Phase 1: Slim read-only query outside LOCK & write transaction.
         Map<String,SlimRow> previous=new HashMap<>();
+        Set<String> offlineNames=new HashSet<>();
         List<OfflineMedia.Version> toOffline=new ArrayList<>();
         try(Cursor c=scanner.db.getReadableDatabase().rawQuery(
                 "SELECT id,name,uri,path,offline,date_modified,size FROM media WHERE deleted=0 AND hidden=0 AND "+folder.where()
@@ -193,6 +209,7 @@ final class ScanDirectories {
             while(c.moveToNext()){
                 scanner.check();
                 String uri=c.getString(2);
+                if(c.getInt(4)!=0)offlineNames.add(c.getString(1));
                 if(uri!=null&&uri.startsWith("offline:"))continue;
                 SlimRow row=new SlimRow(c.getLong(0),c.getString(1),uri,c.getString(3),
                         c.getInt(4)!=0,c.getLong(5),c.getLong(6));
@@ -223,6 +240,14 @@ final class ScanDirectories {
 
         String relativePath=folder.path.isEmpty()?"":folder.path+"/";
         String folderKey=FolderUtils.normalize(relativePath);
+        Map<String,OfflineIdentity.Proof> proofs=new HashMap<>();
+        if(!offlineNames.isEmpty())for(LocalEntry entry:toInsert){
+            if(!offlineNames.contains(entry.name))continue;
+            scanner.check();
+            var item=localItem(entry,folder.volume,relativePath);
+            var proof=OfflineIdentity.preflight(scanner.context,scanner.db.getReadableDatabase(),item,()->scanner.cancelled);
+            if(proof!=null)proofs.put(entry.name,proof);
+        }
         int found=0;
         synchronized(SidecarManager.LOCK){
             SQLiteDatabase sql=scanner.db.getWritableDatabase();
@@ -251,19 +276,9 @@ final class ScanDirectories {
                 for(LocalEntry entry:toInsert){
                     scanner.check();
                     if(scanner.transfers.hides(entry.path))continue;
-                    Models.MediaItem item=new Models.MediaItem();
-                    item.name=entry.name;
-                    item.path=entry.path;
-                    item.uri=Uri.fromFile(entry.file).toString();
-                    item.volume=folder.volume;
-                    item.relativePath=relativePath;
-                    item.dateModified=entry.modified;
-                    item.dateAdded=entry.modified;
-                    item.size=entry.size;
-                    item.mime=entry.mime;
-                    item.video=entry.mime.startsWith("video/");
+                    Models.MediaItem item=localItem(entry,folder.volume,relativePath);
                     int excluded=rules.isExcluded(item.volume,relativePath,folderKey,item.name)?1:0;
-                    item.id=scanner.db.upsertMedia(item,excluded);
+                    if(!scanner.writeScanned(sql,item,excluded,proofs.get(entry.name)))continue;
                     if(excluded==0&&scanner.pairing!=null)scanner.pairing.add(item);
                     found++;
                 }
