@@ -80,6 +80,48 @@ public class SortPanelRenderTest {
         }
     }
 
+    @Test public void groupSortingFitsTheWidestRow() throws Exception {
+        groupMenus("phone");
+    }
+
+    @Test @Config(qualifiers="zh-rCN-w320dp-h568dp-night-mdpi",fontScale=1.5f)
+    public void groupSortingWrapsAtLargeFont() throws Exception {
+        groupMenus("large");
+    }
+
+    private static void groupMenus(String mode) throws Exception {
+        try (var host=Robolectric.buildActivity(Activity.class).setup().visible()) {
+            Activity a=host.get();
+            Ui.prepare(a);
+            View button=anchor(a);
+            groupMenu(a,button,mode,"rating",new String[]{"rating","count"},
+                    new String[]{"星级","媒体数量"});
+            groupMenu(a,button,mode,"album",new String[]{"name","created","count"},
+                    new String[]{"名称","创建时间","媒体文件数量"});
+            groupMenu(a,button,mode,"folder",new String[]{"name","modified","count","custom"},
+                    new String[]{"名称","修改时间","媒体文件数量","自定义排序"});
+            groupMenu(a,button,mode,"tag",new String[]{"name","count","created","custom"},
+                    new String[]{"名称","媒体文件数量","创建时间","自定义排序"});
+        }
+    }
+
+    private static void groupMenu(Activity a,View anchor,String mode,String category,
+                                  String[] keys,String[] labels) throws Exception {
+        var popup=ToolbarChoices.sort(a,anchor,category,keys,labels,true,()->{});
+        try {
+            var root=popupFrame(a,popup,"group-"+mode+"-"+category);
+            var body=root.getChildAt(0);
+            int end=bounds(radio(root,"降序")).right;
+            for(String label:labels)end=Math.max(end,bounds(radio(root,label)).right);
+            assertEquals(category,body.getPaddingRight(),bounds(body).right-end);
+            assertEquals(body.getPaddingLeft(),bounds(radio(root,labels[0])).left-bounds(body).left);
+            Rect ascending=bounds(radio(root,"升序"));
+            assertEquals(ascending.top,bounds(radio(root,"降序")).top);
+            int captionY=bounds(text(root,a.getString(R.string.sf_direction))).centerY();
+            assertTrue(ascending.top<=captionY&&captionY<ascending.bottom);
+        } finally { popup.dismiss(); }
+    }
+
     private static View anchor(Activity a) {
         var button=Ui.button(a,"排序");
         a.setContentView(button,new ViewGroup.LayoutParams(48,48));

@@ -92,11 +92,18 @@ final class SortPanel {
         controls.render(field,ascending,fixed);
     }
 
-    PopupWindow show(View anchor){
+    PopupWindow show(View anchor){return show(anchor,false);}
+
+    // Group menus have fixed choices. Media menus keep their width as grouping controls change.
+    PopupWindow show(View anchor,boolean fitContent){
         int maximum=popup.getMaxAvailableHeight(anchor);
         if(maximum<=0)maximum=dp(Math.max(88,host.getResources().getConfiguration().screenHeightDp-112));
-        body.measure(View.MeasureSpec.makeMeasureSpec(popup.getWidth(),View.MeasureSpec.EXACTLY),
+        // Resolve start icons before measuring the detached popup.
+        if(fitContent)body.setLayoutDirection(anchor.getLayoutDirection());
+        int widthMode=fitContent?View.MeasureSpec.AT_MOST:View.MeasureSpec.EXACTLY;
+        body.measure(View.MeasureSpec.makeMeasureSpec(popup.getWidth(),widthMode),
                 View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
+        if(fitContent)popup.setWidth(Math.min(popup.getWidth(),Math.max(dp(192),body.getMeasuredWidth())));
         if(body.getMeasuredHeight()>maximum)popup.setHeight(maximum);
         popup.showAsDropDown(anchor,0,0,Gravity.END);
         return popup;

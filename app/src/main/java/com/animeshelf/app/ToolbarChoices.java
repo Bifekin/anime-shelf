@@ -65,7 +65,7 @@ final class ToolbarChoices {
         }
         var choices=new Choices();
         choices.panel.render(current,ascending,false);
-        return choices.panel.show(anchor);
+        return choices.panel.show(anchor,true);
     }
 
     static PopupWindow choose(Activity a,View anchor,String[] labels,int current,IntConsumer selected){
