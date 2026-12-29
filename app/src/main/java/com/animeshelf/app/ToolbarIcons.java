@@ -188,7 +188,7 @@ public final class ToolbarIcons {
                     }
                 }
             }
-            else if("bookmark".equals(type)){Path path=new Path();path.moveTo(6,3);path.lineTo(18,3);path.lineTo(18,21);path.lineTo(12,16);path.lineTo(6,21);path.close();p.setStyle(Paint.Style.FILL);canvas.drawPath(path,p);}
+            else if("bookmark".equals(type)||"bookmarkOutline".equals(type)){Path path=new Path();path.moveTo(6,3);path.lineTo(18,3);path.lineTo(18,21);path.lineTo(12,16);path.lineTo(6,21);path.close();if("bookmark".equals(type))p.setStyle(Paint.Style.FILL);canvas.drawPath(path,p);}
             else if("restore".equals(type)){p.setStyle(Paint.Style.FILL);canvas.drawRoundRect(3,4,21,6,1,1,p);canvas.drawRoundRect(9,2,15,4,1,1,p);Path bin=new Path();bin.setFillType(Path.FillType.EVEN_ODD);bin.addRoundRect(5,7,19,22,1,1,Path.Direction.CW);bin.moveTo(12,9);bin.lineTo(7.5f,14);bin.lineTo(10,14);bin.lineTo(10,19);bin.lineTo(14,19);bin.lineTo(14,14);bin.lineTo(16.5f,14);bin.close();canvas.drawPath(bin,p);}
             else if("trash".equals(type)){canvas.drawLine(4,6,20,6,p);canvas.drawLine(9,3,15,3,p);canvas.drawRoundRect(6,7,18,21,1,1,p);canvas.drawLine(10,10,10,18,p);canvas.drawLine(14,10,14,18,p);}
             else if("star".equals(type)||"starOutline".equals(type)){Path path=new Path();for(int i=0;i<10;i++){double angle=Math.PI*i/5-Math.PI/2;float radius=i%2==0?10:4.4f;float x=12+(float)Math.cos(angle)*radius,y=12+(float)Math.sin(angle)*radius;if(i==0)path.moveTo(x,y);else path.lineTo(x,y);}path.close();if("star".equals(type))p.setStyle(Paint.Style.FILL);canvas.drawPath(path,p);}

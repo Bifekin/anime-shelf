@@ -69,9 +69,9 @@ public class TagSectionUiTest {
     @Test public void deletingRequiresConfirmationAndFallsBackToFirstOrEmpty(){
         long first=groups.create("A"),last=groups.create("Z");
         try(ActivityController<TagEditorActivity> h=Robolectric.buildActivity(TagEditorActivity.class,f.intent()).setup()){
-            drain();TagEditorActivity a=h.get();a.refreshGroups(last);drain();a.sectionMenu("group",a.save).getMenu().performIdentifierAction(2,0);AlertDialog confirm=ShadowAlertDialog.getLatestAlertDialog();assertNotNull(ActivitySmokeTest.text(confirm.getWindow().getDecorView(),"删除此组"));confirm.getButton(-2).performClick();drain();assertEquals(last,a.group);assertNotNull(groups.get(last));
-            a.sectionMenu("group",a.save).getMenu().performIdentifierAction(2,0);ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();drain();assertEquals(first,a.group);assertNull(groups.get(last));
-            a.sectionMenu("group",a.save).getMenu().performIdentifierAction(2,0);ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();drain();assertEquals(0,a.group);assertEquals("",a.activeGroupName);assertFalse(a.hasGroups);assertFalse(a.sectionMenu("group",a.save).getMenu().findItem(1).isEnabled());assertEquals(3,f.scalar("SELECT COUNT(*) FROM tags"));assertFalse(a.draft.dirty());
+            drain();TagEditorActivity a=h.get();a.refreshGroups(last);drain();a.sectionMenu("group",a.save).getMenu().performIdentifierAction(2,0);drain();AlertDialog confirm=ShadowAlertDialog.getLatestAlertDialog();assertNotNull(ActivitySmokeTest.text(confirm.getWindow().getDecorView(),"删除此组"));confirm.getButton(-2).performClick();drain();assertEquals(last,a.group);assertNotNull(groups.get(last));
+            a.sectionMenu("group",a.save).getMenu().performIdentifierAction(2,0);drain();ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();drain();assertEquals(first,a.group);assertNull(groups.get(last));
+            a.sectionMenu("group",a.save).getMenu().performIdentifierAction(2,0);drain();ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();drain();assertEquals(0,a.group);assertEquals("",a.activeGroupName);assertFalse(a.hasGroups);assertFalse(a.sectionMenu("group",a.save).getMenu().findItem(1).isEnabled());assertEquals(3,f.scalar("SELECT COUNT(*) FROM tags"));assertFalse(a.draft.dirty());
         }
     }
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)

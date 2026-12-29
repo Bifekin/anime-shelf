@@ -508,8 +508,9 @@ final class ShuffleGridController {
                 var page=ShuffleGridWindow.read(r,child,origin,columns,capacity,overlap,dirty,signal);
                 // A deleted extra filter may look like a legitimate empty window.
                 // Resolve names only on this exceptional path, not on every page.
-                if(!draw&&page.round.size()==0&&!r.source().limits.empty())
-                    r.source().window().describe(signal);
+                boolean oldEmpty=page.round.size()==0&&(!draw||restore)&&r.order()!=null;
+                boolean otherMatches=oldEmpty && r.source().fork().read(r.options().favorites(),
+                        r.options().rating(),signal).ids().length!=0;
                 main.post(()->{
                     if(!accept(signal))return;
                     if(draw&&!restore&&page.round.size()==0&&
@@ -555,9 +556,9 @@ final class ShuffleGridController {
                         return;
                     }
                     if(page.round.size()==0){
-                        ((TextView)empty.getChildAt(0)).setText("没有符合条件的图片");
+                        ((TextView)empty.getChildAt(0)).setText(otherMatches?"本轮已无可浏览图片":"没有符合条件的图片");
                         empty.setVisibility(View.VISIBLE);
-                        hint.setText("可在更多中调整范围筛选");
+                        hint.setText(otherMatches?"当前范围还有图片，可重新随机":"可在更多中调整范围筛选");
                     }else empty.setVisibility(View.GONE);
                     if(!slide){
                         int pos=page.focus;

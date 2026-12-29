@@ -655,6 +655,22 @@ public class ShuffleGridTest {
         }
     }
 
+    @Test public void emptyOldRoundWithNewMatchesOffersRedrawInsteadOfChangingFilters()throws Exception{
+        for(int i=0;i<3;i++)make(i,true);
+        try(var h=grid(true)){
+            var a=h.get();var c=a.controller;
+            assertEquals(3,c.session.round.size());
+            f.db.getWritableDatabase().execSQL("UPDATE media SET favorite=0");
+            for(int i=3;i<8;i++)make(i,true);
+            c.reloadAll();steady(a);
+            assertEquals(0,c.session.round.size());
+            TextView hint=a.findViewById(R.id.emptyHint);
+            assertTrue(hint.getText().toString(),hint.getText().toString().contains("重新随机"));
+            f.db.getWritableDatabase().execSQL("UPDATE media SET favorite=0");
+            c.reloadAll();steady(a);
+            assertTrue(hint.getText().toString().contains("范围"));
+        }
+    }
     @Test public void viewerRedrawPublishesOnlyItsSuccessfulNewRound()throws Exception{
         for(int i=0;i<12;i++)make(i,i<3);
         try(var host=grid(false)){

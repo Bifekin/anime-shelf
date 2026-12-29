@@ -151,6 +151,9 @@ final class ShufflePicks {
         if(isEmpty())clear();
         return true;
     }
+    Snapshot explicit(){
+        return new Snapshot(basis,revision,(BitSet)selected.clone(),false,size());
+    }
     Snapshot snapshot(){
         return new Snapshot(basis,revision,(BitSet)selected.clone(),whole(),whole()?expandedSize():size());
     }

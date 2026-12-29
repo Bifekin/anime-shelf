@@ -352,7 +352,7 @@ public class ShuffleViewerTest {
             assertTrue(a.viewing(chosen));
             assertEquals(0,session.state.index);
             assertNull(session.checked(cover));
-            a.quickRating(5);
+            a.quickRating(5);ViewerRenderingTest.ratingWritten();
             assertEquals(5,f.db.getMedia(chosen).rating);
             assertEquals(0,f.db.getMedia(cover).rating);
             assertEquals(0,f.db.getMedia(chosen==c?b:c).rating);
@@ -461,6 +461,25 @@ public class ShuffleViewerTest {
     private static void retry(android.app.AlertDialog dialog) {
         dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick();
         Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    @Test public void unreadableNeighborsRemainInPlaceAndCanBeRetriedInTheSameRound()throws Exception{
+        for(int i=0;i<12;i++)make(i,false);
+        var sql=f.db.getWritableDatabase();
+        try(var host=open(false)){
+            var a=host.get();
+            long[] old=a.shuffle.state.order.ids().clone();
+            String near=" WHERE id IN ("+old[2]+","+old[3]+")";
+            sql.execSQL("UPDATE media SET uri=uri||'.missing'"+near);
+            a.onFilesChanged();ready(a);
+            assertArrayEquals(old,a.shuffle.state.order.ids());assertNull(a.shuffle.checked(old[2]));
+            a.shuffle.go(2);
+            var pause=pausedForRetry(a);
+            sql.execSQL("UPDATE media SET uri=substr(uri,1,length(uri)-8)"+near);
+            retry(pause);ready(a);
+            assertArrayEquals(old,a.shuffle.state.order.ids());
+            assertTrue(a.viewing(old[2]));assertNotNull(a.shuffle.checked(old[3]));
+        }
     }
 
     @Test public void retryAfterTemporaryOutageRecoversEveryCandidate() throws Exception {

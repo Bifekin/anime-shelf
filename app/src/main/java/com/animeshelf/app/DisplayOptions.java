@@ -50,7 +50,8 @@ public final class DisplayOptions {
         boolean album=scope!=null&&"album".equals(scope.mode);
         boolean similar=scope!=null&&"similarClusters".equals(scope.mode);
         boolean trash=scope!=null&&"trash".equals(scope.filter);
-        var fields=SortControls.mediaFields(stack,album,similar,!similar,trash);
+        boolean bookmarks=PictureBookmarks.page(scope);
+        var fields=SortControls.mediaFields(stack,album,similar,!similar,trash,bookmarks);
         String[] units={"day","week","month","year"};
         String[] shortUnits={"按日","按周","按月","按年"};
         String[] intervals=new String[shortUnits.length];
@@ -133,7 +134,7 @@ public final class DisplayOptions {
                 boolean ascending=view.ascending!=null?view.ascending:cover||"name".equals(sort)||"manual".equals(sort);
                 panel.render(sort,ascending,fixed);
                 if(similar)return;
-                groupingRow.setVisibility(fixed?View.GONE:View.VISIBLE);
+                groupingRow.setVisibility(fixed||PictureBookmarks.ORDER.equals(sort)?View.GONE:View.VISIBLE);
                 boolean checked=!cover&&!fixed&&!"none".equals(view.grouping);
                 SortPanel.checked(grouping,checked);
                 grouping.setEnabled(!cover&&!fixed);
@@ -173,7 +174,7 @@ public final class DisplayOptions {
                     panel.divider();
                     groups();
                 }
-                if(scope!=null&&!similar&&!trash){
+                if(scope!=null&&!similar&&!trash&&!bookmarks){
                     CheckBox local=panel.toggle("仅在当前界面生效",order.local());
                     local.setOnClickListener(v->{
                         order.setLocal(local.isChecked());
@@ -198,7 +199,7 @@ public final class DisplayOptions {
         return normalized;
     }
     static String normalizedSort(String sort){
-        return switch(sort){case "trashed","collected","taken","takenModified","name","rating","size","path","custom","manual","stack" -> sort;default -> "modified";};
+        return switch(sort){case PictureBookmarks.ORDER,"trashed","collected","taken","takenModified","name","rating","size","path","custom","manual","stack" -> sort;default -> "modified";};
     }
     static AlertDialog views(Activity a,View anchor,Runnable refresh){
         return MediaViewPanel.open(a,anchor,refresh);

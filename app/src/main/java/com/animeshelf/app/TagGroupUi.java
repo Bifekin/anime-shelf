@@ -30,7 +30,7 @@ public final class TagGroupUi {
         menu.setOnMenuItemClickListener(item->{selected.accept(groups.get(item.getItemId()));return true;});menu.show();return menu;
     }
     public static void newGroup(Activity a,Consumer<Long> created){
-        TagUi.input(a,"新建标签组","例如：角色、作品、画师","",name->created.accept(store(a).create(name)));
+        TagUi.input(a,"新建标签组","例如：角色、作品、画师","",name->created.accept(store(a).saveDefinition(0,name,List.of(),0,0)));
     }
     public static void tagMenu(Activity a,android.view.View anchor,Models.Tag tag,Runnable changed){
         AppDatabase db=AppDatabase.get(a);
@@ -47,16 +47,34 @@ public final class TagGroupUi {
         menu.show();
     }
     public static void membership(Activity a,long tag,Runnable changed){
-        TagGroups data=store(a);List<TagUi.Choice> rows=new ArrayList<>();for(TagGroups.Group g:data.groups())rows.add(new TagUi.Choice(g.id,g.name,"标签组"));
-        new TagUi.Chooser(a,"所属标签组","可多选；搜索不会清除已选项目",rows,data.forTag(tag),true,"保存",ids->{data.setForTag(tag,ids);changed.run();},"新建标签组",ids->newGroup(a,id->{ids.add(id);data.setForTag(tag,ids);changed.run();})).show();
+        TagGroups data=store(a);
+        Set<Long> before=data.forTag(tag);
+        showGroups(a,"所属标签组","可多选；搜索不会清除已选项目",data.filterGroups(),before,
+                "保存",true,ids->{data.setForTag(tag,ids,before);changed.run();});
     }
     public static void batchMembership(Activity a,Collection<Long> tags,boolean add,Runnable changed){
         List<Long> ids=new ArrayList<>(tags);if(ids.isEmpty()){Ui.toast(a,"请先选择标签");return;}
-        TaskUi.loadRead(a,"读取标签组",()->store(a).groups(),groups->{
-            if(groups.isEmpty()){if(add)newGroup(a,id->applyMembership(a,ids,Collections.singleton(id),true,changed));else Ui.toast(a,"还没有标签组");return;}
-            List<TagUi.Choice> rows=new ArrayList<>();for(TagGroups.Group g:groups)rows.add(new TagUi.Choice(g.id,g.name,"标签组"));
-            new TagUi.Chooser(a,add?"加入标签组":"移出标签组","处理所选标签，其他组关系保持不变",rows,Collections.emptySet(),true,"应用",selected->{if(selected.isEmpty())throw new IllegalArgumentException("请选择标签组");applyMembership(a,ids,selected,add,changed);},add?"新建标签组":null,selected->newGroup(a,id->applyMembership(a,ids,Collections.singleton(id),true,changed))).show();
+        TaskUi.loadRead(a,"读取标签组",()->store(a).filterGroups(),groups->{
+            if(groups.isEmpty()&&!add){Ui.toast(a,"还没有标签组");return;}
+            showGroups(a,add?"加入标签组":"移出标签组","处理所选标签，其他组关系保持不变",groups,
+                    Collections.emptySet(),"应用",add,selected->{
+                        if(selected.isEmpty())throw new IllegalArgumentException("请选择标签组");
+                        applyMembership(a,ids,selected,add,changed);
+                    });
         });
+    }
+    private static void showGroups(Activity a,String title,String subtitle,List<TagGroups.Group> groups,
+                                   Set<Long> initial,String primary,boolean create,Consumer<Set<Long>> save){
+        List<TagUi.Choice> rows=new ArrayList<>();
+        for(TagGroups.Group g:groups)rows.add(new TagUi.Choice(g.id,g.name,"标签组"));
+        var chooser=new TagUi.Chooser(a,title,subtitle,rows,initial,true,primary,save,create?"新建标签组":null,null);
+        chooser.show();
+        if(create)chooser.dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->newGroup(a,id->{
+            chooser.all.add(0,new TagUi.Choice(id,store(a).name(id),"标签组"));
+            chooser.selected.add(id);
+            chooser.search.setText("");
+            chooser.list.setSelection(0);
+        }));
     }
     static void applyMembership(Activity a,List<Long> tags,Collection<Long> groups,boolean add,Runnable changed){
         TaskUi.notice(a,add?"加入标签组":"移出标签组",p->{int count=store(a).changeMemberships(tags,groups,add);return "已"+(add?"添加":"移除")+count+" 条分组关系";},changed);

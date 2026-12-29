@@ -29,7 +29,10 @@ public class AssistReviewTest {
     }
     @After public void stop(){AssistScanService.running=false;AssistScanService.liveToken=null;AssistScanService.pausing=false;}
     Models.MediaItem image(String name,String... scores)throws Exception{
-        Models.MediaItem image=new Models.MediaItem();image.name=name;image.uri="content://test/"+name;image.width=100;image.height=100;image.size=1024;image.dateModified=10;
+        return imageWithUri(name,"content://test/"+name,scores);
+    }
+    private Models.MediaItem imageWithUri(String name,String uri,String... scores)throws Exception{
+        Models.MediaItem image=new Models.MediaItem();image.name=name;image.uri=uri;image.width=100;image.height=100;image.size=1024;image.dateModified=10;
         image=db.getMedia(db.upsertMedia(image));byte[] raw=new byte[AssistEngine.HARUKA.outputs];
         List<AssistRank.Feature> vocabulary=AssistRank.load(context);
         for(String score:scores){String[] parts=score.split("=");AssistRank.Feature f=vocabulary.stream().filter(x->x.key.equals(parts[0])).findFirst().orElseThrow();raw[f.id]=(byte)Integer.parseInt(parts[1]);}
@@ -630,6 +633,39 @@ public class AssistReviewTest {
         }
     }
 
+    @Test public void bookmarksOnlyTakeManualRemovalsAcrossFiltersAndDoNotConfirm()throws Exception{
+        long tag=db.createTag("蓝天");store.link("blue_sky",tag);
+        var file=new java.io.File(context.getFilesDir(),"review-bookmark.png");
+        var high=imageWithUri("high",file.toURI().toString(),"blue_sky=252");
+        var low=image("low","blue_sky=190");
+        try(var host=open()){
+            var owner=host.get();
+            var candidate=owner.currentResult().known.stream().filter(r->r.tag==tag).findFirst().orElseThrow();
+            owner.workflow().start("推荐标签",List.of(candidate),false);
+            settle();
+            var panel=dialog().getWindow().getDecorView();
+            var grid=reviewGrid(panel);
+            var options=description(panel,"核对选项");
+            options.performClick();
+            var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            assertNull(popup.getMenu().findItem(PictureBookmarks.MENU));popup.dismiss();
+            assertTrue(grid.tap(grid.idAt(0)==high.id?0:1));
+            AssistQuickVisualTest.filterBy(description(panel,"筛选"),"低于 80%","高分优先");
+            assertEquals(1,grid.count());assertEquals(low.id,grid.idAt(0));
+            options.performClick();settle();
+            popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            var entry=popup.getMenu().findItem(PictureBookmarks.MENU);
+            assertNotNull(entry);
+            assertTrue(entry.getTitle().toString().contains("含筛选外 1 张"));
+            assertTrue(popup.getMenu().performIdentifierAction(entry.getItemId(),0));
+            TaskUi.quickWriteWorker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            settle();
+            assertEquals(List.of(high.id),PictureBookmarks.query().ids(db));
+            assertNotNull(containing(panel,"已选 1 / 2"));
+            assertTrue(owner.stateHolder().staged.isEmpty());
+            assertTrue(db.getTagsForMedia(high.id).isEmpty());
+        }
+    }
     @Test public void filteredViewerPreservesHiddenChecksAndUsesExactDisplayOrder()throws Exception{
         long tag=db.createTag("蓝天");store.link("blue_sky",tag);
         var first=image("high","blue_sky=252");

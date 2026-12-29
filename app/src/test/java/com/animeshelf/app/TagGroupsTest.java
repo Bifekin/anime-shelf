@@ -45,6 +45,78 @@ public class TagGroupsTest {
         }
     }
 
+    private static android.app.AlertDialog latest(){
+        return org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+    }
+    @Test public void createSecondGroupKeepsSelectionButDoesNotSaveBeforeApply()throws Exception{
+        long a=groups.create("A"),tag=db.createTag("雪");
+        try(var host=Robolectric.buildActivity(android.app.Activity.class).setup()){
+            var activity=host.get();Ui.prepare(activity);
+            TagGroupUi.batchMembership(activity,List.of(tag),true,()->{});
+            TagDraftTest.drain();
+            var pick=latest();android.widget.ListView list=pick.findViewById(android.R.id.list);
+            list.performItemClick(list.getAdapter().getView(0,null,list),0,a);
+            pick.getButton(-3).performClick();
+            var input=latest();
+            var field=new AlbumSelectionTest().input(input.getWindow().getDecorView());
+            field.setText("B");input.getButton(-1).performClick();TagDraftTest.drain();
+            long b=groups.create("B");
+            assertTrue(groups.forTag(tag).isEmpty());
+            assertTrue(pick.isShowing());
+            pick.getButton(-1).performClick();TagDraftTest.drain();
+            assertEquals(Set.of(a,b),groups.forTag(tag));
+        }
+    }
+    @Test public void fixedEditorPreservesOtherClientsAndDetectsConcurrentRemoval()throws Exception{
+        long a=db.createTag("A"),b=db.createTag("B"),x=db.createTag("X");
+        long g=groups.saveDefinition(0,"角色",List.of(a),0,0);
+        try(var host=Robolectric.buildActivity(android.app.Activity.class).setup()){
+            var activity=host.get();Ui.prepare(activity);
+            var first=new TagGroupEditor(activity,g,new TagGroupEditor.Data(db,g),id->{});
+            first.show();first.toggleChip(b);
+            groups.add(g,x);
+            first.commit();TagDraftTest.drain();
+            assertEquals(Set.of(g),groups.forTag(x));assertEquals(Set.of(g),groups.forTag(b));
+            var second=new TagGroupEditor(activity,g,new TagGroupEditor.Data(db,g),id->{});
+            second.show();second.toggleChip(a);second.toggleChip(b);
+            groups.changeMemberships(List.of(a),List.of(g),false);
+            second.commit();TagDraftTest.drain();
+            assertTrue(second.dialog.isShowing());assertNotNull(second.name.getError());
+            assertEquals(Set.of(g),groups.forTag(b));assertEquals(Set.of(g),groups.forTag(x));
+            assertTrue(groups.forTag(a).isEmpty());
+            second.dialog.dismiss();
+        }
+    }
+    @Test public void deletedReferencesDifferFromAnEmptyGroupAndSameNameRecreation()throws Exception{
+        media("sample.jpg");
+        long group=groups.create("作品");
+        SmartRule include=new SmartRule();
+        include.conditions.add(new SmartRule.Condition("tagGroup","eq",""+group));
+        long positive=db.createAlbum("有作品",null,true,include.toJson());
+        SmartRule.Group excluded=new SmartRule.Group();excluded.not=true;excluded.conditions.addAll(include.conditions);
+        SmartRule negative=new SmartRule();negative.groups.add(excluded);
+        long without=db.createAlbum("不含作品",null,true,negative.toJson());
+        SmartRule ref=new SmartRule();ref.conditions.add(new SmartRule.Condition("albumRef","eq",""+without));
+        long nested=db.createAlbum("嵌套",null,true,ref.toJson());
+        assertEquals("0",db.getAlbum(positive).countLabel());
+        assertEquals("1",db.getAlbum(without).countLabel());
+        assertEquals("1",db.getAlbum(nested).countLabel());
+        assertEquals(3,AlbumReferences.affected(AlbumRules.definitions(db),Set.of(group),true,false));
+        assertEquals(1,AlbumReferences.affected(AlbumRules.definitions(db),Set.of(without),false,false));
+        groups.delete(group);
+        assertNotEquals(group,groups.create("作品"));
+        for(long id:List.of(positive,without,nested))assertEquals("条件失效",db.getAlbum(id).countLabel());
+    }
+    @Test public void currentRealGroupOnlyAndNoLeftoverTagWhenRemoved(){
+        long id=groups.create("角色");
+        long member=TagManagementActivity.createTagInGroup(db,"角色A",id);
+        assertEquals(Set.of(id),groups.forTag(member));
+        for(long virtual:List.of(TagGroups.ALL,TagGroups.UNGROUPED))
+            assertTrue(groups.forTag(TagManagementActivity.createTagInGroup(db,"其他"+virtual,virtual)).isEmpty());
+        groups.delete(id);
+        try{TagManagementActivity.createTagInGroup(db,"失效",id);fail();}catch(IllegalArgumentException expected){}
+        assertEquals(0,scalar("SELECT count(*) FROM tags WHERE name='失效'"));
+    }
     @Test public void aTagCanBelongToMultipleGroupsAndDeletingGroupKeepsAnnotations()throws Exception{
         long character=db.createTag("初音未来"),plain=db.createTag("未分类"),a=groups.create("角色"),b=groups.create("歌姬"),photo=media("one.png");
         db.addTagToMedia(photo,character,"MANUAL",1);db.setRating(photo,4);groups.setForTag(character,Arrays.asList(a,b));

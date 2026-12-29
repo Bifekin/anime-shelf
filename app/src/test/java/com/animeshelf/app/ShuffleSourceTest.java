@@ -565,7 +565,17 @@ public class ShuffleSourceTest {
         assertEquals(257,rows.ids().length);
         assertEquals(3,provider.calls);
         assertEquals(Set.of(1L,513L),source.verify(new long[]{1,2,513},false,0,ShuffleEdit.NONE,stop).keySet());
+        var selected=java.util.stream.LongStream.rangeClosed(1,513).boxed().toList();
+        var visible=PictureBookmarks.apply(f.db,PictureBookmarks.scope(f.context),selected,null,true);
+        assertEquals(257,visible.changed());assertEquals(256,visible.skipped());
+        assertEquals(257,PictureBookmarks.card(f.db).count());
+        assertEquals(257,PictureBookmarks.query().count(f.db));
         provider.revoke=true;
+        assertEquals(0,PictureBookmarks.card(f.db).count());
+        assertNull(PictureBookmarks.card(f.db).cover());
+        assertEquals(0,PictureBookmarks.snapshot(f.db).count());
+        assertTrue(PictureBookmarks.query().ids(f.db).isEmpty());
+        assertEquals(257,f.scalar("SELECT COUNT(*) FROM picture_bookmarks"));
         assertTrue(source.verify(new long[]{1},false,0,ShuffleEdit.NONE.favorite(1,true),stop).isEmpty());
         assertTrue(source.read(false,0,stop).ids().length==0);
         app.denyPermissions(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);

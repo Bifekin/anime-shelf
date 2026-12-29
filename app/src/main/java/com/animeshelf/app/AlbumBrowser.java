@@ -39,6 +39,9 @@ final class AlbumBrowser extends LinearLayout {
     private final Set<Long> requestedStats = new HashSet<>();
     private boolean settling;
     private boolean resortScheduled;
+    private int inFlight;
+    private boolean countOrder;
+    private final ArrayDeque<Models.Album> pendingCounts = new ArrayDeque<>();
     private int lastPrefetchStart = -1;
     private int lastPrefetchEnd = -1;
     private final Runnable resortVisible = this::performDeferredResort;
@@ -102,9 +105,10 @@ final class AlbumBrowser extends LinearLayout {
         grid.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
-                settling = newState == RecyclerView.SCROLL_STATE_SETTLING;
+                settling = newState != RecyclerView.SCROLL_STATE_IDLE;
                 if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                     dispatchVisiblePending();
+                    if (countOrder) drainCountBatch(catalogGeneration);
                 }
             }
 
@@ -164,6 +168,9 @@ final class AlbumBrowser extends LinearLayout {
         resortScheduled = false;
         requestedCovers.clear();
         requestedStats.clear();
+        pendingCounts.clear();
+        inFlight = 0;
+        countOrder = isCountSorted();
         aggregates = new AlbumRepository.Aggregates();
         int mode = CategoryView.ALBUMS.configure(grid);
         adapter.presentation(mode, columnCount());
@@ -201,6 +208,11 @@ final class AlbumBrowser extends LinearLayout {
     }
 
     private void dispatchInitialStaleStats(int token) {
+        if (countOrder) {
+            for (Models.Album item : catalog) if (item.smart && item.statsStale) pendingCounts.add(item);
+            drainCountBatch(token);
+            return;
+        }
         int dispatched = 0;
         int total = adapter.getCount();
         for (int i = 0; i < total && dispatched < INITIAL_STALE_BATCH; i++) {
@@ -209,6 +221,18 @@ final class AlbumBrowser extends LinearLayout {
                 requestStatsInternal(album, token);
                 dispatched++;
             }
+        }
+    }
+
+    // Count sorting is the only mode that needs off-screen results. Yield between
+    // batches so a gesture or a newer catalog can stop the background work.
+    private void drainCountBatch(int token) {
+        if (settling || !current(token) || !countOrder || inFlight > 0) return;
+        while (!pendingCounts.isEmpty() && inFlight < INITIAL_STALE_BATCH)
+            requestStatsInternal(pendingCounts.removeFirst(), token);
+        if (inFlight == 0 && resortScheduled) {
+            removeCallbacks(resortVisible);
+            postDelayed(resortVisible, 120);
         }
     }
 
@@ -259,30 +283,32 @@ final class AlbumBrowser extends LinearLayout {
         }
         Map<Long, Models.Album> sharedDefs = definitionMap;
         AlbumRepository.Aggregates sharedAggregates = aggregates;
+        inFlight++;
         TaskUi.albumReadWorker.execute(() -> {
             if (!current(token)) return;
+            AlbumRepository.RefreshResult result;
             try {
-                AppDatabase db = AppDatabase.get(activity);
-                AlbumRepository.RefreshResult res = AlbumRepository.refreshSmartAlbum(db, album, sharedDefs, sharedAggregates);
-                activity.runOnUiThread(() -> {
-                    if (!current(token)) return;
-                    boolean statsChanged = album.count != res.count || album.modified != res.modified;
-                    boolean coverChanged = res.coverComputed && !Objects.equals(album.coverUri, res.coverUri);
-                    album.count = res.count;
-                    album.modified = res.modified;
-                    if (res.coverComputed) album.coverUri = res.coverUri;
-                    album.statsStale = false;
-                    if (statsChanged || coverChanged) {
-                        adapter.notifyAlbumUpdated(album.id, statsChanged, coverChanged);
-                    }
-                    if (statsChanged && isCountSorted() && !resortScheduled) {
-                        resortScheduled = true;
-                        postDelayed(resortVisible, 120);
-                    }
-                });
+                result = AlbumRepository.refreshSmartAlbum(AppDatabase.get(activity), album, sharedDefs, sharedAggregates);
             } catch (Exception error) {
                 android.util.Log.w("AlbumBrowser", "Cannot refresh smart album stats", error);
+                result = new AlbumRepository.RefreshResult(0, 0, null, true, "加载失败");
             }
+            AlbumRepository.RefreshResult res = result;
+            activity.runOnUiThread(() -> {
+                if (!current(token)) return;
+                inFlight--;
+                boolean coverChanged = res.coverComputed && !Objects.equals(album.coverUri, res.coverUri);
+                album.count = res.count;
+                album.modified = res.modified;
+                if (res.coverComputed) album.coverUri = res.coverUri;
+                album.statsStale = false;
+                album.statsProblem = res.problem;
+                adapter.notifyAlbumUpdated(album.id, true, coverChanged);
+                if (countOrder) {
+                    resortScheduled = true;
+                    drainCountBatch(token);
+                }
+            });
         });
     }
 
@@ -291,10 +317,20 @@ final class AlbumBrowser extends LinearLayout {
     }
 
     private void performDeferredResort() {
+        if (!current(catalogGeneration) || settling || inFlight != 0 || !pendingCounts.isEmpty()) return;
         resortScheduled = false;
-        if (!current(catalogGeneration)) return;
+        GridLayoutManager layout = (GridLayoutManager) grid.getLayoutManager();
+        int first = layout == null ? -1 : layout.findFirstVisibleItemPosition();
+        View anchor = first >= 0 && first < adapter.getCount() ? layout.findViewByPosition(first) : null;
+        int top = anchor == null ? 0 : layout.getDecoratedTop(anchor) - grid.getPaddingTop();
+        long keep = anchor != null && (first > 0 || top < 0) ? adapter.getItemId(first) : -1;
         CategoryOrder.albums(activity, catalog);
         filterRows();
+        if (layout == null || first < 0) return;
+        if (keep < 0) layout.scrollToPositionWithOffset(0, 0);
+        else for (int i = 0; i < adapter.getCount(); i++) {
+            if (adapter.getItemId(i) == keep) { layout.scrollToPositionWithOffset(i, top); break; }
+        }
     }
 
     private void requestCover(Models.Album album) {

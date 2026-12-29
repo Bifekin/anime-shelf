@@ -71,6 +71,10 @@ public final class Models {
         public int childCount;
         public int depth;
         public boolean statsStale;
+        public String statsProblem;
+        public String countLabel(){
+            return statsStale?"…":statsProblem!=null?statsProblem:Integer.toString(count);
+        }
     }
 
     public static class Tag {

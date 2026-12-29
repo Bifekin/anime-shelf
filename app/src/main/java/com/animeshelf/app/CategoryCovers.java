@@ -74,14 +74,25 @@ final class CategoryCovers {
         FolderStatsCache.onManualCoverChanged(db,key,media,coverUri);
         LibrarySchema.bumpLibraryRevision(wdb);
     }
+    static void resetAlbum(SQLiteDatabase sql,long album){
+        sql.execSQL("UPDATE albums SET cover_media_id=0 WHERE id=?",new Object[]{album});
+        sql.delete("album_stats_cache","album_id=?",new String[]{Long.toString(album)});
+    }
     static void album(AppDatabase db,long album,long media){
-        if(db.getAlbum(album)==null)throw new IllegalArgumentException("相册已不存在");
+        AlbumOps.require(db,album);
         if(media!=0&&!available(db,media,HiddenPrefs.showHiddenInApp()))
             throw new IllegalArgumentException("封面媒体不可用，请重新选择");
         SQLiteDatabase wdb=db.getWritableDatabase();
         ContentValues v=new ContentValues();v.put("cover_media_id",media);
-        wdb.update("albums",v,"id=?",new String[]{""+album});
-        wdb.delete("album_stats_cache","album_id=?",new String[]{""+album});
+        wdb.beginTransaction();
+        try{
+            if(media==0)resetAlbum(wdb,album);
+            else{
+                wdb.update("albums",v,"id=?",new String[]{""+album});
+                wdb.delete("album_stats_cache","album_id=?",new String[]{""+album});
+            }
+            wdb.setTransactionSuccessful();
+        }finally{wdb.endTransaction();}
     }
     static void applyFolders(AppDatabase db,Map<String,Models.FolderNode> nodes){
         if(nodes==null||nodes.isEmpty())return;

@@ -246,7 +246,40 @@ public class ViewerRenderingTest {
         }
     }
 
-    @Test public void ratingDragPreviewsStarsAndAdvancesOnlyAfterRelease(){
+    static void ratingWritten()throws Exception{
+        TaskUi.quickWriteWorker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+    }
+    @Test public void ignoredOrFailedRatingDoesNotUpdateStarsOrMove()throws Exception{
+        android.content.Context c=RuntimeEnvironment.getApplication();
+        AppDatabase db=AppDatabase.get(c);var sql=db.getWritableDatabase();
+        long[] ids=new long[2];
+        for(int i=0;i<2;i++){
+            Models.MediaItem x=new Models.MediaItem();x.name="rating-"+i+".jpg";
+            x.uri="content://rating-errors/"+i;ids[i]=db.upsertMedia(x);
+        }
+        db.setRating(ids[0],2);
+        c.getSharedPreferences("display",0).edit().putBoolean("advanceRating",true).commit();
+        try(var host=Robolectric.buildActivity(ViewerActivity.class,
+                new android.content.Intent(c,ViewerActivity.class).putExtra("ids",ids)).setup()){
+            var a=host.get();
+            GalleryInteractionTest.layout(a.findViewById(android.R.id.content),720,960);
+            ViewerChrome chrome=org.robolectric.util.ReflectionHelpers.getField(a,"chrome");
+            PhotoPager pager=a.findViewById(R.id.photoPager);
+            for(String fail:java.util.List.of("IGNORE","ABORT,'busy'")){
+                sql.execSQL("CREATE TRIGGER block_rating BEFORE UPDATE OF rating ON media BEGIN SELECT RAISE("+fail+");END");
+                try{
+                    a.quickRating(5);ratingWritten();
+                    assertEquals(2,db.getMedia(ids[0]).rating);assertEquals(2,chrome.media.rating);
+                    assertNull(pager.animator);assertTrue(a.viewing(ids[0]));
+                }finally{sql.execSQL("DROP TRIGGER block_rating");}
+            }
+            sql.execSQL("UPDATE media SET uri='content://replacement' WHERE id="+ids[0]);
+            a.quickRating(4);ratingWritten();assertEquals(2,db.getMedia(ids[0]).rating);
+            assertNull(pager.animator);
+        }
+    }
+    @Test public void ratingDragPreviewsStarsAndAdvancesOnlyAfterRelease()throws Exception{
         android.content.Context context=RuntimeEnvironment.getApplication();
         AppDatabase db=AppDatabase.get(context);
         long[] ids=new long[2];
@@ -280,10 +313,24 @@ public class ViewerRenderingTest {
             sendTouch(second,android.view.MotionEvent.ACTION_MOVE,end,y,down+900,down+1700);
             assertEquals("rating-0.jpg",videoTitle(viewer));
             sendTouch(second,android.view.MotionEvent.ACTION_UP,end,y,down+900,down+1750);
+            TaskUi.quickWriteWorker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            for(int i=0;i<100&&chrome.media.rating!=5;i++)Shadows.shadowOf(Looper.getMainLooper()).runOneTask();
             assertEquals(5,db.getMedia(ids[0]).rating);
             assertNotNull(pager.animator);
+            pager.animator.setCurrentPlayTime(125);
+            fifth.performClick();
+            TaskUi.quickWriteWorker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(5,db.getMedia(ids[0]).rating);
+            sendTouch(second,android.view.MotionEvent.ACTION_DOWN,x,y,down+1800,down+1800);
             pager.animator.end();
+            sendTouch(second,android.view.MotionEvent.ACTION_UP,x,y,down+1800,down+1900);
+            ratingWritten();
             assertEquals("rating-1.jpg",videoTitle(viewer));
+            assertEquals(0,db.getMedia(ids[1]).rating);
+            fifth.performClick();ratingWritten();
+            assertEquals(5,db.getMedia(ids[1]).rating);
+            fifth.performClick();ratingWritten();
+            assertEquals(0,db.getMedia(ids[1]).rating);
         }
     }
 

@@ -27,8 +27,14 @@ final class AlbumRepository {
         final long modified;
         final String coverUri;
         final boolean coverComputed;
+        final String problem;
 
         RefreshResult(int count, long modified, String coverUri, boolean coverComputed) {
+            this(count,modified,coverUri,coverComputed,null);
+        }
+
+        RefreshResult(int count, long modified, String coverUri, boolean coverComputed, String problem) {
+            this.problem=problem;
             this.count = count;
             this.modified = modified;
             this.coverUri = coverUri;
@@ -250,6 +256,7 @@ final class AlbumRepository {
             a.modified = res.modified;
             if (res.coverComputed) a.coverUri = res.coverUri;
             a.statsStale = false;
+            a.statsProblem = res.problem;
         }
         pass.flush();
         return rows;
@@ -265,6 +272,7 @@ final class AlbumRepository {
             a.modified = res.modified;
             if (res.coverComputed) a.coverUri = res.coverUri;
             a.statsStale = false;
+            a.statsProblem = res.problem;
         }
         return a;
     }
@@ -286,6 +294,7 @@ final class AlbumRepository {
             child.modified = res.modified;
             if (res.coverComputed) child.coverUri = res.coverUri;
             child.statsStale = false;
+            child.statsProblem = res.problem;
         }
         pass.flush();
         return children;
@@ -322,13 +331,14 @@ final class AlbumRepository {
         boolean showHidden = HiddenPrefs.showHiddenInApp();
         String mediaVisibility = visible("m", showHidden);
         AlbumRules.CompiledRule compiled = AlbumRules.compile(db, album.id, sharedDefs, pass.at);
+        if (!compiled.valid) return new RefreshResult(0, 0, null, true, "条件失效");
         long revBefore = revisions.forMask(compiled.dependencies);
         long originRevision=compiled.valid&&compiled.sql.where.contains("media_origin")?OriginStore.revision(sql):-1L;
 
         String pinnedCover = album.coverMediaId > 0 ? queryPinnedCover(sql, album.coverMediaId, showHidden) : null;
         long prevStickyId = pinnedCover == null ? readCachedCoverMediaId(sql, album.id) : 0L;
         String where = compiled.sql.where;
-        boolean volatileRule = !compiled.valid || where.contains("sidecar_jobs")
+        boolean volatileRule = where.contains("sidecar_jobs")
                 || where.contains("tag_group_items") || where.contains("model_");
         boolean share = !volatileRule && !showHidden && revBefore >= 0 && originRevision < 0
                 && !where.contains("media_stacks") && compiled.dependencies != CatalogRevision.ALL
@@ -339,8 +349,7 @@ final class AlbumRepository {
             stats = pass.repeated.computeIfAbsent(key, ignored ->
                     aggregate(sql, compiled.sql, prevStickyId, mediaVisibility));
         } else {
-            stats = compiled.valid ? aggregate(sql, compiled.sql, prevStickyId, mediaVisibility)
-                    : new Stats(0, 0, 0, null);
+            stats = aggregate(sql, compiled.sql, prevStickyId, mediaVisibility);
         }
         long coverId = pinnedCover != null ? album.coverMediaId : stats.cover;
         String coverUri = stats.count == 0 ? null : pinnedCover != null ? pinnedCover : stats.uri;

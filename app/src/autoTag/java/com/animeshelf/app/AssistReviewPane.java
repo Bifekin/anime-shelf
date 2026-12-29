@@ -23,6 +23,7 @@ final class AssistReviewPane {
     final TextView context,empty;
     private final ImageButton menu;
     private final boolean quick;
+    private final PictureBookmarks.Scope bookmarkScope;
     private final SearchWrap navigation;
     private boolean opened,attached;
     private int shownStep=-1;
@@ -44,6 +45,7 @@ final class AssistReviewPane {
 
     AssistReviewPane(AssistWorkflow flow,AssistDialogs.Navigator nav,AssistImageSheet preview){
         this.flow=flow;a=flow.a;quick=flow.active();
+        bookmarkScope=PictureBookmarks.reviewScope(a);
         prefs=a.getSharedPreferences("assist",0);
         opened=preview!=null;
         sheet=opened?preview:new AssistImageSheet(a,"核对标签",List.of(),new LinkedHashSet<>(),id->{}).browseProgress();
@@ -574,6 +576,24 @@ final class AssistReviewPane {
     }
     private void options(){
         if(loading)return;
+        var manual=manuallyRemoved();
+        if(manual.isEmpty()){showOptions(List.of());return;}
+        int request=version;
+        long tag=target.id();
+        var expected=PictureBookmarks.proofs(manual);
+        TaskUi.interactionWorker.execute(()->{
+            List<MediaItem> active=new ArrayList<>();
+            try{
+                var eligible=PictureBookmarks.eligible(AppDatabase.get(a),bookmarkScope,List.copyOf(expected.keySet()),expected);
+                for(var image:manual)if(eligible.containsKey(image.id))active.add(image);
+            }catch(Exception unavailable){active.clear();}
+            a.runOnUiThread(()->{
+                if(valid(request)&&tag==target.id()&&expected.equals(PictureBookmarks.proofs(manuallyRemoved())))
+                    showOptions(active);
+            });
+        });
+    }
+    private void showOptions(List<MediaItem> active){
         PopupMenu popup=new PopupMenu(a,menu);
         Menu m=popup.getMenu();
         if(check.canUndo())link(m,"撤销上次选择",()->{check.undo();refreshChecks();});
@@ -581,6 +601,7 @@ final class AssistReviewPane {
         link(m,row.scores.hasPersonal()?"恢复推荐默认":"恢复模型默认",()->{check.reset(sheet.images,row);refreshChecks();});
         if(!rating&&!unmapped)link(m,"同叠补图 · 仅本次选区",this::stacks);
         if(quick||unmapped)link(m,"标记不符合",this::correction);
+        addBookmarks(m,active);
         if((quick||unmapped)&&row.tag==target.id())link(m,"忽略标签",()->flow.review.ignoreMenu(row,rating,menu,sheet.dialog::dismiss));
         popup.show();
     }
@@ -589,8 +610,27 @@ final class AssistReviewPane {
     }
     private List<MediaItem> manuallyRemoved(){
         List<MediaItem> manual=new ArrayList<>();
-        for(MediaItem m:sheet.images)if(check.manualRemovals.contains(m.id))manual.add(m);
+        for(MediaItem m:sheet.images)if(check.manualRemovals.contains(m.id)&&!check.selected.contains(m.id))manual.add(m);
         return manual;
+    }
+    private void addBookmarks(Menu menu,List<MediaItem> list){
+        if(check.manualRemovals.isEmpty()||!bookmarkScope.stamp().current(a))return;
+        if(list.isEmpty())return;
+        var initial=PictureBookmarks.proofs(manuallyRemoved());
+        int outside=0;
+        for(var image:list)if(!check.matches(image,row,sheet.existing))outside++;
+        int request=version;
+        long tag=target.id();
+        var expected=PictureBookmarks.proofs(list);
+        String text="将手动排除的 "+list.size()+" 张加入书签"+(outside==0?"":"（含筛选外 "+outside+" 张）");
+        menu.add(0,PictureBookmarks.MENU,0,text).setOnMenuItemClickListener(item->{
+            if(!valid(request)||target.id()!=tag||!initial.equals(PictureBookmarks.proofs(manuallyRemoved()))){
+                Ui.toast(a,"核对范围已变化，请重新选择");
+                return true;
+            }
+            PictureBookmarks.submit(a,bookmarkScope,List.copyOf(expected.keySet()),expected,true,null);
+            return true;
+        });
     }
     private void rejectManual(){
         List<MediaItem> manual=manuallyRemoved();

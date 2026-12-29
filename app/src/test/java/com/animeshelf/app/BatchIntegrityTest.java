@@ -31,23 +31,26 @@ public class BatchIntegrityTest {
         var c=RuntimeEnvironment.getApplication();
         var jobs=FileJobs.get(c);
         var sql=jobs.getWritableDatabase();
+        // History actions are available only for visible rows of the current library.
+        AppDatabase.get(c).getWritableDatabase().execSQL("WITH RECURSIVE s(i) AS(SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<203)"
+                +" INSERT INTO media(id,uri,name) SELECT 50000+i,'content://audit/'||i,'p-'||i||'.png' FROM s");
         sql.execSQL("INSERT INTO tasks(id,operation,status,epoch,created,updated) VALUES('conflict','MOVE','PARTIAL',?,1,1)",
                 new Object[]{FileJobs.epoch(c)});
         sql.execSQL("WITH RECURSIVE s(i) AS(SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<203) "+
                 "INSERT INTO items(id,task_id,position,media_id,source_uri,source_name,status,error) "+
-                "SELECT 'i'||i,'conflict',i-1,i,'content://audit/'||i,'p-'||i||'.png','FAILED','目标已有同名文件' FROM s");
+                "SELECT 'i'||i,'conflict',i-1,50000+i,'content://audit/'||i,'p-'||i||'.png','FAILED','目标已有同名文件' FROM s");
         try(var host=Robolectric.buildActivity(FileJobsActivity.class).setup().visible()){
             var a=host.get();SettingsLayoutTest.settle();
             a.selected="conflict";a.itemFilter="failed";a.render();SettingsLayoutTest.settle();
             assertEquals(200,boxes(a.body));
-            assertTrue(SettingsLayoutTest.text(a.body,"全选当前失败项").performClick());
+            assertTrue(SettingsLayoutTest.text(a.body,"全选本页冲突").performClick());
             SettingsLayoutTest.settle();
             assertEquals(200,a.selectedItemIds.size());
             assertTrue(a.selectedItemIds.contains("i200"));
             assertFalse(a.selectedItemIds.contains("i201"));
             a.page=1;a.rendered="";a.render();SettingsLayoutTest.settle();
             assertEquals(3,boxes(a.body));assertTrue(a.selectedItemIds.isEmpty());
-            assertTrue(SettingsLayoutTest.text(a.body,"全选当前失败项").performClick());
+            assertTrue(SettingsLayoutTest.text(a.body,"全选本页冲突").performClick());
             SettingsLayoutTest.settle();
             assertEquals(Set.of("i201","i202","i203"),a.selectedItemIds);
         }

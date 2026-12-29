@@ -50,7 +50,7 @@ final class AlbumSelection {
     });
     menu.add(1,2,2,"恢复默认缩略图").setEnabled(enabled).setOnMenuItemClickListener(item->{
         batch("恢复默认缩略图","已恢复默认缩略图",ids,(db,sql,row)->
-                sql.execSQL("UPDATE albums SET cover_media_id=0 WHERE id=?",new Object[]{row.id}));
+                CategoryCovers.resetAlbum(sql,row.id));
         return true;
     });
     Models.Album album=single();
@@ -104,10 +104,11 @@ final class AlbumSelection {
  void confirmDelete(List<Long> ids,boolean recursive){
     String action=recursive?"递归删除":"非递归删除";
     String detail=recursive?"同时删除所选相册下所有层级的子相册。":"未选的子相册移到最近保留的上级。";
-    TagUi.confirm(a,action+"相册？","已选 "+ids.size()+" 个相册。"+detail
-            +"图片、标签和 XMP 会保留。引用已删除相册的规则需要重新设置。",()->
+    AlbumReferences.beforeDeletion(a,ids,false,recursive,impact->
+        TagUi.confirm(a,action+"相册？","已选 "+ids.size()+" 个相册。"+detail
+            +"图片、标签和 XMP 会保留。"+impact,()->
         TaskUi.notice(a,action+"相册",p->"已删除 "+AlbumOps.delete(AppDatabase.get(a),ids,recursive)+" 个相册",
-                ()->{cancel();AlbumUi.changed(a,refresh);}));
+                ()->{cancel();AlbumUi.changed(a,refresh);})));
  }
  void slideshow(){List<Long> ids=snapshot();TaskUi.load(a,"读取相册图片",()->{AppDatabase db=AppDatabase.get(a);Set<Long> media=new LinkedHashSet<>();for(long id:ids){Models.Album album=AlbumOps.require(db,id);LibraryQuery q=query(album);DisplayOptions.apply(a,q);media.addAll(q.imageIds(db));}return new ArrayList<>(media);},media->{if(media.isEmpty()){Ui.toast(a,"所选相册没有图片");return;}a.startActivity(new Intent(a,ViewerActivity.class).putExtra("selection",SelectionStore.save(a,media)).putExtra("slideshow",true));});}
  static void mark(View view,boolean selected){view.setForeground(selected?new Mark():null);view.setActivated(selected);}

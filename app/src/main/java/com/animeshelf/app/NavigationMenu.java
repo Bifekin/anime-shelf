@@ -146,6 +146,7 @@ public final class NavigationMenu {
                     });
                 });
             } else if (!intent.getBooleanExtra("running",false)) {
+                bookmarks.reload();
                 refresh.run();
             }
         }};

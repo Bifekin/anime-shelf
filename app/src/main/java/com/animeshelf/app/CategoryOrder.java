@@ -196,11 +196,17 @@ public final class CategoryOrder {
         SharedPreferences p = a.getSharedPreferences("display", 0);
         String sort = p.getString("albumSort", "name");
         boolean created = "created".equals(sort) || "modified".equals(sort);
+        boolean counts = "count".equals(sort);
         boolean asc = p.getBoolean("albumAscending", true);
         rows.sort((x, y) -> {
             if (x.sortOrder < 0 || y.sortOrder < 0) {
                 int order = Long.compare(x.sortOrder, y.sortOrder);
                 if (order != 0) return order;
+            }
+            if (counts) {
+                int availability = Boolean.compare(x.statsStale || x.statsProblem != null,
+                        y.statsStale || y.statsProblem != null);
+                if (availability != 0) return availability;
             }
             if (created) {
                 int order = Long.compare(x.createdAt, y.createdAt);

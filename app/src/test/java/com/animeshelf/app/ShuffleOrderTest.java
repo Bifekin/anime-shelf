@@ -212,6 +212,8 @@ public class ShuffleOrderTest {
         assertEquals(3,recovered.ids()[at]);
         var split=old.reconcile(ids,new long[6],at,CHECK);
         assertEquals(4,split.size());
+        assertEquals(4,split.memberTotal());
+        assertTrue(split.survives(new ShuffleSource.Rows(ids,new long[6]),CHECK));
         assertEquals(4,split.ids()[split.focus()]);
         assertEquals(1,split.memberCount(split.focus()));
         assertEquals(4,split.reconcile(ids,stacks,split.focus(),CHECK).size());

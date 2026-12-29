@@ -87,6 +87,7 @@ final class ShuffleRoundStore {
     // Accessed by IO only. Row IDs guard against delayed seeks from an older session.
     private long head=-1,recovery=-1;
     private ShuffleOrder written;
+    private int writtenDrops;
     private Position marker;
     private boolean warned;
     private Change pending;
@@ -217,16 +218,33 @@ final class ShuffleRoundStore {
                         var bytes=readBytes(sql,id,rows.getInt(3),signal);
                         if(checksum(bytes,bytes.length,key+":"+epoch+":"+raw)!=rows.getInt(4))throw bad();
                         var order=ShuffleOrder.decode(bytes,cfg.options().independent(),signal::throwIfCanceled);
+                        var dropped=new HashSet<Long>();
                         try(var versions=sql.rawQuery("SELECT slot,member FROM versions WHERE frame=?",
                                 new String[]{Long.toString(id)},signal)){
                             while(versions.moveToNext()){
                                 if(versions.getLong(0)<0||versions.getLong(0)>=order.size())throw bad();
-                                order.restoreVersion(versions.getInt(0),versions.getLong(1));
+                                int at=versions.getInt(0);
+                                long member=versions.getLong(1);
+                                // A negative member can only subtract that exact singleton.
+                                if(member<0){
+                                    if(order.memberCount(at)!=1||member!=-order.representative(at)||dropped.size()>=64)throw bad();
+                                    dropped.add(-member);
+                                }else order.restoreVersion(at,member);
                             }
                         }
                         var position=Position.read(rows.getBlob(5),id);
                         recovery=id;
-                        if(id==head){written=order;marker=position;}
+                        if(!dropped.isEmpty()){
+                            int focus=order.position(position.anchor.member());
+                            order=order.without(dropped,Math.max(0,focus),signal::throwIfCanceled);
+                            order.indexPositions(signal::throwIfCanceled);
+                            position=position.rebase(order);
+                        }
+                        if(id==head){
+                            written=dropped.isEmpty()?order:null;
+                            writtenDrops=0;
+                            marker=position;
+                        }
                         return new Entry(raw,order,position,false);
                     }catch(IllegalArgumentException invalid){
                         // Allow exactly one same-scope fallback. Never recover another selection.
@@ -256,7 +274,7 @@ final class ShuffleRoundStore {
     }
 
     private static final class Change {
-        final Round round;
+        Round round;
         Position position;
         final Map<Integer,Long> versions=new HashMap<>();
         Change(Round round){this.round=round;}
@@ -264,9 +282,14 @@ final class ShuffleRoundStore {
 
     synchronized void offer(Round round,Position position,int at,long member){
         boolean schedule=pending==null;
-        if(schedule||pending.round.order()!=round.order())pending=new Change(round);
+        var order=round.order();
+        if(schedule||pending.round.order().base()!=order.base())pending=new Change(round);
+        pending.round=round;
         pending.position=position;
-        if(at>=0)pending.versions.put(at,member);
+        if(at>=0){
+            int slot=order==order.base()?at:order.base().position(order.representative(at));
+            pending.versions.put(slot,member);
+        }
         if(schedule)IO.execute(this::flush);
     }
 
@@ -274,8 +297,13 @@ final class ShuffleRoundStore {
         Change change;
         synchronized(this){change=pending;pending=null;}
         if(!Objects.equals(db.cachedFileEpoch(),epoch))return;
-        var order=change.round.order();
+        var compact=change.round.order();
+        var order=compact.base();
         boolean replace=written!=order;
+        for(int i=replace?0:writtenDrops;i<compact.droppedCount();i++){
+            int at=compact.droppedSlot(i);
+            change.versions.put(at,-order.representative(at));
+        }
         if(!replace&&change.versions.isEmpty()&&change.position.equals(marker))return;
         if(replace&&order.size()==0&&written==null&&head<0)return;
         try{
@@ -303,6 +331,7 @@ final class ShuffleRoundStore {
                 }finally{sql.endTransaction();}
                 head=recovery=next;
                 written=order;
+                writtenDrops=compact.droppedCount();
                 marker=change.position;
                 warned=false;
             }

@@ -8,8 +8,12 @@ import org.json.*;
 /** Atomic album membership edits. No media metadata is modified. */
 final class AlbumMembers {
     static int change(Context context,long album,Collection<Long> selection,boolean remove)throws Exception{
+        return change(context,album,selection,remove,null);
+    }
+    static int change(Context context,long album,Collection<Long> selection,boolean remove,FileTaskMedia.Stamp scope)throws Exception{
         AppDatabase db=AppDatabase.get(context);SQLiteDatabase sql=db.getWritableDatabase();List<Long> ids=new ArrayList<>(new LinkedHashSet<>(selection));if(ids.isEmpty())return 0;
         sql.beginTransaction();try{
+            if(scope!=null&&!scope.current(context))throw new IllegalStateException("图库或可见范围已变化，请重新选择");
             if(AlbumOps.require(db,album).smart)throw new IllegalArgumentException("智能相册根据规则收集图片，请编辑规则");
             String historyGroup="相册移除-"+UUID.randomUUID();int existing=0;
             for(int start=0;start<ids.size();start+=400){List<String> marks=new ArrayList<>(),args=new ArrayList<>();for(int i=start;i<Math.min(start+400,ids.size());i++){marks.add("?");args.add(""+ids.get(i));}String in=String.join(",",marks);JSONArray removed=new JSONArray();

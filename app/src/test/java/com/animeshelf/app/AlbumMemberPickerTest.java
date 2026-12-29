@@ -39,6 +39,32 @@ public class AlbumMemberPickerTest {
             AlbumMemberPickerActivity a=h.get();settle(a);a.chosen.add(f.first);a.renderSelection();SmartRule r=new SmartRule();r.conditions.add(new SmartRule.Condition("favorite","eq","1"));f.db.updateSmartAlbum(f.album,"已变更",r.toJson());a.save();ActivitySmokeTest.drain();assertFalse(a.isFinishing());assertFalse(a.job.busy);assertFalse(a.job.done);assertTrue(a.status.getText().toString().contains("智能相册"));assertEquals(Collections.singleton(f.first),a.chosen);assertTrue(a.apply.isEnabled());
         }
     }
+    @Test public void delayedToggleCannotCommitOrUndoManualAdjustment()throws Exception{
+        try(var h=Robolectric.buildActivity(AlbumMemberPickerActivity.class,intent(true)).setup()){
+            var a=h.get();settle(a);a.chosen.add(f.first);a.renderSelection();
+            CountDownLatch gate=new CountDownLatch(1);
+            TaskUi.worker.execute(()->{try{gate.await(8,TimeUnit.SECONDS);}catch(Exception ignored){}});
+            try{
+                a.toggleAll();
+                assertFalse(a.apply.isEnabled());
+                a.save();assertFalse(a.job.busy);
+                a.drag.begin(0);
+            }finally{gate.countDown();}
+            var adjusted=new java.util.LinkedHashSet<>(a.chosen);
+            settle(a);assertEquals(adjusted,a.chosen);
+            assertFalse(a.isFinishing());
+        }
+    }
+    @Test public void cutOverSearchShowsCumulativeAndCurrentCounts()throws Exception{
+        try(var h=Robolectric.buildActivity(AlbumMemberPickerActivity.class,intent(true)).setup()){
+            var a=h.get();settle(a);a.toggleAll();settle(a);
+            a.toggleAll();a.browse.input.setText("other");settle(a);
+            assertEquals(2,a.chosen.size());
+            assertTrue(a.status.getText().toString(),a.status.getText().toString().contains("累计 2 张 · 当前 1/1"));
+            a.toggleAll();settle(a);a.save();ActivitySmokeTest.drain();
+            assertEquals(1,a.job.count);
+        }
+    }
     @Test public void inFlightSaveSurvivesRotationAndDoesNotSubmitTwice()throws Exception{
         f.db.removeFromAlbum(f.album,Collections.singletonList(f.first));try(ActivityController<AlbumMemberPickerActivity> h=Robolectric.buildActivity(AlbumMemberPickerActivity.class,intent(false)).setup()){
             AlbumMemberPickerActivity a=h.get();settle(a);a.chosen.add(f.first);a.renderSelection();CountDownLatch release=new CountDownLatch(1);TaskUi.worker.execute(()->{try{release.await(10,TimeUnit.SECONDS);}catch(Exception ignored){}});a.save();AlbumMemberPickerActivity.MemberJob job=a.job;h.recreate();AlbumMemberPickerActivity recreated=h.get();assertSame(job,recreated.job);assertTrue(recreated.job.busy);assertFalse(recreated.apply.isEnabled());release.countDown();ActivitySmokeTest.drain();assertTrue(recreated.job.done);assertEquals(1,recreated.job.count);assertTrue(recreated.isFinishing());assertEquals(1,f.db.getReadableDatabase().compileStatement("SELECT COUNT(*) FROM album_items WHERE album_id="+f.album+" AND media_id="+f.first).simpleQueryForLong());

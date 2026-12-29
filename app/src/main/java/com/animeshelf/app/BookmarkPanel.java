@@ -29,6 +29,7 @@ final class BookmarkPanel {
     private static boolean expandedInProcess;
     private boolean expanded=expandedInProcess;
     private int generation;
+    private FileTaskMedia.Stamp displayed;
 
     BookmarkPanel(Activity a,Dialog drawer,LinearLayout root,LinearLayout header,TextView count){
         activity=a;
@@ -58,16 +59,25 @@ final class BookmarkPanel {
     void reload(){
         int token=++generation;
         boolean show=expanded;
+        if(displayed!=null&&!displayed.current(activity)){
+            body.removeAllViews();
+            displayed=null;
+        }
         TaskUi.worker.execute(()->{
             AppDatabase db=AppDatabase.get(activity);
             try{
+                var stamp=FileTaskMedia.stamp(activity);
                 List<Bookmarks.Card> cards=show?Bookmarks.cards(db):null;
                 int total=show?cards.size():Bookmarks.rows(db.getReadableDatabase()).size();
+                if(show)cards.add(0,PictureBookmarks.card(db));
                 activity.runOnUiThread(()->{
                     if(token!=generation||!drawer.isShowing()||activity.isFinishing()||activity.isDestroyed())return;
+                    if(!stamp.current(activity)){reload();return;}
+                    // The badge counts user-created collections. The fixed card shows its own photo count.
                     count.setText(java.text.NumberFormat.getIntegerInstance().format(total));
                     updateHeader();
                     if(show){
+                        displayed=stamp;
                         render(cards);
                         if(slidingBody.getVisibility()==View.GONE)slideBody(true);
                     }
@@ -158,7 +168,11 @@ final class BookmarkPanel {
                 row.addView(tile,lp);
                 if(card==null)continue;
                 tile.setFocusable(true);
-                tile.setOnClickListener(v->{if(expanded&&Bookmarks.open(activity,card.row()))drawer.dismiss();});
+                tile.setOnClickListener(v->{
+                    if(displayed==null||!displayed.current(activity)){reload();return;}
+                    if(expanded&&Bookmarks.open(activity,card.row()))drawer.dismiss();
+                });
+                if(PictureBookmarks.page(card.row().query()))continue;
                 tile.setOnLongClickListener(v->{if(expanded)menu(card.row());return true;});
             }
         }

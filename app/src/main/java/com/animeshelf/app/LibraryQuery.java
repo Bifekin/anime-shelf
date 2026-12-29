@@ -305,6 +305,10 @@ public final class LibraryQuery {
             default:throw new IllegalArgumentException("未知浏览类型");
         }
         switch(filter){
+            case PictureBookmarks.FILTER:
+                w+=" AND m.is_video=0 AND m.id IN(SELECT media_id FROM picture_bookmarks)"
+                        +PictureBookmarks.restricted(db,searchSignal);
+                break;
             case "favorites":w+=" AND m.favorite=1";break;
             case "videos":w+=" AND m.is_video=1";break;
             case "images":w+=" AND m.is_video=0 AND m.offline=0";break;
@@ -451,6 +455,9 @@ public final class LibraryQuery {
         }
         boolean asc=isAscending();String direction=asc?" ASC":" DESC",expr;
         switch(sort){
+            case PictureBookmarks.ORDER:
+                return "(SELECT b.added_at FROM picture_bookmarks b WHERE b.media_id=m.id)"+direction
+                        +",(SELECT b.id FROM picture_bookmarks b WHERE b.media_id=m.id)"+direction+",m.id"+direction;
             case "custom":return "COALESCE(co.position,2147483647) ASC,m.date_modified DESC,m.id DESC";
             case "name":expr=("none".equals(grouping)?"":MediaSections.groupKeySql(this)+direction+",")+"m.sort_name COLLATE BINARY";break;
             case "size":expr="m.size";break;case "rating":expr="m.rating";break;

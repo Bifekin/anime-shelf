@@ -50,6 +50,11 @@ public class ViewerActivity extends BaseGalleryActivity {
     private TextView title;
     private TextView counter;
     private android.widget.CheckBox reviewCheck;
+    private android.widget.ImageButton reviewBookmark;
+    private volatile int bookmarkGeneration;
+    private long viewerEpoch;
+    private boolean writingRating;
+    private int foregroundCycle;
     private String reviewSelection;
     private ShuffleGrant playlist;
     private FileTaskMedia.Stamp history;
@@ -105,6 +110,9 @@ public class ViewerActivity extends BaseGalleryActivity {
         Ui.prepareViewer(this);
         super.onCreate(savedInstanceState);
         db = AppDatabase.get(this);
+        viewerEpoch=savedInstanceState==null?getIntent().getLongExtra("reviewEpoch",FileJobs.epoch(this))
+                :savedInstanceState.getLong("viewerEpoch",FileJobs.epoch(this));
+        if(viewerEpoch!=FileJobs.epoch(this)){finish();return;}
         if(getIntent().hasExtra(FileTaskMedia.EPOCH)){
             history=new FileTaskMedia.Stamp(getIntent().getLongExtra(FileTaskMedia.EPOCH,-1),
                     getIntent().getLongExtra(FileTaskMedia.VISIBILITY,-1),getIntent().getLongExtra("fileHistoryHidden",-1));
@@ -279,6 +287,17 @@ public class ViewerActivity extends BaseGalleryActivity {
             reviewDirty=true;
         });
         android.widget.LinearLayout toolbar=findViewById(R.id.viewerToolbar);
+        reviewBookmark=ToolbarIcons.button(this,"bookmarkOutline","添加到图片书签",()->{
+            if(media==null||reviewPicks==null||pager.animator!=null||!reviewBookmark.isEnabled()
+                    ||viewerEpoch!=FileJobs.epoch(this))return;
+            var current=media;
+            PictureBookmarks.submit(this,PictureBookmarks.reviewScope(this),List.of(current.id),
+                    PictureBookmarks.proofs(List.of(current)),!reviewBookmark.isSelected(),null);
+            // The status query runs behind the write, including after a failed write.
+            bindReviewBookmark(current);
+        });
+        reviewBookmark.setVisibility(View.GONE);
+        toolbar.addView(reviewBookmark);
         toolbar.addView(reviewCheck,new android.widget.LinearLayout.LayoutParams(Ui.dp(this,48),Ui.dp(this,48)));
     }
 
@@ -303,6 +322,7 @@ public class ViewerActivity extends BaseGalleryActivity {
 
     @Override
     protected void onDestroy() {
+        bookmarkGeneration++;
         if(shuffle!=null)shuffle.close();
         super.onDestroy();
         if (stackStrip != null) stackStrip.load(null, -1);
@@ -324,9 +344,39 @@ public class ViewerActivity extends BaseGalleryActivity {
         }else if(reviewSelection!=null)finish();
         else super.onBackPressed();
     }
+    private void bindReviewBookmark(Models.MediaItem item){
+        int request=++bookmarkGeneration;
+        var scope=PictureBookmarks.reviewScope(this);
+        reviewBookmark.setVisibility(View.INVISIBLE);
+        reviewBookmark.setEnabled(false);
+        TaskUi.quickWriteWorker.execute(()->{
+            if(request!=bookmarkGeneration)return;
+            boolean marked;
+            try{
+                scope.verify(this);
+                if(PictureBookmarks.eligible(db,scope,List.of(item.id),PictureBookmarks.proofs(List.of(item))).isEmpty())return;
+                marked=PictureBookmarks.contains(db,item.id);
+            }catch(Exception unavailable){return;}
+            runOnUiThread(()->{
+                if(request!=bookmarkGeneration||isDestroyed()||isFinishing()||media!=item
+                        ||viewerEpoch!=scope.stamp().epoch()||!scope.stamp().current(this))return;
+                String action=marked?"移除图片书签":"添加到图片书签";
+                reviewBookmark.setImageDrawable(new ToolbarIcons.Icon(marked?"bookmark":"bookmarkOutline",
+                        GalleryTone.barInk(barColor)));
+                reviewBookmark.setContentDescription(action);
+                reviewBookmark.setTooltipText(action);
+                reviewBookmark.setSelected(marked);
+                reviewBookmark.setEnabled(true);
+                reviewBookmark.setVisibility(View.VISIBLE);
+            });
+        });
+    }
+
     Models.MediaItem viewerItem(long id){
         Models.MediaItem item=shuffle==null?db.getMedia(id):shuffle.checked(id);
         if(history!=null)return item!=null&&history.current(this)&&FileTaskMedia.visible(db,id)?item:null;
+        if(reviewSelection!=null)return item!=null&&viewerEpoch==FileJobs.epoch(this)
+                &&FileTaskMedia.visible(db,id)&&!item.video?item:null;
         if(playlist==null)return item;
         return playlist.allows(item)&&playlist.current(this)&&db.mediaState(id)==0?item:null;
     }
@@ -596,6 +646,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         findViewById(R.id.btnNext).setContentDescription(media.video?"下一个媒体":getString(R.string.compare_next));
         if(shuffle==null)counter.setText(searchPreview?"单图预览":(index + 1) + " / " + ids.length);
         if(reviewCheck!=null&&reviewPicks!=null){
+            bindReviewBookmark(media);
             reviewCheck.setChecked(reviewPicks.contains(media.id));
             reviewCheck.setVisibility(View.VISIBLE);
         }
@@ -793,7 +844,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
 
     private void setRating() {
-        if(blockedViewerAction())return;
+        if(!ratingReady()||blockedViewerAction())return;
         if(media==null)return;
         final long ratingId=media.id;
         android.widget.PopupMenu popup=new android.widget.PopupMenu(this,findViewById(R.id.btnRating));
@@ -866,17 +917,49 @@ public class ViewerActivity extends BaseGalleryActivity {
 
     private void export(){MetadataQueue.changed(this);}
 
+    boolean ratingReady(){
+        return media!=null&&!stopped&&!isFinishing()&&!isDestroyed()&&!writingRating&&awaiting==null
+                &&!searchPreview&&!getIntent().getBooleanExtra("readOnlyReview",false)
+                &&!pager.interacting()&&!pager.waitingForPage
+                &&(!media.video||videoPlayer.stage.animation==null)
+                &&(shuffle==null||shuffle.ready()&&image.getDrawable()!=null);
+    }
+
     void quickRating(int value){
-        if(media==null||blockedViewerAction())return;
-        int stars=Math.max(0,Math.min(5,value));
-        int before=media.rating;
-        media.rating=stars;
-        db.setRating(media.id,media.rating);
-        if(shuffle!=null&&before!=stars)shuffle.editedRating(media.id,before,stars);
-        rating.setText(media.rating==0?"☆":"★"+media.rating);
-        export();
-        if(chrome!=null){chrome.update(media,ids,index);chrome.controls(controlsVisible);}
-        if(!media.video&&getSharedPreferences("display",0).getBoolean("advanceRating",false))move(1);
+        if(!ratingReady())return;
+        var target=media;
+        int stars=Math.max(0,Math.min(5,value)),before=target.rating;
+        int generation=loadGeneration,cycle=foregroundCycle;
+        var scope=FileTaskMedia.stamp(this);
+        boolean advancePage=!target.video&&getSharedPreferences("display",0).getBoolean("advanceRating",false);
+        boolean random=shuffle!=null;
+        writingRating=true;
+        TaskUi.quickWriteWorker.execute(()->{
+            boolean saved=false;
+            try{
+                if(scope.epoch()==viewerEpoch)
+                    saved=db.rateDisplayed(target,before,stars,scope,random);
+            }catch(RuntimeException unavailable){
+                android.util.Log.w("Viewer","Rating not committed: "+unavailable.getClass().getSimpleName());
+            }
+            boolean ok=saved;
+            runOnUiThread(()->{
+                writingRating=false;
+                if(isDestroyed()||isFinishing())return;
+                if(!ok){
+                    if(media==target&&chrome!=null)chrome.updateRating(target);
+                    if(!stopped)Ui.toast(this,"评分未保存，请确认图片仍可用后重试");
+                    return;
+                }
+                if(!scope.current(this))return;
+                if(random&&before!=stars)shuffle.editedRating(target.id,before,stars);
+                if(generation!=loadGeneration||media!=target)return;
+                target.rating=stars;
+                rating.setText(stars==0?"☆":"★"+stars);
+                if(chrome!=null)chrome.updateRating(target);
+                if(advancePage&&cycle==foregroundCycle&&ratingReady())move(1);
+            });
+        });
     }
     void jumpTo(int position){
         if(ids==null||position<0||position>=ids.length)return;
@@ -969,6 +1052,11 @@ public class ViewerActivity extends BaseGalleryActivity {
         String coverAction=CategoryCovers.currentAction(source);
         if(coverAction!=null)items.add(2,7,13,coverAction);
         Models.MediaItem menuTarget=media;
+        var bookmarkScope=PictureBookmarks.scope(this);
+        boolean addBookmark=!media.video&&!media.offline&&(!media.hidden||bookmarkScope.allowHidden())
+                &&!PictureBookmarks.contains(db,media.id);
+        if(!media.video&&!media.offline&&(!media.hidden||bookmarkScope.allowHidden()))
+            items.add(2,PictureBookmarks.MENU,13,addBookmark?"添加到图片书签":"移除图片书签");
         if(media.video&&!media.offline){
             items.add(2,19,14,"将当前帧设为视频封面");
             if(media.coverFrameMs>0)items.add(2,20,15,"恢复默认首帧封面");
@@ -987,6 +1075,12 @@ public class ViewerActivity extends BaseGalleryActivity {
             items.add(4,media.hidden?17:16,33,hideLabel);
         }
         menu.setOnMenuItemClickListener(item->{if(media==null||shuffle!=null&&(shuffleMenu!=menu||media!=menuTarget||readOnly()))return false;java.util.List<Long> current=java.util.Collections.singletonList(media.id);switch(item.getItemId()){
+            case PictureBookmarks.MENU:
+                if(media==menuTarget&&viewerEpoch==bookmarkScope.stamp().epoch()&&!readOnly()){
+                    PictureBookmarks.submit(this,bookmarkScope,current,PictureBookmarks.proofs(List.of(menuTarget)),
+                            addBookmark,result->{if(!addBookmark&&PictureBookmarks.page(source))refreshFiles(true);});
+                }
+                break;
             case 21:shuffle.settings();break;
             case 19:saveVideoCover(menuTarget,false);break;
             case 20:saveVideoCover(menuTarget,true);break;
@@ -1036,6 +1130,7 @@ public class ViewerActivity extends BaseGalleryActivity {
             }
         }else out.putLong("currentId",getIntent().getLongExtra("selectedId",0));
         out.putLong("stackVersion",stackVersion);
+        out.putLong("viewerEpoch",viewerEpoch);
         if(reviewSelection!=null)try{out.putString(REVIEW_SELECTION,saveReviewPicks());}
         catch(IllegalStateException error){out.putString(REVIEW_SELECTION,reviewSelection);}
         if(videoPlayer!=null)out.putFloat("videoSpeed",videoPlayer.speed());
@@ -1257,10 +1352,10 @@ public class ViewerActivity extends BaseGalleryActivity {
         ++loadGeneration;clearPendingFull();if(imageTask!=null){imageTask.cancel(true);io.getQueue().clear();io.purge();}videoPlayer.hide();releaseImage();pager.neighbors(false,false,null,null);previews.retain(java.util.Collections.emptyList());media=null;before=null;after=null;lastIndex=-1;displayedVersion="";fullLoaded=false;previewUpgraded=false;slideshow=false;slideHandler.removeCallbacksAndMessages(null);actionsEnabled(false);
         before2=null;after2=null;
         if(stackStrip!=null)stackStrip.load(null,-1);
-        if(reviewCheck!=null)reviewCheck.setVisibility(View.GONE);
+        if(reviewCheck!=null){reviewCheck.setVisibility(View.GONE);reviewBookmark.setVisibility(View.GONE);bookmarkGeneration++;}
         title.setText("");counter.setText("0 / 0");SlideChrome.vertical(findViewById(R.id.viewerBottom),false,1);findViewById(R.id.btnPrev).setVisibility(View.GONE);findViewById(R.id.btnNext).setVisibility(View.GONE);progress.setVisibility(View.GONE);
     }
-    private boolean tracksLibraryScope(LibraryQuery query){return compareGroup||"smart".equals(query.mode)||"trash".equals(query.filter)||"offline".equals(query.filter)||"hidden".equals(query.filter);}
+    private boolean tracksLibraryScope(LibraryQuery query){return PictureBookmarks.page(query)||compareGroup||"smart".equals(query.mode)||"trash".equals(query.filter)||"offline".equals(query.filter)||"hidden".equals(query.filter);}
 
     @Override public Object onRetainNonConfigurationInstance(){
         return shuffle==null?super.onRetainNonConfigurationInstance():shuffle.retained();
@@ -1360,6 +1455,11 @@ public class ViewerActivity extends BaseGalleryActivity {
 
     private void advanceSlide(){
         if(!slideshow||ids==null)return;
+        if(writingRating){
+            slideHandler.removeCallbacks(advance);
+            slideHandler.postDelayed(advance,Math.max(1,getSharedPreferences("display",0).getInt("slideSeconds",5))*1000L);
+            return;
+        }
         if(shuffle==null){
             move(index+1>=ids.length?-index:1);
             slideHandler.postDelayed(advance,getSharedPreferences("display",0).getInt("slideSeconds",5)*1000L);
@@ -1372,10 +1472,12 @@ public class ViewerActivity extends BaseGalleryActivity {
     @Override protected void onStart(){super.onStart();stopped=false;onFilesChanged();if(isFinishing())return;if(pendingFull!=null)upgrade.run();else if(decodeRequest!=null){slideHandler.removeCallbacks(decodeRequest);slideHandler.postDelayed(decodeRequest,160);}}
     @Override protected void onResume(){
         super.onResume();
+        if(reviewBookmark!=null&&media!=null&&!isFinishing())bindReviewBookmark(media);
         if(shuffle!=null&&!isFinishing())shuffle.resume();
         if(videoPlayer!=null&&!isFinishing())videoPlayer.onResume();
     }
     @Override protected void onPause(){
+        foregroundCycle++;
         if(shuffle!=null)shuffle.pause();
         if(videoPlayer!=null)videoPlayer.onPause();
         super.onPause();

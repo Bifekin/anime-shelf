@@ -19,12 +19,13 @@ public class AlbumSelectionTest {
  @Before public void setup()throws Exception{f=new MediaBrowseTest();f.setup();SmartRule rule=new SmartRule();rule.conditions.add(new SmartRule.Condition("rating","gte","4"));smart=f.db.createAlbum("智能",null,true,rule.toJson());}
  AlbumBrowser browser(MainActivity a)throws Exception{return new AlbumBrowserUiTest().browser(a);}
  void settle(MainActivity a)throws Exception{new AlbumBrowserUiTest().settle(a);}
- void chooseDelete(AlbumSelection selection,String action){
+ void chooseDelete(AlbumSelection selection,String action)throws Exception{
     selection.delete.performClick();
     PopupWindow popup=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getLatestPopupWindow();
     assertNotNull(ActivitySmokeTest.text(popup.getContentView(),"非递归删除"));
     assertNotNull(ActivitySmokeTest.text(popup.getContentView(),"递归删除"));
     ActivitySmokeTest.text(popup.getContentView(),action).performClick();
+    TagDraftTest.drain();
  }
  EditText input(View v){if(v instanceof EditText)return (EditText)v;if(v instanceof ViewGroup)for(int n=0;n<((ViewGroup)v).getChildCount();n++){EditText found=input(((ViewGroup)v).getChildAt(n));if(found!=null)return found;}return null;}
  @Test public void longPressUsesContextToolbarAndCompactMenuAndBackRestoresBrowsing()throws Exception{

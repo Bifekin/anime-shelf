@@ -55,7 +55,15 @@ public final class TagGroups {
         }
         return result;
     }
+    record Baseline(String name,int recent,int frequent,Set<Long> tags){
+        Baseline(Group g,Collection<Long> tags){
+            this(g.name,g.recentCount,g.frequentCount,new HashSet<>(tags));
+        }
+    }
     public long saveDefinition(long id,String name,Collection<Long> members,int recent,int frequent){
+        return saveDefinition(id,name,members,recent,frequent,null);
+    }
+    long saveDefinition(long id,String name,Collection<Long> members,int recent,int frequent,Baseline before){
         String clean=name==null?"":name.trim();if(clean.isEmpty())throw new IllegalArgumentException("请输入组名称");
         if(recent<0||recent>50||frequent<0||frequent>50)throw new IllegalArgumentException("动态标签数量应为 0 到 50");
         Set<Long> target=members==null?Collections.emptySet():new LinkedHashSet<>(members);
@@ -63,7 +71,7 @@ public final class TagGroups {
         sql.beginTransactionNonExclusive();
         boolean anyChanged=false;
         try{
-            validate(sql,"tags",target);
+            if(before==null)validate(sql,"tags",target);
             AssistRecommendationCache.beginBulkTags(sql);
             ContentValues v=new ContentValues();
             v.put("name",clean);
@@ -78,13 +86,15 @@ public final class TagGroups {
                     if(!q.moveToFirst())throw new IllegalArgumentException("标签组已不存在，请刷新");
                     oldName=q.getString(0);oldRecent=q.getInt(1);oldFrequent=q.getInt(2);
                 }
+                if(before!=null&&(!oldName.equals(before.name)||oldRecent!=before.recent||oldFrequent!=before.frequent))
+                    throw new IllegalArgumentException("标签组设置已变化，请重新打开核对");
                 if(!clean.equals(oldName)||recent!=oldRecent||frequent!=oldFrequent){
                     if(sql.update("tag_groups",v,"id=?",new String[]{Long.toString(id)})!=1)
                         throw new IllegalArgumentException("标签组已不存在，请刷新");
                     anyChanged=true;
                 }
             }
-            int memberChanges=replaceGroupMembers(sql,id,target);
+            int memberChanges=replaceGroupMembers(sql,id,target,before==null?null:before.tags);
             if(memberChanges>0)anyChanged=true;
             AssistRecommendationCache.endBulkTags(sql,anyChanged);
             sql.setTransactionSuccessful();
@@ -281,16 +291,32 @@ public final class TagGroups {
             }
         }
     }
+    // Only explicitly changed relationships belong to this confirmation. Never restore
+    // unrelated members that another editor removed, or drop newly added ones.
+    private static Set<Long> edited(Set<Long> current,Set<Long> before,Collection<Long> target){
+        Set<Long> requested=target==null?new LinkedHashSet<>():new LinkedHashSet<>(target);
+        if(before==null)return requested;
+        Set<Long> result=new LinkedHashSet<>(current);
+        for(long old:before)if(!requested.contains(old)&&!result.remove(old))
+            throw new IllegalArgumentException("成员关系已变化，请重新打开核对");
+        for(long id:requested)if(!before.contains(id)&&!result.add(id))
+            throw new IllegalArgumentException("成员关系已变化，请重新打开核对");
+        return result;
+    }
     static int replaceGroupMembers(SQLiteDatabase sql,long groupId,Collection<Long> targetTags){
+        return replaceGroupMembers(sql,groupId,targetTags,null);
+    }
+    private static int replaceGroupMembers(SQLiteDatabase sql,long groupId,Collection<Long> targetTags,Set<Long> before){
         Set<Long> existing=new HashSet<>();
         try(Cursor q=sql.rawQuery("SELECT tag_id FROM tag_group_items WHERE group_id=?",new String[]{Long.toString(groupId)})){
             while(q.moveToNext())existing.add(q.getLong(0));
         }
-        Set<Long> target=targetTags==null?Collections.emptySet():new LinkedHashSet<>(targetTags);
+        Set<Long> target=edited(existing,before,targetTags);
         List<Long> toRemove=new ArrayList<>();
         for(long id:existing)if(!target.contains(id))toRemove.add(id);
         List<Long> toAdd=new ArrayList<>();
         for(long id:target)if(!existing.contains(id))toAdd.add(id);
+        if(before!=null)validate(sql,"tags",toAdd);
         int changes=0;
         for(int start=0;start<toRemove.size();start+=CHUNK){
             int end=Math.min(start+CHUNK,toRemove.size());
@@ -313,11 +339,14 @@ public final class TagGroups {
         return changes;
     }
     static int replaceTagGroups(SQLiteDatabase sql,long tagId,Collection<Long> targetGroups){
+        return replaceTagGroups(sql,tagId,targetGroups,null);
+    }
+    private static int replaceTagGroups(SQLiteDatabase sql,long tagId,Collection<Long> targetGroups,Set<Long> before){
         Set<Long> existing=new HashSet<>();
         try(Cursor q=sql.rawQuery("SELECT group_id FROM tag_group_items WHERE tag_id=?",new String[]{Long.toString(tagId)})){
             while(q.moveToNext())existing.add(q.getLong(0));
         }
-        Set<Long> target=targetGroups==null?Collections.emptySet():new LinkedHashSet<>(targetGroups);
+        Set<Long> target=edited(existing,before,targetGroups);
         List<Long> toRemove=new ArrayList<>();
         for(long id:existing)if(!target.contains(id))toRemove.add(id);
         List<Long> toAdd=new ArrayList<>();
@@ -344,13 +373,16 @@ public final class TagGroups {
         return changes;
     }
     public void setForTag(long tag,Collection<Long> groups){
+        setForTag(tag,groups,null);
+    }
+    void setForTag(long tag,Collection<Long> groups,Set<Long> before){
         SQLiteDatabase sql=db.getWritableDatabase();
         sql.beginTransactionNonExclusive();
         int changes=0;
         try{
             if(db.getTag(tag)==null)throw new IllegalArgumentException("标签不存在");
             AssistRecommendationCache.beginBulkTags(sql);
-            changes=replaceTagGroups(sql,tag,groups);
+            changes=replaceTagGroups(sql,tag,groups,before);
             AssistRecommendationCache.endBulkTags(sql,changes>0);
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}

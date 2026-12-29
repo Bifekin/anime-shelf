@@ -86,14 +86,24 @@ final class ShuffleActions {
 
     void action(ShuffleGrant ids,int action,StackRepository.MemberTarget target){
         if(!consume(ids))return;
+        var explicit=action==PictureBookmarks.MENU?selection.picked.explicit():null;
         // Never re-resolve a whole-stack preference or substitute a new representative.
         // A menu can outlive its first inspection; only its frozen IDs may be used.
         TaskUi.loadRead(host,"核对所选图片",()->{
             ids.verify(host);
+            if(explicit!=null){
+                var narrowed=new java.util.ArrayList<Long>();
+                for(long id:explicit)if(ids.batch().items.containsKey(id))narrowed.add(id);
+                var result=new ShuffleGrant(ids.batch().narrow(narrowed));
+                result.menuSerial=ids.menuSerial;
+                result.menuGeneration=ids.menuGeneration;
+                return result;
+            }
             return ids;
         },valid->{
             if(valid.menuGeneration+1!=menuGeneration||!current(valid))return;
             switch(action){
+                case PictureBookmarks.MENU -> PictureBookmarks.submit(host,PictureBookmarks.scope(host),valid,null,true,null);
                 case 11 -> host.startActivity(new Intent(host,com.animeshelf.app.imagesearch.ImageSearchActivity.class)
                         .putExtra("imageSearchSource",valid.get(0)));
                 case 1 -> {

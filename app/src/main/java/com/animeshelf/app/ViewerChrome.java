@@ -62,7 +62,7 @@ final class ViewerChrome {
         float x=view.getLeft()+event.getX();
         switch(event.getActionMasked()){
             case MotionEvent.ACTION_DOWN -> {
-                ratingMedia=media==null?0:media.id;
+                ratingMedia=media==null||!owner.ratingReady()?0:media.id;
                 ratingDownX=x;
                 ratingDragged=false;
                 view.getParent().requestDisallowInterceptTouchEvent(true);
@@ -79,7 +79,7 @@ final class ViewerChrome {
                 ratingMedia=0;
                 if(media==null||media.id!=id)return true;
                 showStars(media.rating);
-                if(event.getActionMasked()==MotionEvent.ACTION_CANCEL)return true;
+                if(event.getActionMasked()==MotionEvent.ACTION_CANCEL||!owner.ratingReady())return true;
                 if(event.getY() < -view.getHeight()||event.getY() > view.getHeight()*2)return true;
                 boolean held=event.getEventTime()-event.getDownTime()>=ViewConfiguration.getLongPressTimeout();
                 int value=ratingAt(x);
@@ -95,6 +95,11 @@ final class ViewerChrome {
         return stars.size();
     }
 
+    void updateRating(Models.MediaItem m){
+        showStars(m.rating);
+        ((ViewerButton)owner.findViewById(R.id.btnRating)).glyph("ratingAction",m.rating>0,ink);
+        owner.findViewById(R.id.btnRating).setContentDescription("评分："+m.rating+" 星");
+    }
     private void showStars(int rating){
         for(int i=0;i<stars.size();i++)stars.get(i).glyph("quickStar",i<rating);
     }
@@ -106,10 +111,9 @@ final class ViewerChrome {
     void update(Models.MediaItem m,long[] all,int at){media=m;ids=all;index=at;
         TextView filename=owner.findViewById(R.id.viewerFilename),specs=owner.findViewById(R.id.viewerSpecs),tags=owner.findViewById(R.id.viewerTags);filename.setText(on(1)&&m.path!=null&&!m.path.isEmpty()?m.path:m.name);visibility(R.id.viewerFilename,on(0));
         List<String> details=new ArrayList<>();if(on(2))details.add(m.width+" × "+m.height);if(on(3))details.add(Ui.size(m.size));if(on(4)&&m.width>0&&m.height>0)details.add(String.format(Locale.ROOT,"%.1f MP",(double)m.width*m.height/1000000));specs.setText(String.join(", ",details));visibility(R.id.viewerSpecs,!details.isEmpty());
-        List<String> names=owner.viewerTags(m.id);tags.setText(String.join(", ",names));visibility(R.id.viewerTagScroll,on(5)&&!names.isEmpty());visibility(R.id.viewerQuickRating,on(6)&&!owner.readOnly());showStars(m.rating);quickFavorite.glyph("quickHeart",m.favorite);quickFavorite.setContentDescription(m.favorite?"取消收藏":"收藏");
+        List<String> names=owner.viewerTags(m.id);tags.setText(String.join(", ",names));visibility(R.id.viewerTagScroll,on(5)&&!names.isEmpty());visibility(R.id.viewerQuickRating,on(6)&&!owner.readOnly());updateRating(m);quickFavorite.glyph("quickHeart",m.favorite);quickFavorite.setContentDescription(m.favorite?"取消收藏":"收藏");
         ((ViewerButton)owner.findViewById(R.id.btnFav)).glyph("favoriteAction",m.favorite,ink);
-        ((ViewerButton)owner.findViewById(R.id.btnRating)).glyph("ratingAction",m.rating>0,ink);
-        owner.findViewById(R.id.btnRating).setContentDescription("评分："+m.rating+" 星");
+
         owner.findViewById(R.id.btnFav).setContentDescription(m.favorite?"取消收藏":"收藏");
         visibility(R.id.btnPrev,on(ARROWS));visibility(R.id.btnNext,on(ARROWS));
         owner.findViewById(R.id.btnPrev).setEnabled(at>0);

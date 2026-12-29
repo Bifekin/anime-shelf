@@ -60,6 +60,115 @@ public class ShuffleScaleTest {
         } finally { sql.endTransaction(); }
     }
 
+    @Test public void pickerReadsOnlyNamesAndHierarchy() throws Exception {
+        seed(1,50_000,0,0);
+        sql.beginTransaction();
+        try{
+            sql.execSQL("UPDATE library_settings SET value='1' WHERE key='sync_import'");
+            sql.execSQL("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<100)"
+                    +" INSERT INTO albums(id,name) SELECT x,printf('A%03d',x) FROM n");
+            for(int i=0;i<2;i++)sql.execSQL("INSERT INTO album_items(album_id,media_id,position,added_at)"
+                    +" SELECT 1+id%50+?,id,id,1 FROM media",new Object[]{50*i});
+            sql.execSQL("UPDATE library_settings SET value='0' WHERE key='sync_import'");
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+        assertEquals(100000,f.scalar("SELECT COUNT(*) FROM album_items"));
+        java.util.function.Supplier<List<Long>> old=()->{
+            List<Long> result=new ArrayList<>();
+            for(var a:Models.flattenAlbums(f.db.getAlbumDefinitions(false)))if(!a.smart)result.add(a.id);
+            return result;
+        };
+        java.util.function.Supplier<List<Long>> next=()->{
+            List<Long> result=new ArrayList<>();
+            for(var a:SmartAlbumReferences.choices(f.db,true,0,true))result.add(a.id);
+            return result;
+        };
+        assertEquals(100,next.get().size());
+        assertEquals(0,f.scalar("SELECT COUNT(*) FROM album_stats_cache"));
+        TaskQueriesScaleTest.compare("PERF02.stale",()->{
+            sql.execSQL("DELETE FROM album_stats_cache");
+            return old.get();
+        },next);
+        TaskQueriesScaleTest.compare("PERF02.warm",old,next);
+        long x=f.db.createAlbum("同名",1L,false,null),y=f.db.createAlbum("同名",2L,false,null);
+        var paths=new HashMap<Long,String>();
+        for(var a:SmartAlbumReferences.choices(f.db,true,0,true))paths.put(a.id,a.name);
+        assertEquals("A001 / 同名",paths.get(x));assertEquals("A002 / 同名",paths.get(y));
+    }
+
+    @Test public void thirtyChangesPersistTheExactSurvivorsAndCursorWithoutThirtyRebuilds()throws Exception{
+        seed(1,50_000,0,0);
+        var signal=new CancellationSignal();
+        var opts=new ShuffleSession.Options(false,1,false);
+        for(int pass=0;pass<8;pass++){
+            boolean local=((pass/2+pass)&1)==1;
+            ShuffleMemoryTest.clear(f.db);
+            sql.execSQL("UPDATE media SET rating=0 WHERE rating>0");
+            var source=new ShuffleSource(f.context,new LibraryQuery());
+            var rows=source.read(false,1,signal);
+            assertEquals(50000,rows.ids().length);
+            var order=new ShuffleOrder(rows.ids(),rows.stacks(),false,new Random(42),new long[0],new long[0],signal::throwIfCanceled);
+            order.indexPositions(signal::throwIfCanceled);
+            var root=order;
+            var initial=order.ids().clone();
+            var store=new ShuffleSettings.Store(f.db,source,true);
+            var round=new ShuffleSession.Round(source,order,opts);
+            store.save(round);
+            ShuffleMemoryTest.drain();
+            long firstHead=frame();
+            System.gc();
+            var sampler=new Sampler();
+            long start=System.nanoTime(),heapBefore=heap();
+            sampler.start();
+            int wholeRows=0;
+            try{
+                for(int step=0;step<30;step++){
+                    long id=order.ids()[0];
+                    f.db.setRating(id,4);
+                    if(local){
+                        var page=ShuffleViewer.resolve(source,order,1,0,opts,ShuffleEdit.NONE,
+                                ShuffleEdit.NONE.rating(id,0,4),signal);
+                        order=page.order();
+                        assertSame(root,order.base());
+                        assertEquals(0,page.at());
+                        assertEquals(initial[step+1],page.id());
+                    }else{
+                        var live=source.read(false,1,signal);
+                        wholeRows+=live.ids().length;
+                        order=order.reconcile(live.ids(),live.stacks(),1,signal::throwIfCanceled);
+                        order.indexPositions(signal::throwIfCanceled);
+                    }
+                    assertEquals(initial[step+1],order.ids()[order.focus()]);
+                    assertEquals(-1,order.position(id));
+                    round=new ShuffleSession.Round(source,order,opts);
+                    long anchor=order.gridId(0);
+                    store.remember(round,ShuffleRoundStore.Position.TOP.view(order,0,anchor,false),0,anchor);
+                    ShuffleMemoryTest.drain();
+                }
+            }finally{sampler.interrupt();sampler.join(5000);}
+            long elapsed=(System.nanoTime()-start)/1000;
+            System.out.println("PERF06 trial="+(pass/2)+" local="+local+" us="+elapsed+" fullRows="+wholeRows
+                    +" heapBeforeKiB="+heapBefore+" peakKiB="+sampler.peak);
+            assertEquals(local?0:1_499_535,wholeRows);
+            assertEquals(local,firstHead==frame());
+            assertArrayEquals(Arrays.copyOfRange(initial,30,50000),order.ids());
+            // Reopening must not let even a newly re-eligible old entry back into this round.
+            f.db.setRating(initial[13],0);
+            var reader=new ShuffleSource(f.context,new LibraryQuery());
+            var restored=new ShuffleSettings.Store(f.db,reader,true).restore(
+                    new ShuffleSession.Round(reader,null,ShuffleSettings.defaults(reader).options()),signal);
+            assertArrayEquals(order.ids(),restored.round().order().ids());
+            assertEquals(49970,restored.round().size());
+            assertEquals(initial[30],restored.anchor().member());
+        }
+    }
+    private long frame(){
+        try(var cache=SQLiteDatabase.openDatabase(ShuffleRoundStore.path(f.context).getAbsolutePath(),
+                null,SQLiteDatabase.OPEN_READONLY)){
+            return android.database.DatabaseUtils.longForQuery(cache,"SELECT MAX(id) FROM draws",null);
+        }
+    }
+
     private static long heap() {
         Runtime rt=Runtime.getRuntime();
         return (rt.totalMemory()-rt.freeMemory())/1024;

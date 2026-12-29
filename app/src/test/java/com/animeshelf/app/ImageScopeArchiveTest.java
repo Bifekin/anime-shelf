@@ -96,7 +96,10 @@ public class ImageScopeArchiveTest {
         files.prepare();
         ImageScope.saveSearch(library,folder(OLD));
         ImageScope.saveStack(library,ImageScope.stack(true,List.of(OLD+"/差分","primary|DCIM")));
+        long member=files.item.id;
+        PictureBookmarks.apply(library,PictureBookmarks.scope(files.f.c),List.of(member),null,true);
         File archive=files.archive("before-move");
+        PictureBookmarks.apply(library,PictureBookmarks.scope(files.f.c),List.of(member),null,false);
         files.move("Download/Moved");
         ImageScope.saveSearch(library,new LibraryQuery());
         ImageScope.saveStack(library,new LibraryQuery());
@@ -115,6 +118,8 @@ public class ImageScopeArchiveTest {
                 assertEquals("filter",ImageScope.loadSearch(library).mode);
             }finally{db.execSQL("DROP TRIGGER reject_restore");}
             LibraryBackup.restore(files.f.c,stage);
+            assertEquals(List.of(member),PictureBookmarks.query().ids(library));
+            assertTrue(library.getMedia(member).path.contains("Moved"));
             assertEquals("primary|Download/Moved",ImageScope.loadSearch(library).folder);
             var stack=ImageScope.loadStack(library);
             assertTrue(ImageScope.excluded(stack));

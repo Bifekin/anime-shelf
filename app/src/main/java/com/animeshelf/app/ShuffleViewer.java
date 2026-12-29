@@ -84,7 +84,7 @@ final class ShuffleViewer {
     private ShuffleScopePanel.Saved pausedPanel;
     private long editorSerial;
     private Map<Long,MediaItem> window=Map.of();
-    private record Page(ShuffleOrder order,int at,long id,Map<Long,MediaItem> images) {}
+    record Page(ShuffleOrder order,int at,long id,Map<Long,MediaItem> images) {}
 
     private ShuffleViewer(ViewerActivity host,State state) {
         this.host=host;
@@ -309,7 +309,7 @@ final class ShuffleViewer {
                 var revision=fresh&&old!=null?candidate.revision(signal):null;
                 Page page=resolve(candidate,order,position,member,options,
                         !fresh && position==from && !switching?edit:ShuffleEdit.NONE,
-                        fresh?0:allow,signal);
+                        fresh?ShuffleEdit.NONE:edit,signal);
                 if(page!=null)page.order.indexPositions(signal::throwIfCanceled);
                 // Keep the active round, its grants and its return position intact until
                 // a replacement really decodes. A cached thumbnail alone is not proof.
@@ -421,8 +421,9 @@ final class ShuffleViewer {
     }
 
     /** Only an invalidated window warrants intersecting the whole frozen round again. */
-    private Page resolve(ShuffleSource source,ShuffleOrder order,int at,long version,Options opts,ShuffleEdit keep,long edited,
-                         CancellationSignal signal) {
+    static Page resolve(ShuffleSource source,ShuffleOrder order,int at,long version,Options opts,ShuffleEdit keep,
+                        ShuffleEdit lastEdit,CancellationSignal signal) {
+        long edited=lastEdit.id();
         for (int attempt=0;attempt<2;attempt++) {
             if (order.size()==0) return null;
             long id=version!=0?version:order.ids()[at];
@@ -441,18 +442,31 @@ final class ShuffleViewer {
             for (int i=Math.max(0,pos-2);i<=Math.min(order.memberCount(at)-1,pos+2);i++)
                 if (i!=pos) targets[n++]=order.member(at,i);
             var checked=source.verify(Arrays.copyOf(targets,n),opts.favorites(),opts.rating(),keep,signal);
-            boolean ok=matches(checked,id,order.stack(at)) && (edited==0 || checked.containsKey(edited));
+            if(source.unavailable(id))throw new Unavailable();
+            boolean ok=matches(checked,id,order.stack(at)) && (edited==0 || checked.containsKey(edited)||source.unavailable(edited));
             for (int i=first;ok && i<=last;i++) {
                 long item=order.ids()[i];
-                ok=matches(checked,item,order.stack(i));
-                if (opts.independent()) ok&=matches(checked,order.representative(i),order.stack(i));
+                ok=source.unavailable(item)||matches(checked,item,order.stack(i));
+                if (opts.independent()) ok&=source.unavailable(order.representative(i))||matches(checked,order.representative(i),order.stack(i));
             }
-            for (int i=variants;ok && i<n;i++) ok=matches(checked,targets[i],order.stack(at));
+            for (int i=variants;ok && i<n;i++) ok=source.unavailable(targets[i])||matches(checked,targets[i],order.stack(at));
             if (ok) return new Page(order,at,id,checked);
             if (attempt!=0) break;
             boolean retain=keep.id()==id && matches(checked,id,order.stack(at));
-            var now=source.read(opts.favorites(),opts.rating(),signal,retain?checked.get(id):null);
-            order=order.reconcile(now.ids(),now.stacks(),at,signal::throwIfCanceled);
+            // Only the last local edit may leave the round cheaply. The pre-edit predicate
+            // still has to pass the live scope, authorization and stack checks.
+            int previous=edited==0?-1:order.position(edited);
+            boolean local=!retain && previous>=0 && edited!=id && !checked.containsKey(edited)
+                    && !source.unavailable(edited) && matches(source.verify(new long[]{edited},opts.favorites(),
+                            opts.rating(),lastEdit,signal),edited,order.stack(previous));
+            if(local){
+                order=order.depart(edited,at,signal::throwIfCanceled);
+                attempt--; // This path runs at most once; any other change still gets a full recheck.
+            }else{
+                // A failed physical read in an adjacent slot never removes that slot for the round.
+                var now=source.fork().read(opts.favorites(),opts.rating(),signal,retain?checked.get(id):null);
+                order=order.reconcile(now.ids(),now.stacks(),at,signal::throwIfCanceled);
+            }
             if (order.size()==0) {
                 // Small rounds can lose every candidate in a single failed window.
                 for (int i=0;i<n;i++) if (source.unavailable(targets[i])) throw new Unavailable();

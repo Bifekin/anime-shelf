@@ -24,6 +24,7 @@ final class TagGroupEditor {
     final Activity activity;
     final TagGroups store;
     final long id;
+    private final TagGroups.Baseline before;
     final SavedListener saved;
     final Set<Long> selected = new LinkedHashSet<>();
     final List<Models.Tag> tags;
@@ -96,6 +97,7 @@ final class TagGroupEditor {
         activity = a;
         store = new TagGroups(AppDatabase.get(a));
         this.id = id;
+        before = data.group == null ? null : new TagGroups.Baseline(data.group, data.selected);
         this.saved = saved;
         tags = data.tags;
         searchSnapshot = data.searchSnapshot;
@@ -324,8 +326,8 @@ final class TagGroupEditor {
         enable(false);
         TaskUi.worker.execute(() -> {
             try {
-                long result = store.saveDefinition(id, value, fixed, r, f);
-                int memberCount = fixed.size();
+                long result = store.saveDefinition(id, value, fixed, r, f, before);
+                int memberCount = store.get(result).count;
                 activity.runOnUiThread(() -> {
                     if (!activity.isFinishing() && !activity.isDestroyed()) {
                         dialog.dismiss();

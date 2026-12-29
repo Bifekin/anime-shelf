@@ -182,11 +182,11 @@ public final class CoverCards {
         if(h==null)return;
         String name=(album.depth>0?"↳ ":"")+album.name;
         String detail=(album.smart?"智能相册":"")+(album.childCount>0?(album.smart?" · ":"")+album.childCount+" 个子相册":"");
-        ((Caption)h.name).bind(name," "+album.count);
+        ((Caption)h.name).bind(name," "+album.countLabel());
         String listDetail=mode==CategoryView.LIST?detail:"";
         h.detail.setText(listDetail);
         h.detail.setVisibility(listDetail.isEmpty()?View.GONE:View.VISIBLE);
-        card.setContentDescription(name+"，"+album.count+(detail.isEmpty()?"":"，"+detail));
+        card.setContentDescription(name+"，"+album.countLabel()+(detail.isEmpty()?"":"，"+detail));
     }
     static void updateTagCount(Context c,View card,int mode,Models.Tag tag){
         Holder h=card!=null&&card.getTag() instanceof Holder?(Holder)card.getTag():null;
@@ -226,6 +226,7 @@ public final class CoverCards {
         String name=(album.depth>0?"↳ ":"")+album.name;
         String detail=(album.smart?"智能相册":"")+(album.childCount>0?(album.smart?" · ":"")+album.childCount+" 个子相册":"");
         View root=collection(c,recycled,parent,mode,name,album.count,mode==CategoryView.LIST?detail:"",album.coverUri,columns);Holder h=(Holder)root.getTag();
+        if(album.statsStale||album.statsProblem!=null)updateAlbumStats(c,root,mode,album);
         if(mode!=CategoryView.LIST&&!detail.isEmpty())root.setContentDescription(root.getContentDescription()+"，"+detail);
         if(root instanceof FrameLayout){if(h.badge==null){h.badge=new ImageView(c);h.badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);h.badge.setImageDrawable(new ToolbarIcons.Icon("smart",0xffffd54f));FrameLayout.LayoutParams badge=new FrameLayout.LayoutParams(Ui.dp(c,22),Ui.dp(c,22),Gravity.TOP|Gravity.START);badge.topMargin=Ui.dp(c,3);badge.leftMargin=Ui.dp(c,3);((FrameLayout)root).addView(h.badge,badge);}h.badge.setVisibility(album.smart?View.VISIBLE:View.GONE);}
         else if(album.smart){ToolbarIcons.Icon icon=new ToolbarIcons.Icon("smart",c.getColor(R.color.smart_badge_list));icon.setBounds(0,0,Ui.dp(c,20),Ui.dp(c,20));h.name.setCompoundDrawablePadding(Ui.dp(c,5));h.name.setCompoundDrawables(icon,null,null,null);}

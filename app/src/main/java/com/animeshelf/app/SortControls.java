@@ -141,7 +141,7 @@ final class SortControls {
 
     /** Keep keys paired with labels. Only collections with their own order get extra fields. */
     private enum Field {
-        TRASHED("trashed","删除时间"),
+        BOOKMARKED(PictureBookmarks.ORDER,"加入时间"), TRASHED("trashed","删除时间"),
         COVER("stack","主图优先"),
         COLLECTED("collected","收录时间"), MODIFIED("modified","修改时间"),
         TAKEN("taken","拍摄时间"), PREFERRED("takenModified","拍摄优先"),
@@ -158,7 +158,11 @@ final class SortControls {
         return mediaFields(stack,album,similar,custom,false);
     }
     static Fields mediaFields(boolean stack,boolean album,boolean similar,boolean custom,boolean trash){
+        return mediaFields(stack,album,similar,custom,trash,false);
+    }
+    static Fields mediaFields(boolean stack,boolean album,boolean similar,boolean custom,boolean trash,boolean bookmarks){
         var chosen=new java.util.ArrayList<Field>(11);
+        if(bookmarks)chosen.add(Field.BOOKMARKED);
         if(trash)chosen.add(Field.TRASHED);
         if(stack)chosen.add(Field.COVER);
         if(!similar)chosen.add(Field.COLLECTED);

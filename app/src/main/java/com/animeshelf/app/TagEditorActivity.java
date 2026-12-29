@@ -532,7 +532,9 @@ public final class TagEditorActivity extends BaseGalleryActivity {
             if(n==50)return false;
             if(groups&&n==0)TagGroupEditor.open(this,0,id->{sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));refreshGroups(id);});
             if(groups&&n==1)TagGroupEditor.open(this,group,id->{sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));refreshGroups(id);});
-            if(groups&&n==2){long deleting=group;Ui.confirmDanger(this,"删除此组","是否删除“"+activeGroupName+"”？标签与图片标注保留。",()->TaskUi.notice(this,"删除标签组",p->{new TagGroups(AppDatabase.get(this)).delete(deleting);return "已删除标签组";},()->{sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));refreshGroups(0);}));}return true;
+            if(groups&&n==2){long deleting=group;String label=activeGroupName;
+                AlbumReferences.beforeDeletion(this,java.util.Collections.singleton(deleting),true,false,impact->
+                Ui.confirmDanger(this,"删除此组","是否删除“"+label+"”？标签与图片标注保留。"+impact,()->TaskUi.notice(this,"删除标签组",p->{new TagGroups(AppDatabase.get(this)).delete(deleting);return "已删除标签组";},()->{sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));refreshGroups(0);})));}return true;
         });menu.show();return menu;
     }
     void create(){if(draft==null||saving)return;if(removeOnly){Ui.toast(this,"移除模式只处理已有标签");return;}String name=search.getText().toString().trim();if(name.isEmpty())TagUi.input(this,"新建标签","标签名称","",this::stage);else stage(name);}

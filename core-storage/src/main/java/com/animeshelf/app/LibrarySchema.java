@@ -120,6 +120,12 @@ final class LibrarySchema {
                 +" ON media(deleted,excluded,offline,date_collected DESC,id DESC,hidden)");
     }
 
+    static void installPictureBookmarks(SQLiteDatabase sql){
+        sql.execSQL("CREATE TABLE IF NOT EXISTS picture_bookmarks(id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                +"media_id INTEGER NOT NULL UNIQUE REFERENCES media(id) ON DELETE CASCADE,added_at INTEGER NOT NULL)");
+        sql.execSQL("CREATE INDEX IF NOT EXISTS picture_bookmark_time ON picture_bookmarks(added_at,id)");
+    }
+
     static void install(SQLiteDatabase db){
         Set<String> tagColumns=new HashSet<>();try(Cursor q=db.rawQuery("PRAGMA table_info(tags)",null)){while(q.moveToNext())tagColumns.add(q.getString(1));}
         if(!tagColumns.contains("cover_media_id"))db.execSQL("ALTER TABLE tags ADD COLUMN cover_media_id INTEGER DEFAULT 0");
@@ -222,6 +228,7 @@ final class LibrarySchema {
         db.execSQL("CREATE TABLE IF NOT EXISTS folder_covers(folder TEXT PRIMARY KEY,media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE)");
         db.execSQL("CREATE TABLE IF NOT EXISTS custom_media_order(scope TEXT NOT NULL,media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,position INTEGER NOT NULL,PRIMARY KEY(scope,media_id))");
         db.execSQL("CREATE TABLE IF NOT EXISTS bookmarks(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,spec TEXT NOT NULL)");
+        installPictureBookmarks(db);
         db.execSQL("CREATE TABLE IF NOT EXISTS edit_history(id INTEGER PRIMARY KEY AUTOINCREMENT,created_at INTEGER NOT NULL,kind TEXT NOT NULL,payload TEXT NOT NULL,undone INTEGER DEFAULT 0)");
         db.execSQL("CREATE TABLE IF NOT EXISTS file_journal(id INTEGER PRIMARY KEY AUTOINCREMENT,media_id INTEGER,operation TEXT,status TEXT,source TEXT,destination TEXT,payload TEXT)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_file_journal_media ON file_journal(media_id,id)");

@@ -217,6 +217,7 @@ public class AppDatabase extends SQLiteOpenHelper {
         if(!db.isReadOnly() && !openedOnce){
             openedOnce=true;
             LibrarySchema.ensureCacheCoverColumns(db);
+            LibrarySchema.installPictureBookmarks(db);
             LibrarySchema.ensureBrowseIndexes(db);
             VideoDimensions.ensureIndex(db);
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_offline_id ON media(id) WHERE offline=1");
@@ -533,6 +534,8 @@ public class AppDatabase extends SQLiteOpenHelper {
                     m.height = c.getInt(7);
                     if (m.duration <= 0) m.duration = c.getLong(8);
                 }
+                // Rescan saw a different revision at a reused URI. App moves and verified restores keep identity.
+                if(!sameRevision)db.delete("picture_bookmarks","media_id=?",new String[]{Long.toString(id)});
                 if (!sameType || (m.video && !sameRevision)) u.put("metadata_done", 0);
                 u.put("duration",m.duration);
                 u.put("date_taken",m.dateTaken);
@@ -634,6 +637,29 @@ public class AppDatabase extends SQLiteOpenHelper {
         ContentValues v = new ContentValues();
         v.put("rating", Math.max(0, Math.min(5, rating)));
         getWritableDatabase().update("media", v, "id=? AND deleted IN(0,1)", new String[]{String.valueOf(mediaId)});
+    }
+
+    /** Compare the visible identity and previous rating in the UPDATE, including on a delayed write. */
+    boolean rateDisplayed(Models.MediaItem item, int before, int stars, FileTaskMedia.Stamp scope, boolean random) {
+        SQLiteDatabase sql=getWritableDatabase();
+        sql.beginTransactionNonExclusive();
+        try{
+            if(!scope.current(appContext()))return false;
+            ContentValues v=new ContentValues();
+            v.put("rating",stars);
+            String where="id=? AND uri=? AND size=? AND date_modified=? AND rating=? AND deleted=0"
+                    +" AND excluded=0 AND hidden=? AND offline=? AND is_video=?"
+                    +com.animeshelf.app.hidden.HiddenSql.notPending("media");
+            if(random)where+=" AND offline=0 AND hidden=0 AND is_video=0"
+                    +" AND NOT EXISTS(SELECT 1 FROM hidden_records WHERE media_id=media.id)";
+            String[] args={""+item.id,item.uri,""+item.size,""+item.dateModified,""+before,
+                    item.hidden?"1":"0",item.offline?"1":"0",item.video?"1":"0"};
+            if(sql.update("media",v,where,args)!=1)return false;
+            MetadataQueue.changed(appContext());
+            if(!scope.current(appContext()))return false;
+            sql.setTransactionSuccessful();
+            return true;
+        }finally{sql.endTransaction();}
     }
 
     public void softDelete(long mediaId) {

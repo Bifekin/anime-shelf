@@ -375,6 +375,7 @@ final class ShuffleSource {
             for(int i=start;i<end;i++) {
                 long id=ids[i];
                 if(id<=0 || Arrays.binarySearch(frozen.ids,id)<0) continue;
+                unavailable.remove(id);
                 wanted.add(Long.toString(id));
                 current|=id==edit.id();
             }

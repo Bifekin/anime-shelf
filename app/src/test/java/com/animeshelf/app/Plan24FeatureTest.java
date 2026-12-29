@@ -189,17 +189,17 @@ public class Plan24FeatureTest {
             // M3: single-select enables "管理别名", multi-select disables it; grouped G1 & G2
             activity.enterSelectionMode(t1);
             PopupMenu singleMenu = activity.showMoreMenu();
-            assertEquals(List.of("加入标签组", "重命名", "管理别名", "修改颜色", "删除标签"), menuTitles(singleMenu));
+            assertEquals(List.of("加入标签组", "重命名", "管理别名", "修改颜色", "标签质量检查", "删除标签"), menuTitles(singleMenu));
             assertTrue(singleMenu.getMenu().getItem(1).isEnabled());
             assertTrue(singleMenu.getMenu().getItem(2).isEnabled());
             assertEquals(1, singleMenu.getMenu().getItem(0).getGroupId());
-            assertEquals(2, singleMenu.getMenu().getItem(4).getGroupId());
+            assertEquals(2, singleMenu.getMenu().getItem(5).getGroupId());
             singleMenu.dismiss();
 
             // Multi-select keeps rename enabled, disables manage aliases
             activity.selected.add(t2);
             PopupMenu multiMenu = activity.showMoreMenu();
-            assertEquals(List.of("加入标签组", "重命名", "管理别名", "修改颜色", "删除标签"), menuTitles(multiMenu));
+            assertEquals(List.of("加入标签组", "重命名", "管理别名", "修改颜色", "标签质量检查", "删除标签"), menuTitles(multiMenu));
             assertTrue(multiMenu.getMenu().getItem(1).isEnabled());
             assertFalse(multiMenu.getMenu().getItem(2).isEnabled());
             multiMenu.dismiss();

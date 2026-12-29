@@ -19,6 +19,15 @@ final class ShuffleOrder {
     private long[] drawn, shown;
     private int focus;
     private volatile int[] positionByMember;
+    private int reachable;
+
+    // A burst of single-card edits shares the immutable membership and ID index.
+    // The writer can keep the original draw plus at most 64 checked slot removals.
+    private ShuffleOrder base;
+    private int[] dropped=new int[0];
+    ShuffleOrder base(){return base==null?this:base;}
+    int droppedCount(){return dropped.length;}
+    int droppedSlot(int n){return dropped[n];}
     // Only reconciliation/cold decoding can create a non-empty initial overlay.
     // A viewer may still change shown[] before the frame actually reaches the screen.
     private Map<Integer,Long> initial=Map.of();
@@ -101,6 +110,7 @@ final class ShuffleOrder {
         }
         System.arraycopy(start,0,start,1,groups);
         start[0]=0;
+        reachable=total;
         int positions=independent ? total : groups;
         group=new int[positions];
         if (old==null) {
@@ -115,6 +125,8 @@ final class ShuffleOrder {
             // Reuse the now-dead per-input workspace for member-to-stack lookups.
             for (int g=0;g<groups;g++) Arrays.fill(owner,start[g],start[g+1],g);
             retain(old,oldFocus,owner,check);
+            reachable=0;
+            for(int i=0;i<size();i++)reachable+=independent?1:memberCount(i);
         }
         check.run();
     }
@@ -189,7 +201,7 @@ final class ShuffleOrder {
     // New matches wait for the next explicit draw. Existing legal members
     // retain their exact order, even if the catalog now contains extra rows.
     boolean survives(ShuffleSource.Rows live,Runnable check){
-        int remaining=members.length;
+        int remaining=memberTotal();
         for(int i=0;i<live.ids().length&&remaining>0;i++){
             if((i&255)==0)check.run();
             int at=position(live.ids()[i]);
@@ -325,7 +337,7 @@ final class ShuffleOrder {
 
     /** The viewer can remember a temporary version. The grid never duplicates a flat slot. */
     long gridId(int at) { return independent ? drawn[at] : shown[at]; }
-    int memberTotal() { return members.length; }
+    int memberTotal() { return reachable; }
     boolean independent() { return independent; }
 
     // One int per member, allocated only when publishing to the grid. The existing
@@ -336,6 +348,7 @@ final class ShuffleOrder {
         for(int at=0;at<size();at++) {
             if((at&255)==0)check.run();
             if(independent) positions[slot(drawn[at])]=at+1;
+            else if(memberCount(at)==1)positions[start[group[at]]]=at+1;
             else Arrays.fill(positions,start[group[at]],start[group[at]+1],at+1);
         }
         positionByMember=positions;
@@ -351,6 +364,35 @@ final class ShuffleOrder {
     int indexOf(long id) {
         int at=position(id);
         return at>=0 && drawn[at]==id ? at : -1;
+    }
+
+    ShuffleOrder depart(long id,int requested,Runnable check){
+        int at=position(id);
+        if(at<0||memberCount(at)!=1||dropped.length>=64)
+            return without(java.util.Collections.singleton(id),requested,check);
+        return new ShuffleOrder(this,at,requested,check);
+    }
+
+    private ShuffleOrder(ShuffleOrder old,int at,int requested,Runnable check){
+        check.run();
+        base=old.base();
+        independent=old.independent;
+        stacks=old.stacks;members=old.members;start=old.start;byId=old.byId;
+        reachable=old.reachable-1;
+        dropped=Arrays.copyOf(old.dropped,old.dropped.length+1);
+        dropped[old.dropped.length]=base.position(old.representative(at));
+        int n=old.size()-1;
+        group=new int[n];
+        drawn=new long[n];
+        shown=new long[n];
+        System.arraycopy(old.group,0,group,0,at);
+        System.arraycopy(old.group,at+1,group,at,n-at);
+        System.arraycopy(old.drawn,0,drawn,0,at);
+        System.arraycopy(old.drawn,at+1,drawn,at,n-at);
+        System.arraycopy(old.shown,0,shown,0,at);
+        System.arraycopy(old.shown,at+1,shown,at,n-at);
+        focus=Math.min(n-1,requested>at?requested-1:requested);
+        indexPositions(check);
     }
 
     /** Rebuild once from the compact member slices after an ID-only invalidation. */
@@ -381,6 +423,7 @@ final class ShuffleOrder {
     /** Drop only the outside position. The viewer still validates every requested version. */
     void remove(int index) {
         if (index<0 || index>=size()) throw new IndexOutOfBoundsException();
+        reachable-=independent?1:memberCount(index);
         int tail=size()-index-1;
         System.arraycopy(group,index+1,group,index,tail);
         System.arraycopy(drawn,index+1,drawn,index,tail);

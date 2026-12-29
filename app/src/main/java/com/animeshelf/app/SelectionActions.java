@@ -9,9 +9,10 @@ import java.util.*;
 final class SelectionActions {
     static String coverLabel(LibraryQuery q){if(q.ratingBucket>=0)return "设置为评级的缩略图";if("modelRecommendations".equals(q.mode))return "设置为模型推荐的缩略图";if("tag".equals(q.mode))return "设置为标签的缩略图";if("album".equals(q.mode)||"smart".equals(q.mode))return "设置为相册的缩略图";return "设置为文件夹的缩略图";}
     private record Options(int archived,boolean offline,boolean canHide,boolean canRestore,boolean sameDirectory,
-                           int images,StackRepository.MemberTarget target,Models.MediaItem image) {}
+                           int images,StackRepository.MemberTarget target,Models.MediaItem image,PictureBookmarks.Scope bookmarks) {}
 
     private static Options inspect(AppDatabase library,List<Long> ids,LibraryQuery q,boolean random){
+        var bookmarks=PictureBookmarks.selection(library);
         boolean smart="smart".equals(q.mode),similar=q.similarClusters();
         long stack=0,leader=0;
         String run=null;
@@ -59,7 +60,7 @@ final class SelectionActions {
                     FileJobs.epoch(library.context()),com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision());
         }
         Models.MediaItem image=!offline&&ids.size()==1?new ImageSearchIndex(library).media(ids.get(0)):null;
-        return new Options(archived,offline,canHide,canRestore,sameDirectory,validImages,target,image);
+        return new Options(archived,offline,canHide,canRestore,sameDirectory,validImages,target,image,bookmarks);
     }
 
     static PopupMenu show(Activity a,View anchor,List<Long> selection,LibraryQuery source,Runnable done){
@@ -155,6 +156,8 @@ final class SelectionActions {
             menu.add(3,48,19,R.string.origin_set);
         menu.add(6,5,49,"还原磁盘上的元数据").setEnabled(hasAny);
         ratings(a,menu,ids,q,done,shuffle);
+        if(canEdit&&!"trash".equals(q.filter)&&!"hidden".equals(q.filter))
+            menu.add(3,PictureBookmarks.MENU,21,PictureBookmarks.page(q)?"移除图片书签":"添加到图片书签");
         if("album".equals(q.mode))menu.add(6,44,48,"移出当前相册");
         if(!groupedMode&&shuffle==null)menu.add(3,2,22,"设置自定义排序").setEnabled(hasAny);
         if(hasCover)menu.add(3,6,23,coverLabel(q)).setEnabled(single);
@@ -195,6 +198,12 @@ final class SelectionActions {
             int n=item.getItemId();
             if(shuffle!=null){shuffle.action((ShuffleGrant)ids,n,options.target);return true;}
             switch(n){
+                case PictureBookmarks.MENU:
+                    boolean add=!PictureBookmarks.page(q);
+                    PictureBookmarks.submit(a,options.bookmarks,ids,null,add,result->{
+                        if(!add&&result.changed()>0)done.run();
+                    });
+                    break;
                 case 50:StackUi.removeMembers(a,ids,q,options.target,done);break;
                 case 48:OriginUi.batch(a,ids,q,done);break;
                 case 40:StackUi.withScope(a,ids,q,chosen->StackUi.form(a,chosen,q,done));break;
@@ -241,7 +250,7 @@ final class SelectionActions {
             case 12:case 13:com.animeshelf.app.hidden.HiddenUi.gallery(a,ids,action==12,done);break;
             case 14:RotateSheet.batch(a,ids,done);break;
             case 44:Ui.confirm(a,"移出当前相册","将解除所选图片与当前相册的关联。",()->
-                    TaskUi.notice(a,"移出相册",p->{ShuffleGrant.require(a,ids);AppDatabase.get(a).removeFromAlbum(q.id,ids);return "已移出 "+ids.size()+" 张";},done));
+                    TaskUi.notice(a,"移出相册",p->{ShuffleGrant.require(a,ids);int count=AlbumMembers.change(a,q.id,ids,true);return "已移出 "+count+" 张";},done));
                 break;
         }
     }

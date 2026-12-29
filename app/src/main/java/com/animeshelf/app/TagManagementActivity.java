@@ -451,18 +451,30 @@ public final class TagManagementActivity extends BaseGalleryActivity {
         if (groups) {
             TagGroupUi.newGroup(this, id -> changed());
         } else {
-            TagUi.input(this, "新建标签", "标签名", "", name -> TaskUi.notice(this, "新建标签", p -> {
-                String clean = name == null ? "" : name.trim();
-                if (clean.isEmpty()) throw new IllegalArgumentException("标签名称不能为空");
-                try (android.database.Cursor existing = db.getReadableDatabase().rawQuery(
-                        "SELECT 1 FROM tags WHERE name=? UNION SELECT 1 FROM tag_aliases WHERE alias=? LIMIT 1",
-                        new String[]{clean, clean})) {
-                    if (existing.moveToFirst()) throw new IllegalArgumentException("名称已被标签或别名使用");
-                }
-                if (db.createTag(clean) <= 0) throw new IllegalArgumentException("无法创建标签");
+            long group=selectedGroupId;
+            TagUi.input(this,"新建标签","标签名","",name->TaskUi.notice(this,"新建标签",p->{
+                createTagInGroup(db,name,group);
                 return "已新建标签";
-            }, this::changed));
+            },this::changed));
         }
+    }
+
+    static long createTagInGroup(AppDatabase db,String name,long selectedGroup){
+        String clean=name==null?"":name.trim();
+        if(clean.isEmpty())throw new IllegalArgumentException("标签名称不能为空");
+        var sql=db.getWritableDatabase();
+        sql.beginTransactionNonExclusive();
+        try{
+            try(var existing=sql.rawQuery("SELECT 1 FROM tags WHERE name=? UNION SELECT 1 FROM tag_aliases WHERE alias=? LIMIT 1",
+                    new String[]{clean,clean})){
+                if(existing.moveToFirst())throw new IllegalArgumentException("名称已被标签或别名使用");
+            }
+            long id=db.createTag(clean);
+            if(id<=0)throw new IllegalArgumentException("无法创建标签");
+            if(selectedGroup>0)new TagGroups(db).changeMemberships(Collections.singleton(id),Collections.singleton(selectedGroup),true);
+            sql.setTransactionSuccessful();
+            return id;
+        }finally{sql.endTransaction();}
     }
 
     void enterSelectionMode() {
@@ -618,12 +630,12 @@ public final class TagManagementActivity extends BaseGalleryActivity {
     private void batchDeleteGroups() {
         List<Long> ids = new ArrayList<>(selected);
         if (ids.isEmpty()) return;
-        Ui.confirmDanger(this, "批量删除标签组",
-                "删除选中的 " + ids.size() + " 个标签组？仅删除分组关系，保留标签和图片标注。",
+        AlbumReferences.beforeDeletion(this,ids,true,false,impact->Ui.confirmDanger(this, "批量删除标签组",
+                "删除选中的 " + ids.size() + " 个标签组？仅删除分组关系，保留标签和图片标注。"+impact,
                 () -> TaskUi.notice(this, "批量删除标签组", p -> {
                     int count = new TagGroups(db).deleteGroups(ids);
                     return "已删除 " + count + " 个标签组";
-                }, () -> applyDeletionsLocally(ids, false)));
+                }, () -> applyDeletionsLocally(ids, false))));
     }
 
     private void batchAddToGroup() {
@@ -1030,8 +1042,13 @@ public final class TagManagementActivity extends BaseGalleryActivity {
     }
 
     void remove(Row row) {
+        if(groups)AlbumReferences.beforeDeletion(this,Collections.singleton(row.id),true,false,impact->remove(row,impact));
+        else remove(row,"");
+    }
+
+    private void remove(Row row, String impact) {
         Ui.confirmDanger(this, groups ? "删除标签组" : "删除标签",
-                groups ? "删除“" + row.name + "”的分组关系，保留标签和图片标注。"
+                groups ? "删除“" + row.name + "”的分组关系，保留标签和图片标注。"+impact
                         : "从所有图片和标签组移除“" + row.name + "”，保留图片。相关图片将进入更新元数据，手动保存时才会写入 XMP。",
                 () -> TaskUi.notice(this, groups ? "删除标签组" : "删除标签", p -> {
                     if (groups) new TagGroups(db).delete(row.id);

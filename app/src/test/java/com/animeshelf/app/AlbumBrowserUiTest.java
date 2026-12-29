@@ -64,6 +64,30 @@ public class AlbumBrowserUiTest {
         }
     }
 
+    @Test public void countOrderCompletesAllFortyWithoutScrolling()throws Exception{verifyCountSort(40);}
+    @Test public void countOrderCompletesAllHundredWithoutScrolling()throws Exception{verifyCountSort(100);}
+    private void verifyCountSort(int size)throws Exception{
+        var pref=c.getSharedPreferences("display",0);
+        pref.edit().putString("albumSort","count").putBoolean("albumAscending",false).commit();
+        Models.MediaItem item=new Models.MediaItem();item.name="one.jpg";item.uri="content://test/card";
+        db.upsertMedia(item);
+        long largest=0;
+        for(int i=1;i<size;i++){
+            var rule=new SmartRule();
+            rule.conditions.add(new SmartRule.Condition("rating","gte",i==size-1?"0":"5"));
+            largest=db.createAlbum(String.format(java.util.Locale.ROOT,"A%03d",i),null,true,rule.toJson());
+        }
+        try(var h=Robolectric.buildActivity(MainActivity.class,new Intent(c,MainActivity.class).putExtra("section",1)).setup()){
+            var a=h.get();settle(a);var b=browser(a);
+            for(int i=0;i<12;i++){
+                TaskUi.drainAlbumReads();
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(180));
+            }
+            assertEquals(size+1,b.adapter.getCount());
+            for(int i=0;i<b.adapter.getCount();i++)assertFalse(b.adapter.getItem(i).name,b.adapter.getItem(i).statsStale);
+            assertEquals(largest,b.adapter.getItem(0).id);assertEquals(1,b.adapter.getItem(0).count);
+        }finally{pref.edit().remove("albumSort").remove("albumAscending").commit();}
+    }
     @Test public void dedicatedCreationAndViewMenusDoNotChangeFiles()throws Exception{
         try(ActivityController<MainActivity> host=Robolectric.buildActivity(MainActivity.class,new Intent(c,MainActivity.class).putExtra("section",1)).setup()){
             MainActivity a=host.get();settle(a);AlbumBrowser b=browser(a);assertEquals(a.getString(R.string.action_new_album),a.findViewById(R.id.btnAlbumAdd).getContentDescription());a.findViewById(R.id.btnAlbumAdd).performClick();PopupMenu menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();assertEquals(2,menu.getMenu().size());menu.getMenu().performIdentifierAction(1,0);assertEquals(SmartAlbumActivity.class.getName(),Shadows.shadowOf(a).getNextStartedActivity().getComponent().getClassName());assertEquals(3,db.getAlbums().size());PopupWindow views=b.presentation();ActivitySmokeTest.text(views.getContentView(),"列表视图").performClick();settle(a);assertEquals(1,b.columnCount());assertEquals(3,db.getAlbums().size());menu=b.more();menu.getMenu().performIdentifierAction(2,0);Intent archive=Shadows.shadowOf(a).getNextStartedActivity();assertEquals(AlbumArchiveActivity.class.getName(),archive.getComponent().getClassName());assertEquals("export",archive.getStringExtra("action"));menu=b.more();menu.getMenu().performIdentifierAction(4,0);assertEquals("restore",Shadows.shadowOf(a).getNextStartedActivity().getStringExtra("action"));menu.dismiss();

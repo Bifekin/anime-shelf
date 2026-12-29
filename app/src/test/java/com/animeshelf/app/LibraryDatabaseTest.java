@@ -230,19 +230,34 @@ public class LibraryDatabaseTest {
         LibraryQuery q=new LibraryQuery();q.mode="folder";q.folder="primary|Pictures/Anime";assertEquals(Collections.singletonList(a.id),q.ids(db));
         assertEquals(1,db.getFolderTree().size());assertEquals(2,db.getFolderTree().get(0).children.size());
     }
+    // Uri.fromFile on Windows hosts treats the drive letter as a URI authority
+    // on API 29. Represent the fixture with the same absolute path as on Android.
+    private void localFixtureUri(long id,File file){
+        if(File.separatorChar=='\\')db.getWritableDatabase().execSQL("UPDATE media SET uri=? WHERE id=?",
+                new Object[]{file.toURI().toASCIIString(),id});
+    }
     @Test public void pairCopyRenameTrashAndRestorePreserveBytes()throws Exception{
         Models.MediaItem source=media("pair.png");db.addTagToMedia(source.id,"成对数据","MANUAL",1);db.setRating(source.id,4);assertTrue(new SidecarManager(context,db).exportById(source.id));
         File target=new File(directory,"dest");assertTrue(target.mkdir());FileOperations ops=new FileOperations(context);
+        assertEquals(1,PictureBookmarks.apply(db,PictureBookmarks.scope(context),List.of(source.id),null,true).changed());
         Models.MediaItem copy=ops.transfer(source,new StorageAccess.Ref(null,target),"copy.png",false,false,null);
+        assertEquals(List.of(source.id),PictureBookmarks.query().ids(db));
+        localFixtureUri(copy.id,new File(target,"copy.png"));
+        assertEquals(1,PictureBookmarks.apply(db,PictureBookmarks.scope(context),List.of(copy.id),null,true).changed());
         assertArrayEquals(Files.readAllBytes(new File(directory,"pair.png").toPath()),Files.readAllBytes(new File(target,"copy.png").toPath()));
         assertTrue(new File(target,"copy.xmp").isFile());assertEquals(4,db.getMedia(copy.id).rating);
         assertEquals("成对数据",db.getTagsForMedia(copy.id).get(0).name);
         Models.MediaItem renamed=ops.transfer(db.getMedia(copy.id),new StorageAccess.Ref(null,target),"renamed.png",true,false,null);
         assertFalse(new File(target,"copy.png").exists());assertFalse(new File(target,"copy.xmp").exists());
         byte[] expected=Files.readAllBytes(new File(target,"renamed.png").toPath());
+        localFixtureUri(renamed.id,new File(target,"renamed.png"));
+        assertTrue(PictureBookmarks.contains(db,renamed.id));
         ops.trash(db.getMedia(renamed.id),null);assertFalse(new File(target,"renamed.png").exists());
+        assertFalse(PictureBookmarks.contains(db,renamed.id));
         ops.restore(db.getMedia(renamed.id),null);assertArrayEquals(expected,Files.readAllBytes(new File(target,"renamed.png").toPath()));
         assertTrue(new File(target,"renamed.xmp").isFile());
+        localFixtureUri(renamed.id,new File(target,"renamed.png"));
+        assertEquals(List.of(renamed.id,source.id),PictureBookmarks.query().ids(db));
     }
     @Test public void renamingTagKeepsSmartRulesAndPreviousSearchNameWorking()throws Exception{
         Models.MediaItem m=media("merge.png");long from=db.createTag("旧角色"),to=db.createTag("新角色");db.addTagToMedia(m.id,from,"MANUAL",1);

@@ -251,7 +251,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         if(adapter==null)return;
         PagedGrid.Position anchor=pager==null?null:pager.position();
         boolean visibility = com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp();
-        boolean hideNow = showHidden && !visibility && ("smart".equals(mode) || "album".equals(mode) || nestedFolder);
+        boolean hideNow = showHidden && !visibility && (PictureBookmarks.FILTER.equals(filter) || "smart".equals(mode) || "album".equals(mode) || nestedFolder);
         showHidden = visibility;
         if(hideNow)grid.setPrefix(null);
         if(reloadOptions&&!hideNow){
@@ -528,6 +528,12 @@ public class GalleryActivity extends BaseGalleryActivity {
                             locateOriginalQuery();
                             return true;
                         });
+            }
+            if(PictureBookmarks.page(pager.query)){
+                menu.getMenu().add(6,PictureBookmarks.MENU,80,"清空图片书签").setOnMenuItemClickListener(item->{
+                    PictureBookmarks.confirmClear(this,this::load);
+                    return true;
+                });
             }
             albumItems(menu);
             if(duplicateResults()){

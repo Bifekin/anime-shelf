@@ -435,6 +435,7 @@ final class AssistReviewController {
             activity.startActivityForResult(new Intent(activity, ViewerActivity.class).putExtra("selectedId", id)
                     .putExtra("readOnlyReview", true).putExtra("selection", selectionToken)
                     .putExtra(ViewerActivity.REVIEW_SELECTION, picks)
+                    .putExtra("reviewEpoch",FileJobs.epoch(activity))
                     .putExtra(ViewerActivity.REVIEW_LABEL, label), AssistActivity.REVIEW_VIEWER);
         } catch (IllegalStateException error) {
             Ui.toast(activity, SidecarManager.message(error));

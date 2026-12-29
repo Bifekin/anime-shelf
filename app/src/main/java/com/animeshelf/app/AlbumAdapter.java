@@ -26,6 +26,7 @@ public class AlbumAdapter extends RecyclerView.Adapter<AlbumAdapter.Holder> {
         final String name;
         final boolean smart;
         final int count;
+        final String status;
         final int childCount;
         final int depth;
         final String coverUri;
@@ -36,6 +37,7 @@ public class AlbumAdapter extends RecyclerView.Adapter<AlbumAdapter.Holder> {
             this.name = a.name;
             this.smart = a.smart;
             this.count = a.count;
+            this.status = a.statsStale ? "…" : a.statsProblem;
             this.childCount = a.childCount;
             this.depth = a.depth;
             this.coverUri = a.coverUri;
@@ -104,7 +106,7 @@ public class AlbumAdapter extends RecyclerView.Adapter<AlbumAdapter.Holder> {
                 Snapshot o = oldSnapshots.get(oldPos);
                 Snapshot n = nextSnapshots.get(newPos);
                 return o.smart == n.smart
-                        && o.count == n.count
+                        && o.count == n.count && Objects.equals(o.status, n.status)
                         && o.childCount == n.childCount
                         && o.depth == n.depth
                         && o.selected == n.selected
@@ -115,7 +117,7 @@ public class AlbumAdapter extends RecyclerView.Adapter<AlbumAdapter.Holder> {
                 Snapshot o = oldSnapshots.get(oldPos);
                 Snapshot n = nextSnapshots.get(newPos);
                 if (o.smart != n.smart || o.depth != n.depth || !Objects.equals(o.name, n.name)) return null;
-                boolean statsDiff = o.count != n.count || o.childCount != n.childCount;
+                boolean statsDiff = !Objects.equals(o.status, n.status) || o.count != n.count || o.childCount != n.childCount;
                 boolean coverDiff = !Objects.equals(o.coverUri, n.coverUri);
                 boolean selDiff = o.selected != n.selected;
                 if (selDiff && !statsDiff && !coverDiff) return PAYLOAD_SELECTION;
