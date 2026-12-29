@@ -89,6 +89,57 @@ public class XmpStructuredImportTest {
         }
     }
 
+    @Test public void attributeOnlyListCannotClearStoredLabelsOrClaimSync() throws Exception {
+        for (String fields : List.of(INDEXED, VALUE_ATTRIBUTE)) {
+            byte[] raw = XmpTagExtensionsTest.document(fields);
+            long id = prepare("opaque" + baselines.size(), raw);
+            var result = manager.importForScan(f.db.getMedia(id));
+            protectedRow(id, raw);
+            assertEquals(ScanImport.CONFLICT, result);
+            assertFalse(manager.exportById(id, true));
+            assertThrows(XmpCodec.IncompleteTags.class, () -> manager.acceptCurrentExternal(id));
+            protectedRow(id, raw);
+        }
+    }
+
+    @Test public void mixedAttributeBatchPreservesOriginalsAndAppliesOnlyMediaLabels() throws Exception {
+        byte[] mixedRaw = XmpTagExtensionsTest.document(MIXED_INDEX);
+        String nested = nestedSubject("<rdf:li>nested</rdf:li>");
+        byte[] nestedRaw = XmpTagExtensionsTest.document(nested);
+        byte[] emptyRaw = XmpTagExtensionsTest.document(nestedSubject(""));
+        byte[] bothRaw = XmpTagExtensionsTest.document(nested + MEDIA_TAGS);
+        long bad = prepare("mixedAttribute", mixedRaw);
+        long empty = prepare("emptyNested", emptyRaw);
+        long other = prepare("nested", nestedRaw);
+        long both = prepare("both", bothRaw);
+        var batch = new SidecarManager(f.context, f.db, true);
+        var counts = new EnumMap<ScanImport,Integer>(ScanImport.class);
+        batch.importScanBatch(List.of(f.db.getMedia(bad), f.db.getMedia(empty),
+                f.db.getMedia(other), f.db.getMedia(both)), true, null, () -> false, new HashMap<>(), counts);
+        protectedRow(bad, mixedRaw);
+        assertEquals(Map.of(ScanImport.CONFLICT, 1, ScanImport.IMPORTED, 3), counts);
+        assertEquals(4, batch.sidecarReads);
+        assertEquals(1, batch.sidecarJobWriteTransactions);
+        assertEquals(Set.of("本地"), tags(empty));
+        assertEquals(Set.of("本地"), tags(other));
+        assertEquals(Set.of("media"), tags(both));
+        assertArrayEquals(emptyRaw, Files.readAllBytes(side(empty)));
+        assertArrayEquals(nestedRaw, Files.readAllBytes(side(other)));
+        assertArrayEquals(bothRaw, Files.readAllBytes(side(both)));
+    }
+
+    @Test public void nestedOnlyScanKeepsManualTagsWhileImportingMediaRating() throws Exception {
+        for (String items : List.of("", "<rdf:li>nested</rdf:li>")) {
+            byte[] raw = XmpTagExtensionsTest.document(nestedSubject(items));
+            long id = prepare("nestedOnly" + baselines.size(), raw);
+            manager.importForScan(f.db.getMedia(id));
+            assertEquals(Set.of("本地"), tags(id));
+            assertEquals(2, f.db.getMedia(id).rating);
+            assertEquals(1, f.scalar("SELECT count(*) FROM media_tags WHERE source='MANUAL' AND media_id=" + id));
+            assertArrayEquals(raw, Files.readAllBytes(side(id)));
+        }
+    }
+
     @Test public void singleScanDoesNotClearLocalTagsForResourceOnlyInput() throws Exception {
         byte[] raw = packet(UNKNOWN);
         long id = prepare("resource", raw);

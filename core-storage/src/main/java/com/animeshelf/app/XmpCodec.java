@@ -37,6 +37,7 @@ public final class XmpCodec {
         public boolean tagsPresent;
         private boolean tagsCleared;
         private boolean unreadableTags;
+        private boolean nestedSubject;
         // A readable subset is useful for inspection, never for replacing a library's tags.
         public boolean hasUnreadableTags() { return unreadableTags; }
         public Data requireCompleteTags() throws IncompleteTags {
@@ -334,6 +335,7 @@ public final class XmpCodec {
         final String[] favElem = new String[3];
 
         private int depth;
+        private int rdfDepth;
         private int descriptionCount;
         private int descriptionDepth;
         private int sourceDepth;
@@ -384,9 +386,17 @@ public final class XmpCodec {
             hasUnknownFields = true;
         }
 
+        // A property attribute or numbered RDF member may carry a tag. Never
+        // infer its value, or treat the remaining children as the complete list.
         private static boolean indirect(Attributes attrs) {
-            return attrs.getLength() != 0 && (attrs.getValue(RDF, "resource") != null
-                    || attrs.getValue(RDF, "nodeID") != null);
+            for (int i = 0, count = attrs.getLength(); i < count; i++) {
+                if (!RDF.equals(attrs.getURI(i))) continue;
+                String key = attrs.getLocalName(i);
+                if ("resource".equals(key) || "nodeID".equals(key) || "value".equals(key)
+                        || "li".equals(key) || (key.length() > 1 && key.charAt(0) == '_'
+                        && Character.isDigit(key.charAt(1)))) return true;
+            }
+            return false;
         }
 
         private void subjectElement(String ns, String local, Attributes attrs) {
@@ -426,6 +436,13 @@ public final class XmpCodec {
                 subjectElement(ns, local, attrs);
                 return;
             }
+            // Only direct properties of the media description belong to the image.
+            // A nested resource can have its own subject, rating and clear marker.
+            if (descriptionDepth != 0 && depth > descriptionDepth + 1) {
+                hasUnknownFields = true;
+                if (DC.equals(ns) && "subject".equals(local)) out.nestedSubject = true;
+                return;
+            }
             if (X_NS.equals(ns) && "xmpmeta".equals(local)) {
                 for (int i = 0, n = attrs.getLength(); i < n; i++) {
                     String aUri = attrs.getURI(i);
@@ -439,13 +456,18 @@ public final class XmpCodec {
                 return;
             }
             if (RDF.equals(ns) && "RDF".equals(local)) {
+                if (rdfDepth == 0) rdfDepth = depth;
                 hasRdf = true;
                 if (hasNonXmlnsAttr(attrs)) hasUnknownFields = true;
                 return;
             }
             if (RDF.equals(ns) && "Description".equals(local)) {
+                if (rdfDepth == 0 || depth != rdfDepth + 1) {
+                    hasUnknownFields = true;
+                    return;
+                }
                 descriptionCount++;
-                descriptionDepth++;
+                descriptionDepth = depth;
                 if (descriptionCount > 1) hasUnknownFields = true;
                 for (int i = 0, n = attrs.getLength(); i < n; i++) {
                     String aUri = attrs.getURI(i);
@@ -482,9 +504,13 @@ public final class XmpCodec {
                 source(attrs.getValue(RDF,"resource"));
             }
             if (DC.equals(ns) && "subject".equals(local)) {
+                if (descriptionDepth == 0) {
+                    incomplete();
+                    return;
+                }
                 out.tagsPresent = true;
                 subjectDepth = depth;
-                if (descriptionDepth == 0 || hasNonXmlnsAttr(attrs)) hasUnknownFields = true;
+                if (hasNonXmlnsAttr(attrs)) hasUnknownFields = true;
                 if (indirect(attrs) || attrs.getValue(RDF, "parseType") != null) incomplete();
                 return;
             }
@@ -531,9 +557,6 @@ public final class XmpCodec {
 
         @Override
         public void endElement(String uri, String localName, String qName) {
-            String ns = uri == null ? "" : uri;
-            String local = (localName == null || localName.isEmpty()) ? qName : localName;
-
             if(depth==sourceDepth){
                 if(sourceText!=null)source(sourceText.toString());
                 sourceText=null;
@@ -560,9 +583,8 @@ public final class XmpCodec {
                 fieldText.setLength(0);
                 captureTarget = CAPTURE_NONE;
             }
-            if (descriptionDepth > 0 && RDF.equals(ns) && "Description".equals(local)) {
-                descriptionDepth--;
-            }
+            if (depth == descriptionDepth) descriptionDepth = 0;
+            if (depth == rdfDepth) rdfDepth = 0;
             depth--;
         }
     }
@@ -790,7 +812,10 @@ public final class XmpCodec {
         int clamped = Math.max(0, Math.min(5, rating));
         desc.setAttributeNS(XMP, qualified(desc, "xmp", XMP, "Rating"), Integer.toString(clamped));
         desc.setAttributeNS(FSTOP, qualified(desc, "fstop", FSTOP, "favorite"), favorite ? "1" : "0");
-        if (cleaned.isEmpty() && !info.hasUnreadableTags())
+        // A rating edit must not turn a nested-only subject into an explicit media clear.
+        boolean writeTags = !info.hasUnreadableTags()
+                && (!info.nestedSubject || info.updatesTags() || !cleaned.isEmpty());
+        if (cleaned.isEmpty() && writeTags)
             desc.setAttributeNS(SHELF, qualified(desc, "ashelf", SHELF, "tagsCleared"), "1");
 
         // Remove all existing xpacket PIs; we emit clean standalone packet envelope lines around serialized XML.
@@ -814,7 +839,7 @@ public final class XmpCodec {
         // Verify the serialized bytes, before any caller can publish them or record a receipt.
         Data actual = read(result);
         if (!cleaned.equals(actual.tags) || actual.hasUnreadableTags() != info.hasUnreadableTags()
-                || !actual.hasUnreadableTags() && !actual.updatesTags()
+                || actual.updatesTags() != writeTags
                 || !Objects.equals(actual.rating, clamped)
                 || !Objects.equals(actual.favorite, favorite)
                 || !before.equals(extensionFields(parse(result)))) throw new ExtensionConflict();
