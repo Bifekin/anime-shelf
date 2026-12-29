@@ -163,8 +163,8 @@ final class MetadataConflict {
                 String cHash = StorageAccess.hash(canonicalRaw);
                 String fHash = StorageAccess.hash(fullRaw);
                 if (!cHash.equals(fHash)) {
-                    XmpCodec.Data cData = XmpCodec.read(canonicalRaw);
-                    XmpCodec.Data fData = XmpCodec.read(fullRaw);
+                    XmpCodec.Data cData = XmpCodec.readForSync(canonicalRaw);
+                    XmpCodec.Data fData = XmpCodec.readForSync(fullRaw);
                     XmpMerger.MergedResult extUnion = XmpMerger.merge(cData, canonicalRaw, fData, fullRaw);
                     XmpCodec.Data extPreview = XmpMerger.fromLibrary(extUnion.tags, extUnion.rating, extUnion.favorite);
                     XmpMerger.DiffSummary diff = XmpMerger.diff(libData, extPreview);
@@ -172,7 +172,7 @@ final class MetadataConflict {
                             libData, cData, diff, SidecarManager.dualComparisonHash(cHash, fHash),
                             false, true, true, null, true, fData, cHash, fHash);
                 }
-                XmpCodec.Data extData = XmpCodec.read(canonicalRaw);
+                XmpCodec.Data extData = XmpCodec.readForSync(canonicalRaw);
                 XmpMerger.DiffSummary diff = XmpMerger.diff(libData, extData);
                 return new Inspection(compared, id, media, media.name, jobError, badge,
                         libData, extData, diff, cHash, false, true, true, null);
@@ -184,7 +184,7 @@ final class MetadataConflict {
                         libData, null, null, null, true, true, hasLegacy, null);
             }
             byte[] raw = manager.access.read(ref, 16 * 1024 * 1024);
-            XmpCodec.Data extData = XmpCodec.read(raw);
+            XmpCodec.Data extData = XmpCodec.readForSync(raw);
             XmpMerger.DiffSummary diff = XmpMerger.diff(libData, extData);
             return new Inspection(compared, id, media, media.name, jobError, badge,
                     libData, extData, diff, StorageAccess.hash(raw), false, true, hasLegacy, null);

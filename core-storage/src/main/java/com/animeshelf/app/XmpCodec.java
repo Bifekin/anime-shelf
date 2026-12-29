@@ -36,7 +36,14 @@ public final class XmpCodec {
         public final LinkedHashSet<String> tags = new LinkedHashSet<>();
         public boolean tagsPresent;
         private boolean tagsCleared;
-        public boolean updatesTags() { return tagsPresent || tagsCleared || !tags.isEmpty(); }
+        private boolean unreadableTags;
+        // A readable subset is useful for inspection, never for replacing a library's tags.
+        public boolean hasUnreadableTags() { return unreadableTags; }
+        public Data requireCompleteTags() throws IncompleteTags {
+            if (unreadableTags) throw new IncompleteTags();
+            return this;
+        }
+        public boolean updatesTags() { return !unreadableTags && (tagsPresent || tagsCleared || !tags.isEmpty()); }
         public Integer rating;
         public Boolean favorite;
         public boolean hasUnknownFields;
@@ -158,6 +165,16 @@ public final class XmpCodec {
         return d;
     }
 
+    public static final class IncompleteTags extends IOException {
+        public static final String MESSAGE = "XMP 标签无法完整读取，已保留原件和图库标注。请先用外部编辑器核对标签。";
+        private IncompleteTags() { super(MESSAGE); }
+    }
+
+    /** Use this for whole-record operations that would acknowledge or replace all tags. */
+    public static Data readForSync(byte[] bytes) throws Exception {
+        return read(bytes).requireCompleteTags();
+    }
+
     public static Data read(byte[] bytes) throws Exception {
         rejectDoctypeOrEntity(bytes);
         XmpSaxHandler handler = new XmpSaxHandler();
@@ -231,6 +248,78 @@ public final class XmpCodec {
         DepthLimit() { super("XMP 嵌套层级过深"); }
     }
 
+    /** Shared literal selection for the streaming reader and the two DOM write checks.
+     * Levels are relative to the outer rdf:li. Qualifier descendants never supply text. */
+    private static final class TagLiteral {
+        private final StringBuilder text = new StringBuilder();
+        private static final int NEED_VALUE = -1, FINISHED = -2;
+        private int textLevel;
+        private boolean wrapped, invalid, requiresValue;
+
+        void begin(boolean indirect, String parseType) {
+            text.setLength(0);
+            textLevel = 0;
+            wrapped = false;
+            requiresValue = parseType != null;
+            invalid = indirect || requiresValue && !"Resource".equals(parseType);
+        }
+
+        void open(int level, String ns, String name, boolean indirect) {
+            if (textLevel > 0) invalid = true; // An rdf:value containing XML is not a literal.
+            if (level == 1) {
+                boolean description = RDF.equals(ns) && "Description".equals(name);
+                if (wrapped || description && (textLevel != 0 || indirect)) invalid = true;
+                wrapped = description;
+                if (textLevel == 0) {
+                    if (text.length() > 0 && !text.toString().trim().isEmpty()) invalid = true;
+                    text.setLength(0);
+                    textLevel = NEED_VALUE;
+                }
+            }
+            if (level == (wrapped ? 2 : 1) && RDF.equals(ns) && "value".equals(name)) {
+                if (textLevel != NEED_VALUE || indirect) invalid = true;
+                textLevel = level;
+            }
+        }
+
+        void close(int level) {
+            if (level == textLevel) textLevel = FINISHED;
+        }
+
+        boolean container(int level) { return level == 0 || wrapped && level == 1; }
+
+        String label() {
+            if (invalid || textLevel == NEED_VALUE || requiresValue && textLevel == 0) return null;
+            String tag = text.toString().trim();
+            return tag.isEmpty() ? null : tag;
+        }
+
+        private static boolean indirect(Element e) {
+            return e.hasAttributeNS(RDF, "resource") || e.hasAttributeNS(RDF, "nodeID");
+        }
+
+        static String label(Element item) {
+            TagLiteral literal = new TagLiteral();
+            literal.begin(indirect(item), item.hasAttributeNS(RDF, "parseType") ? item.getAttributeNS(RDF, "parseType") : null);
+            literal.visit(item, 0);
+            return literal.label();
+        }
+
+        private void visit(Element node, int level) {
+            for (Node n = node.getFirstChild(); n != null && !invalid; n = n.getNextSibling()) {
+                if (n instanceof Element child) {
+                    open(level + 1, n.getNamespaceURI(), n.getLocalName(),
+                            indirect(child) || child.hasAttributeNS(RDF, "parseType"));
+                    if (textLevel == level + 1 || wrapped && level == 0) visit(child, level + 1);
+                    close(level + 1);
+                } else if (n.getNodeType() == Node.TEXT_NODE || n.getNodeType() == Node.CDATA_SECTION_NODE) {
+                    if (level == textLevel) text.append(n.getNodeValue());
+                    else if (container(level) && isNonBlankText(n)) invalid = true;
+                }
+            }
+        }
+    }
+
     private static final class XmpSaxHandler extends DefaultHandler {
         private static final int CAPTURE_NONE = -1;
         private static final int CAPTURE_RATING = 0;
@@ -266,7 +355,7 @@ public final class XmpCodec {
         private int liDepth;
         private int captureTarget = CAPTURE_NONE;
         private int captureDepth;
-        private final StringBuilder liText = new StringBuilder();
+        private final TagLiteral tag = new TagLiteral();
         private final StringBuilder fieldText = new StringBuilder();
 
         @Override
@@ -289,12 +378,54 @@ public final class XmpCodec {
             if (!"xpacket".equals(target)) hasUnknownFields = true;
         }
 
+        private void incomplete() {
+            out.tagsPresent = true;
+            out.unreadableTags = true;
+            hasUnknownFields = true;
+        }
+
+        private static boolean indirect(Attributes attrs) {
+            return attrs.getLength() != 0 && (attrs.getValue(RDF, "resource") != null
+                    || attrs.getValue(RDF, "nodeID") != null);
+        }
+
+        private void subjectElement(String ns, String local, Attributes attrs) {
+            if (liDepth != 0) {
+                hasUnknownFields = true;
+                tag.open(depth - liDepth, ns, local, indirect(attrs) || attrs.getValue(RDF, "parseType") != null);
+            } else if (depth == subjectDepth + 1 && RDF.equals(ns)
+                    && ("Bag".equals(local) || "Seq".equals(local))) {
+                bagDepth = depth;
+                if (!"Bag".equals(local) || hasNonXmlnsAttr(attrs)) hasUnknownFields = true;
+                if (indirect(attrs) || attrs.getValue(RDF, "parseType") != null) incomplete();
+            } else if (bagDepth != 0 && depth == bagDepth + 1 && RDF.equals(ns) && "li".equals(local)) {
+                liDepth = depth;
+                if (attrs.getLength() == 0) {
+                    tag.begin(false, null);
+                } else {
+                    if (hasNonXmlnsAttr(attrs)) hasUnknownFields = true;
+                    tag.begin(indirect(attrs), attrs.getValue(RDF, "parseType"));
+                }
+            } else {
+                incomplete();
+            }
+        }
+
+        private static boolean nonBlank(char[] ch, int start, int length) {
+            for (int i = start, end = start + length; i < end; i++) if (ch[i] > ' ') return true;
+            return false;
+        }
+
         @Override
         public void startElement(String uri, String localName, String qName, Attributes attrs) throws SAXException {
             if (++depth > 128) throw new DepthLimit();
             String ns = uri == null ? "" : uri;
             String local = (localName == null || localName.isEmpty()) ? qName : localName;
 
+            if (subjectDepth != 0) {
+                subjectElement(ns, local, attrs);
+                return;
+            }
             if (X_NS.equals(ns) && "xmpmeta".equals(local)) {
                 for (int i = 0, n = attrs.getLength(); i < n; i++) {
                     String aUri = attrs.getURI(i);
@@ -316,11 +447,6 @@ public final class XmpCodec {
                 descriptionCount++;
                 descriptionDepth++;
                 if (descriptionCount > 1) hasUnknownFields = true;
-                // Fields inside dc:subject describe the tag, not the media.
-                if (subjectDepth > 0) {
-                    hasUnknownFields = true;
-                    return;
-                }
                 for (int i = 0, n = attrs.getLength(); i < n; i++) {
                     String aUri = attrs.getURI(i);
                     String aQName = attrs.getQName(i);
@@ -328,7 +454,9 @@ public final class XmpCodec {
                     String aLocal = attrs.getLocalName(i);
                     String aVal = attrs.getValue(i);
                     if(attribution(aUri,aLocal))source(aVal);
-                    if (RDF.equals(aUri) && "about".equals(aLocal)) {
+                    if (DC.equals(aUri) && "subject".equals(aLocal)) {
+                        incomplete();
+                    } else if (RDF.equals(aUri) && "about".equals(aLocal)) {
                         if (aVal != null && !aVal.isEmpty()) hasUnknownFields = true;
                     } else if (SHELF.equals(aUri) && "tagsCleared".equals(aLocal) && "1".equals(aVal)) {
                         out.tagsCleared = true;
@@ -347,7 +475,7 @@ public final class XmpCodec {
                 }
                 return;
             }
-            if(subjectDepth==0&&descriptionDepth>0&&attribution(ns,local)){
+            if(descriptionDepth>0&&attribution(ns,local)){
                 hasUnknownFields=true;
                 sourceDepth=depth;
                 sourceText=new StringBuilder();
@@ -355,23 +483,9 @@ public final class XmpCodec {
             }
             if (DC.equals(ns) && "subject".equals(local)) {
                 out.tagsPresent = true;
-                subjectDepth++;
+                subjectDepth = depth;
                 if (descriptionDepth == 0 || hasNonXmlnsAttr(attrs)) hasUnknownFields = true;
-                return;
-            }
-            if (subjectDepth > 0 && RDF.equals(ns) && "Bag".equals(local)) {
-                bagDepth++;
-                if (hasNonXmlnsAttr(attrs)) hasUnknownFields = true;
-                return;
-            }
-            if (subjectDepth > 0 && RDF.equals(ns) && "li".equals(local)) {
-                if (liDepth == 0) liText.setLength(0);
-                liDepth++;
-                if (bagDepth == 0 || hasNonXmlnsAttr(attrs)) hasUnknownFields = true;
-                return;
-            }
-            if (subjectDepth > 0) {
-                hasUnknownFields = true;
+                if (indirect(attrs) || attrs.getValue(RDF, "parseType") != null) incomplete();
                 return;
             }
             if (XMP.equals(ns) && "Rating".equals(local)) {
@@ -404,7 +518,14 @@ public final class XmpCodec {
                 if(length>2048-sourceText.length())sourceText=null;
                 else sourceText.append(ch,start,length);
             }
-            if (liDepth > 0) liText.append(ch, start, length);
+            if (subjectDepth != 0) {
+                int level = depth - liDepth;
+                if (liDepth != 0 && tag.textLevel == level) tag.text.append(ch, start, length);
+                else if (liDepth == 0 || tag.container(level)) {
+                    if (nonBlank(ch, start, length)) incomplete();
+                }
+                return;
+            }
             if (captureTarget != CAPTURE_NONE) fieldText.append(ch, start, length);
         }
 
@@ -418,18 +539,19 @@ public final class XmpCodec {
                 sourceText=null;
                 sourceDepth=0;
             }
-            if (liDepth > 0 && RDF.equals(ns) && "li".equals(local)) {
-                liDepth--;
-                if (liDepth == 0) {
-                    String tag = liText.toString().trim();
-                    if (!tag.isEmpty()) out.tags.add(tag);
-                    liText.setLength(0);
-                }
-            } else if (bagDepth > 0 && RDF.equals(ns) && "Bag".equals(local)) {
-                bagDepth--;
-            } else if (subjectDepth > 0 && DC.equals(ns) && "subject".equals(local)) {
-                subjectDepth--;
-            } else if (captureTarget != CAPTURE_NONE && depth == captureDepth) {
+            if (subjectDepth != 0) {
+                if (liDepth == depth) {
+                    String label = tag.label();
+                    if (label == null) incomplete();
+                    else out.tags.add(label);
+                    liDepth = 0;
+                } else if (liDepth != 0) tag.close(depth - liDepth);
+                else if (bagDepth == depth) bagDepth = 0;
+                else if (subjectDepth == depth) subjectDepth = 0;
+                depth--;
+                return;
+            }
+            if (captureTarget != CAPTURE_NONE && depth == captureDepth) {
                 if (captureTarget == CAPTURE_RATING) {
                     ratingElem = fieldText.toString();
                 } else {
@@ -543,6 +665,11 @@ public final class XmpCodec {
         return sb.toString().getBytes(StandardCharsets.UTF_8);
     }
 
+    /** A writer that also stores a complete library-side snapshot cannot accept a partial tag list. */
+    public static byte[] writeForSync(byte[] original, Collection<String> tags, int rating, boolean favorite) throws Exception {
+        return write(original, original == null ? null : readForSync(original), tags, rating, favorite);
+    }
+
     public static byte[] write(byte[] original, Collection<String> tags, int rating, boolean favorite) throws Exception {
         return write(original, null, tags, rating, favorite);
     }
@@ -601,11 +728,10 @@ public final class XmpCodec {
         for (Node child = bag.getFirstChild(); child != null;) {
             Node next = child.getNextSibling();
             if (is(child, RDF, "li")) {
-                String tag = child.getTextContent().trim();
+                String tag = TagLiteral.label((Element) child);
+                if (tag == null) throw new ExtensionConflict();
                 if (wanted.contains(tag)) {
                     additions.remove(tag);
-                } else if (tag.isEmpty()) {
-                    keepContainer = true;
                 } else {
                     // A deleted tag cannot donate its language or role to another name.
                     // The final extension comparison also guards nested and non-tag fields.
@@ -656,12 +782,15 @@ public final class XmpCodec {
         LinkedHashSet<String> cleaned = cleanTags(tags);
         // dc:subject is an unordered set to the library. A rating-only edit, including
         // a different database sort order, must not re-create any of its XML nodes.
-        if (!cleaned.equals(info.tags)) updateSubject(d, desc, cleaned);
+        if (!cleaned.equals(info.tags)) {
+            if (info.hasUnreadableTags()) throw new IncompleteTags();
+            updateSubject(d, desc, cleaned);
+        }
         clearManagedFields(descriptions);
         int clamped = Math.max(0, Math.min(5, rating));
         desc.setAttributeNS(XMP, qualified(desc, "xmp", XMP, "Rating"), Integer.toString(clamped));
         desc.setAttributeNS(FSTOP, qualified(desc, "fstop", FSTOP, "favorite"), favorite ? "1" : "0");
-        if (cleaned.isEmpty())
+        if (cleaned.isEmpty() && !info.hasUnreadableTags())
             desc.setAttributeNS(SHELF, qualified(desc, "ashelf", SHELF, "tagsCleared"), "1");
 
         // Remove all existing xpacket PIs; we emit clean standalone packet envelope lines around serialized XML.
@@ -684,7 +813,8 @@ public final class XmpCodec {
         byte[] result = wrapped.getBytes(StandardCharsets.UTF_8);
         // Verify the serialized bytes, before any caller can publish them or record a receipt.
         Data actual = read(result);
-        if (!cleaned.equals(actual.tags) || !actual.updatesTags()
+        if (!cleaned.equals(actual.tags) || actual.hasUnreadableTags() != info.hasUnreadableTags()
+                || !actual.hasUnreadableTags() && !actual.updatesTags()
                 || !Objects.equals(actual.rating, clamped)
                 || !Objects.equals(actual.favorite, favorite)
                 || !before.equals(extensionFields(parse(result)))) throw new ExtensionConflict();
@@ -699,7 +829,7 @@ public final class XmpCodec {
 
     private static List<String> extensionFields(Document document) {
         List<String> fields = new ArrayList<>();
-        collectExtensions(document, fields, false);
+        collectExtensions(document, fields);
         return fields;
     }
 
@@ -708,15 +838,24 @@ public final class XmpCodec {
                 || "favorite".equals(name) && favoriteNamespaceIndex(ns) >= 0;
     }
 
-    private static void collectExtensions(Node node, List<String> fields, boolean inSubject) {
+    private static boolean tagBag(Node n) {
+        return (is(n, RDF, "Bag") || is(n, RDF, "Seq")) && is(n.getParentNode(), DC, "subject")
+                && isDescription(n.getParentNode().getParentNode());
+    }
+
+    private static boolean tagItem(Node node) {
+        return is(node, RDF, "li") && tagBag(node.getParentNode());
+    }
+
+    private static void collectExtensions(Node node, List<String> fields) {
         for (Node child=node.getFirstChild(); child!=null; child=child.getNextSibling()) {
             String ns=child.getNamespaceURI(), name=child.getLocalName();
             if (child instanceof Element element) {
                 boolean desc = isDescription(element);
                 boolean packet = is(element, X_NS, "xmpmeta") && node instanceof Document;
                 boolean subject = is(element, DC, "subject") && isDescription(node);
-                boolean wrapper = subject || managed(ns, name) && isDescription(node) || inSubject && RDF.equals(ns)
-                        && ("li".equals(name) || "Bag".equals(name));
+                boolean wrapper = subject || managed(ns, name) && isDescription(node)
+                        || tagBag(element) || tagItem(element);
                 int start = fields.size();
                 if (!wrapper) fields.add("<"+ns+"#"+name);
                 NamedNodeMap attrs=element.getAttributes();
@@ -730,19 +869,21 @@ public final class XmpCodec {
                     ordered.put("@"+uri+"#"+local,a.getNodeValue());
                 }
                 if (ordered!=null) ordered.forEach((k,v)->{fields.add(k);fields.add(v);});
-                collectExtensions(child,fields,subject || inSubject);
+                collectExtensions(child,fields);
                 // Ignore plain managed fields. For a qualified item its owner is part
                 // of the extension, even when both packets contain identical attributes.
                 if (wrapper) {
                     if (fields.size() == start) continue;
                     fields.add(start, "<" + ns + "#" + name);
-                    if (inSubject && is(element, RDF, "li"))
-                        fields.add(start + 1, "tag=" + element.getTextContent().trim());
+                    if (tagItem(element)) {
+                        String label = TagLiteral.label(element);
+                        fields.add(start + 1, label == null ? "unreadable" : "tag=" + label);
+                    }
                 }
                 fields.add(">");
             } else if (isNonBlankText(child)) {
                 if (!(managed(node.getNamespaceURI(), node.getLocalName()) && isDescription(node.getParentNode()))
-                        && !(inSubject && is(node, RDF, "li")))
+                        && !tagItem(node))
                     fields.add("="+child.getNodeValue());
             } else if(child.getNodeType()==Node.PROCESSING_INSTRUCTION_NODE && !"xpacket".equals(child.getNodeName())) {
                 fields.add("?"+child.getNodeName());
@@ -763,7 +904,12 @@ public final class XmpCodec {
     }
 
     private static boolean isDescription(Node node) {
-        return is(node, RDF, "Description") && is(node.getParentNode(), RDF, "RDF");
+        if (!is(node, RDF, "Description") || !is(node.getParentNode(), RDF, "RDF")) return false;
+        // Qualifiers can contain a complete RDF fragment of their own.
+        for (Node n = node.getParentNode().getParentNode(); n != null; n = n.getParentNode()) {
+            if (is(n, RDF, "RDF") || is(n, DC, "subject")) return false;
+        }
+        return true;
     }
 
     // Rating and favorite on a nested resource (e.g. a qualified tag) are not file fields.

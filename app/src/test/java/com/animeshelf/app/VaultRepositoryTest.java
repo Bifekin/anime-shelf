@@ -369,6 +369,20 @@ public class VaultRepositoryTest {
         assertEquals(0, Objects.requireNonNull(cache.list()).length);
     }
 
+    @Test public void unreadableLabelsPreventVaultAnnotationCommitButNotRename() throws Exception {
+        try (VaultRepository vault = VaultRepository.create(new VaultFiles.Directory(temporary.newFolder()), password, code)) {
+            byte[] raw = XmpTagExtensionsTest.packet(XmpStructuredTagTest.UNKNOWN);
+            vault.importSources(List.of(source("resource.jpg", new byte[]{1}, raw)));
+            String id = vault.assets().get(0).getString("id");
+            JSONObject data = new JSONObject().put("tags", new JSONArray()).put("rating", 4).put("favorite", true);
+            assertThrows(XmpCodec.IncompleteTags.class, () -> vault.update(id, "edited.jpg", data));
+            assertEquals("resource.jpg", vault.assets().get(0).getString("name"));
+            vault.update(id, "renamed.jpg", null);
+            assertEquals("renamed.jpg", vault.assets().get(0).getString("name"));
+            assertArrayEquals(raw, vault.xmp(vault.assets().get(0)));
+        }
+    }
+
     @Test public void qualifiedTagSurvivesVaultUpdateAndUnsafeChangeLeavesStoredObjectUntouched() throws Exception {
         try (VaultRepository vault = VaultRepository.create(new VaultFiles.Directory(temporary.newFolder()), password, code)) {
             byte[] original = XmpTagExtensionsTest.packet(XmpTagExtensionsTest.SKY);

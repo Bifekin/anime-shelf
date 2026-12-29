@@ -163,7 +163,7 @@ public final class SidecarManager {
         return present || !skipIfDeleted;
     }
     static boolean hasCoreFields(XmpCodec.Data data){
-        return data!=null && (data.updatesTags() || data.rating!=null || data.favorite!=null);
+        return data!=null && !data.hasUnreadableTags() && (data.updatesTags() || data.rating!=null || data.favorite!=null);
     }
     private static void requireCoreFields(XmpCodec.Data data)throws Conflict{
         if(!hasCoreFields(data))throw new Conflict("外部 XMP 未提供标签、评分或收藏，已保留当前标注");
@@ -177,7 +177,15 @@ public final class SidecarManager {
                 throw new java.io.IOException("媒体暂不可读取，请先检查目录和未完成的文件任务");
             Job previous=job(id);
             if(acknowledge!=null && !"CONFLICT".equals(previous.status))throw new Conflict("冲突状态已变化");
-            External input=readExternal(media,comparedHash,verifyComparison,skipIfDeleted,false);
+            External input;
+            try {
+                input=readExternal(media,comparedHash,verifyComparison,skipIfDeleted,false);
+            } catch (XmpCodec.IncompleteTags incomplete) {
+                Job now=job(id);
+                if(now.revision==previous.revision && Objects.equals(now.baseline,previous.baseline)
+                        && now.status.equals(previous.status)) state(id,"CONFLICT",incomplete.getMessage());
+                throw incomplete;
+            }
             if(input==null)return false;
             boolean adopt=verifyComparison || "CONFLICT".equals(previous.status);
             if(adopt)requireCoreFields(input.data);
@@ -218,7 +226,7 @@ public final class SidecarManager {
         long modified=ref==null?0:ref.modified();
         long size=ref==null?0:ref.size();
         reader.verify(match,media,raw==null?0:raw.length);
-        return new External(media,match,data,hash,modified,size);
+        return new External(media,match,data.requireCompleteTags(),hash,modified,size);
     }
 
     static String dualComparisonHash(String canonicalHash,String legacyHash){
@@ -259,7 +267,7 @@ public final class SidecarManager {
             if(!Objects.equals(canonicalHash,expectedCanonicalHash)||!Objects.equals(fullHash,expectedLegacyHash))
                 throw new Conflict("外部 XMP 在比较后发生变化，请重新比较");
             byte[] chosenRaw=useLegacy?fullRaw:canonicalRaw;
-            XmpCodec.Data chosenData=XmpCodec.read(chosenRaw);
+            XmpCodec.Data chosenData=XmpCodec.readForSync(chosenRaw);
             requireCoreFields(chosenData);
             byte[] discarded=useLegacy?canonicalRaw:fullRaw;
             XmpMerger.requirePreserved(XmpCodec.read(discarded),discarded,chosenRaw);
@@ -316,7 +324,7 @@ public final class SidecarManager {
                     if(!Objects.equals(expected,comparedHash)&&!Objects.equals(dualComparisonHash(canonicalHash,fullHash),comparedHash))
                         throw new Conflict("外部 XMP 在比较后发生变化，请重新比较");
                 }
-                XmpCodec.Data canonicalData=XmpCodec.read(canonicalRaw),fullData=XmpCodec.read(fullRaw);
+                XmpCodec.Data canonicalData=XmpCodec.readForSync(canonicalRaw),fullData=XmpCodec.readForSync(fullRaw);
                 XmpMerger.MergedResult extMerged=XmpMerger.merge(canonicalData,canonicalRaw,fullData,fullRaw);
                 XmpMerger.MergedResult combined=XmpMerger.merge(
                         libData,null,
@@ -348,7 +356,7 @@ public final class SidecarManager {
             String origHash=raw==null?null:StorageAccess.hash(raw);
             if(verifyComparison&&!Objects.equals(origHash,comparedHash))
                 throw new Conflict("外部 XMP 在比较后发生变化，请重新比较");
-            XmpCodec.Data external=raw==null?null:XmpCodec.read(raw);
+            XmpCodec.Data external=raw==null?null:XmpCodec.readForSync(raw);
             XmpMerger.MergedResult merged=XmpMerger.merge(libData,null,external,raw);
             byte[] mergedBytes=merged.toBytes();
             String mergedHash=StorageAccess.hash(mergedBytes);
@@ -601,6 +609,12 @@ public final class SidecarManager {
                     try{task.parsed=XmpCodec.read(access.read(task.ref,16*1024*1024));}
                     catch(Exception e){counts.merge(ScanImport.FAILED,1,Integer::sum);continue;}
                 }
+                if(task.parsed.hasUnreadableTags()){
+                    writes.add(new PendingScanWrite(PendingScanWrite.CONFLICT,id,latest.revision,null,null,0,0,
+                            XmpCodec.IncompleteTags.MESSAGE));
+                    counts.merge(ScanImport.CONFLICT,1,Integer::sum);
+                    continue;
+                }
                 writes.add(new PendingScanWrite(PendingScanWrite.IMPORT,id,latest.revision,task.parsed,task.hash,task.fileModified,task.fileSize,null));
                 counts.merge(ScanImport.IMPORTED,1,Integer::sum);
             }
@@ -734,9 +748,9 @@ public final class SidecarManager {
                     return true;
                 }
                 if(!force&&!"SAVED".equals(j.status)){state(m.id,"CONFLICT","外部 XMP 已改变，本地也有未保存修改");return false;}
-                applyExternal(m.id,j,XmpCodec.read(raw),hash,ref,force?ImportUse.RESTORE:ImportUse.SCAN);
+                applyExternal(m.id,j,XmpCodec.readForSync(raw),hash,ref,force?ImportUse.RESTORE:ImportUse.SCAN);
                 return true;
-            }catch(Conflict e){state(m.id,"CONFLICT",e.getMessage());}
+            }catch(Conflict | XmpCodec.IncompleteTags e){state(m.id,"CONFLICT",e.getMessage());}
             catch(Exception e){if(!"SAVED".equals(job(m.id).status))state(m.id,"FAILED",message(e));}
             return false;
         }
@@ -775,12 +789,13 @@ public final class SidecarManager {
     // Only database work is allowed here. The caller owns the transaction and validates
     // the media identity, revision and disk state before applying this exact packet.
     void applyImportedRow(SQLiteDatabase sql,long id,int revision,XmpCodec.Data data,String hash,
-                          long modified,long size,Map<String,Long> tagIds,boolean[] tagCatalogMutated){
+                          long modified,long size,Map<String,Long> tagIds,boolean[] tagCatalogMutated)throws Conflict{
         applyImportedRow(sql,id,revision,data,hash,modified,size,tagIds,tagCatalogMutated,false);
     }
 
     private void applyImportedRow(SQLiteDatabase sql,long id,int revision,XmpCodec.Data data,String hash,
-                          long modified,long size,Map<String,Long> tagIds,boolean[] tagCatalogMutated,boolean keepPending){
+                          long modified,long size,Map<String,Long> tagIds,boolean[] tagCatalogMutated,boolean keepPending)throws Conflict{
+        if(data.hasUnreadableTags())throw new Conflict(XmpCodec.IncompleteTags.MESSAGE);
         String[] args={Long.toString(id)};
         // Missing fields are partial updates. An empty collection or our clear marker is explicit.
         if(data.updatesTags())sql.delete("media_tags","media_id=?",args);
@@ -912,6 +927,7 @@ public final class SidecarManager {
             StorageAccess.Ref fullRef=named(listing.get(dir.token()),legacyName(m));
             String writeName=ref!=null&&fullRef!=null&&ref.token().equals(fullRef.token())?legacyName(m):canonicalName(m);
             byte[] original=ref==null?null:access.read(ref,16*1024*1024);
+            XmpCodec.Data external=original==null?null:XmpCodec.readForSync(original);
             if(item.hasReceipt){
                 boolean recovered=reconcileReceipt(id,ref,original);
                 j=job(id);
@@ -920,9 +936,7 @@ public final class SidecarManager {
                             new BulkOutcome(id,true,true,j.revision,j.baseline,j.fileModified,j.fileSize,null,null,false,item.hasSharedSiblings,m,item.tagNames));
                 }
             }
-            XmpCodec.Data external=null;
             if(original!=null){
-                external=XmpCodec.read(original);
                 String origHash=StorageAccess.hash(original);
                 if(!force&&j.baseline==null){
                     Set<String> local=new LinkedHashSet<>(item.tagNames);
@@ -940,7 +954,7 @@ public final class SidecarManager {
             boolean fastNewLocal=ref==null&&dir.file!=null&&access.atomicMover!=null&&access.atomicMover.available();
             boolean needsReceipt=!fastNewLocal;
             return new StagedWrite(item,dir,ref,writeName,original,data,hash,target,needsReceipt,null);
-        }catch(Conflict | XmpCodec.ExtensionConflict e){
+        }catch(Conflict | XmpCodec.ExtensionConflict | XmpCodec.IncompleteTags e){
             return new StagedWrite(item,null,null,null,null,null,null,null,false,
                     new BulkOutcome(id,false,false,item.job.revision,null,0,0,"CONFLICT",e.getMessage(),false,false,item.media,item.tagNames));
         }catch(Exception e){
@@ -1207,10 +1221,9 @@ public final class SidecarManager {
                 if(expected!=null&&!Objects.equals(expected.primary()!=null?expected.primary():expected.secondary(),
                         original==null?null:StorageAccess.hash(original)))
                     throw new Conflict("外部 XMP 在比较后发生变化，请重新比较");
-                XmpCodec.Data external=null;
+                XmpCodec.Data external=original==null?null:XmpCodec.readForSync(original);
                 if(redundantLegacy!=null){
-                    external=XmpCodec.read(original);
-                    XmpMerger.requirePreserved(XmpCodec.read(legacyPacket),legacyPacket,original);
+                    XmpMerger.requirePreserved(XmpCodec.readForSync(legacyPacket),legacyPacket,original);
                 }
                 // The file can be verified just before process death, before the
                 // database commits SAVED. Recognize only our exact durable receipt.
@@ -1225,7 +1238,6 @@ public final class SidecarManager {
                 List<String> names=new ArrayList<>();
                 for(Models.Tag t:db.getTagsForMedia(id))names.add(t.name);
                 if(original!=null){
-                    if(external==null)external=XmpCodec.read(original);
                     String hash=StorageAccess.hash(original);
                     if(!force&&j.baseline==null){
                         Set<String> local=new LinkedHashSet<>(names);
@@ -1254,7 +1266,7 @@ public final class SidecarManager {
                     refreshSharedSiblings(m,names);
                 return "SAVED".equals(job(id).status);
             }catch(OutsideSelection skipped){throw skipped;}
-            catch(Conflict | XmpCodec.ExtensionConflict e){state(id,"CONFLICT",e.getMessage());}
+            catch(Conflict | XmpCodec.ExtensionConflict | XmpCodec.IncompleteTags e){state(id,"CONFLICT",e.getMessage());}
             catch(Exception e){state(id,"FAILED",message(e));}return false;
         }
     }
@@ -1280,7 +1292,7 @@ public final class SidecarManager {
             StorageAccess.Ref old=named(files,legacyName(m));
             if(old==null)throw new Exception("没有旧命名 XMP");
             if(named(files,canonicalName(m))!=null)throw new Conflict("同名 XMP 已存在，不能覆盖");
-            byte[] data=access.read(old,16*1024*1024);XmpCodec.read(data);
+            byte[] data=access.read(old,16*1024*1024);XmpCodec.readForSync(data);
             StorageAccess.Ref saved=access.save(dir,canonicalName(m),null,data);
             String digest=StorageAccess.hash(data);
             deleteRedundant(saved,digest,old,digest);

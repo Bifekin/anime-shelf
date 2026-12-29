@@ -467,7 +467,7 @@ final class VaultDialogHelper {
             if (local != null) return local;
             byte[] bytes = current.xmp(asset);
             XmpCodec.Data data;
-            try { data = bytes == null ? new XmpCodec.Data() : XmpCodec.read(bytes); }
+            try { data = bytes == null ? new XmpCodec.Data() : XmpCodec.readForSync(bytes); }
             catch (Exception malformed) { return new JSONObject().put("readOnlyXmp", true); }
             return new JSONObject().put("tags", new JSONArray(data.tags))
                     .put("rating", data.rating == null ? 0 : data.rating)

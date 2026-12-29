@@ -363,7 +363,7 @@ public final class VaultRepository implements AutoCloseable {
                     List<String> tags = new ArrayList<>();
                     JSONArray list = annotations.getJSONArray("tags");
                     for (int i = 0; i < list.length(); i++) tags.add(list.getString(i));
-                    byte[] replacement = XmpCodec.write(previous, tags, annotations.getInt("rating"), annotations.getBoolean("favorite"));
+                    byte[] replacement = XmpCodec.writeForSync(previous, tags, annotations.getInt("rating"), annotations.getBoolean("favorite"));
                     row.put("xmp", storeObject(assetId, "xmp", SidecarManager.baseName(name) + ".xmp",
                             () -> new ByteArrayInputStream(replacement)).put("modified",System.currentTimeMillis()));
                     row.put("status", "LINKED").put("annotations", annotations);

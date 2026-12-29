@@ -149,7 +149,7 @@ public final class EmbeddedMetadata {
     }
 
     private static boolean hasData(XmpCodec.Data data){
-        return data!=null&&(data.tagsPresent||data.rating!=null||data.favorite!=null);
+        return data!=null&&!data.hasUnreadableTags()&&(data.tagsPresent||data.rating!=null||data.favorite!=null);
     }
 
     private static boolean canApply(SQLiteDatabase sql,long mediaId){

@@ -44,7 +44,7 @@ final class XmpMerger {
         }
 
         boolean matchesData(XmpCodec.Data other) {
-            if (other == null) return false;
+            if (other == null || other.hasUnreadableTags()) return false;
             LinkedHashSet<String> otherTags = cleanTags(other.tags);
             int otherRating = normalizeRating(other.rating);
             boolean otherFav = Boolean.TRUE.equals(other.favorite);
@@ -97,11 +97,15 @@ final class XmpMerger {
     }
 
     static void requirePreserved(XmpCodec.Data prior,byte[] original,byte[] kept)throws Exception{
+        // A discarded legacy packet must be interpretable even if it has no extra attributes.
+        prior.requireCompleteTags();
         if(prior.hasUnknownFields && !XmpCodec.preservesExtensions(original,kept))
             throw new SidecarManager.Conflict("两份 XMP 的扩展字段有差异，已保留原件，请先单独核对");
     }
 
     static MergedResult merge(XmpCodec.Data a, byte[] rawA, XmpCodec.Data b, byte[] rawB) {
+        if ((a != null && a.hasUnreadableTags()) || (b != null && b.hasUnreadableTags()))
+            throw new IllegalArgumentException(XmpCodec.IncompleteTags.MESSAGE);
         LinkedHashSet<String> mergedTags = new LinkedHashSet<>();
         if (a != null) mergedTags.addAll(cleanTags(a.tags));
         if (b != null) mergedTags.addAll(cleanTags(b.tags));

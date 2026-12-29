@@ -73,7 +73,7 @@ final class SharedTransfer {
         String digest=originalProof.getString("sha256");
         if(!StorageAccess.hash(original).equals(digest))throw conflict();
         XmpCodec.Data disk;
-        try{disk=XmpCodec.read(original);}catch(Exception invalid){throw conflict();}
+        try{disk=XmpCodec.readForSync(original);}catch(Exception invalid){throw conflict();}
         Set<String> names=listing.sharedNames(dest.name);
         var sidecars=new SidecarManager(files.context,files.db);
         for(Member peer:members.values()){
@@ -93,7 +93,7 @@ final class SharedTransfer {
             else{
                 byte[] bytes=files.storage.read(xmp,MAX);
                 if(!StorageAccess.hash(bytes).equals(sourceProof.getString("sha256")))throw conflict();
-                var combined=XmpMerger.merge(XmpCodec.read(bytes),bytes,disk,original);
+                var combined=XmpMerger.merge(XmpCodec.readForSync(bytes),bytes,disk,original);
                 var union=XmpMerger.merge(XmpMerger.fromLibrary(combined.tags,combined.rating,combined.favorite),local);
                 merged=new XmpMerger.MergedResult(union.tags,union.rating,union.favorite,
                         combined.templateBytes,combined.templateParsed);

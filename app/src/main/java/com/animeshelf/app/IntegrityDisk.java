@@ -499,6 +499,8 @@ final class IntegrityDisk implements AutoCloseable {
         }
         try {
             XmpCodec.Data data=XmpCodec.read(raw);
+            if (data.hasUnreadableTags())
+                return Packet.failure(State.REVIEW,"XMP 标签无法完整读取",XmpCodec.IncompleteTags.MESSAGE);
             control.check();
             return new Packet(StorageAccess.hash(raw),data.updatesTags()?tagDigest(data.tags):null,
                     data.tags.size(),data.rating,data.favorite,details?data:null,null);

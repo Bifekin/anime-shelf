@@ -301,6 +301,15 @@ final class MetadataRestore {
         if(text.length()>256)text=text.substring(0,256);
         sql.beginTransactionNonExclusive();
         try{
+            if (failure instanceof XmpCodec.IncompleteTags) {
+                // Do not change the state of an item that left this restore selection.
+                try {
+                    RestoreSelection.verify(sql,initial.id,List.of(row.media().id),false);
+                    reader.state(row.media().id,"CONFLICT",text);
+                } catch (SidecarManager.Conflict stale) {
+                    text=stale.getMessage();
+                }
+            }
             acknowledge(List.of(row.media().id),text);
             check();
             sql.setTransactionSuccessful();

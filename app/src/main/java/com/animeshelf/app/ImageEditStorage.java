@@ -364,7 +364,7 @@ final class ImageEditStorage {
         byte[] previous = existing == null ? null : storage.read(existing, 16 * 1024 * 1024);
         List<String> tags = new ArrayList<>();
         for (Models.Tag tag : db.getTagsForMedia(item.id)) tags.add(tag.name);
-        byte[] xmp = XmpCodec.write(previous, tags, item.rating, item.favorite);
+        byte[] xmp = XmpCodec.writeForSync(previous, tags, item.rating, item.favorite);
         String digest = files.digest(new StorageAccess.Ref(null, stage));
         progress.check();
 

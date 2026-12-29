@@ -123,8 +123,8 @@ final class ConflictSelection {
             byte[] legacy=b==null?null:access.read(b,16*1024*1024);
             if(detail!=null){
                 if(primary==null&&legacy==null)detail.missing++;
-                else if(primary==null||legacy==null)XmpCodec.read(primary==null?legacy:primary);
-                else XmpMerger.merge(XmpCodec.read(primary),primary,XmpCodec.read(legacy),legacy);
+                else if(primary==null||legacy==null)XmpCodec.readForSync(primary==null?legacy:primary);
+                else XmpMerger.merge(XmpCodec.readForSync(primary),primary,XmpCodec.readForSync(legacy),legacy);
             }
             String ha=primary==null?null:StorageAccess.hash(primary),hb=legacy==null?null:StorageAccess.hash(legacy);
             var identity=new org.json.JSONArray();

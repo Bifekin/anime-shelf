@@ -142,6 +142,21 @@ public class ImageTransformEngineTest {
         assertEquals(0,FileOperations.recoverableCount(context));
     }
 
+    @Test public void editedCopyCannotPublishPartialLabelsEvenIfVisibleSetIsEmpty() throws Exception {
+        var original = image("address.jpg", 96, 60, ImageTransformEngine.Format.JPEG, 1);
+        var path = new File(directory, "address.xmp").toPath();
+        byte[] raw = XmpTagExtensionsTest.packet(XmpStructuredTagTest.UNKNOWN);
+        Files.write(path, raw);
+        byte[] image = Files.readAllBytes(new File(original.path).toPath());
+        var before = java.util.Set.of(directory.list());
+        assertThrows(XmpCodec.IncompleteTags.class, () -> save(original, new RectF(0, 0, .5f, 1),
+                ImageOrientation.NORMAL, ImageTransformEngine.Format.JPEG, false, false, false));
+        assertEquals(before, java.util.Set.of(directory.list()));
+        assertArrayEquals(raw, Files.readAllBytes(path));
+        assertArrayEquals(image, Files.readAllBytes(new File(original.path).toPath()));
+        assertNoStages();
+    }
+
     @Test public void editedCopyKeepsQualifiedTagsIndependentOfTheOriginal() throws Exception {
         var original = image("qualified.jpg", 96, 60, ImageTransformEngine.Format.JPEG, 1);
         var path = new File(directory, "qualified.xmp").toPath();

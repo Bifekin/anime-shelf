@@ -91,7 +91,7 @@ final class Integrity {
                 case "原有 XMP 缺失", "XMP 缺失", "缺失" -> MISSING;
                 case "双份 XMP 内容相同","双份 XMP 内容不同","双份" -> DUAL;
                 case "共享 XMP 差异","共享 XMP","共享" -> SHARED;
-                case "XMP 无法解析","无法解析" -> INVALID;
+                case "XMP 无法解析","无法解析","XMP 标签无法完整读取" -> INVALID;
                 case "XMP 为空","空文件" -> EMPTY;
                 case "旧命名 XMP" -> LEGACY;
                 case "已有冲突","两边均有变化" -> CONFLICT;
