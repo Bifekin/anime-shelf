@@ -36,9 +36,9 @@ final class XmpMerger {
         }
 
         byte[] toBytes() throws Exception {
+            // write verifies the template's extensions before it returns. The two
+            // independent source packets still have to pass requirePreserved in merge().
             byte[] output=XmpCodec.write(templateBytes, templateParsed, tags, rating, favorite);
-            if(templateBytes!=null && templateParsed.hasUnknownFields)
-                requirePreserved(templateParsed,templateBytes,output);
             if(!matchesData(XmpCodec.read(output)))throw new SidecarManager.Conflict("合并结果核验失败，保留原件");
             return output;
         }

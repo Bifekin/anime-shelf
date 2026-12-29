@@ -369,6 +369,23 @@ public class VaultRepositoryTest {
         assertEquals(0, Objects.requireNonNull(cache.list()).length);
     }
 
+    @Test public void qualifiedTagSurvivesVaultUpdateAndUnsafeChangeLeavesStoredObjectUntouched() throws Exception {
+        try (VaultRepository vault = VaultRepository.create(new VaultFiles.Directory(temporary.newFolder()), password, code)) {
+            byte[] original = XmpTagExtensionsTest.packet(XmpTagExtensionsTest.SKY);
+            vault.importSources(List.of(source("test.jpg", new byte[]{1}, original)));
+            String id = vault.assets().get(0).getString("id");
+            JSONObject data = new JSONObject().put("tags", new JSONArray(List.of("sky")))
+                    .put("rating", 4).put("favorite", true);
+            vault.update(id, "test.jpg", data);
+            byte[] saved = vault.xmp(vault.assets().get(0));
+            assertTrue(XmpCodec.preservesExtensions(original, saved));
+            assertEquals(Integer.valueOf(4), XmpCodec.read(saved).rating);
+            assertThrows(IOException.class, () -> vault.update(id, "renamed.jpg", data.put("tags", new JSONArray())));
+            assertArrayEquals(saved, vault.xmp(vault.assets().get(0)));
+            assertEquals("test.jpg", vault.assets().get(0).getString("name"));
+        }
+    }
+
     @Test public void editsCreateNewSidecarObjectWhileRenameAlonePreservesRawBytes() throws Exception {
         try (VaultRepository vault = VaultRepository.create(new VaultFiles.Directory(temporary.newFolder()), password, code)) {
             vault.importSources(Collections.singletonList(source("a.jpg", new byte[]{1}, null)));

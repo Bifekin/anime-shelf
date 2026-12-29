@@ -114,7 +114,8 @@ public final class XmpCodec {
         }
         t.setOutputProperty(OutputKeys.ENCODING, "UTF-8");
         t.setOutputProperty(OutputKeys.OMIT_XML_DECLARATION, "yes");
-        t.setOutputProperty(OutputKeys.INDENT, "yes");
+        // Preserve existing whitespace and mixed content when reusing an external DOM.
+        t.setOutputProperty(OutputKeys.INDENT, "no");
         return t;
     }
 
@@ -315,6 +316,11 @@ public final class XmpCodec {
                 descriptionCount++;
                 descriptionDepth++;
                 if (descriptionCount > 1) hasUnknownFields = true;
+                // Fields inside dc:subject describe the tag, not the media.
+                if (subjectDepth > 0) {
+                    hasUnknownFields = true;
+                    return;
+                }
                 for (int i = 0, n = attrs.getLength(); i < n; i++) {
                     String aUri = attrs.getURI(i);
                     String aQName = attrs.getQName(i);
@@ -341,7 +347,7 @@ public final class XmpCodec {
                 }
                 return;
             }
-            if(descriptionDepth>0&&attribution(ns,local)){
+            if(subjectDepth==0&&descriptionDepth>0&&attribution(ns,local)){
                 hasUnknownFields=true;
                 sourceDepth=depth;
                 sourceText=new StringBuilder();
@@ -362,6 +368,10 @@ public final class XmpCodec {
                 if (liDepth == 0) liText.setLength(0);
                 liDepth++;
                 if (bagDepth == 0 || hasNonXmlnsAttr(attrs)) hasUnknownFields = true;
+                return;
+            }
+            if (subjectDepth > 0) {
+                hasUnknownFields = true;
                 return;
             }
             if (XMP.equals(ns) && "Rating".equals(local)) {
@@ -545,41 +555,114 @@ public final class XmpCodec {
         if (!info.hasUnknownFields) {
             return writeFast(tags, rating, favorite);
         }
-        return writeDomPreservingUnknowns(original, tags, rating, favorite);
+        return writeDomPreservingUnknowns(original, info, tags, rating, favorite);
     }
 
-    private static byte[] writeDomPreservingUnknowns(byte[] original, Collection<String> tags, int rating, boolean favorite) throws Exception {
-        Document d = parse(original);
-        Element desc = (Element) d.getElementsByTagNameNS(RDF, "Description").item(0);
-        if (desc == null) throw new IOException("XMP 缺少 Description，原文件未改动");
+    /** A valid packet cannot represent this edit without losing third-party data. */
+    public static final class ExtensionConflict extends IOException {
+        private ExtensionConflict() {
+            super("无法安全保留 XMP 扩展字段，已保留原件。请保留带附加信息的标签，或先核对外部文件。");
+        }
+    }
 
-        remove(d, DC, "subject");
-        remove(d, XMP, "Rating");
-        remove(d, SHELF, "tagsCleared");
-        for (String ns : FSTOP_NAMESPACES) remove(d, ns, "favorite");
+    private static boolean is(Node n, String ns, String local) {
+        return n != null && ns.equals(n.getNamespaceURI()) && local.equals(n.getLocalName());
+    }
 
-        desc.setAttributeNS(XMP, "xmp:Rating", Integer.toString(Math.max(0, Math.min(5, rating))));
-        desc.setAttributeNS(FSTOP, "fstop:favorite", favorite ? "1" : "0");
-
-        LinkedHashSet<String> cleaned = cleanTags(tags);
-        if (cleaned.isEmpty()) {
-            String prefix = "ashelf";
-            while (desc.lookupNamespaceURI(prefix) != null && !SHELF.equals(desc.lookupNamespaceURI(prefix))) {
-                prefix += "_";
-            }
-            ensureNamespace(desc, prefix, SHELF);
-            desc.setAttributeNS(SHELF, prefix + ":tagsCleared", "1");
-        } else {
-            Element subject = d.createElementNS(DC, "dc:subject");
-            Element bag = d.createElementNS(RDF, "rdf:Bag");
-            subject.appendChild(bag);
+    // Only change membership in an unambiguous bag. Never transplant qualifiers by position.
+    private static void updateSubject(Document d, Element desc, Set<String> wanted) throws ExtensionConflict {
+        NodeList subjects = d.getElementsByTagNameNS(DC, "subject");
+        if (subjects.getLength() > 1 || desc.hasAttributeNS(DC, "subject")) throw new ExtensionConflict();
+        Element subject = (Element) subjects.item(0);
+        if (subject == null) {
+            subject = d.createElementNS(DC, qualified(desc, "dc", DC, "subject"));
             desc.appendChild(subject);
-            for (String tag : cleaned) {
-                Element li = d.createElementNS(RDF, "rdf:li");
+        } else if (!isDescription(subject.getParentNode())) {
+            throw new ExtensionConflict();
+        }
+
+        Element bag = null;
+        boolean keepContainer = hasMetadata(subject);
+        for (Node child = subject.getFirstChild(); child != null; child = child.getNextSibling()) {
+            if (child instanceof Element element) {
+                if (bag != null || !is(element, RDF, "Bag")) throw new ExtensionConflict();
+                bag = element;
+            } else if (isNonBlankText(child)) {
+                throw new ExtensionConflict();
+            } else if (child.getNodeType() != Node.TEXT_NODE) {
+                keepContainer = true;
+            }
+        }
+        if (bag == null) {
+            bag = d.createElementNS(RDF, qualified(subject, "rdf", RDF, "Bag"));
+            subject.appendChild(bag);
+        }
+        Set<String> additions = new LinkedHashSet<>(wanted);
+        for (Node child = bag.getFirstChild(); child != null;) {
+            Node next = child.getNextSibling();
+            if (is(child, RDF, "li")) {
+                String tag = child.getTextContent().trim();
+                if (wanted.contains(tag)) {
+                    additions.remove(tag);
+                } else if (tag.isEmpty()) {
+                    keepContainer = true;
+                } else {
+                    // A deleted tag cannot donate its language or role to another name.
+                    // The final extension comparison also guards nested and non-tag fields.
+                    if (hasMetadata(child)) throw new ExtensionConflict();
+                    bag.removeChild(child);
+                }
+            } else if (child instanceof Element || isNonBlankText(child)) {
+                throw new ExtensionConflict();
+            } else if (child.getNodeType() != Node.TEXT_NODE) {
+                keepContainer = true;
+            }
+            child = next;
+        }
+        if (!additions.isEmpty()) {
+            String name = qualified(bag, "rdf", RDF, "li");
+            for (String tag : additions) {
+                Element li = d.createElementNS(RDF, name);
                 li.setTextContent(tag);
                 bag.appendChild(li);
             }
         }
+        if (wanted.isEmpty() && !keepContainer && !hasMetadata(bag))
+            subject.getParentNode().removeChild(subject);
+    }
+
+    private static boolean isNonBlankText(Node n) {
+        return (n.getNodeType() == Node.TEXT_NODE || n.getNodeType() == Node.CDATA_SECTION_NODE)
+                && !n.getNodeValue().trim().isEmpty();
+    }
+
+    private static boolean hasMetadata(Node n) {
+        NamedNodeMap attrs = n.getAttributes();
+        for (int i = 0; i < attrs.getLength(); i++) {
+            Node attr = attrs.item(i);
+            if (!isXmlnsAttr(attr.getNamespaceURI(), attr.getNodeName())) return true;
+        }
+        return false;
+    }
+
+    private static byte[] writeDomPreservingUnknowns(byte[] original, Data info, Collection<String> tags,
+                                                     int rating, boolean favorite) throws Exception {
+        Document d = parse(original);
+        NodeList descriptions = d.getElementsByTagNameNS(RDF, "Description");
+        Element desc = (Element) descriptions.item(0);
+        if (!isDescription(desc)) throw new ExtensionConflict();
+
+        List<String> before = extensionFields(d);
+        LinkedHashSet<String> cleaned = cleanTags(tags);
+        // dc:subject is an unordered set to the library. A rating-only edit, including
+        // a different database sort order, must not re-create any of its XML nodes.
+        if (!cleaned.equals(info.tags)) updateSubject(d, desc, cleaned);
+        clearManagedFields(descriptions);
+        int clamped = Math.max(0, Math.min(5, rating));
+        desc.setAttributeNS(XMP, qualified(desc, "xmp", XMP, "Rating"), Integer.toString(clamped));
+        desc.setAttributeNS(FSTOP, qualified(desc, "fstop", FSTOP, "favorite"), favorite ? "1" : "0");
+        if (cleaned.isEmpty())
+            desc.setAttributeNS(SHELF, qualified(desc, "ashelf", SHELF, "tagsCleared"), "1");
 
         // Remove all existing xpacket PIs; we emit clean standalone packet envelope lines around serialized XML.
         for (Node n = d.getFirstChild(); n != null;) {
@@ -591,40 +674,33 @@ public final class XmpCodec {
         }
 
         Element root = d.getDocumentElement();
-        ensureNamespace(root, "x", X_NS);
-        root.setAttributeNS(X_NS, "x:xmptk", "XMP Core 4.4.0-Exiv2");
-
-        Element rdfEl = (Element) d.getElementsByTagNameNS(RDF, "RDF").item(0);
-        if (rdfEl != null) {
-            String rdfPrefix = rdfEl.getPrefix();
-            if (rdfPrefix != null && !rdfPrefix.isEmpty()) {
-                ensureNamespace(rdfEl, rdfPrefix, RDF);
-            }
-            if (!RDF.equals(rdfEl.lookupNamespaceURI("rdf"))) {
-                ensureNamespace(rdfEl, "rdf", RDF);
-            }
-        }
-        ensureNamespace(desc, "dc", DC);
-        ensureNamespace(desc, "xmp", XMP);
-        ensureNamespace(desc, "fstop", FSTOP);
+        if (is(root, X_NS, "xmpmeta"))
+            root.setAttributeNS(X_NS, qualified(root, "x", X_NS, "xmptk"), "XMP Core 4.4.0-Exiv2");
 
         StringWriter sw = new StringWriter(512);
         transformer().transform(new DOMSource(d), new StreamResult(sw));
         String body = sw.toString().trim();
         String wrapped = XPACKET_BEGIN + "\n" + body + "\n" + XPACKET_END;
         byte[] result = wrapped.getBytes(StandardCharsets.UTF_8);
-        read(result);
+        // Verify the serialized bytes, before any caller can publish them or record a receipt.
+        Data actual = read(result);
+        if (!cleaned.equals(actual.tags) || !actual.updatesTags()
+                || !Objects.equals(actual.rating, clamped)
+                || !Objects.equals(actual.favorite, favorite)
+                || !before.equals(extensionFields(parse(result)))) throw new ExtensionConflict();
         return result;
     }
 
     /** Compare extension fields by namespace, tree structure and value, independent of prefix choice. */
     public static boolean preservesExtensions(byte[] original, byte[] replacement) throws Exception {
         if (Arrays.equals(original, replacement)) return true;
-        var before = new ArrayList<String>();
-        var after = new ArrayList<String>();
-        collectExtensions(parse(original), before, false);
-        collectExtensions(parse(replacement), after, false);
-        return before.equals(after);
+        return extensionFields(parse(original)).equals(extensionFields(parse(replacement)));
+    }
+
+    private static List<String> extensionFields(Document document) {
+        List<String> fields = new ArrayList<>();
+        collectExtensions(document, fields, false);
+        return fields;
     }
 
     private static boolean managed(String ns, String name) {
@@ -636,27 +712,37 @@ public final class XmpCodec {
         for (Node child=node.getFirstChild(); child!=null; child=child.getNextSibling()) {
             String ns=child.getNamespaceURI(), name=child.getLocalName();
             if (child instanceof Element element) {
-                boolean desc=RDF.equals(ns) && "Description".equals(name);
-                boolean packet=X_NS.equals(ns) && "xmpmeta".equals(name);
-                boolean subject=DC.equals(ns) && "subject".equals(name);
-                boolean wrapper=subject || managed(ns,name) || inSubject && RDF.equals(ns)
+                boolean desc = isDescription(element);
+                boolean packet = is(element, X_NS, "xmpmeta") && node instanceof Document;
+                boolean subject = is(element, DC, "subject") && isDescription(node);
+                boolean wrapper = subject || managed(ns, name) && isDescription(node) || inSubject && RDF.equals(ns)
                         && ("li".equals(name) || "Bag".equals(name));
+                int start = fields.size();
                 if (!wrapper) fields.add("<"+ns+"#"+name);
                 NamedNodeMap attrs=element.getAttributes();
-                var ordered=new TreeMap<String,String>();
+                TreeMap<String,String> ordered=null;
                 for(int i=0;i<attrs.getLength();i++){
                     Node a=attrs.item(i);
                     String uri=a.getNamespaceURI(), local=a.getLocalName();
                     if(isXmlnsAttr(uri,a.getNodeName()) || desc && managed(uri,local)
                             || packet && X_NS.equals(uri) && "xmptk".equals(local))continue;
+                    if (ordered==null) ordered=new TreeMap<>();
                     ordered.put("@"+uri+"#"+local,a.getNodeValue());
                 }
-                ordered.forEach((k,v)->{fields.add(k);fields.add(v);});
+                if (ordered!=null) ordered.forEach((k,v)->{fields.add(k);fields.add(v);});
                 collectExtensions(child,fields,subject || inSubject);
-                if(!wrapper)fields.add(">");
-            } else if (child.getNodeType()==Node.TEXT_NODE || child.getNodeType()==Node.CDATA_SECTION_NODE) {
-                if(!child.getNodeValue().trim().isEmpty() && !managed(node.getNamespaceURI(),node.getLocalName())
-                        && !(inSubject && RDF.equals(node.getNamespaceURI()) && "li".equals(node.getLocalName())))
+                // Ignore plain managed fields. For a qualified item its owner is part
+                // of the extension, even when both packets contain identical attributes.
+                if (wrapper) {
+                    if (fields.size() == start) continue;
+                    fields.add(start, "<" + ns + "#" + name);
+                    if (inSubject && is(element, RDF, "li"))
+                        fields.add(start + 1, "tag=" + element.getTextContent().trim());
+                }
+                fields.add(">");
+            } else if (isNonBlankText(child)) {
+                if (!(managed(node.getNamespaceURI(), node.getLocalName()) && isDescription(node.getParentNode()))
+                        && !(inSubject && is(node, RDF, "li")))
                     fields.add("="+child.getNodeValue());
             } else if(child.getNodeType()==Node.PROCESSING_INSTRUCTION_NODE && !"xpacket".equals(child.getNodeName())) {
                 fields.add("?"+child.getNodeName());
@@ -665,23 +751,34 @@ public final class XmpCodec {
         }
     }
 
-    private static void ensureNamespace(Element element, String prefix, String uri) {
-        if (element == null) return;
-        String bound = element.lookupNamespaceURI(prefix);
-        if (!uri.equals(bound)) {
-            element.setAttributeNS(XMLNS, "xmlns:" + prefix, uri);
+    // XMP producers can use arbitrary prefixes. Never rebind one already used by the template.
+    private static String qualified(Element scope, String preferred, String uri, String local) {
+        String prefix = preferred;
+        for (int suffix = 1; ; suffix++) {
+            String bound = scope.lookupNamespaceURI(prefix);
+            if (bound == null) scope.setAttributeNS(XMLNS, "xmlns:" + prefix, uri);
+            if (bound == null || uri.equals(bound)) return prefix + ":" + local;
+            prefix = preferred + suffix;
         }
     }
 
-    private static void remove(Document d, String ns, String name) {
-        NodeList nodes = d.getElementsByTagNameNS(ns, name);
-        for (int i = nodes.getLength() - 1; i >= 0; i--) {
-            Node n = nodes.item(i);
-            n.getParentNode().removeChild(n);
-        }
-        NodeList desc = d.getElementsByTagNameNS(RDF, "Description");
-        for (int i = 0; i < desc.getLength(); i++) {
-            ((Element) desc.item(i)).removeAttributeNS(ns, name);
+    private static boolean isDescription(Node node) {
+        return is(node, RDF, "Description") && is(node.getParentNode(), RDF, "RDF");
+    }
+
+    // Rating and favorite on a nested resource (e.g. a qualified tag) are not file fields.
+    private static void clearManagedFields(NodeList descriptions) {
+        for (int i = descriptions.getLength() - 1; i >= 0; i--) {
+            Element desc = (Element) descriptions.item(i);
+            if (!isDescription(desc)) continue;
+            desc.removeAttributeNS(XMP, "Rating");
+            desc.removeAttributeNS(SHELF, "tagsCleared");
+            for (String ns : FSTOP_NAMESPACES) desc.removeAttributeNS(ns, "favorite");
+            for (Node node = desc.getFirstChild(); node != null;) {
+                Node next = node.getNextSibling();
+                if (managed(node.getNamespaceURI(), node.getLocalName())) desc.removeChild(node);
+                node = next;
+            }
         }
     }
 }

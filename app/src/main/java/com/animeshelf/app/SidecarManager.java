@@ -940,7 +940,7 @@ public final class SidecarManager {
             boolean fastNewLocal=ref==null&&dir.file!=null&&access.atomicMover!=null&&access.atomicMover.available();
             boolean needsReceipt=!fastNewLocal;
             return new StagedWrite(item,dir,ref,writeName,original,data,hash,target,needsReceipt,null);
-        }catch(Conflict e){
+        }catch(Conflict | XmpCodec.ExtensionConflict e){
             return new StagedWrite(item,null,null,null,null,null,null,null,false,
                     new BulkOutcome(id,false,false,item.job.revision,null,0,0,"CONFLICT",e.getMessage(),false,false,item.media,item.tagNames));
         }catch(Exception e){
@@ -1050,11 +1050,17 @@ public final class SidecarManager {
             if (prior!=null && !expected.hash().equals(StorageAccess.hash(prior))) return false;
             Job previous=job(id);
             byte[] output=prior;
-            if (library) output=XmpCodec.write(prior,parsed,tags,row.rating(),row.favorite());
-            if (merge) {
-                var merged=XmpMerger.merge(XmpMerger.fromLibrary(tags,row.rating(),row.favorite()),null,parsed,prior);
-                output=merged.toBytes();
-                parsed=XmpMerger.fromLibrary(merged.tags,merged.rating,merged.favorite);
+            XmpCodec.ExtensionConflict blocked=null;
+            try {
+                if (library) output=XmpCodec.write(prior,parsed,tags,row.rating(),row.favorite());
+                if (merge) {
+                    var merged=XmpMerger.merge(XmpMerger.fromLibrary(tags,row.rating(),row.favorite()),null,parsed,prior);
+                    output=merged.toBytes();
+                    parsed=XmpMerger.fromLibrary(merged.tags,merged.rating,merged.favorite);
+                }
+            } catch (XmpCodec.ExtensionConflict unsafe) {
+                // Even reporting a conflict must refer to the same confirmation and revision.
+                blocked=unsafe;
             }
             if (output.length>16*1024*1024) return false;
             String hash=StorageAccess.hash(output);
@@ -1064,6 +1070,16 @@ public final class SidecarManager {
                     || !directoryBefore.equals(RestoreSidecars.stamp(dir.file,true))
                     || com.animeshelf.app.security.AppLockManager.needsUnlock(context)) return false;
             SQLiteDatabase sql=db.getWritableDatabase();
+            if (blocked!=null) {
+                control.check();
+                sql.beginTransaction();
+                try {
+                    if (check.epoch()!=expected.epoch() || !row.equals(check.rows(ids).get(id))) return false;
+                    state(id,"CONFLICT",blocked.getMessage());
+                    sql.setTransactionSuccessful();
+                } finally { sql.endTransaction(); }
+                throw blocked;
+            }
             boolean write=!Arrays.equals(prior,output);
             RestoreSidecars.Stamp written=null;
             if (write) {
@@ -1191,8 +1207,9 @@ public final class SidecarManager {
                 if(expected!=null&&!Objects.equals(expected.primary()!=null?expected.primary():expected.secondary(),
                         original==null?null:StorageAccess.hash(original)))
                     throw new Conflict("外部 XMP 在比较后发生变化，请重新比较");
+                XmpCodec.Data external=null;
                 if(redundantLegacy!=null){
-                    XmpCodec.read(original);
+                    external=XmpCodec.read(original);
                     XmpMerger.requirePreserved(XmpCodec.read(legacyPacket),legacyPacket,original);
                 }
                 // The file can be verified just before process death, before the
@@ -1207,9 +1224,8 @@ public final class SidecarManager {
                 }
                 List<String> names=new ArrayList<>();
                 for(Models.Tag t:db.getTagsForMedia(id))names.add(t.name);
-                XmpCodec.Data external=null;
                 if(original!=null){
-                    external=XmpCodec.read(original);
+                    if(external==null)external=XmpCodec.read(original);
                     String hash=StorageAccess.hash(original);
                     if(!force&&j.baseline==null){
                         Set<String> local=new LinkedHashSet<>(names);
@@ -1218,7 +1234,6 @@ public final class SidecarManager {
                     if(!force&&(j.baseline==null||!j.baseline.equals(hash)))throw new Conflict("外部数据与本地版本不同，请先比较后选择");
                 }else if(j.baseline!=null&&!force)throw new Conflict("原有 XMP 已从外部删除，请确认是否重新创建");
                 byte[] data=XmpCodec.write(original,external,names,m.rating,m.favorite);
-                if(redundantLegacy!=null)XmpMerger.requirePreserved(external,original,data);
                 String hash=StorageAccess.hash(data),target=ref==null?dir.token()+"/"+canonicalName:ref.token();
                 db.getWritableDatabase().execSQL("INSERT OR REPLACE INTO sidecar_receipts(media_id,revision,expected_hash,target) VALUES(?,?,?,?)",new Object[]{id,j.revision,hash,target});
                 StorageAccess.Ref written=access.saveChecked(dir,writeName,ref,data,original);
@@ -1239,7 +1254,7 @@ public final class SidecarManager {
                     refreshSharedSiblings(m,names);
                 return "SAVED".equals(job(id).status);
             }catch(OutsideSelection skipped){throw skipped;}
-            catch(Conflict e){state(id,"CONFLICT",e.getMessage());}
+            catch(Conflict | XmpCodec.ExtensionConflict e){state(id,"CONFLICT",e.getMessage());}
             catch(Exception e){state(id,"FAILED",message(e));}return false;
         }
     }

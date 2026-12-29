@@ -368,6 +368,8 @@ final class IntegrityScan implements AutoCloseable {
                 return STALE;
         } catch (android.os.OperationCanceledException cancelled) {
             return Outcome.expired();
+        } catch (XmpCodec.ExtensionConflict unsafe) {
+            return new Outcome(false,false,false,unsafe.getMessage());
         } catch (Exception failed) {
             return Outcome.failed();
         }

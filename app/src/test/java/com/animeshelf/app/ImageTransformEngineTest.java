@@ -142,6 +142,21 @@ public class ImageTransformEngineTest {
         assertEquals(0,FileOperations.recoverableCount(context));
     }
 
+    @Test public void editedCopyKeepsQualifiedTagsIndependentOfTheOriginal() throws Exception {
+        var original = image("qualified.jpg", 96, 60, ImageTransformEngine.Format.JPEG, 1);
+        var path = new File(directory, "qualified.xmp").toPath();
+        byte[] raw = XmpTagExtensionsTest.packet(XmpTagExtensionsTest.SKY);
+        Files.write(path, raw);
+        new SidecarManager(context, db).acceptCurrentExternal(original.id);
+        db.setRating(original.id, 4);
+        var copy = save(db.getMedia(original.id), new RectF(0, 0, .5f, 1), ImageOrientation.NORMAL,
+                ImageTransformEngine.Format.JPEG, false, false, false).media();
+        byte[] saved = Files.readAllBytes(new File(directory, SidecarManager.baseName(copy.name) + ".xmp").toPath());
+        assertTrue(XmpCodec.preservesExtensions(raw, saved));
+        assertEquals(Integer.valueOf(4), XmpCodec.read(saved).rating);
+        assertArrayEquals(raw, Files.readAllBytes(path));
+    }
+
     @Test public void largeJpegCropPreservesResolutionFormatAndSidecarAnnotations() throws Exception {
         Models.MediaItem original = image("large.jpg", 3300, 3000, ImageTransformEngine.Format.JPEG, 1);
         db.addTagToMedia(original.id,"继承标签","MANUAL",1);
