@@ -77,7 +77,7 @@ public final class FileJobService extends Service {
                     return;
                 }
                 FileJobs.Summary queuedTask=jobs.summary(task);
-                if(queuedTask==null)return;
+                if(queuedTask==null||queuedTask.epoch!=FileJobs.epoch(this))return;
                 String action=FileJobs.action(queuedTask.operation);
                 progressNotice(task,"正在"+action,vault);
                 jobs.runQueued(task,text->{
@@ -145,6 +145,7 @@ public final class FileJobService extends Service {
         String label=FileJobs.action(result.operation);
         if(startError!=null)return label+"未启动";
         if("LIBRARY_CHANGED".equals(result.status))return "图库已更换，任务已停用";
+        if(result.retryStack())return "文件已移动，堆叠待重试";
         if(result.allSkipped()){
             String reason=jobs.skipReason(result.id);
             if("已在目标目录".equals(reason)||"目标已有相同文件".equals(reason))
@@ -164,7 +165,7 @@ public final class FileJobService extends Service {
     static void resultNotice(Context context,String task,String feedback,String startError){
         FileJobs jobs=FileJobs.get(context);
         FileJobs.Summary result=jobs.summary(task);
-        if(result==null)return;
+        if(result==null||result.epoch!=FileJobs.epoch(context))return;
         String message=resultMessage(jobs,result,startError);
         String count=result.skipped>0||result.total==0?"":"（"+result.done+"/"+result.total+"）";
         if(startError==null&&"COMPLETE".equals(result.status)&&result.postResult!=null){

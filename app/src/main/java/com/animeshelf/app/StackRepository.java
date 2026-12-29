@@ -907,21 +907,26 @@ final class StackRepository {
         }
     }
 
-    void groupCopies(String task) throws Exception {
-        List<List<Long>> byFolder;
-        Map<String, List<Long>> copies = new LinkedHashMap<>();
-        String marker = "%\"copyTask\":\""+task+"\"%";
-        try (Cursor rows = db.getReadableDatabase().rawQuery("SELECT payload FROM file_journal"
-                + " WHERE operation='COPY' AND status='COMPLETE' AND payload LIKE ?", new String[]{marker})) {
-            while (rows.moveToNext()) {
-                org.json.JSONObject data = new org.json.JSONObject(rows.getString(0));
-                long source = data.optLong("copyStack"), id = data.optLong("copyId");
-                if (source > 0 && id > 0) copies.computeIfAbsent(source+"|"+data.optString("copyFolder"),
-                        ignored->new ArrayList<>()).add(id);
+    void groupCopies(String task,FileJobs jobs) throws Exception {
+        Map<String,List<Long>> copies=new LinkedHashMap<>();
+        int[] after={-1};
+        while(true){
+            Map<Long,String> page=jobs.copiedPage(task,after);
+            if(page.isEmpty())break;
+            try(Cursor rows=db.getReadableDatabase().rawQuery("SELECT media_id,payload FROM file_journal"
+                    +" WHERE media_id IN ("+marks(page.size())+") AND operation='COPY' AND status='COMPLETE'"
+                    +" AND instr(payload,'\"copyTask\"')>0 ORDER BY id",args(page.keySet()))){
+                while(rows.moveToNext()){
+                    org.json.JSONObject data=new org.json.JSONObject(rows.getString(1));
+                    if(!task.equals(data.optString("copyTask"))
+                            ||!page.get(rows.getLong(0)).equals(data.optString("taskItem")))continue;
+                    long source=data.optLong("copyStack"), id=data.optLong("copyId");
+                    if(source>0&&id>0)copies.computeIfAbsent(source+"|"+data.optString("copyFolder"),
+                            ignored->new ArrayList<>()).add(id);
+                }
             }
         }
-        byFolder = new ArrayList<>(copies.values());
-        groupCandidates(byFolder,null);
+        groupCandidates(new ArrayList<>(copies.values()),null);
     }
 
     void reconcile() {

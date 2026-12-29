@@ -115,7 +115,53 @@ final class FolderRules {
         }
     }
 
+    /** Caller holds the rule edit transaction. Do not replace a volume's last inclusion by accident. */
+    static void put(Context context,SQLiteDatabase db,String volume,String path,String mode){
+        boolean include="include".equals(mode);
+        try(Cursor c=db.rawQuery("SELECT mode FROM folder_rules WHERE volume=? COLLATE NOCASE AND path=?",
+                new String[]{volume,path})){
+            boolean same=false;
+            while(c.moveToNext()){
+                String old=c.getString(0);
+                if(include!="include".equals(old))
+                    throw new IllegalArgumentException("该文件夹已有相反的范围规则。请先在设置中核对包含与排除目录");
+                if(old.equals(mode)||"exclude".equals(old))same=true;
+            }
+            if(same)return;
+        }
+        db.execSQL("DELETE FROM folder_rules WHERE volume=? COLLATE NOCASE AND path=?",new Object[]{volume,path});
+        db.execSQL("INSERT INTO folder_rules(volume,path,mode) VALUES(?,?,?)",new Object[]{volume,path,mode});
+        refreshRule(context,db,volume,path,mode);
+    }
+
+    static void remove(Context context,SQLiteDatabase db,long id){
+        String[] args={Long.toString(id)};
+        try(Cursor c=db.rawQuery("SELECT volume,path,mode FROM folder_rules WHERE id=?",args)){
+            if(!c.moveToFirst())return;
+            String volume=c.getString(0),path=c.getString(1),mode=c.getString(2);
+            db.delete("folder_rules","id=?",args);
+            refreshRule(context,db,volume,path,mode);
+        }
+    }
+
+    private static void refreshRule(Context context,SQLiteDatabase db,String volume,String path,String mode){
+        String where=" AND volume=? COLLATE NOCASE";
+        if("include".equals(mode)||path.isEmpty()){
+            refreshWhere(context,db,where,volume);
+        }else if("exclude_direct".equals(mode)){
+            refreshWhere(context,db,where+" AND folder_key=?",volume,path);
+        }else{
+            refreshWhere(context,db,where+" AND folder_key>=? AND folder_key<? AND (folder_key=? OR folder_key>=?)",
+                    volume,path,path+"0",path,path+"/");
+        }
+    }
+
     static void refresh(Context context,SQLiteDatabase db,Long id){
+        if(id==null)refreshWhere(context,db,"");
+        else refreshWhere(context,db," AND id=?",id);
+    }
+
+    private static void refreshWhere(Context context,SQLiteDatabase db,String scope,Object...args){
         String match="(r.path='' OR (COALESCE(media.relative_path,'')<>'' AND (r.path=media.folder_key OR instr(media.folder_key,r.path||'/')=1)))";
         String volume="r.volume=media.volume COLLATE NOCASE";
         String direct="(CASE WHEN COALESCE(media.relative_path,'')='' THEN r.path='' ELSE r.path=media.folder_key END)";
@@ -126,9 +172,7 @@ final class FolderRules {
         if(excludeDot(context,DOT_DIRECTORIES))hidden+=" OR instr('/'||COALESCE(relative_path,''),'/.')>0";
         if(excludeDot(context,DOT_FILES))hidden+=" OR substr(name,1,1)='.'";
         hidden+=")";
-        String sql="UPDATE media SET excluded="+hidden+" WHERE deleted=0";
-        if(id==null)db.execSQL(sql);
-        // A no-op UPDATE OF excluded still fires the library revision trigger for every move.
-        else db.execSQL(sql+" AND id=? AND excluded IS NOT "+hidden,new Object[]{id});
+        // A no-op UPDATE OF excluded still fires the library revision trigger.
+        db.execSQL("UPDATE media SET excluded="+hidden+" WHERE deleted=0"+scope+" AND excluded IS NOT "+hidden,args);
     }
 }

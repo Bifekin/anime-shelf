@@ -515,7 +515,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
             try {
                 var library=engine.index.library;
                 LibraryQuery resolved=request==null?ImageScope.loadSearch(library):ImageScope.task(library,request);
-                if(!resolved.stackScope.isEmpty())throw new IllegalArgumentException("请重新选择以图搜图范围");
+                if(!resolved.stackScope.isEmpty()&&(save||!getIntent().getBooleanExtra("fromIndexTask",false)))
+                    throw new IllegalArgumentException("请重新选择以图搜图范围");
                 if(save)ImageScope.saveSearch(library,resolved);
                 runOnUiThread(()->{
                     if(isDestroyed())return;
@@ -560,12 +561,13 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
             indexProgress.setVisibility(scopeProblem==null?View.GONE:View.VISIBLE);
             return;
         }
-        boolean global="filter".equals(scope.mode);
+        boolean global="filter".equals(scope.mode)&&scope.stackScope.isEmpty();
         String label=scopeName;
-        if (label==null && "folder".equals(scope.mode))
+        if (label==null && ("folder".equals(scope.mode)||!scope.stackScope.isEmpty()))
             label=ImageSearchIndex.scopeLabel(engine.index.library,scope);
         if (label==null) label=getString(global?R.string.image_search_scope_full_library:R.string.image_search_scope_title);
-        scopeButton.setText(global?getString(R.string.image_search_scope_all):label+" ▾");
+        String display=scope.stackScope.isEmpty()?label:com.animeshelf.app.StackScopePanel.label(scope);
+        scopeButton.setText(global?getString(R.string.image_search_scope_all):display+" ▾");
         String title=getString(R.string.image_search_scope_title);
         scopeButton.setContentDescription(title.equals(label)?title:title+" · "+label);
         com.animeshelf.app.ActionStyle.choice(scopeButton,!global);
@@ -573,7 +575,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     }
 
     private void showScopeStatus(String progress) {
-        String path="filter".equals(scope.mode)?"":scopeButton.getContentDescription().toString();
+        String path="filter".equals(scope.mode)&&scope.stackScope.isEmpty()?"":scopeButton.getContentDescription().toString();
         String status=progress.isEmpty()?path:path.isEmpty()?progress:path+"\n"+progress;
         indexProgress.setText(status);
         indexProgress.setVisibility(status.isEmpty()?View.GONE:View.VISIBLE);
@@ -861,7 +863,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     else if (task!=null&&task.failed>0&&count.ready()<count.total()) detail+=" · "+task.failed+" 张未能处理，可重试";
                     else if (count.ready()==0) detail+=" · 图库尚未扫描";
                     indexStatus.setText(getString(R.string.image_search_index_count,count.ready(),count.total()));
-                    indexStatus.setContentDescription("filter".equals(requested.mode)?detail:label+" · "+detail);
+                    indexStatus.setContentDescription("filter".equals(requested.mode)&&requested.stackScope.isEmpty()?detail:label+" · "+detail);
                     indexStatus.setVisibility(running||grid.images.isSelectionMode()?View.GONE:View.VISIBLE);
                     showScopeStatus(running?detail:"");
                     updateSearchStatus();

@@ -29,7 +29,28 @@ public final class FileJobsActivity extends BaseGalleryActivity {
     String newest;
     final Set<String> selectedItemIds=new LinkedHashSet<>();
 
-    final Runnable poll=new Runnable(){public void run(){render();if(resumed)handler.postDelayed(this,1000);}};
+    private final Runnable poll=this::render;
+    private long restartingUntil;
+    private void watchRestart(){
+        restartingUntil=android.os.SystemClock.uptimeMillis()+3000;
+        handler.removeCallbacks(poll);
+        handler.postDelayed(poll,500);
+    }
+    private FileTaskMedia.Stamp history;
+    private AlertDialog itemDialog;
+    private void clearHistory(){
+        generation++;
+        loading=false;
+        history=null;
+        rendered="";
+        handler.removeCallbacks(poll);
+        if(itemDialog!=null){itemDialog.dismiss();itemDialog=null;}
+        if(body!=null&&selected!=null)body.removeAllViews();
+    }
+    @Override void onThemePrivacyChanged(){
+        super.onThemePrivacyChanged();
+        if(history!=null&&!history.current(this)){clearHistory();if(resumed)render();}
+    }
 
     @Override public void onCreate(Bundle saved){
         Ui.prepare(this);super.onCreate(saved);
@@ -39,7 +60,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         pageSize=getSharedPreferences("display",0).getInt("fileLogPageSize",20);
         unfinished=getIntent().getBooleanExtra("onlyUnfinished",false);
         String initialFilter=getIntent().getStringExtra("filter");
-        if(initialFilter!=null&&Arrays.asList("all","failed","skipped","done").contains(initialFilter)){
+        if(initialFilter!=null&&Arrays.asList("all","failed","pending","skipped","done").contains(initialFilter)){
             itemFilter=initialFilter;
         }
         if(saved!=null){
@@ -79,13 +100,16 @@ public final class FileJobsActivity extends BaseGalleryActivity {
     private void showHelp(){
         ContextHelp.explain(this,"文件任务说明",
                 "• 主界面执行复制、移动时不会弹窗打断；遇到同名文件冲突时，冲突项会安全保留在此处供集中处理。\n\n"
-                        +"• 同名不同后缀图片（如 a.jpg 与 a.png）共享同一份 a.xmp，移动/复制时会自动无损合并标签（并集）、收藏（任一保留）与评分（取高分）。\n\n"
-                        +"• 进入失败任务详情后，点击任意失败项可查看来源/目标完整路径与处理建议；顶部胶囊支持批量「编号重试」「跳过并结束」「安全覆盖（旧目标先入私有回收站）」。\n\n"
+                        +"• 共享 XMP 在核对成员和磁盘版本后合并。未保存、损坏或含无法保留的字段时，请单独核对或编号重试。\n\n"
+                        +"• 进入失败任务详情后，可点开仍可见的失败项核对位置。编号、跳过和安全覆盖只处理重名冲突，其他失败需先解决原因再重试。\n\n"
                         +"• 颜色含义：绿色表示已完成，黄色表示已跳过或已暂停，红色表示重名冲突或失败，蓝色表示处理中。\n\n中断后先核对文件操作，再继续未完成项目。文件位置或内容改变时，请重新扫描并选择。",AppGuideActivity.Topic.TASKS);
     }
 
-    @Override protected void onPause(){resumed=false;generation++;loading=false;handler.removeCallbacks(poll);super.onPause();}
-    @Override protected void onFilesChanged(){if(resumed)render();}
+    @Override protected void onPause(){resumed=false;clearHistory();super.onPause();}
+    @Override protected void onFilesChanged(){
+        if(history!=null&&!history.current(this))clearHistory();
+        if(resumed)render();
+    }
     @Override public void onBackPressed(){if(selected!=null){selected=null;selectedItemIds.clear();page=0;itemFilter="all";render();}else super.onBackPressed();}
     @Override protected void onSaveInstanceState(Bundle out){
         out.putString("task",selected);
@@ -125,8 +149,10 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         boolean requestedUnfinished=unfinished;
         TaskUi.worker.execute(()->{try{
             FileJobs store=FileJobs.get(this);
+            var stamp=FileTaskMedia.stamp(this);
             String latestKey=requested==null?store.newestKey():"";
-            FileJobs.Summary task=requested==null?null:store.summary(requested);
+            FileJobs.Summary row=requested==null?null:store.summary(requested);
+            FileJobs.Summary task=row!=null&&row.epoch==stamp.epoch()?row:null;
             int totalPages=requested==null?Math.max(1,(store.countLogs(requestedUnfinished)+requestedSize-1)/requestedSize):1;
             List<FileJobs.Summary> tasks=requested==null?store.list(requestedUnfinished,requestedListPage*requestedSize,requestedSize+1):Collections.emptyList();
             int currentPage=task==null?0:Math.min(requestedPage,detailPages(task,requestedFilter)-1);
@@ -135,12 +161,18 @@ public final class FileJobsActivity extends BaseGalleryActivity {
                     :store.itemsByFilter(requested,requestedFilter,currentPage*DETAIL_PAGE_SIZE,DETAIL_PAGE_SIZE+1);
             boolean allRemainingConflicts=task!=null&&TransferConflictResolver.supportsConflictBatch(task.operation)
                     &&"PARTIAL".equals(task.status)&&store.onlyConflicts(task);
-            Map<Long,Models.MediaItem> liveMedia=resolveLiveMedia(details.subList(0,Math.min(DETAIL_PAGE_SIZE,details.size())));
+            Map<Long,Models.MediaItem> liveMedia=new HashMap<>();
+            for(var item:details)if(item.preview!=null)liveMedia.put(item.media,item.preview);
+            boolean watch=store.isWorking();
             boolean running=requested!=null&&(store.running(requested)||VaultMoveJobs.session(requested)!=null);
             int recoverable=requested==null?FileOperations.recoverableCount(this):0;
             runOnUiThread(()->{
                 if(token!=generation||isFinishing()||isDestroyed())return;
                 loading=false;
+                if(!stamp.current(this)){clearHistory();if(resumed)render();return;}
+                history=stamp;
+                handler.removeCallbacks(poll);
+                if(resumed&&(watch||android.os.SystemClock.uptimeMillis()<restartingUntil))handler.postDelayed(poll,1000);
                 if(!Objects.equals(requested,selected)||requestedPage!=page||!Objects.equals(requestedFilter,itemFilter)
                         ||requestedListPage!=listPage||requestedSize!=pageSize||requestedUnfinished!=unfinished){
                     render();return;
@@ -156,47 +188,24 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         }});
     }
 
-    private Map<Long,Models.MediaItem> resolveLiveMedia(List<FileJobs.Item> items){
-        if(items==null||items.isEmpty())return Collections.emptyMap();
-        Set<Long> unique=new LinkedHashSet<>();
-        for(FileJobs.Item item:items)if(item.media>0)unique.add(item.media);
-        if(unique.isEmpty())return Collections.emptyMap();
-        AppDatabase db=AppDatabase.get(this);
-        Map<Long,Models.MediaItem> found=new HashMap<>(unique.size()*2);
-        List<Long> idList=new ArrayList<>(unique);
-        for(int offset=0;offset<idList.size();offset+=BulkMetadataEdit.PAGE){
-            List<Long> chunk=idList.subList(offset,Math.min(offset+BulkMetadataEdit.PAGE,idList.size()));
-            String[] args=new String[chunk.size()];
-            for(int i=0;i<chunk.size();i++)args[i]=Long.toString(chunk.get(i));
-            for(Models.MediaItem m:db.rawMedia(
-                    "SELECT * FROM media WHERE deleted=0 AND offline=0 AND id IN("+BulkMetadataEdit.marks(chunk.size())+")",
-                    args,false)){
-                if(mediaFileExists(m))found.put(m.id,m);
-            }
-        }
-        return found;
-    }
-
-    private boolean mediaFileExists(Models.MediaItem item){
-        if(item==null||item.offline)return false;
-        if(item.path!=null&&!item.path.isEmpty())return new java.io.File(item.path).isFile();
-        if(item.uri==null||item.uri.isEmpty())return false;
-        try(android.content.res.AssetFileDescriptor afd=getContentResolver().openAssetFileDescriptor(android.net.Uri.parse(item.uri),"r")){
-            return afd!=null;
-        }catch(Exception unavailable){
-            return false;
-        }
-    }
-
     private void openTaskMedia(List<Long> viewableIds,long selectedId){
-        if(viewableIds.isEmpty())return;
-        int index=viewableIds.indexOf(selectedId);
-        if(index<0)index=0;
-        String token=SelectionStore.save(this,viewableIds);
-        startActivity(new Intent(this,ViewerActivity.class)
-                .putExtra("selection",token)
-                .putExtra("selectedId",selectedId)
-                .putExtra("index",index));
+        int token=generation;
+        var stamp=history;
+        if(stamp==null||!stamp.current(this))return;
+        TaskUi.loadRead(this,"核对媒体",()->{
+            var allowed=FileTaskMedia.visible(AppDatabase.get(this),viewableIds);
+            List<Long> result=new ArrayList<>();
+            for(long id:viewableIds)if(allowed.containsKey(id))result.add(id);
+            return result;
+        },ids->{
+            if(!resumed||token!=generation||!stamp.current(this))return;
+            int index=ids.indexOf(selectedId);
+            if(index<0){clearHistory();render();return;}
+            startActivity(new Intent(this,ViewerActivity.class)
+                    .putExtra("ids",ids.stream().mapToLong(Long::longValue).toArray())
+                    .putExtra(FileTaskMedia.EPOCH,stamp.epoch()).putExtra(FileTaskMedia.VISIBILITY,stamp.visibility())
+                    .putExtra("fileHistoryHidden",stamp.hidden()).putExtra("selectedId",selectedId).putExtra("index",index));
+        });
     }
 
     void display(List<FileJobs.Summary> tasks,FileJobs.Summary task,List<FileJobs.Item> details,
@@ -239,24 +248,22 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         body.addView(statusNote);
 
         String id=task.id;
-        if(task.postResult!=null){
-            body.addView(SettingsUi.note(this,task.postResult));
-            if(task.postPending&&!running&&"COMPLETE".equals(task.status))
+        if(task.postResult!=null||task.retryStack()){
+            body.addView(SettingsUi.note(this,task.postResult==null?"文件已移动，堆叠待重试":task.postResult));
+            if(task.retryStack()&&!running)
                 row("重试堆叠","使用目标目录内已移动的图片",()->TaskUi.notice(this,"汇聚堆叠",progress->{
-                    FileJobs jobs=FileJobs.get(this);
-                    jobs.finishConverge(id);
-                    return jobs.convergeResult(id);
+                    return FileJobs.get(this).retryStack(id);
                 },this::render));
         }
         boolean unfinishedTask=!"COMPLETE".equals(task.status)&&!"LIBRARY_CHANGED".equals(task.status);
         boolean supportsBatchConflict=!running&&!vaultMove&&"PARTIAL".equals(task.status)
-                &&task.failed>0&&TransferConflictResolver.supportsConflictBatch(task.operation);
+                &&task.conflicts()>0&&TransferConflictResolver.supportsConflictBatch(task.operation);
 
         // The extra row is a pagination sentinel, never a selectable task item.
         List<FileJobs.Item> pageItems=details.subList(0,Math.min(DETAIL_PAGE_SIZE,details.size()));
         if(supportsBatchConflict){
             Set<String> validFailed=new HashSet<>();
-            for(FileJobs.Item item:pageItems)if("FAILED".equals(item.status))validFailed.add(item.id);
+            for(FileJobs.Item item:pageItems)if(!item.redacted&&TransferConflictResolver.isConflictItem(item))validFailed.add(item.id);
             selectedItemIds.retainAll(validFailed);
         }else{
             selectedItemIds.clear();
@@ -275,10 +282,10 @@ public final class FileJobsActivity extends BaseGalleryActivity {
                 });
                 render();
             });
-        }else if(unfinishedTask&&!(supportsBatchConflict&&allRemainingConflicts)){
+        }else if(unfinishedTask&&!task.retryStack()&&!(supportsBatchConflict&&allRemainingConflicts)){
             row("继续未完成项目",vaultMove?"解锁原保险箱后继续移入":"保留已完成的结果，按任务中的名称重试其余文件",()->{
                 if(vaultMove)startActivity(new Intent(this,VaultActivity.class).putExtra(VaultMoveJobs.EXTRA,id));
-                else FileWorkUi.restart(this,id,false);
+                else {FileWorkUi.restart(this,id,false);watchRestart();}
                 render();
             });
         }
@@ -293,7 +300,8 @@ public final class FileJobsActivity extends BaseGalleryActivity {
 
         body.addView(SettingsUi.section(this,"文件项目 · 第 "+(page+1)+" 页"));
         if(details.isEmpty()){
-            String emptyHint="failed".equals(itemFilter)?"没有冲突或未完成的项目"
+            String emptyHint="failed".equals(itemFilter)?"没有冲突或执行失败的项目"
+                    :"pending".equals(itemFilter)?"没有待处理项目"
                     :"skipped".equals(itemFilter)?"没有已跳过的项目"
                     :"done".equals(itemFilter)?"没有已完成的项目":"没有文件项目";
             body.addView(SettingsUi.note(this,emptyHint));
@@ -318,7 +326,8 @@ public final class FileJobsActivity extends BaseGalleryActivity {
 
     private static int detailPages(FileJobs.Summary task,String filter){
         int count=switch(filter){
-            case "failed" -> task.total-task.done-task.skipped;
+            case "failed" -> task.failed;
+            case "pending" -> task.pending();
             case "skipped" -> task.skipped;
             case "done" -> task.done;
             default -> task.total;
@@ -331,7 +340,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         int checkedCount=selectedItemIds.size();
         String scopeText=checkedCount>0
                 ?"已勾选 "+checkedCount+" 项"
-                :"作用于全部 "+task.failed+" 个冲突/失败项";
+                :"作用于全部 "+task.conflicts()+" 个重名冲突";
 
         LinearLayout header=new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -343,7 +352,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         header.addView(scope,new LinearLayout.LayoutParams(0,-2,1));
 
         TextView toggle=new TextView(this);
-        toggle.setText(checkedCount>0?"取消勾选":"全选当前失败项");
+        toggle.setText(checkedCount>0?"取消勾选":"全选本页冲突");
         toggle.setTextSize(12);
         toggle.setTypeface(null,Typeface.BOLD);
         toggle.setTextColor(getColor(R.color.dialog_action));
@@ -354,7 +363,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
                 selectedItemIds.clear();
             }else{
                 for(FileJobs.Item item:visibleDetails){
-                    if("FAILED".equals(item.status))selectedItemIds.add(item.id);
+                    if(!item.redacted&&TransferConflictResolver.isConflictItem(item))selectedItemIds.add(item.id);
                 }
             }
             rendered="";
@@ -371,10 +380,11 @@ public final class FileJobsActivity extends BaseGalleryActivity {
 
         TextView btnNumber=SettingsUi.actionPill(this,"编号重试",getColor(R.color.dialog_action),true,()->
                 Ui.confirm(this,"批量重名编号并重试",
-                        (checkedCount>0?"将对已勾选的 "+checkedCount+" 项":"将对全部未完成项")
+                        (checkedCount>0?"将对已勾选的 "+checkedCount+" 项":"将对全部重名冲突项")
                                 +"执行重名自动编号重试（支持复制、移动与回收站恢复）。媒体与 XMP 同步编号，目标已有文件保留。",
                         ()->{
                             FileWorkUi.restart(this,id,true,scopeIds);
+                            watchRestart();
                             selectedItemIds.clear();
                             rendered="";
                             render();
@@ -384,7 +394,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
 
         TextView btnSkip=SettingsUi.actionPill(this,"跳过并结束",SettingsUi.skippedColor(this),false,()->
                 Ui.confirm(this,"批量跳过冲突并结束",
-                        "确定跳过"+(checkedCount>0?"已勾选的 "+checkedCount+" 个失败项":"全部冲突/失败项")+"？源文件和目标文件均不改动，无剩余失败项时任务直接完成。",
+                        "确定跳过"+(checkedCount>0?"已勾选的 "+checkedCount+" 个重名冲突":"全部重名冲突项")+"？源文件和目标文件均不改动，无剩余失败项时任务直接完成。",
                         ()->TaskUi.notice(this,"跳过冲突",p->{
                             TransferConflictResolver.Outcome out=TransferConflictResolver.skipConflicts(this,id,scopeIds);
                             String result=FileJobs.get(this).convergeResult(id);
@@ -422,6 +432,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
                                         StringBuilder res=new StringBuilder("覆盖成功 ").append(out.resolved).append(" 项");
                                         if(out.skipped>0)res.append("，跳过 ").append(out.skipped).append(" 项");
                                         if(out.failed>0)res.append("，保留失败 ").append(out.failed).append(" 项");
+                                        if(out.recoveryRequired())return res+"\n"+TransferConflictResolver.RECOVERY;
                                         String result=FileJobs.get(this).convergeResult(id);
                                         return result==null?res.toString():result;
                                     },()->{
@@ -446,6 +457,8 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         row.setPadding(Ui.dp(this,12),Ui.dp(this,8),Ui.dp(this,12),Ui.dp(this,8));
         row.addView(filterChip("all","全部 ("+task.total+")",0,false));
         row.addView(filterChip("failed","冲突与失败 ("+task.failed+")",SettingsUi.dangerColor(this),task.failed>0));
+        if(task.pending()>0||"pending".equals(itemFilter))
+            row.addView(filterChip("pending","待处理 ("+task.pending()+")",0,false));
         row.addView(filterChip("skipped","已跳过 ("+task.skipped+")",SettingsUi.skippedColor(this),task.skipped>0));
         row.addView(filterChip("done","已完成 ("+task.done+")",SettingsUi.doneColor(this),false));
         scroller.addView(row);
@@ -472,7 +485,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         boolean done="DONE".equals(item.status);
         boolean interrupted="RUNNING".equals(item.status)&&!running;
         boolean inProgress="RUNNING".equals(item.status)&&running;
-        boolean hasDetails=failed||interrupted;
+        boolean hasDetails=!item.redacted&&(failed||interrupted);
         boolean isConflict=TransferConflictResolver.isConflictItem(item);
 
         LinearLayout line=new LinearLayout(this);
@@ -486,7 +499,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
             line.addView(strip,new LinearLayout.LayoutParams(Ui.dp(this,4),LinearLayout.LayoutParams.MATCH_PARENT));
         }
 
-        if(selectable&&failed){
+        if(selectable&&isConflict&&!item.redacted){
             CheckBox check=new CheckBox(this);
             check.setChecked(selectedItemIds.contains(item.id));
             check.setOnCheckedChangeListener((button,isChecked)->{
@@ -504,7 +517,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         thumb.setTag(media!=null?media.id:null);
         thumb.setBackgroundColor(android.graphics.Color.BLACK);
         thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        thumb.setContentDescription(item.name);
+        thumb.setContentDescription(item.redacted?null:item.name);
         LinearLayout.LayoutParams thumbLp=new LinearLayout.LayoutParams(Ui.dp(this,44),Ui.dp(this,44));
         thumbLp.leftMargin=Ui.dp(this,selectable&&failed?4:(failed?12:16));
         thumbLp.topMargin=Ui.dp(this,6);
@@ -528,7 +541,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
             stateText="已跳过"+(item.error==null||item.error.isEmpty()?"":"："+item.error);
             stateColor=SettingsUi.skippedColor(this);
         }else if(failed){
-            stateText=(isConflict?"● 重名冲突：":"● 未完成：")+item.error;
+            stateText=item.redacted?"未完成":(isConflict?"● 重名冲突：":"● 执行失败：")+item.error;
             stateColor=SettingsUi.dangerColor(this);
         }else if(inProgress){
             stateText="正在处理";
@@ -744,13 +757,17 @@ public final class FileJobsActivity extends BaseGalleryActivity {
     }
 
     private void showItem(FileJobs.Summary task,FileJobs.Item item){
+        var stamp=history;
+        if(stamp==null||item.redacted||!stamp.current(this))return;
+        String requested=selected;
         TaskUi.load(this,"读取文件位置",()->FileJobs.get(this).sourceLocation(task,item),source->{
+            if(source==null||!resumed||!Objects.equals(requested,selected)||!stamp.current(this))return;
             String reason=item.error.isEmpty()?"上次处理已中断，文件状态待核对。":item.error;
             String target=FileJobs.targetLocation(item);
             String message="来源位置\n"+source
                     +(target==null?"":"\n\n目标位置\n"+target)
                     +"\n\n未完成原因\n"+reason+"\n\n处理建议\n"+itemAdvice(task,item);
-            AlertDialog dialog=new GalleryDialogBuilder(this).setTitle(item.name).setMessage(message)
+            AlertDialog dialog=itemDialog=new GalleryDialogBuilder(this).setTitle(item.name).setMessage(message)
                     .setPositiveButton("关闭",null).show();
             TextView detail=dialog.findViewById(android.R.id.message);
             if(detail!=null)detail.setTextIsSelectable(true);

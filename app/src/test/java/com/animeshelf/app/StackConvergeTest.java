@@ -499,7 +499,7 @@ public class StackConvergeTest {
         assertEquals(1,jobs.items(task).size());
         assertEquals(old.id,jobs.items(task).get(0).media);
         jobs.run(task,ignored->{});
-        assertEquals("COMPLETE",jobs.summary(task).status);
+        assertEquals(jobs.items(task).get(0).error+" / "+jobs.convergeResult(task),"COMPLETE",jobs.summary(task).status);
         assertEquals("已移入 1 张并组成 2 张版本堆叠",jobs.convergeResult(task));
         var moved=fixture.db.getMedia(old.id);
         assertTrue(moved.stackId>0);

@@ -90,12 +90,16 @@ final class AssistBatchPresenter {
         if (status != null) status.setText(message);
     }
 
+    void taskAction(){
+        AssistScanService.taskAction(activity,activity.currentSpec(),scanJob);
+    }
+
     void updateScanAction(boolean readFailed) {
         if (scan == null) return;
         boolean running = AssistScanService.running;
         boolean pending = !readFailed && activity.currentResult().indexed < activity.currentImages().size();
         scan.setVisibility(running || pending ? View.VISIBLE : View.GONE);
-        if (running) scan.setText("暂停识别");
+        if (running) scan.setText(AssistScanService.current(activity.currentSpec(),scanJob)?"暂停识别":"查看运行任务");
         else if (pending) {
             scan.setText(scanJob != null && activity.currentSpec().equals(scanJob.scope) && !"DONE".equals(scanJob.state)
                     ? "继续识别" : "识别这批图片");

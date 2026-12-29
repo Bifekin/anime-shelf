@@ -580,11 +580,12 @@ public class FileOperations {
         StorageAccess.Ref existingXmp=to.named(targetXmp);
         if(existingXmp!=null && (isolateConvergence || archive))
             throw new TargetConflict("目标已有 XMP，未覆盖："+targetXmp);
-        if(existingXmp==null && xmp!=null && !legacy && to.sharesCanonicalXmp(name))
-            throw new TargetConflict("同名媒体尚无可核对的共享 XMP，请使用编号重试");
+        boolean firstShared=existingXmp==null && xmp!=null && !legacy && to.sharesCanonicalXmp(name);
+        if(firstShared&&(isolateConvergence||archive))
+            throw new TargetConflict("目标已有同名媒体，请使用编号重试");
         if(existingXmp!=null && storage.hasPendingWrite(dest,targetXmp))
             throw new TargetConflict("目标 XMP 有未完成的恢复记录");
-        SharedTransfer shared=existingXmp==null?null:new SharedTransfer(this,m,destination,xmp,existingXmp,to,legacy);
+        SharedTransfer shared=existingXmp==null&&!firstShared?null:new SharedTransfer(this,m,destination,xmp,existingXmp,to,legacy);
         JSONObject payload=new JSONObject().put("oldUri",m.uri).put("oldPath",m.path).put("oldVolume",m.volume)
             .put("oldRelative",m.relativePath).put("oldName",m.name).put("oldParent",m.documentParent==null?"":m.documentParent)
             .put("newPath",destination.path)
@@ -623,10 +624,11 @@ public class FileOperations {
             }
             destination.uri=mediaUri(newImage);
             JSONObject imageProof=payload.getJSONObject("destImageProof");
-            if(shared!=null){
+            if(shared!=null&&!firstShared){
                 newXmp=shared.publish(this,dest,targetXmp,job,payload);
                 checkpoint.reached("XMP_CREATED",job);
             }else if(xmp!=null){
+                if(firstShared)shared.verify(db.getReadableDatabase());
                 newXmp=writeMember(xmp,dest,capabilityDir,targetXmp,"application/rdf+xml","Xmp",0,null,job,payload,p,move);
             }else checkpoint.reached("XMP_CREATED",job);
             checkpoint.reached("PAIR_VERIFIED",job);
@@ -645,7 +647,7 @@ public class FileOperations {
                 checkFileState(newXmp,payload.getJSONObject("sharedDestXmpProof"));
             }
             if(shared!=null){
-                compareProof(payload.getJSONObject("sharedDestXmpProof"),proof(newXmp));
+                compareProof(payload.getJSONObject(firstShared?"destXmpProof":"sharedDestXmpProof"),proof(newXmp));
                 if(xmp!=null)compareProof(payload.getJSONObject("sourceXmpProof"),proof(xmp));
             }
             Models.MediaItem next=destination;

@@ -232,6 +232,21 @@ public class ImageSearchScopePickerTest {
         }
     }
 
+    @Test public void originalStackTaskScopeIsTemporaryAcrossRotationAndDoesNotReplaceSearch()throws Exception{
+        var task=ImageScope.stack(false,List.of("primary|Pictures/甲"));
+        var usual=ImageScope.stack(true,List.of("primary|Pictures/甲"));
+        ImageScope.saveSearch(db,new LibraryQuery());
+        ImageScope.saveStack(db,usual);
+        Intent intent=new Intent(RuntimeEnvironment.getApplication(),ImageSearchActivity.class)
+                .putExtra("fromIndexTask",true).putExtra("imageSearchScope",task.json());
+        try(var host=Robolectric.buildActivity(ImageSearchActivity.class,intent).setup()){
+            assertEquals(task.json(),assertScope(host.get(),"甲",Set.of(left,child)).json());
+            host.recreate();
+            assertEquals(task.json(),assertScope(host.get(),"甲",Set.of(left,child)).json());
+        }
+        assertEquals(3,index.coverage(ImageScope.loadSearch(db)).total());
+        assertEquals(usual.json(),ImageScope.loadStack(db).json());
+    }
     @Test public void taskRetryKeepsOriginalExclusionsAfterBothPreferencesChange() {
         String raw = ImageScope.stack(true, List.of("primary|Pictures/乙", "primary|DCIM/Camera")).json();
         var tasks = new ModelTasks(db);

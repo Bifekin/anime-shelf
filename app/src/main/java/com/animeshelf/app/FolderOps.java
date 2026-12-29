@@ -18,11 +18,8 @@ final class FolderOps {
     int split=key.indexOf('|');
     if(split<1)throw new IllegalArgumentException("文件夹位置无效");
     String volume=key.substring(0,split),path=key.substring(split+1);
-    sql.execSQL("INSERT OR REPLACE INTO folder_rules(volume,path,mode) VALUES(?,?,"
-            +"CASE WHEN EXISTS(SELECT 1 FROM folder_rules WHERE volume=? AND path=? AND mode='exclude') "
-            +"THEN 'exclude' ELSE ? END)",new Object[]{volume,path,volume,path,nested?"exclude":"exclude_direct"});
+    FolderRules.put(c,sql,volume,path,nested?"exclude":"exclude_direct");
    }
-   FolderRules.refresh(c,sql,null);
    sql.setTransactionSuccessful();
   }finally{sql.endTransaction();}
  }
@@ -105,7 +102,9 @@ final class FolderOps {
  rewrite(db,"folder_covers","folder",oldKey,newKey,false);rewrite(db,"library_settings","key","folderPin:"+oldKey,"folderPin:"+newKey,false);CategoryOrderEditor.renameFolder(db,oldKey,newKey);
  ImageScopeArchive.rename(db,oldKey,newKey);
  try(Cursor q=db.rawQuery("SELECT id,path FROM folder_rules WHERE volume=? COLLATE NOCASE",new String[]{volume})){while(q.moveToNext())db.execSQL("UPDATE folder_rules SET path=? WHERE id=?",new Object[]{prefix(q.getString(1),oldRel,newRel),q.getLong(0)});}
- for(String[] col:new String[][]{{"bookmarks","spec"},{"custom_media_order","scope"},{"albums","rule_json"},{"file_journal","payload"}})rewriteJson(db,col[0],col[1],oldKey,newKey,oldRel,newRel,oldPath,newPath);
+ var fields=new FolderRenameFields(oldKey,newKey,oldPath,newPath);
+ fields.migrateRecognition(db);
+ for(String[] col:new String[][]{{"bookmarks","spec"},{"custom_media_order","scope"},{"albums","rule_json"},{"file_journal","payload"}})fields.update(db,col[0],col[1]);
  for(String col:new String[]{"source","destination"})rewrite(db,"file_journal",col,"file:"+oldPath,"file:"+newPath,false);
  rewrite(db,"sidecar_receipts","target","file:"+oldPath,"file:"+newPath,false);
  try(Cursor q=db.rawQuery("SELECT rowid,folder FROM metadata_save_items WHERE volume=? COLLATE NOCASE AND (folder=? OR instr(folder,?)=1)",new String[]{volume,oldRel,oldRel+"/"})){
@@ -117,6 +116,5 @@ final class FolderOps {
  }
  db.delete("library_settings","key='folderRename'",null);db.setTransactionSuccessful();}finally{db.endTransaction();}SidecarManager.locationGeneration++;}}
  static void rewrite(SQLiteDatabase db,String table,String col,String old,String next,boolean unused){try(Cursor q=db.rawQuery("SELECT rowid,"+col+" FROM "+table,null)){while(q.moveToNext()){String before=q.getString(1),after=prefix(before,old,next);if(before!=null&&before.startsWith("file:")&&old.startsWith("file:")){String raw=Uri.parse(before).getPath(),mapped=prefix(raw,old.substring(5),next.substring(5));if(!Objects.equals(raw,mapped)){after=new File(mapped).toURI().toASCIIString();}else{String oldUri=new File(old.substring(5)).toURI().toASCIIString();String nextUri=new File(next.substring(5)).toURI().toASCIIString();String oldBase=oldUri.endsWith("/")?oldUri.substring(0,oldUri.length()-1):oldUri;String nextBase=nextUri.endsWith("/")?nextUri.substring(0,nextUri.length()-1):nextUri;after=prefix(before,oldBase,nextBase);}}if(!Objects.equals(before,after)){ContentValues v=new ContentValues();v.put(col,after);db.update(table,v,"rowid=?",new String[]{q.getString(0)});}}}}
- static void rewriteJson(SQLiteDatabase db,String table,String col,String... map)throws Exception{try(Cursor q=db.rawQuery("SELECT rowid,"+col+" FROM "+table+" WHERE "+col+" IS NOT NULL",null)){while(q.moveToNext()){String before=q.getString(1);Object data;try{data=new JSONTokener(before).nextValue();}catch(JSONException malformed){continue;}String after=transform(data,map,false).toString();if(!before.equals(after)){ContentValues v=new ContentValues();v.put(col,after);db.update(table,v,"rowid=?",new String[]{q.getString(0)});}}}}
- static Object transform(Object value,String[] map,boolean path)throws Exception{if(value instanceof JSONObject){JSONObject o=(JSONObject)value;String field=o.optString("field");List<String> keys=new ArrayList<>();Iterator<String> it=o.keys();while(it.hasNext())keys.add(it.next());for(String key:keys){boolean use=path||Arrays.asList("folder","paths","path","relative_path","oldRelative","oldPath","oldUri","oldParent","sourceImage","sourceXmp","destImage","destXmp","directory").contains(key)||"value".equals(key)&&Arrays.asList("folder","nestedFolder","path","fullPath","queryScope").contains(field);o.put(key,transform(o.get(key),map,use));}return o;}if(value instanceof JSONArray){JSONArray a=(JSONArray)value;for(int n=0;n<a.length();n++)a.put(n,transform(a.get(n),map,path));return a;}if(value instanceof String){String s=(String)value;if(s.startsWith("{")||s.startsWith("["))try{return transform(new JSONTokener(s).nextValue(),map,path).toString();}catch(JSONException ignored){}if(path){if(s.startsWith("content:")&&s.contains("/document/")){try{String doc=android.provider.DocumentsContract.getDocumentId(Uri.parse(s));String key=doc.replaceFirst(":","|");String mapped=prefix(key,map[0],map[1]);if(!mapped.equals(key))return new File(SmartValues.folderLabel(mapped)).toURI().toASCIIString();}catch(IllegalArgumentException ignored){}}if(s.startsWith("file:")){String before=Uri.parse(s).getPath(),after=prefix(before,map[4],map[5]);if(!Objects.equals(before,after))return new File(after).toURI().toASCIIString();}s=prefix(s,map[0],map[1]);s=prefix(s,map[4],map[5]);s=prefix(s,"file:"+map[4],"file:"+map[5]);s=prefix(s,map[2],map[3]);}return s;}return value;}
+
 }

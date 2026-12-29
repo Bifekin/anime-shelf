@@ -60,7 +60,7 @@ public final class HiddenRecovery {
                 try {
                     File root = HiddenStorage.root(entry.volume());
                     HiddenEngine.Prepared row = new HiddenEngine.Prepared(media, entry, root);
-                    engine.commit(sql, List.of(HiddenEngine.reconcile(row, entry.imageKey(), false)));
+                    engine.commit(sql, List.of(engine.reconcile(row, entry.imageKey(), false)));
                 } catch (Exception unresolved) {
                     Log.w("AnimeShelf", "Hidden media pair still pending for id " + id);
                 }

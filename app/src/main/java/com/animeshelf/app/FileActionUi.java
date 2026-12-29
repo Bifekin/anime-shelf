@@ -76,13 +76,27 @@ public final class FileActionUi extends Fragment {
     static void submit(Activity a,List<Long> selection,String action,StorageAccess.Ref dir){
         if("directory".equals(action)){Ui.input(a,"新建文件夹","文件夹名","",name->TaskUi.notice(a,"新建文件夹",p->{new FileOperations(a).directory(dir,name);return "新建文件夹成功";},null));return;}
         List<Long> ids=selection instanceof ShuffleGrant?selection:new ArrayList<>(selection);boolean move="move".equals(action);Context app=a.getApplicationContext();
-        Runnable submit=()->FileWorkUi.submit(a,move?"移动":"复制",()->{
-            ShuffleGrant.require(app,ids);
-            return FileJobs.get(app).create(move?"MOVE":"COPY",ids,dir);
-        },
-                ()->BaseGalleryActivity.clearSubmittedSelection(a,ids));
-        if(!move&&!(ids instanceof ShuffleGrant)&&ids.stream().anyMatch(id->{Models.MediaItem m=AppDatabase.get(a).getMedia(id);return m!=null&&m.hidden;}))
-            Ui.confirm(a,"复制隐藏图片","新副本对外可见，原图保持隐藏。",submit);
-        else submit.run();
+        var stamp=FileTaskMedia.stamp(app);
+        if(move||ids instanceof ShuffleGrant){
+            enqueue(a,ids,dir,move,stamp,Set.of());
+            return;
+        }
+        TaskUi.load(a,"复制",()->FileTaskMedia.hidden(AppDatabase.get(app),ids),hidden->{
+            if(!stamp.current(app)){Ui.toast(a,"图库状态已变化，请重新选择");return;}
+            Runnable confirmed=()->enqueue(a,ids,dir,false,stamp,hidden);
+            if(hidden.isEmpty())confirmed.run();
+            else Ui.confirm(a,"复制隐藏图片","新副本对外可见，原图保持隐藏。",confirmed);
+        });
+    }
+    private static void enqueue(Activity a,List<Long> ids,StorageAccess.Ref dir,boolean move,
+                                FileTaskMedia.Stamp stamp,Set<Long> hidden){
+        Context app=a.getApplicationContext();
+        FileWorkUi.submit(a,move?"移动":"复制",()->{
+            synchronized(SidecarManager.LOCK){
+                if(!stamp.current(app))throw new java.io.IOException("图库状态已变化，请重新选择");
+                ShuffleGrant.require(app,ids);
+                return move?FileJobs.get(app).create("MOVE",ids,dir):FileJobs.get(app).createCopy(ids,dir,hidden);
+            }
+        },()->BaseGalleryActivity.clearSubmittedSelection(a,ids));
     }
 }

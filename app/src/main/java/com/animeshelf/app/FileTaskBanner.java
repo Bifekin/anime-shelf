@@ -68,6 +68,7 @@ public final class FileTaskBanner {
         if (activity == null || container == null || activity.isFinishing() || activity.isDestroyed()) return;
         TaskUi.worker.execute(() -> {
             if (activity.isFinishing() || activity.isDestroyed()) return;
+            var stamp=FileTaskMedia.stamp(activity);
             FileJobs.BannerState state;
             try {
                 state = FileJobs.get(activity).queryBannerState();
@@ -77,6 +78,7 @@ public final class FileTaskBanner {
             FileJobs.BannerState snapshot = state;
             activity.runOnUiThread(() -> {
                 if (activity.isFinishing() || activity.isDestroyed()) return;
+                if(!stamp.current(activity)){refresh(activity,container,insertIndex);return;}
                 renderState(activity, container, insertIndex, snapshot,
                         () -> refresh(activity, container, insertIndex));
             });

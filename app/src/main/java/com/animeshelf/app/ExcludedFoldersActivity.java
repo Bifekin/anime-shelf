@@ -51,7 +51,7 @@ public final class ExcludedFoldersActivity extends BaseGalleryActivity {
         check.setChecked(FolderRules.excludeDot(this,key));
         check.setOnCheckedChangeListener((button,value)->{
             FolderRules.settings(this).edit().putBoolean(key,value).apply();
-            update(()->{},!value);
+            update(()->FolderRules.refresh(this,db.getWritableDatabase(),null),!value);
         });
         return check;
     }
@@ -99,7 +99,7 @@ public final class ExcludedFoldersActivity extends BaseGalleryActivity {
         row.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
         ImageButton more=ToolbarIcons.button(this,"more","管理 "+name,()->{});
         more.setOnClickListener(v->ToolbarChoices.choose(this,more,new String[]{"删除"},-1,Gravity.END,null,
-                n->update(()->db.getWritableDatabase().delete("folder_rules","id=?",new String[]{Long.toString(id)}),false)));
+                n->update(()->FolderRules.remove(this,db.getWritableDatabase(),id),false)));
         row.addView(more);
         rules.addView(row);
         SettingsUi.divider(rules);
@@ -124,8 +124,8 @@ public final class ExcludedFoldersActivity extends BaseGalleryActivity {
         try{
             ScanFolder folder=selectedFolder(data.getData());
             String mode=request==PICK_EXCLUDED?"exclude":"include";
-            update(()->db.getWritableDatabase().execSQL("INSERT OR REPLACE INTO folder_rules(volume,path,mode) VALUES(?,?,?)",
-                    new Object[]{folder.volume,folder.path.isEmpty()?"":FolderUtils.normalize(folder.path),mode}),false);
+            update(()->FolderRules.put(this,db.getWritableDatabase(),folder.volume,
+                    folder.path.isEmpty()?"":FolderUtils.normalize(folder.path),mode),false);
         }catch(IllegalArgumentException error){Ui.toast(this,error.getMessage());}
     }
 
@@ -136,7 +136,7 @@ public final class ExcludedFoldersActivity extends BaseGalleryActivity {
                 sql.beginTransaction();
                 try{
                     edit.run();
-                    FolderRules.refresh(this,sql,null);
+
                     sql.setTransactionSuccessful();
                 }finally{sql.endTransaction();}
             }

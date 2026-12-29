@@ -137,6 +137,23 @@ public final class ImageSearchService extends Service {
                 .setOnlyAlertOnce(true).setOngoing(ongoing).setAutoCancel(!ongoing).build();
     }
 
+    /** Page queries are ordered, but producers need not finish in that order. */
+    static long completedPage(long after,long last,int size,int consumed,List<Future<?>> workers,
+                              BooleanSupplier stop)throws IOException,InterruptedException{
+        if(stop.getAsBoolean())throw new InterruptedException();
+        for(Future<?> worker:workers){
+            try{worker.get();}
+            catch(java.util.concurrent.ExecutionException|java.util.concurrent.CancellationException error){
+                if(stop.getAsBoolean())throw new InterruptedException();
+                throw new IOException("图像预处理异常，已保留完成的索引，请重试",error);
+            }
+        }
+        if(stop.getAsBoolean())throw new InterruptedException();
+        if(consumed!=size||size<=0||last<=after)
+            throw new IOException("图像索引未能推进，已保留完成的索引，请重试");
+        return last;
+    }
+
     private void scan(int id,String token,String scope,ImageSearchModel.Kind setup,Uri imported) {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
         ImageSearchEngine engine=new ImageSearchEngine(this);
@@ -231,7 +248,7 @@ public final class ImageSearchService extends Service {
                                 try {
                                     while (!prepStop.getAsBoolean()) {
                                         if (queue.offer(prepared,100,TimeUnit.MILLISECONDS)) {
-                                            prepared=null;
+                                            if(!pageAbort.get()||!queue.remove(prepared))prepared=null;
                                             break;
                                         }
                                     }
@@ -247,7 +264,7 @@ public final class ImageSearchService extends Service {
                     int consumed=0;
                     try {
                         while (consumed<pageSize && !stop.getAsBoolean()) {
-                            if (!ModelTasks.waitForIdle(this,stop)) break;
+                            if (!ModelTasks.waitForIdle(this,stop)) throw new InterruptedException();
                             ImageSearchEngine.PreparedImage prepared=queue.poll(100,TimeUnit.MILLISECONDS);
                             if (prepared==null) {
                                 boolean allDone=true;
@@ -258,7 +275,7 @@ public final class ImageSearchService extends Service {
                                 continue;
                             }
                             consumed++;
-                            after=Math.max(after,prepared.item.id);
+                            // Advance the SQL cursor only after all assigned slots are accounted for.
                             try {
                                 ImageSearchEngine.PendingSave save=engine.finishPrepared(prepared,model,stop);
                                 pendingSaves.add(save);
@@ -310,6 +327,7 @@ public final class ImageSearchService extends Service {
                                 ScanWakeLock.sleepInterruptible(ScanWakeLock.thermalCooldownMs(this),stop);
                             }
                         }
+                        after=completedPage(after,items.get(pageSize-1).id,pageSize,consumed,producers,stop);
                     } finally {
                         pageAbort.set(true);
                         for (Future<?> f:producers) f.cancel(true);
@@ -317,23 +335,14 @@ public final class ImageSearchService extends Service {
                         for (ImageSearchEngine.PreparedImage leftover;(leftover=queue.poll())!=null;) {
                             leftover.recycle();
                         }
-                        for (Future<?> f:producers) {
-                            try { f.get(2,TimeUnit.SECONDS); }
-                            catch (Exception ignored) {}
+                        if (!pendingSaves.isEmpty()&&!stop.getAsBoolean()) {
+                            int[] counts=engine.saveBatch(pendingSaves,token,stop);
+                            done+=counts[0];
+                            readyCount=Math.min(total,readyCount+counts[0]);
+                            if (counts[1]>0 && !stop.getAsBoolean()) failed+=counts[1];
+                            batchesSinceCalibrate++;
                         }
-                        for (ImageSearchEngine.PreparedImage leftover;(leftover=queue.poll())!=null;) {
-                            leftover.recycle();
-                        }
-                        if (!pendingSaves.isEmpty()) {
-                            try {
-                                int[] counts=engine.saveBatch(pendingSaves,token,()->false);
-                                done+=counts[0];
-                                readyCount=Math.min(total,readyCount+counts[0]);
-                                if (counts[1]>0 && !stop.getAsBoolean()) failed+=counts[1];
-                                batchesSinceCalibrate++;
-                            } catch (Exception ignored) {}
-                            pendingSaves.clear();
-                        }
+                        pendingSaves.clear();
                     }
                 }
             }

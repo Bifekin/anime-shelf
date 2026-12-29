@@ -22,6 +22,10 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     private AssistEngine engine;
     private long tag;
     private long lastBatch;
+    private AutoTagStore.Scan scanJob;
+    private int[] lastCoverage;
+    private LibraryQuery counted;
+    private boolean recount;
     private volatile int generation;
     private int page,totalCandidates,exampleCount;
     private long exclusionAfter;
@@ -39,7 +43,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         @Override public void onReceive(Context c,Intent intent){
             if(ModelTasks.IMAGE_SEARCH.equals(intent.getStringExtra(ModelTasks.EXTRA_SOURCE)))return;
             scheduleTick();
-            refresh();
+            refresh(!AssistScanService.running);
         }
     };
 
@@ -54,7 +58,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         if(request!=null)try{
             org.json.JSONObject payload=new org.json.JSONObject(request);
             if(payload.getLong("tag")!=tag)throw new IllegalArgumentException();
-            scope=LibraryQuery.parse(payload.getString("query"));
+            scope=ImageScope.task(db,payload.getString("query"));
             scopeName=saved==null?scopeLabel():saved.getString("scopeName",scopeLabel());
         }catch(Exception invalid){Ui.toast(this,"原来的识别范围不可用");finish();return;}
         if(saved!=null){
@@ -204,7 +208,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
                 },done->{Ui.toast(this,"已关联，可查找已识别图片");find();}))));
     }
     private void scan(){
-        if(AssistScanService.running){AssistScanService.requestPause(this);return;}
+        if(AssistScanService.running){AssistScanService.taskAction(this,modelRequest(),scanJob);return;}
         String spec=modelRequest();
         if(!AssistModel.installed(this,engine)){
             AssistActivity.modelDialog(this,engine,()->AssistScanService.launch(this,spec,null,false),
@@ -227,29 +231,42 @@ public final class AutoTagActivity extends BaseGalleryActivity {
         if(!registered||!alive())return false;
         if(refreshQueued||requested!=scope){
             refreshQueued=false;
-            refresh();
+            refresh(false);
             return false;
         }
         return true;
     }
-    private void refresh(){
+    private void refresh(){refresh(true);}
+    private void refresh(boolean exact){
+        recount|=exact;
         if(!registered||!alive())return;
         if(refreshing){refreshQueued=true;return;}
         refreshing=true;
         LibraryQuery current=scope;
+        int[] previous=counted==current&&!recount?lastCoverage:null;
+        recount=false;
+        long previousBatch=lastBatch;
         worker.execute(()->{
             try{
-                long batch=store.lastBatch(tag);
+                long batch=previous==null?store.lastBatch(tag):previousBatch;
                 AssistStore assist=new AssistStore(db,engine);
-                int[] counts=assist.counts(current);
+                int[] counts=previous==null?assist.counts(current):previous;
                 AutoTagStore.Scan recognition=assist.scan(engine.request(AssistScanService.scope(current.json(),tag)));
                 runOnUiThread(()->{
                     if(!finishRefresh(current))return;
                     lastBatch=batch;
-                    String note=AssistScanService.running?" · "+(AssistScanService.pausing?"正在暂停":"正在识别"):
+                    counted=current;
+                    lastCoverage=counts;
+                    scanJob=recognition;
+                    boolean running=AssistScanService.running;
+                    boolean mine=AssistScanService.current(modelRequest(),recognition);
+                    String note=running?!mine?" · 正在识别其他图片":AssistScanService.pausing?" · 正在暂停":
+                            " · 本次已处理 "+recognition.done+" / "+recognition.total+" 张":
                             recognition!=null&&!recognition.message.isEmpty()?" · "+recognition.message:"";
-                    status.setText(scopeName+" · "+engine.shortTitle()+" 已识别 "+counts[1]+" / "+counts[0]+" 张"+note);
-                    scan.setText(AssistScanService.running?"暂停识别":recognition!=null&&ModelTasks.unfinished(recognition.state)?"继续识别":"识别图片");
+                    status.setText(scopeName+" · "+engine.shortTitle()+(running?" 上次核对已识别 ":" 已识别 ")
+                            +counts[1]+" / "+counts[0]+" 张"+note);
+                    scan.setText(running?mine?"暂停识别":"查看运行任务":
+                            recognition!=null&&ModelTasks.unfinished(recognition.state)?"继续识别":"识别图片");
                     render();
                 });
             }catch(Exception e){runOnUiThread(()->{if(finishRefresh(current))status.setText(SidecarManager.message(e));});}
@@ -398,7 +415,7 @@ public final class AutoTagActivity extends BaseGalleryActivity {
     }
     private final Runnable tick=()->{
         if(!registered||!AssistScanService.running)return;
-        if(!refreshing)refresh();
+        if(!refreshing)refresh(false);
         scheduleTick();
     };
     @Override protected void onStop(){

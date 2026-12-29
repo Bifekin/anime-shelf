@@ -20,11 +20,11 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
     private LinearLayout body;
     private ScrollView scroll;
     private ImageButton moreMenu;
-    private boolean resumed,loading,unfinished;
+    private boolean resumed,loading,unfinished,dirty;
     private int generation,page;
     private long selected,importTask;
     private String stamp="";
-    private final Runnable poll=new Runnable(){@Override public void run(){load();if(resumed)handler.postDelayed(this,1200);}};
+    private final Runnable poll=this::load;
     private final BroadcastReceiver changes=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){load();}};
     @Override protected void onCreate(Bundle saved){
         Ui.prepare(this);super.onCreate(saved);store=new ModelTasks(AppDatabase.get(this));
@@ -45,7 +45,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
     @Override protected void onResume(){
         super.onResume();resumed=true;IntentFilter f=new IntentFilter(getPackageName()+ModelTasks.CHANGED);
         if(Build.VERSION.SDK_INT>=33)registerReceiver(changes,f,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(changes,f);
-        load();handler.postDelayed(poll,1200);
+        load();
     }
     @Override protected void onPause(){resumed=false;generation++;loading=false;handler.removeCallbacks(poll);unregisterReceiver(changes);super.onPause();}
     @Override protected void onSaveInstanceState(Bundle out){out.putLong("task",selected);out.putInt("page",page);out.putBoolean("unfinished",unfinished);out.putLong("import",importTask);super.onSaveInstanceState(out);}
@@ -86,7 +86,10 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
         return e.live||"ERROR".equals(e.task.state)||"PARTIAL".equals(e.task.state);
     }
     private void load(){
-        if(!resumed||loading)return;loading=true;int token=++generation,requestedPage=page;long id=selected;boolean filter=unfinished;
+        if(!resumed)return;
+        if(loading){dirty=true;return;}
+        handler.removeCallbacks(poll);
+        dirty=false;loading=true;int token=++generation,requestedPage=page;long id=selected;boolean filter=unfinished;
         TaskUi.worker.execute(()->{
             try{
                 List<Entry> rows=new ArrayList<>();
@@ -94,7 +97,8 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
                 AutoTagStore.Scan t=id==0?null:store.get(id);Entry detail=t==null?null:entry(t);int count=store.count();
                 runOnUiThread(()->{
                     if(token!=generation||!resumed)return;loading=false;
-                    if(id!=selected||requestedPage!=page||filter!=unfinished){load();return;}
+                    if(dirty||id!=selected||requestedPage!=page||filter!=unfinished){load();return;}
+                    if(AssistScanService.running||ImageSearchService.running())handler.postDelayed(poll,1200);
                     if(id!=0&&detail==null){go(0,0);return;}
                     if(id==0&&rows.isEmpty()&&page>0){go(0,page-1);return;}
                     display(rows,detail,count);
@@ -215,7 +219,16 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
     }
     private void open(AutoTagStore.Scan task){
         try{
-            if(imageSearch(task)){startActivity(new Intent(this,ImageSearchActivity.class));return;}
+            if(imageSearch(task)){
+                TaskUi.loadRead(this,"核对任务范围",()->{
+                    AutoTagStore.Scan latest=store.get(task.id);
+                    if(latest==null||!imageSearch(latest)||!latest.scope.equals(task.scope))
+                        throw new IllegalStateException("任务范围已变化，请刷新后重试");
+                    return ImageScope.task(store.library,latest.scope);
+                },scope->startActivity(new Intent(this,ImageSearchActivity.class)
+                        .putExtra("imageSearchScope",scope.json()).putExtra("fromIndexTask",true)));
+                return;
+            }
             String key=selection(task);
             if(key!=null){startActivity(new Intent(this,AssistActivity.class).putExtra("selection",key).putExtra("taskModel",task.scope).putExtra("autoStarted",true));return;}
             String request=AssistEngine.payload(task.scope);

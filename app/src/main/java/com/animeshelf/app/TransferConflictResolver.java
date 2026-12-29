@@ -19,7 +19,9 @@ import java.util.Objects;
 final class TransferConflictResolver {
     private TransferConflictResolver() {}
 
+    static final String RECOVERY="新文件提交失败，原目标未能自动恢复。请在回收站核对并恢复原目标，若未找到请在文件任务中核对中断操作。";
     static final class Outcome {
+        boolean recoveryRequired(){return notes.stream().anyMatch(note->note.endsWith(RECOVERY));}
         final int resolved;
         final int skipped;
         final int failed;
@@ -210,7 +212,7 @@ final class TransferConflictResolver {
                             String msg = "重名冲突：目标为 SAF 目录，不支持安全覆盖，请改用编号或跳过";
                             jobs.itemState(item.id, "FAILED", msg);
                             failed++;
-                            notes.add(item.name + "：" + msg);
+                            notes.add(msg);
                             continue;
                         }
 
@@ -249,6 +251,7 @@ final class TransferConflictResolver {
                                 files.restore(db.getMedia(existingTarget.id), progress);
                             } catch (Exception restoreError) {
                                 commitError.addSuppressed(restoreError);
+                                throw new IOException(RECOVERY,commitError);
                             }
                             throw commitError;
                         } finally {
@@ -260,10 +263,10 @@ final class TransferConflictResolver {
                     jobs.itemState(item.id, "SKIPPED", skipEx.getMessage() == null ? "已跳过" : skipEx.getMessage());
                     skipped++;
                 } catch (Exception itemError) {
-                    String msg = "重名冲突：" + SidecarManager.message(itemError);
+                    String msg = SidecarManager.message(itemError);
                     jobs.itemState(item.id, "FAILED", msg);
                     failed++;
-                    notes.add(item.name + "：" + msg);
+                    notes.add(msg);
                 }
             }
         } finally {

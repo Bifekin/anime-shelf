@@ -5,7 +5,7 @@ import android.database.sqlite.SQLiteDatabase;
 import java.util.*;
 import org.json.JSONObject;
 
-/** Prepared only for a destination with an existing sidecar. Never infer consent from a file stamp. */
+/** Guards pre-existing shared metadata and the first sidecar in an empty destination. Never infer consent from a file stamp. */
 final class SharedTransfer {
     private static final int MAX=16*1024*1024;
     private record Member(long id,String uri,String name,int rating,boolean favorite,String state,
@@ -19,7 +19,7 @@ final class SharedTransfer {
     final XmpMerger.MergedResult merged;
 
     private static FileOperations.TargetConflict conflict(){
-        return new FileOperations.TargetConflict("同名 XMP 的文件或标注无法安全合并，已保留原件。请核对或使用编号重试");
+        return new FileOperations.TargetConflict("目标共享 XMP 的文件或标注无法安全合并，已保留原件。请核对或使用编号重试");
     }
 
     private Map<Long,Member> snapshot(SQLiteDatabase sql){
@@ -48,6 +48,25 @@ final class SharedTransfer {
         members=snapshot(files.db.getReadableDatabase());
         Member incoming=members.get(sourceId);
         if(incoming==null||!source.uri.equals(incoming.uri))throw conflict();
+        if(target==null){
+            // A first sidecar may accompany the incoming file only when every other format
+            // is provably blank. Never rewrite a sibling's library record in this case.
+            Set<String> blanks=listing.sharedNames(dest.name);
+            var sidecars=new SidecarManager(files.context,files.db);
+            for(Member peer:members.values()){
+                if(peer.id==sourceId)continue;
+                if(peer.hidden!=0||peer.offline!=0||!blanks.remove(peer.name)||listing.named(peer.name+".xmp")!=null
+                        ||peer.rating!=0||peer.favorite||!peer.tags.isEmpty()||peer.hash!=null
+                        ||peer.state!=null&&!"SAVED".equals(peer.state)||sidecars.fileTaskPending(peer.id))
+                    throw conflict();
+            }
+            if(!blanks.isEmpty()||xmp==null)throw conflict();
+            sourceProof=files.proof(xmp);
+            originalProof=null;
+            original=output=null;
+            merged=null;
+            return;
+        }
         originalProof=files.proof(target);
         sourceProof=xmp==null?null:files.proof(xmp);
         original=files.storage.read(target,MAX);

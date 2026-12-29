@@ -88,6 +88,7 @@ public final class HiddenUi {
     private static String summary(boolean hide, HiddenRepository.Result result) {
         String text = (hide ? "已隐藏 " : "已恢复外部可见 ") + result.succeeded() + " 项";
         if (result.skipped() > 0) text += "，跳过 " + result.skipped() + " 项";
+        if (result.unstarted() > 0) text += "，未开始 " + result.unstarted() + " 项";
         if (!result.reason().isEmpty()) text += "。"+result.reason();
         return text;
     }

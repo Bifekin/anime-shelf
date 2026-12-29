@@ -177,6 +177,81 @@ public class FileConflictUxTest {
         assertNotNull(note.contentIntent);
     }
 
+    @Test public void pausedItemsAreNotFailuresAndOnlyNamingConflictsCanBeSkipped()throws Exception{
+        failedTask("pause",100);
+        var sql=jobs.getWritableDatabase();
+        sql.execSQL("UPDATE items SET status=CASE WHEN position<35 THEN 'DONE' ELSE 'PENDING' END,error=''");
+        jobs.state("pause","PAUSED");
+        assertEquals(0,jobs.itemsByFilter("pause","failed",0,200).size());
+        assertEquals(65,jobs.itemsByFilter("pause","pending",0,200).size());
+        failedTask("mixed",7);
+        jobs.itemState("mixed1","FAILED","没有读取权限");
+        jobs.itemState("mixed7","FAILED","空间不足");
+        assertEquals(5,TransferConflictResolver.skipConflicts(context,"mixed",null).skipped);
+        assertEquals(2,jobs.summary("mixed").failed);
+        assertEquals("PARTIAL",jobs.summary("mixed").status);
+    }
+
+    @Test public void hiddenHistoryHasNoPreviewPathNameOrDetailsAndCopyMustReconfirm()throws Exception{
+        var m=insertMedia(sourceDir,"src/","private.jpg",BYTES_A);
+        var dir=new StorageAccess.Ref(null,targetDir);
+        String key=jobs.create("COPY",List.of(m.id),dir);
+        var before=jobs.itemsByFilter(key,"all",0,1).get(0);
+        assertNotNull(before.preview);
+        db.getWritableDatabase().execSQL("UPDATE media SET hidden=1 WHERE id=?",new Object[]{m.id});
+        var page=jobs.itemsByFilter(key,"all",0,1).get(0);
+        assertTrue(page.redacted);
+        assertNull(page.preview);
+        assertNull(page.uri);
+        assertNull(page.sourcePath);
+        assertNull(page.sourceProof);
+        assertEquals("",page.error);
+        assertFalse(page.name.contains("private"));
+        assertFalse(FileTaskMedia.visible(db,m.id));
+        assertEquals(java.util.Set.of(m.id),FileTaskMedia.hidden(db,List.of(m.id)));
+        assertThrows(java.io.IOException.class,()->jobs.createCopy(List.of(m.id),dir,java.util.Set.of()));
+        assertEquals(1,jobs.countLogs(false));
+    }
+    @Test public void retryUsesOnlyTheSelectedAttempts(){
+        failedTask("two",500);
+        List<String> log=new java.util.ArrayList<>();
+        try{jobs.runQueued("two",log::add,false,java.util.Set.of("two498","two500"));}
+        catch(Exception e){throw new AssertionError(e);}
+        assertEquals(List.of("1 / 2","2 / 2"),log);
+        assertEquals(500,jobs.summary("two").failed);
+    }
+    @Test public void numberedRetryOfMixedFailuresLeavesUnrelatedFailuresAndPendingUntouched()throws Exception{
+        failedTask("mixed",4);
+        jobs.itemState("mixed2","FAILED","没有读取权限");
+        jobs.itemState("mixed3","PENDING","");
+        List<String> log=new java.util.ArrayList<>();
+        jobs.run("mixed",log::add,true);
+        assertEquals(List.of("1 / 2","2 / 2"),log);
+        assertEquals("没有读取权限",jobs.itemById("mixed","mixed2").error);
+        assertEquals("PENDING",jobs.itemById("mixed","mixed3").status);
+    }
+    @Test public void oldTaskHistoryCannotAttachToReusedIds(){
+        failedTask("old",1);
+        assertEquals(1,jobs.countLogs(false));
+        FileJobs.invalidateLibrary(context);
+        assertTrue(jobs.list().isEmpty());
+        assertEquals(0,jobs.countLogs(false));
+        assertEquals(0,jobs.queryBannerState().fileConflictTaskCount);
+        assertTrue(jobs.itemsByFilter("old","all",0,200).isEmpty());
+        assertTrue(jobs.deleteTask("old"));
+    }
+
+    @Test public void associationFailureRemainsUnfinishedWithoutRetryingMoves(){
+        failedTask("post",1);
+        jobs.itemState("post1","DONE","");
+        jobs.getWritableDatabase().execSQL("UPDATE tasks SET post_action='invalid',status='COMPLETE' WHERE id='post'");
+        jobs.finishConverge("post");
+        assertEquals(1,jobs.countLogs(true));
+        assertTrue(jobs.summary("post").postPending);
+        assertEquals("PARTIAL",jobs.summary("post").status);
+        assertEquals("DONE",jobs.items("post").get(0).status);
+    }
+
     @Test public void indexedPagesKeepPriorityAndOnlySubmittedFailuresCanBeSkipped() throws Exception {
         failedTask("x", 1001);
         failedTask("y", 1);
@@ -192,7 +267,8 @@ public class FileConflictUxTest {
         assertFalse(jobs.onlyConflicts(jobs.summary("x")));
         assertEquals(List.of("x1001","x2","x1","x3","x4"), jobs.itemsByFilter("x","all",996,10)
                 .stream().map(row -> row.id).collect(java.util.stream.Collectors.toList()));
-        assertEquals(3, jobs.itemsByFilter("x","failed",996,10).size());
+        assertEquals(1, jobs.itemsByFilter("x","failed",996,10).size());
+        assertEquals(2, jobs.itemsByFilter("x","pending",0,10).size());
         List<String> ids = new java.util.ArrayList<>(List.of("x2","x3","x4","x5","y1","unknown"));
         for (int i=5;i<=905;i++) ids.add("x"+i);
         List<String> failed = new java.util.ArrayList<>();
@@ -457,6 +533,29 @@ public class FileConflictUxTest {
     }
 
     @Test
+    public void doubleFailureDirectsUserToTrashAndCannotBeSkippedAsNamingConflict()throws Exception{
+        var src=insertMedia(sourceDir,"src/","rollback.jpg",BYTES_A);
+        var dst=insertMedia(targetDir,"dst/","rollback.jpg",BYTES_B);
+        String key=jobs.create("MOVE",List.of(src.id),new StorageAccess.Ref(null,targetDir));
+        jobs.run(key,s->{});
+        FileOperations files=new FileOperations(context){
+            @Override public void restore(Models.MediaItem ignored,TaskUi.Progress p)throws Exception{
+                throw new java.io.IOException("restore failed");
+            }
+        };
+        files.checkpoint=(point,job)->{
+            if(!files.taskItem.isEmpty()&&"PAIR_VERIFIED".equals(point))throw new java.io.IOException("commit failed");
+        };
+        var result=TransferConflictResolver.safeOverwrite(context,key,
+                TransferConflictResolver.previewSafeOverwrite(context,key,null),new TaskUi.Progress(null,null),files);
+        assertTrue(result.recoveryRequired());
+        assertEquals(1,deletedFlag(dst.id));
+        assertEquals(1,result.failed);
+        assertFalse(jobs.onlyConflicts(jobs.summary(key)));
+        assertTrue(jobs.items(key).get(0).error.contains("回收站"));
+        assertArrayEquals(BYTES_A,Files.readAllBytes(new File(src.path).toPath()));
+    }
+    @Test
     public void safeOverwrite_commitFailure_restoresTrashedTarget() throws Exception {
         Models.MediaItem incoming = insertMedia(sourceDir, "src/", "rollback.jpg", BYTES_A);
         Models.MediaItem existing = insertMedia(targetDir, "dst/", "rollback.jpg", BYTES_B);
@@ -610,6 +709,21 @@ public class FileConflictUxTest {
         }
     }
 
+    @Test public void firstSharedSidecarCannotOverrideAnUnpublishedSibling()throws Exception{
+        var source=insertMedia(sourceDir,"src/","new.png",BYTES_A);
+        var peer=insertMedia(targetDir,"dst/","new.jpg",BYTES_B);
+        db.setRating(source.id,2);
+        assertTrue(new SidecarManager(context,db).exportById(source.id));
+        var files=new FileOperations(context);
+        files.checkpoint=(point,job)->{if("PAIR_VERIFIED".equals(point))db.setFavorite(peer.id,true);};
+        for(int attempt=0;attempt<2;attempt++){
+            assertThrows(FileOperations.TargetConflict.class,()->files.transfer(
+                    db.getMedia(source.id),new StorageAccess.Ref(null,targetDir),source.name,true,false,null));
+            assertFalse(new File(targetDir,"new.xmp").exists());
+            assertTrue(new File(sourceDir,"new.xmp").isFile());
+            assertTrue(db.getMedia(peer.id).favorite);
+        }
+    }
     @Test public void sharedTargetChangedAtCommitRetainsTheNewDraft() throws Exception {
         var source=insertMedia(sourceDir,"src/","changed.png",BYTES_A);
         var peer=insertMedia(targetDir,"dst/","changed.jpg",BYTES_B);

@@ -23,7 +23,7 @@ public final class HiddenRepository {
 
     public HiddenRepository(AppDatabase library) { this.library = library; }
 
-    public record Result(int succeeded, int skipped, String reason) {}
+    public record Result(int succeeded, int skipped, int unstarted, String reason) {}
 
     public Result hideMedia(List<Long> ids, IntConsumer progress, BooleanSupplier stop) {
         return new HiddenEngine(library).run(ids, true, null, progress, stop);
@@ -47,8 +47,12 @@ public final class HiddenRepository {
             throw new IOException("隐藏图片位置待核对，已保留文件");
         HiddenEngine.verifyPaths(e);
         String actual=HiddenStorage.identity(e.hidden());
-        if(actual!=null&&!HiddenEngine.sameFile(e.imageKey(),actual))
+        HiddenEngine engine=new HiddenEngine(library);
+        if(actual!=null&&!engine.verified(media,e,e.hidden(),e.imageKey(),actual,false))
             throw new IOException("隐藏位置的文件已发生替换，已保留文件");
+        String sidecar=HiddenStorage.identity(e.hiddenSidecar());
+        if(sidecar!=null&&!engine.verified(media,e,e.hiddenSidecar(),e.sidecarKey(),sidecar,true))
+            throw new IOException("隐藏位置的 XMP 已变化，已保留文件");
         return e.hidden();
     }
 

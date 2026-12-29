@@ -233,6 +233,68 @@ public class HiddenMediaTest {
         assertEquals(10, FileStat.renameCalls);
     }
 
+    @Test public void stopFinishesCurrentPairAndReleasesUntouchedIntents() throws Exception{
+        List<Long> ids=new ArrayList<>();
+        for(int i=0;i<4;i++){
+            ids.add(image("stop"+i+".jpg",i).id);
+            Files.write(new File(pictures,"stop"+i+".xmp").toPath(),new byte[]{(byte)i});
+        }
+        var repo=new HiddenRepository(library);
+        File first=new File(pictures,"stop0.jpg");
+        var result=repo.hideMedia(ids,null,()->!first.exists());
+        assertEquals(1,result.succeeded());
+        assertEquals(0,result.skipped());
+        assertEquals(3,result.unstarted());
+        assertFalse(new File(pictures,"stop0.xmp").exists());
+        assertEquals(1,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM hidden_records",null));
+        assertEquals(3,repo.hideMedia(ids.subList(1,4),null,()->false).succeeded());
+        var restore=repo.unhideMedia(ids,null,first::exists);
+        assertEquals(1,restore.succeeded());
+        assertEquals(3,restore.unstarted());
+        assertTrue(new File(pictures,"stop0.xmp").exists());
+        assertEquals(0,DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM hidden_records WHERE state<>1",null));
+    }
+    @Test public void remountAfterInterruptedMoveRequiresPriorDigestForImageAndVideo()throws Exception{
+        for(boolean video:new boolean[]{true,false}){
+            Models.MediaItem item=video?media("remount.mp4",49,"video/mp4"):image("remount.jpg",49);
+            var hidden=journal(item);
+            Files.move(new File(item.path).toPath(),hidden.toPath());
+            FileStat.virtualInodes=true;
+            HiddenRecovery.recover(library);
+            assertFalse(library.getMedia(item.id).hidden);
+            assertTrue(HiddenStore.protects(sql,item.id));
+            sql.execSQL("INSERT INTO duplicate_checks(media_id,uri,indexed_size,modified,hash) VALUES(?,?,?,?,?)",
+                    new Object[]{item.id,item.uri,item.size,item.dateModified,StorageAccess.hash(new byte[]{49})});
+            HiddenRecovery.recover(library);
+            HiddenRecovery.recover(library);
+            assertTrue(library.getMedia(item.id).hidden);
+            assertEquals(HiddenStorage.identity(hidden),HiddenEngine.load(sql,item.id).imageKey());
+            FileStat.virtualInodes=false;
+            assertEquals(1,new HiddenRepository(library).unhideMedia(List.of(item.id),null,()->false).succeeded());
+            assertArrayEquals(new byte[]{49},Files.readAllBytes(new File(item.path).toPath()));
+        }
+    }
+    @Test public void aReusedHiddenInodeCannotAuthorizeRestoreOrTrash()throws Exception{
+        var item=image("wrong.jpg",21);
+        var repo=new HiddenRepository(library);
+        assertEquals(1,repo.hideMedia(List.of(item.id),null,()->false).succeeded());
+        var hidden=library.getMedia(item.id);
+        var file=new File(hidden.path);
+        Files.write(file.toPath(),new byte[]{8,9});
+        String actual=HiddenStorage.identity(file);
+        sql.execSQL("UPDATE hidden_records SET image_key=? WHERE media_id=?",new Object[]{
+                actual.substring(0,actual.indexOf(':'))+":1:"+file.lastModified()/1000,item.id});
+        assertThrows(IOException.class,()->repo.verifiedHiddenFile(hidden));
+        assertEquals(0,repo.unhideMedia(List.of(item.id),null,()->false).succeeded());
+        assertTrue(library.getMedia(item.id).hidden);
+        assertArrayEquals(new byte[]{8,9},Files.readAllBytes(file.toPath()));
+    }
+    @Test public void changedSizeOrTimeIsNotProvenByTheSameInode(){
+        assertFalse(HiddenEngine.sameFile("123:400:567","123:800:567"));
+        assertFalse(HiddenEngine.sameFile("123:400:567","123:400:890"));
+        assertTrue(HiddenEngine.sameFile("123:400:567","123:400:567"));
+    }
+
     @Test public void recoveryRecognizesAnInterruptedAsvidMove() throws Exception {
         Models.MediaItem original = media("interrupted.mp4", 34, "video/mp4");
         File hidden = journal(original);

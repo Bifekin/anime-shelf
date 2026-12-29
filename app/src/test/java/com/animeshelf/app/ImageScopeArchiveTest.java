@@ -39,6 +39,49 @@ public class ImageScopeArchiveTest {
         return result;
     }
 
+    @Test public void renameTouchesOnlyOwnedRoutesAndRetiresOldRecognitionToken()throws Exception{
+        var original=new JSONObject().put("oldVolume","primary").put("oldRelative","Pictures/Old/Sub/")
+                .put("oldName","[123] 春天.jpg").put("oldPath",new File(files.root,"Pictures/Old/Sub/[123] 春天.jpg").getAbsolutePath())
+                .put("other","[123] 春天.jpg").put("comment","Pictures/Old");
+        var remote=new JSONObject(original.toString()).put("oldVolume","card").put("oldPath","/storage/card/Pictures/Old/Sub/[123] 春天.jpg");
+        for(var row:List.of(original,remote))db.execSQL("INSERT INTO file_journal(operation,status,payload) VALUES('TRASH','COMPLETE',?)",new Object[]{row.toString()});
+        var key=OLD+"/Sub";
+        var request=AssistEngine.HARUKA.request(AssistScanService.scope(folder(key).json(),17));
+        var tasks=new ModelTasks(library);
+        tasks.start(ModelTasks.RECOGNITION,"before-rename",request);
+        long id=tasks.latest(ModelTasks.RECOGNITION).id;
+        FolderOps.rename(files.f.c,OLD,"New %_");
+        try(var rows=db.rawQuery("SELECT payload FROM file_journal WHERE operation='TRASH' ORDER BY id",null)){
+            assertTrue(rows.moveToFirst());
+            JSONObject migrated=new JSONObject(rows.getString(0));
+            assertEquals("[123] 春天.jpg",migrated.getString("oldName"));
+            assertEquals("[123] 春天.jpg",migrated.getString("other"));
+            assertEquals("Pictures/Old",migrated.getString("comment"));
+            assertEquals("Pictures/New %_/Sub/",migrated.getString("oldRelative"));
+            assertTrue(rows.moveToNext());
+            assertEquals(remote.toString(),rows.getString(0));
+        }
+        var renewed=tasks.latest(ModelTasks.RECOGNITION);
+        assertEquals(id,renewed.id);
+        assertNotEquals("before-rename",renewed.token);
+        assertNull(tasks.attempt(ModelTasks.RECOGNITION,"before-rename"));
+        var selection=new JSONObject(AssistEngine.payload(renewed.scope));
+        assertEquals(17,selection.getLong("tag"));
+        assertEquals("primary|Pictures/New %_/Sub",LibraryQuery.parse(selection.getString("query")).folder);
+        assertTrue(LibraryQuery.parse(selection.getString("query")).descendants);
+        db.execSQL("INSERT INTO media(uri,name,volume,folder_key,relative_path,mime) VALUES"
+                +"('file:///old/again.jpg','again.jpg','primary','Pictures/Old/Sub','Pictures/Old/Sub/','image/jpeg'),"
+                +"('file:///new/keep.jpg','keep.jpg','primary','Pictures/New %_/Sub','Pictures/New %_/Sub/','image/jpeg')");
+        var current=ImageScope.task(library,selection.getString("query"));
+        var data=current.where(library);
+        try(var hits=db.rawQuery("SELECT m.name FROM media m WHERE m.name IN('again.jpg','keep.jpg') AND ("
+                +data.where+")",data.args.toArray(new String[0]))){
+            assertEquals(1,hits.getCount());
+            assertTrue(hits.moveToFirst());
+            assertEquals("keep.jpg",hits.getString(0));
+        }
+    }
+
     @Test public void renameRewritesOnlyWholePathSegmentsOnSameVolume() throws Exception {
         ImageScope.saveSearch(library,folder(OLD+"/子目录"));
         ImageScope.saveStack(library,ImageScope.stack(true,List.of(OLD,OLD+"2","sd|Pictures/Old")));

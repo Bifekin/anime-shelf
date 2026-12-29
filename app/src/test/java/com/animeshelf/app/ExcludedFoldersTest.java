@@ -25,6 +25,38 @@ public class ExcludedFoldersTest {
         FolderRules.settings(f.context).edit().clear().commit();
     }
 
+    @Test public void inclusionCannotBeReplacedByEitherExclusionAndOtherVolumesAreUntouched(){
+        var sql=f.db.getWritableDatabase();
+        add("primary","Art/","one.jpg");
+        add("primary","Art/Sub/","two.jpg");
+        add("primary","ArtBook/","three.jpg");
+        add("card","Art/","four.jpg");
+        sql.execSQL("INSERT INTO folder_rules(volume,path,mode) VALUES('primary','Art','include')");
+        FolderRules.refresh(f.context,sql,null);
+        for(boolean nested:new boolean[]{true,false}){
+            assertThrows(IllegalArgumentException.class,()->FolderOps.exclude(f.context,java.util.List.of("PRIMARY|Art"),nested));
+            assertEquals(1,f.scalar("SELECT count(*) FROM folder_rules WHERE mode='include'"));
+            assertEquals(1,f.scalar("SELECT excluded FROM media WHERE name='three.jpg'"));
+            assertEquals(0,f.scalar("SELECT excluded FROM media WHERE name='four.jpg'"));
+        }
+    }
+
+    @Test public void directAndRecursiveExcludeOnlyWriteTheDelta(){
+        var sql=f.db.getWritableDatabase();
+        add("primary","Art/","one.jpg");
+        add("primary","Art/Sub/","two.jpg");
+        add("primary","ArtBook/","three.jpg");
+        add("card","Art/","four.jpg");
+        sql.execSQL("CREATE TABLE exclusion_writes(id INTEGER)");
+        sql.execSQL("CREATE TRIGGER count_writes AFTER UPDATE OF excluded ON media BEGIN INSERT INTO exclusion_writes VALUES(NEW.id); END");
+        for(boolean nested:new boolean[]{false,true,true,false}){
+            FolderOps.exclude(f.context,java.util.List.of("primary|Art"),nested);
+            assertEquals(f.scalar("SELECT COUNT(*) FROM media WHERE excluded=1"),f.scalar("SELECT COUNT(*) FROM exclusion_writes"));
+        }
+        assertEquals(2,f.scalar("SELECT COUNT(*) FROM exclusion_writes"));
+        assertEquals(0,f.scalar("SELECT COUNT(*) FROM media WHERE excluded=1 AND name IN('three.jpg','four.jpg')"));
+    }
+
     @Test public void pickerAddsRuleForOnlyTheChosenTreeAndItsChildren()throws Exception{
         add("primary","Pictures/Private/Sub/","a.jpg");
         add("primary","Pictures/Private_2/","b.jpg");

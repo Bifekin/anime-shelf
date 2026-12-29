@@ -52,6 +52,13 @@ public class ViewerActivity extends BaseGalleryActivity {
     private android.widget.CheckBox reviewCheck;
     private String reviewSelection;
     private ShuffleGrant playlist;
+    private FileTaskMedia.Stamp history;
+    private boolean historyExpired(){
+        if(history==null||history.current(this))return false;
+        if(image!=null){showEmptyViewer();findViewById(android.R.id.content).setVisibility(View.INVISIBLE);}
+        finish();
+        return true;
+    }
     static final String SEARCH_PREVIEW="searchSinglePreview";
     private boolean searchPreview;
     private android.os.CancellationSignal previewCheck;
@@ -98,6 +105,11 @@ public class ViewerActivity extends BaseGalleryActivity {
         Ui.prepareViewer(this);
         super.onCreate(savedInstanceState);
         db = AppDatabase.get(this);
+        if(getIntent().hasExtra(FileTaskMedia.EPOCH)){
+            history=new FileTaskMedia.Stamp(getIntent().getLongExtra(FileTaskMedia.EPOCH,-1),
+                    getIntent().getLongExtra(FileTaskMedia.VISIBILITY,-1),getIntent().getLongExtra("fileHistoryHidden",-1));
+            if(!history.current(this)){finish();return;}
+        }
         try { playlist=ShuffleGrant.claim(this); }
         catch(IllegalStateException revoked){Ui.toast(this,revoked.getMessage());finish();return;}
         sidecar = new SidecarManager(this, db);
@@ -314,6 +326,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
     Models.MediaItem viewerItem(long id){
         Models.MediaItem item=shuffle==null?db.getMedia(id):shuffle.checked(id);
+        if(history!=null)return item!=null&&history.current(this)&&FileTaskMedia.visible(db,id)?item:null;
         if(playlist==null)return item;
         return playlist.allows(item)&&playlist.current(this)&&db.mediaState(id)==0?item:null;
     }
@@ -704,7 +717,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
 
     void updatePreviews(){
-        if(media==null||pager==null||previews==null)return;
+        if(media==null||pager==null||previews==null||historyExpired())return;
         if(shuffle!=null&&!shuffle.ready())return;
         if(awaiting!=null){
             PendingPage page=awaiting;
@@ -1081,6 +1094,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
 
     @Override protected void onFilesChanged(){
+        if(historyExpired())return;
         if(shuffle!=null)shuffle.changed();
         else if(searchPreview)refreshSearchPreview();
         else if(media!=null)refreshFiles(false);
@@ -1254,6 +1268,7 @@ public class ViewerActivity extends BaseGalleryActivity {
 
     @Override void onThemePrivacyChanged(){
         super.onThemePrivacyChanged();
+        if(historyExpired())return;
         if(shuffle!=null&&!shuffle.current())shuffle.expire();
     }
 

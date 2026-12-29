@@ -87,8 +87,8 @@ public final class HiddenRules {
                 + " AND m.hidden=0 AND m.path<>''" + HiddenSql.notPending("m")
                 + " AND (m.uri LIKE 'file:%' OR m.uri LIKE 'content://media/%'"
                 + (com.animeshelf.app.StorageAccess.allFilesAccess()?" OR m.uri LIKE 'content://com.android.externalstorage.documents/%'":"")+")"
-                + " AND EXISTS(SELECT 1 FROM media_tags mt JOIN tags t ON t.id=mt.tag_id"
-                + " WHERE mt.media_id=m.id AND mt.confirmed=1 AND " + condition + ") ORDER BY m.id", args)) {
+                + " AND m.id IN(SELECT mt.media_id FROM media_tags mt WHERE mt.confirmed=1"
+                + " AND mt.tag_id IN(SELECT t.id FROM tags t WHERE " + condition + ")) ORDER BY m.id", args)) {
             while (c.moveToNext()) {
                 ids.add(c.getLong(0));
                 if (c.getInt(1) == 1) videos++;

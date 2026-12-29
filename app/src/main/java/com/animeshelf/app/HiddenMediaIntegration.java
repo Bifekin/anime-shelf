@@ -220,5 +220,5 @@ public final class HiddenMediaIntegration {
         }
     }
 
-    public static void locationsChanged() { SidecarManager.locationGeneration++; }
+    public static void locationsChanged() { SidecarManager.locationGeneration++; FileTaskMedia.hiddenChanged(); }
 }

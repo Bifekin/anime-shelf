@@ -19,7 +19,7 @@ public final class FileJobs extends SQLiteOpenHelper {
     private static final int WORK_PAGE=64;
     private static final int VAULT_PAGE=VaultBatch.SIZE;
     private static final String OPERATIONS="('COPY','MOVE','RENAME','TRASH','RESTORE','PURGE','VAULT_MOVE')";
-    private static final List<String> UNFINISHED = List.of("FAILED", "RUNNING", "PENDING");
+    private static final List<String> UNFINISHED = List.of("RUNNING", "PENDING");
     private static final List<String> ALL_STATES = List.of("FAILED", "RUNNING", "PENDING", "SKIPPED", "DONE");
     private static final int SCOPE_CHUNK = 320;
     private static FileJobs instance;
@@ -163,10 +163,13 @@ public final class FileJobs extends SQLiteOpenHelper {
             default -> "处理";
         };
     }
-    static final class Item {String id,uri,name,sourcePath,sourceProof,dir,target,status,error;long media;int position;}
+    static final class Item {String id,uri,name,sourcePath,sourceProof,dir,target,status,error;long media;int position;boolean redacted;Models.MediaItem preview;}
     static final class Summary {
         String id,operation,status,postResult;
-        int total,done,failed,skipped;
+        int total,done,failed,skipped,otherFailures;
+        int pending(){return Math.max(0,total-done-skipped-failed);}
+        int conflicts(){return failed-otherFailures;}
+        boolean retryStack(){return postPending&&pending()==0&&failed==0&&"PARTIAL".equals(status);}
         long updated,epoch;
         boolean postPending;
         boolean allSkipped(){return "COMPLETE".equals(status)&&total>0&&skipped==total;}
@@ -203,6 +206,13 @@ public final class FileJobs extends SQLiteOpenHelper {
     }
     private String create(String operation,List<Long> ids,StorageAccess.Ref destination,String request,String post,
                           Map<Long,String> verifiedTrash)throws Exception{
+        return create(operation,ids,destination,request,post,verifiedTrash,null);
+    }
+    String createCopy(List<Long> ids,StorageAccess.Ref destination,Set<Long> confirmedHidden)throws Exception{
+        return create("COPY",ids,destination,UUID.randomUUID().toString(),null,null,confirmedHidden);
+    }
+    private String create(String operation,List<Long> ids,StorageAccess.Ref destination,String request,String post,
+                          Map<Long,String> verifiedTrash,Set<Long> confirmedHidden)throws Exception{
         synchronized(SidecarManager.LOCK){
             List<Long> unique=new ArrayList<>(new LinkedHashSet<>(ids));
             List<Item> items=new ArrayList<>(unique.size());FileOperations files=new FileOperations(context);
@@ -226,6 +236,8 @@ public final class FileJobs extends SQLiteOpenHelper {
                 for(long id:page){
                     Models.MediaItem m=indexed.get(id);
                     if(m==null)throw new IOException("选择中的图片记录已变化，请重新选择");
+                    if(confirmedHidden!=null&&m.hidden!=confirmedHidden.contains(id))
+                        throw new IOException("隐藏状态已变化，请重新选择");
                     Item item=new Item();item.media=id;item.uri=m.uri;item.name=m.name;item.sourcePath=m.path;
                     item.target=m.name;item.dir=targetDirectory;
                     if(verifiedTrash!=null){
@@ -328,14 +340,15 @@ public final class FileJobs extends SQLiteOpenHelper {
     }
 
     private List<Item> readItems(String task,boolean incomplete,int offset,int limit,int after){
-        return readItems(task, incomplete, offset, limit, after, null);
+        return readItems(task, incomplete, offset, limit, after, null,false);
     }
 
-    private List<Item> readItems(String task, boolean incomplete, int offset, int limit, int after, Set<String> selected){
+    private List<Item> readItems(String task, boolean incomplete, int offset, int limit, int after, Set<String> selected,boolean conflictsOnly){
         List<Item> result=new ArrayList<>();
         ArrayList<String> args=new ArrayList<>();
         args.add(task);
-        String where=ITEM_SELECT+(incomplete?" AND status NOT IN('DONE','SKIPPED')":"");
+        String where=ITEM_SELECT+(conflictsOnly?" AND status='FAILED' AND other_failure=0"
+                :incomplete?" AND status NOT IN('DONE','SKIPPED')":"");
         if (selected != null && !selected.isEmpty() && selected.size() <= SCOPE_CHUNK) {
             where += " AND id IN(" + BulkMetadataEdit.marks(selected.size()) + ")";
             args.addAll(selected);
@@ -348,10 +361,22 @@ public final class FileJobs extends SQLiteOpenHelper {
         }
         return result;
     }
-    List<Item> visibleItems(String task,boolean incomplete,int offset,int limit){return items(task,incomplete,offset,limit);}
+    private boolean current(String task){
+        try(Cursor c=getReadableDatabase().rawQuery("SELECT 1 FROM tasks WHERE id=? AND epoch=?",
+                new String[]{task,Long.toString(epoch(context))})){return c.moveToFirst();}
+    }
+    List<Item> visibleItems(String task,boolean incomplete,int offset,int limit){
+        if(!current(task))return List.of();
+        var page=items(task,incomplete,offset,limit);
+        FileTaskMedia.sanitize(context,page);
+        return page;
+    }
     List<Item> itemsByFilter(String task, String filter, int offset, int limit) {
+        var stamp=FileTaskMedia.stamp(context);
+        if(!current(task))return List.of();
         List<String> states = switch (filter == null ? "" : filter) {
-            case "failed" -> UNFINISHED;
+            case "failed" -> List.of("FAILED");
+            case "pending" -> UNFINISHED;
             case "skipped" -> List.of("SKIPPED");
             case "done" -> List.of("DONE");
             default -> ALL_STATES;
@@ -382,12 +407,13 @@ public final class FileJobs extends SQLiteOpenHelper {
         try (Cursor c = getReadableDatabase().rawQuery(query, args.toArray(new String[0]))) {
             while (c.moveToNext()) result.add(readItem(c));
         }
-        return result;
+        FileTaskMedia.sanitize(context,result);
+        return stamp.current(context)?result:List.of();
     }
 
     String newestKey(){
         try(Cursor c=getReadableDatabase().rawQuery("SELECT id,updated FROM tasks WHERE operation IN"+OPERATIONS
-                +" ORDER BY updated DESC,created DESC,id DESC LIMIT 1",null)){
+                +" AND epoch=? ORDER BY updated DESC,created DESC,id DESC LIMIT 1",new String[]{""+epoch(context)})){
             return c.moveToFirst()?c.getString(0)+":"+c.getLong(1):"";
         }
     }
@@ -430,7 +456,7 @@ public final class FileJobs extends SQLiteOpenHelper {
     }
 
     int skipFailed(String task, Collection<String> selected) {
-        // No selection in the conflict bar explicitly means all failed items.
+        // An implicit scope contains only name conflicts, never IO or permission failures.
         List<String> scope = selected == null || selected.isEmpty() ? null : new ArrayList<>(new LinkedHashSet<>(selected));
         ContentValues values = new ContentValues();
         values.put("status", "SKIPPED");
@@ -439,7 +465,7 @@ public final class FileJobs extends SQLiteOpenHelper {
         int changed=0;
         sql.beginTransactionNonExclusive();
         try {
-            String where="task_id=? AND status='FAILED'";
+            String where="task_id=? AND status='FAILED' AND other_failure=0";
             if(scope==null) changed=sql.update("items",values,where,new String[]{task});
             else for(int start=0;start<scope.size();start+=SCOPE_CHUNK){
                 int end=Math.min(scope.size(),start+SCOPE_CHUNK);
@@ -469,7 +495,8 @@ public final class FileJobs extends SQLiteOpenHelper {
     }
     int countLogs(boolean unfinished){
         try(Cursor c=getReadableDatabase().rawQuery("SELECT COUNT(*) FROM tasks WHERE operation IN"+OPERATIONS
-                +(unfinished?" AND status IN('PENDING','RUNNING','PAUSED','PARTIAL')":""),null)){
+                +" AND epoch=?"+(unfinished?" AND status IN('PENDING','RUNNING','PAUSED','PARTIAL')":""),
+                new String[]{""+epoch(context)})){
             c.moveToFirst();return c.getInt(0);
         }
     }
@@ -478,8 +505,8 @@ public final class FileJobs extends SQLiteOpenHelper {
         String sql="SELECT t.id,t.status,COUNT(i.id),COALESCE(SUM(i.status IN('DONE','SKIPPED')),0),COALESCE(SUM(i.status='FAILED'),0) "
                 +"FROM tasks t LEFT JOIN items i ON i.task_id=t.id "
                 +"WHERE t.operation IN"+OPERATIONS+" AND t.status IN('PENDING','RUNNING','PARTIAL') "
-                +"GROUP BY t.id ORDER BY t.updated DESC,t.created DESC,t.id DESC";
-        try(Cursor c=getReadableDatabase().rawQuery(sql,null)){
+                +"AND t.epoch=? GROUP BY t.id ORDER BY t.updated DESC,t.created DESC,t.id DESC";
+        try(Cursor c=getReadableDatabase().rawQuery(sql,new String[]{""+epoch(context)})){
             while(c.moveToNext()){
                 String id=c.getString(0);
                 String status=c.getString(1);
@@ -499,13 +526,13 @@ public final class FileJobs extends SQLiteOpenHelper {
             }
         }
         try(Cursor c=AppDatabase.get(context).getReadableDatabase().rawQuery(
-                "SELECT COUNT(*) FROM sidecar_jobs j JOIN media m ON m.id=j.media_id WHERE m.deleted=0 AND m.offline=0 AND j.status='CONFLICT'",null)){
+                "SELECT COUNT(*)"+MetadataSave.pendingFrom()+" AND m.offline=0 AND m.excluded=0 AND j.status='CONFLICT'",null)){
             if(c.moveToFirst())state.metaConflictCount=c.getInt(0);
         }catch(Exception ignored){}
         return state;
     }
     List<Summary> list(boolean unfinished,int offset,int limit){
-        return summaries("WHERE t.operation IN"+OPERATIONS+(unfinished?" AND t.status IN('PENDING','RUNNING','PAUSED','PARTIAL')":""),new String[]{""+limit,""+offset});
+        return summaries("WHERE t.operation IN"+OPERATIONS+" AND t.epoch=?"+(unfinished?" AND t.status IN('PENDING','RUNNING','PAUSED','PARTIAL')":""),new String[]{""+epoch(context),""+limit,""+offset});
     }
     Summary summary(String task){
         List<Summary> rows=summaries("WHERE t.operation IN"+OPERATIONS+" AND t.id=?",new String[]{task,"1","0"});
@@ -521,6 +548,7 @@ public final class FileJobs extends SQLiteOpenHelper {
         String order=" ORDER BY t.updated DESC,t.created DESC,t.id DESC";
         String sql="SELECT t.id,t.operation,t.status,"+itemCount("")+","+itemCount("DONE")+","
                 +itemCount("FAILED")+","+itemCount("SKIPPED")+",t.updated,t.epoch,t.post_result,t.post_action IS NOT NULL"
+                +",(SELECT COUNT(*) FROM items WHERE task_id=t.id AND status='FAILED' AND other_failure=1)"
                 +" FROM tasks t "+filter+order+" LIMIT ? OFFSET ?";
         try(Cursor c=getReadableDatabase().rawQuery(sql,args)){
             while(c.moveToNext()){
@@ -528,7 +556,7 @@ public final class FileJobs extends SQLiteOpenHelper {
                 summary.id=c.getString(0);summary.operation=c.getString(1);summary.status=c.getString(2);
                 summary.total=c.getInt(3);summary.done=c.getInt(4);summary.failed=c.getInt(5);summary.skipped=c.getInt(6);
                 summary.updated=c.getLong(7);summary.epoch=c.getLong(8);
-                summary.postResult=c.getString(9);summary.postPending=c.getInt(10)!=0;
+                summary.postResult=c.getString(9);summary.postPending=c.getInt(10)!=0;summary.otherFailures=c.getInt(11);
                 result.add(summary);
             }
         }
@@ -539,7 +567,8 @@ public final class FileJobs extends SQLiteOpenHelper {
         return getWritableDatabase().delete("tasks","id=? AND id NOT IN (SELECT task FROM task_bindings WHERE protected=1)",new String[]{task})==1;
     }
     synchronized int deleteCompleted(){
-        String where="status='COMPLETE' AND post_action IS NULL AND id NOT IN (SELECT task FROM task_bindings WHERE protected=1) AND operation IN"+OPERATIONS;
+        String where="((status='COMPLETE' AND post_action IS NULL AND id NOT IN "
+                +"(SELECT task FROM task_bindings WHERE protected=1)) OR epoch<>"+epoch(context)+") AND operation IN"+OPERATIONS;
         Set<String> protectedTasks=new HashSet<>(active.keySet());
         protectedTasks.addAll(scheduled.keySet());
         String[] running=protectedTasks.toArray(new String[0]);
@@ -547,6 +576,8 @@ public final class FileJobs extends SQLiteOpenHelper {
         return getWritableDatabase().delete("tasks",where,running);
     }
     String sourceLocation(Summary task,Item item){
+        if(task==null||task.epoch!=epoch(context)||item.redacted||!FileTaskMedia.visible(AppDatabase.get(context),item.media))
+            return null;
         if(hasLocation(item.sourcePath))return item.sourcePath;
         String path=localPath(item.uri);
         if(hasLocation(path))return path;
@@ -626,11 +657,23 @@ public final class FileJobs extends SQLiteOpenHelper {
         }
     }
 
+    Map<Long,String> copiedPage(String task,int[] after){
+        Map<Long,String> items=new LinkedHashMap<>();
+        try(Cursor c=getReadableDatabase().rawQuery("SELECT media_id,id,position FROM items"
+                +" WHERE task_id=? AND status='DONE' AND position>? ORDER BY position LIMIT 240",
+                new String[]{task,Integer.toString(after[0])})){
+            while(c.moveToNext()){
+                items.put(c.getLong(0),c.getString(1));
+                after[0]=c.getInt(2);
+            }
+        }
+        return items;
+    }
     void finishConverge(String task){
         synchronized(SidecarManager.LOCK){
             SQLiteDatabase sql=getWritableDatabase();
             String payload;
-            try(Cursor row=sql.rawQuery("SELECT post_action FROM tasks WHERE id=? AND status='COMPLETE'"
+            try(Cursor row=sql.rawQuery("SELECT post_action FROM tasks WHERE id=? AND status IN ('COMPLETE','PARTIAL')"
                     +" AND epoch=? AND post_action IS NOT NULL",new String[]{task,Long.toString(epoch(context))})){
                 if(!row.moveToFirst()||hasIncompleteItems(task))return;
                 payload=row.getString(0);
@@ -638,20 +681,41 @@ public final class FileJobs extends SQLiteOpenHelper {
             try{
                 int moved=summary(task).done;
                 int members=StackConvergeCoordinator.finish(context,payload);
-                String result=members>=2?"已移入 "+moved+" 张并组成 "+members+" 张版本堆叠"
-                        :"已移入 "+moved+" 张，目标目录未满足堆叠张数";
-                sql.execSQL("UPDATE tasks SET post_action=NULL,post_result=? WHERE id=?",new Object[]{result,task});
+                if(members<2){
+                    // No move was accepted. A deliberate skip is final and must not be retried later.
+                    Summary s=summary(task);
+                    if(s.done==0&&s.skipped==s.total){
+                        sql.execSQL("UPDATE tasks SET status='COMPLETE',post_action=NULL,post_result=? WHERE id=?",
+                                new Object[]{"已移入 0 张，目标目录未满足堆叠张数",task});
+                        return;
+                    }
+                    throw new IOException("目标目录未满足堆叠张数");
+                }
+                String result="已移入 "+moved+" 张并组成 "+members+" 张版本堆叠";
+                sql.execSQL("UPDATE tasks SET status='COMPLETE',post_action=NULL,post_result=? WHERE id=?",new Object[]{result,task});
             }catch(Exception error){
                 android.util.Log.w("AnimeShelf","Could not finish directory convergence",error);
-                sql.execSQL("UPDATE tasks SET post_result=? WHERE id=?",
-                        new Object[]{"文件移动已结束，堆叠待重试 · "+SidecarManager.message(error),task});
+                sql.execSQL("UPDATE tasks SET status='PARTIAL',post_result=? WHERE id=?",
+                        new Object[]{"文件已移动，堆叠未完成。请核对目标目录后重试堆叠",task});
             }
         }
     }
 
+    String retryStack(String task)throws IOException{
+        if(running(task)||!schedule(task))throw new IOException("任务正在处理");
+        try{
+            synchronized(SidecarManager.LOCK){
+                Summary s=summary(task);
+                if(s==null||s.epoch!=epoch(context)||!s.retryStack())throw new IOException("任务状态已变化，请刷新");
+                finishConverge(task);
+                return convergeResult(task);
+            }
+        }finally{unschedule(task);}
+    }
+
     void recoverConvergences(){
         List<String> ready=new ArrayList<>();
-        try(Cursor rows=getReadableDatabase().rawQuery("SELECT id FROM tasks WHERE status='COMPLETE'"
+        try(Cursor rows=getReadableDatabase().rawQuery("SELECT id FROM tasks WHERE status IN ('COMPLETE','PARTIAL')"
                 +" AND epoch=? AND post_action IS NOT NULL",new String[]{Long.toString(epoch(context))})){
             while(rows.moveToNext())ready.add(rows.getString(0));
         }
@@ -722,6 +786,7 @@ public final class FileJobs extends SQLiteOpenHelper {
     void runQueued(String task,java.util.function.Consumer<String> changed,boolean numberConflicts,Set<String> onlyItemIds)throws Exception{
         String operation,initialStatus;long taskEpoch;
         boolean convergence;
+        boolean numberedRetry=numberConflicts;
         StackConvergeCoordinator.MoveCheck check=null;
         TaskUi.Progress p=new TaskUi.Progress(null,null);
         synchronized(this){
@@ -751,12 +816,24 @@ public final class FileJobs extends SQLiteOpenHelper {
         if("COPY".equals(operation))files.stackCopyTask=task;
         TrashPurger purger="PURGE".equals(operation)?new TrashPurger(context):null;
         Set<String> pendingViewPositions=purger!=null?new HashSet<>():null;
-        boolean selective=onlyItemIds!=null&&!onlyItemIds.isEmpty();
+
         try(var budget=PerformanceBudget.batch(context)){
             if(taskEpoch!=epoch(context)){state(task,"LIBRARY_CHANGED");throw new IOException("图库已从备份恢复，旧文件任务已停用，请重新选择图片");}
             boolean freshTaskRun="PENDING".equals(initialStatus)&&!hasActiveOrFailedItems(task);
+            Summary summary=summary(task);
+            boolean selective=onlyItemIds!=null;
+            boolean conflictsOnly=numberedRetry&&"PARTIAL".equals(initialStatus)&&summary.failed>0;
+            int total=conflictsOnly?summary.conflicts():summary.total-summary.done-summary.skipped;
+            if(selective){
+                int[] count={0};
+                eachFailed(task,onlyItemIds,item->{
+                    if(!conflictsOnly||TransferConflictResolver.isConflictItem(item))count[0]++;
+                });
+                total=count[0];
+            }
+            if((selective||conflictsOnly)&&total==0)return;
+            int attempt=0;
             state(task,"RUNNING");
-            int total=summary(task).total;
             boolean bulk=total>=BULK_THRESHOLD,failed=false;
             files.bulk=bulk;
             if(purger!=null&&!selective&&total>WORK_PAGE&&total<=20000){
@@ -768,11 +845,12 @@ public final class FileJobs extends SQLiteOpenHelper {
                 purger.indexHistory(candidates,p);
             }
             for(int after=-1;!p.cancelled&&!stopRequested(task)&&taskEpoch==epoch(context);){
-                List<Item> page=readItems(task,true,0,WORK_PAGE,after,onlyItemIds);
+                List<Item> page=readItems(task,true,0,WORK_PAGE,after,onlyItemIds,conflictsOnly);
                 if(page.isEmpty())break;
                 after=page.get(page.size()-1).position;
                 if(selective){
-                    page.removeIf(item -> !onlyItemIds.contains(item.id));
+                    var selected=onlyItemIds;
+                    page.removeIf(item -> !"FAILED".equals(item.status)||!selected.contains(item.id));
                     if(page.isEmpty())continue;
                 }
                 List<Item> outcomes=new ArrayList<>();
@@ -792,7 +870,7 @@ public final class FileJobs extends SQLiteOpenHelper {
                         Item item=page.get(i);
                         if(p.cancelled||stopRequested(task)||taskEpoch!=epoch(context)){stoppedAt=i;break;}
                         if(isTerminal(item.status))continue;
-                        changed.accept((item.position+1)+" / "+total+" · "+item.name);
+                        changed.accept((++attempt)+" / "+total);
                         try{
                             TrashPurger.Prepared prep=prepared.get(item);
                             TrashPurger.Removed result;
@@ -821,7 +899,7 @@ public final class FileJobs extends SQLiteOpenHelper {
                     for(Item item:page){
                         if(p.cancelled||stopRequested(task)||taskEpoch!=epoch(context))break;
                         if(isTerminal(item.status))continue;
-                        changed.accept((item.position+1)+" / "+total+" · "+item.name);
+                        changed.accept((++attempt)+" / "+total);
                         if(!bulk)itemState(item.id,"RUNNING","");
                         try{
                             runItem(item,operation,taskEpoch,files,purger,p,numberConflicts,freshTaskRun,check);
@@ -865,7 +943,7 @@ public final class FileJobs extends SQLiteOpenHelper {
                     for(long group:files.movingStacks)StackRepository.releaseMove(group);
                     StackRepository stacks=new StackRepository(files.db);
                     stacks.reconcile();
-                    if(files.stackCopyTask!=null&&taskEpoch==epoch(context))stacks.groupCopies(task);
+                    if(files.stackCopyTask!=null&&taskEpoch==epoch(context))stacks.groupCopies(task,this);
                     finishConverge(task);
                 }
             } catch(Exception failure) {

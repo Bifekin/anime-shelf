@@ -140,6 +140,23 @@ public class AssistReviewTest {
                     .anyMatch(i->"▾ 发现新特征 (0)".equals(rows.textAt(i))));
         }
     }
+    @Test public void anotherSelectionsScanIsViewOnlyEvenIfTheTokenChangesAfterBinding()throws Exception{
+        image("local","kimono=240");select();
+        store.start("matching",spec);
+        AssistScanService.running=true;
+        AssistScanService.liveToken="matching";
+        try(var host=open()){
+            Button scan=org.robolectric.util.ReflectionHelpers.getField(host.get(),"scan");
+            assertEquals("暂停识别",scan.getText());
+            AssistScanService.liveToken="another";
+            scan.performClick();
+            assertFalse(AssistScanService.pausing);
+            assertEquals(ModelTasksActivity.class.getName(),Shadows.shadowOf(host.get())
+                    .getNextStartedActivity().getComponent().getClassName());
+            call(host.get(),"progress");
+            assertEquals("查看运行任务",scan.getText());
+        }
+    }
     @Test public void cachedPageHidesHardwareHistoryButCurrentProbeRetainsItsReport()throws Exception{
         image("a","kimono=240");select();
         String report="Haruka Base · 同图热身后对照 2 张\nCPU 平均 3.01 秒\nNPU＋CPU 平均 0.30 秒\nGPU＋CPU 平均 0.45 秒\n本次使用 NPU＋CPU";
@@ -849,7 +866,7 @@ public class AssistReviewTest {
         }
     }
 
-    @Test public void readFailureShowsRetryBesideTheErrorAndKeepsPauseAvailable()throws Exception{
+    @Test public void readFailureShowsRetryBesideTheErrorAndKeepsTaskViewAvailable()throws Exception{
         image("read-error","kimono=240");select();
         var sql=db.getWritableDatabase();
         sql.execSQL("ALTER TABLE assist_haruka_scores RENAME TO temporarily_unavailable_scores");
@@ -867,7 +884,7 @@ public class AssistReviewTest {
             AssistScanService.running=true;
             call(activity,"progress");
             assertTrue(error.getText().toString().contains("读取推荐失败"));
-            assertEquals("暂停识别",scan.getText());
+            assertEquals("查看运行任务",scan.getText());
             assertEquals(View.VISIBLE,scan.getVisibility());
 
             AssistScanService.running=false;

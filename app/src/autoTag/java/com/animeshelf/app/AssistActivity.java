@@ -585,7 +585,7 @@ public final class AssistActivity extends BaseGalleryActivity {
     }
 
     private void scan() {
-        if (AssistScanService.running) { AssistScanService.requestPause(this); return; }
+        if (AssistScanService.running) { presenter.taskAction(); return; }
         if (!requireRecommendations() || result.indexed >= images.size()) return;
         if (!AssistModel.installed(this, engine)) {
             modelDialog(this, engine,

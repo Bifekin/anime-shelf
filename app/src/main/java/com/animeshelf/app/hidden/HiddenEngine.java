@@ -80,10 +80,11 @@ final class HiddenEngine {
     HiddenRepository.Result run(List<Long> requested, boolean hide, Long rule, IntConsumer progress, BooleanSupplier stop) {
         RunContext context = new RunContext();
         List<Long> ids = new ArrayList<>(new LinkedHashSet<>(requested));
-        int success = 0;
+        int success = 0, processed = 0;
+        boolean stopped = false;
         String reason = "";
         for (int from = 0; from < ids.size(); from += BATCH_SIZE) {
-            if (stop.getAsBoolean()) break;
+            if (stopped || stop.getAsBoolean()) break;
             List<Long> batch = ids.subList(from, Math.min(ids.size(), from + BATCH_SIZE));
             synchronized (SidecarManager.LOCK) {
                 context.beginBatch();
@@ -117,8 +118,16 @@ final class HiddenEngine {
                 }
                 if (!prepared.isEmpty()) writeIntents(sql, prepared, hide, rule);
                 List<Completed> completed = new ArrayList<>();
+                processed += batch.size() - prepared.size();
                 for (Prepared row : prepared) {
                     Entry entry = row.entry;
+                    if (stopped || stop.getAsBoolean()) {
+                        stopped = true;
+                        // Discard only the unwritten intents. An image and its XMP are one stop boundary.
+                        completed.add(new Completed(row, false, entry.imageKey, entry.sidecarKey));
+                        continue;
+                    }
+                    processed++;
                     String image = entry.imageKey;
                     try {
                         image = HiddenStorage.moveVerified(row.root, entry.source(), entry.target(), image);
@@ -136,10 +145,10 @@ final class HiddenEngine {
                 }
                 success += commit(sql, completed);
             }
-            if (progress != null) progress.accept(from + batch.size());
+            if (progress != null) progress.accept(processed);
         }
         HiddenRecovery.request(library);
-        return new HiddenRepository.Result(success, ids.size() - success, reason);
+        return new HiddenRepository.Result(success, processed - success, ids.size() - processed, reason);
     }
 
     private static String hiddenExtension(Models.MediaItem media) {
@@ -201,10 +210,13 @@ final class HiddenEngine {
         HiddenStorage.inside(root, target);
         StructStat status = HiddenStorage.stat(record.hidden);
         String image = HiddenStorage.identity(status);
-        if (image == null || !sameFile(record.imageKey, image)) throw new IOException("隐藏媒体已变化或原存储卷未连接");
+        if (!verified(media, record, record.hidden, record.imageKey, image, false)) throw new IOException("隐藏媒体已变化或原存储卷未连接");
         if (integration.hasSidecarWrite(record.hiddenSidecar, journals))
             throw new IOException("隐藏媒体有未完成的 XMP 写入，请先重试保存元数据");
         String xmp = HiddenStorage.identity(record.hiddenSidecar);
+        if ((xmp != null || record.sidecarKey != null)
+                && !verified(media, record, record.hiddenSidecar, record.sidecarKey, xmp, true))
+            throw new IOException("隐藏的 XMP 尚未核实，已保留文件");
         HiddenStorage.verifyDirectory(directory);
         Entry entry = new Entry(media.id, record.volume, record.originalUri, original, record.originalSidecar,
                 record.hidden, record.hiddenSidecar, image, xmp, target,
@@ -213,9 +225,39 @@ final class HiddenEngine {
     }
 
     static boolean sameFile(String a, String b) {
-        if(a==null||b==null)return false;
-        int inode = a.indexOf(':');
-        return inode >= 0 && b.startsWith(a.substring(0, inode + 1));
+        return a != null && a.indexOf(':')>0 && a.equals(b);
+    }
+
+    /** Called only after validating the volume root and the exact hidden bucket. */
+    boolean verified(Models.MediaItem media, Entry entry, File location, String before, String now, boolean xmp)
+            throws IOException {
+        if (now == null || !entry.volume.equals(media.volume)) return false;
+        if (sameFile(before,now)) return true;
+        // A remount can renumber inodes. Neither names nor size/mtime alone establish identity.
+        if (!xmp && (before == null || before.indexOf(':')<=0 || !before.substring(before.indexOf(':')).equals(now.substring(now.indexOf(':')))))
+            return false;
+        String digest = null;
+        String sql = xmp ? "SELECT baseline_hash FROM sidecar_jobs WHERE media_id=?"
+                : "SELECT m.hash FROM media m WHERE m.id=?1"
+                + " UNION ALL SELECT d.hash FROM duplicate_checks d JOIN media m ON m.id=d.media_id"
+                + " WHERE d.media_id=?1 AND d.uri=m.uri AND d.indexed_size=m.size AND d.modified=m.date_modified"
+                + " UNION ALL SELECT e.digest FROM image_search_features e JOIN media m ON m.id=e.media_id"
+                + " WHERE e.media_id=?1 AND e.uri=m.uri AND e.bytes=m.size AND e.modified=m.date_modified";
+        try (Cursor c=library.getReadableDatabase().rawQuery(sql,HiddenStore.args(media.id))) {
+            while (c.moveToNext()) {
+                String recorded=c.getString(0);
+                if (recorded==null || recorded.length()!=64) continue;
+                if (digest!=null && !digest.equalsIgnoreCase(recorded)) return false;
+                digest=recorded;
+            }
+        }
+        if (digest==null) return false;
+        try {
+            return digest.equalsIgnoreCase(com.animeshelf.app.StorageAccess.hash(library.appContext(),
+                    Uri.fromFile(location),()->false,new byte[65536])) && now.equals(HiddenStorage.identity(location));
+        } catch (Exception read) {
+            throw new IOException("无法核对隐藏文件身份，已保留文件", read);
+        }
     }
 
     static File verifyPaths(Entry e) throws IOException {
@@ -247,15 +289,18 @@ final class HiddenEngine {
     }
 
     /** The verified image location decides which side wins. Reconcile its XMP before publishing. */
-    static Completed reconcile(Prepared row, String imageKey, boolean preferRollback) throws IOException {
+    Completed reconcile(Prepared row, String imageKey, boolean preferRollback) throws IOException {
         Entry entry = row.entry;
         File root = row.root;
         verifyPaths(entry, root);
         String source = HiddenStorage.identity(entry.source());
         String target = HiddenStorage.identity(entry.target());
-        boolean atTarget = source == null && imageKey.equals(target);
-        if (!atTarget && !(target == null && imageKey.equals(source)))
+        boolean atTarget = source == null;
+        File location = atTarget ? entry.target() : entry.source();
+        String actual = atTarget ? target : source;
+        if ((target != null && source != null) || !verified(row.media,entry,location,imageKey,actual,false))
             throw new IOException("媒体两侧状态有冲突，已保留文件");
+        imageKey = actual;
         String sidecarKey = entry.sidecarKey;
         if (sidecarKey == null) return new Completed(row, atTarget, imageKey, null);
 
@@ -263,8 +308,10 @@ final class HiddenEngine {
         File to = atTarget ? entry.targetSidecar() : entry.sourceSidecar();
         String other = HiddenStorage.identity(from);
         String expected = HiddenStorage.identity(to);
-        if (other == null && sidecarKey.equals(expected)) return new Completed(row, atTarget, imageKey, sidecarKey);
-        if (expected == null && sidecarKey.equals(other)) {
+        if (other == null && verified(row.media,entry,to,sidecarKey,expected,true))
+            return new Completed(row, atTarget, imageKey, expected);
+        if (expected == null && verified(row.media,entry,from,sidecarKey,other,true)) {
+            sidecarKey = other;
             try {
                 sidecarKey = HiddenStorage.moveVerified(root, from, to, sidecarKey);
                 return new Completed(row, atTarget, imageKey, sidecarKey);

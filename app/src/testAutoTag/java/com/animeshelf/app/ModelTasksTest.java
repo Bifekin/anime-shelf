@@ -155,6 +155,26 @@ public class ModelTasksTest {
         assertEquals(1,tasks.deleteCompleted(context));
         assertThrows(java.io.IOException.class,()->SelectionStore.read(context,key));
     }
+    @Test public void openIndexTaskCarriesItsOwnScopeAndStopsPollingWhileIdle()throws Exception{
+        var task=ImageScope.stack(true,List.of("primary|Art"));
+        tasks.start(ModelTasks.IMAGE_SEARCH,"index",task.json());
+        tasks.finish("index","DONE","完成");
+        try(var host=Robolectric.buildActivity(ModelTasksActivity.class).setup()){
+            var activity=host.get();
+            View root=activity.findViewById(android.R.id.content);
+            settle();
+            Runnable poll=org.robolectric.util.ReflectionHelpers.getField(activity,"poll");
+            android.os.Handler handler=org.robolectric.util.ReflectionHelpers.getField(activity,"handler");
+            assertFalse(handler.hasCallbacks(poll));
+            click(root,"图像搜索索引");settle();click(root,"打开结果");
+            TaskUi.interactionWorker.submit(()->{}).get(5,java.util.concurrent.TimeUnit.SECONDS);
+            settle();
+            Intent intent=Shadows.shadowOf(activity).getNextStartedActivity();
+            assertNotNull(intent);
+            assertTrue(intent.getBooleanExtra("fromIndexTask",false));
+            assertEquals(task.json(),intent.getStringExtra("imageSearchScope"));
+        }
+    }
     @Test public void navigationBadgeUpdatesAndTaskPageCanPauseOrReturnToTheOriginalModel()throws Exception{
         String key=SelectionStore.save(context,List.of(13L));String spec=AssistEngine.HARUKA.request("selection:"+key);
         tasks.start(ModelTasks.IMAGE_SEARCH,"done","{}");tasks.finish("done","DONE","已完成");

@@ -35,6 +35,13 @@ public final class AssistScanService extends Service {
             return true;
         }catch(RuntimeException error){Ui.toast(a,SidecarManager.message(error));return false;}
     }
+    static boolean current(String spec,AutoTagStore.Scan job){
+        return running&&job!=null&&job.active()&&job.token.equals(liveToken)&&job.scope.equals(spec);
+    }
+    static void taskAction(Activity activity,String spec,AutoTagStore.Scan job){
+        if(current(spec,job))requestPause(activity);
+        else activity.startActivity(new Intent(activity,ModelTasksActivity.class));
+    }
     static void requestPause(Context c){
         if(!running)return;pausing=true;
         TagInference model=activeModel;if(model!=null)model.cancel();
@@ -235,7 +242,7 @@ public final class AssistScanService extends Service {
                  Coverage coverage,ScanWakeLock wakeLock)throws Exception{
         String payload=AssistEngine.payload(spec);
         List<Long> ids=payload.startsWith("selection:")?SelectionStore.read(this,payload.substring(10)):null;
-        LibraryQuery query=ids==null?LibraryQuery.parse(new JSONObject(payload).getString("query")):null;
+        LibraryQuery query=ids==null?ImageScope.task(store.library,new JSONObject(payload).getString("query")):null;
         if(ids!=null)ids=new ArrayList<>(new LinkedHashSet<>(ids));
         int[] known=ids==null?store.counts(query):store.counts(ids);
         int total=coverage.total=known[0],cached=coverage.cached=known[1];
