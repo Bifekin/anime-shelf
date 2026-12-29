@@ -58,6 +58,37 @@ public class FeatureSearchVisualTest {
         try(var out=new FileOutputStream(file)){assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,out));}
         finally{bitmap.recycle();}
     }
+    @Test public void entityOnlyMatchTabExposesJustTheRequestedGroupAndAddReturnsToMedia()throws Exception{
+        long tag=f.fixture.db.createTag("核对成员");
+        f.fixture.db.addTagToMedia(7L,tag,"MANUAL",1);
+        var groups=new TagGroups(f.fixture.db);
+        long group=groups.create("只查标签组");groups.add(group,tag);
+        try(var host=Robolectric.buildActivity(GlobalSearchActivity.class).setup()){
+            var a=host.get();
+            PagedGrid pager=ReflectionHelpers.getField(a,"pager");
+            LinearLayout tabs=ReflectionHelpers.getField(a,"tabs");
+            LinearLayout list=ReflectionHelpers.getField(a,"list");
+            java.util.concurrent.ExecutorService reports=ReflectionHelpers.getField(a,"reportWorker");
+            a.apply(f.request("只查标签组",GROUPS));
+            pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
+            AssistReviewTest.settle();
+            assertEquals(0,pager.rawSearchCount());
+            tabs.findViewWithTag("page:matches").performClick();
+            reports.submit(()->{}).get(15,TimeUnit.SECONDS);
+            AssistReviewTest.settle();
+            SearchEvidence.Summary shown=ReflectionHelpers.getField(a,"summary");
+            assertNotNull(shown);assertEquals(1,shown.candidates().size());
+            assertEquals("tagGroup:"+group,shown.candidates().get(0).key());
+            assertEquals(2,list.getChildCount());
+            var row=(ViewGroup)list.getChildAt(1);
+            row.getChildAt(row.getChildCount()-1).performClick();
+            pager.worker.submit(()->{}).get(15,TimeUnit.SECONDS);
+            AssistReviewTest.settle();
+            assertEquals(Integer.valueOf(0),ReflectionHelpers.getField(a,"tab"));
+            assertEquals(1,pager.rawSearchCount());
+            assertTrue(pager.hasSearchId(7L));
+        }
+    }
     @Test public void darkNarrow()throws Exception{exercise("dark",360,800);}
     @Test @Config(qualifiers="zh-rCN-w740dp-h360dp-land-mdpi")
     public void lightLandscape()throws Exception{exercise("light",740,360);}
@@ -105,6 +136,7 @@ public class FeatureSearchVisualTest {
                 View modelHint=suggestions.findViewWithTag("hint:model");
                 assertNotNull(modelHint);
                 assertEquals(1,((ViewGroup)modelHint).getChildCount());
+                assertEquals("模型 · 精确 5",((TextView)((ViewGroup)modelHint).getChildAt(0)).getText().toString());
                 SearchEvidence evidence=ReflectionHelpers.callInstanceMethod(a,"evidence");
                 String why=evidence.explain(1,f.stop);
                 assertTrue(why,why.contains("blue_hair")&&why.contains("标签和别名"));
@@ -158,9 +190,12 @@ public class FeatureSearchVisualTest {
                 // Broad multi-page visual check ("蓝" across 45 local features -> Match page shows >40 features + "显示更多")
                 var blueIds=findContainsIds("蓝",45);
                 for(int i=10;i<55;i++){
-                    String uri="content://media/external_primary/images/media/"+i;
-                    f.sql.execSQL("INSERT INTO media(id,uri,name,size,date_modified,width,height) VALUES(?,?,?,1024,?,180,220)",
-                            new Object[]{i,uri,i+".jpg",i});
+                    // Use a readable local fixture for the visible thumbnails as well as model scores.
+                    File swatch=new File(context.getCacheDir(),"swatch"+i+".png");
+                    java.nio.file.Files.copy(new File(context.getCacheDir(),"swatch"+(i%9+1)+".png").toPath(),
+                            swatch.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    f.sql.execSQL("INSERT INTO media(id,uri,name,size,date_modified,width,height) VALUES(?,?,?,?,?,180,220)",
+                            new Object[]{i,Uri.fromFile(swatch).toString(),swatch.getName(),swatch.length(),i});
                     f.recognize(i,i,blueIds.get(i-10));
                 }
                 LibrarySchema.bumpLibraryRevision(f.sql);

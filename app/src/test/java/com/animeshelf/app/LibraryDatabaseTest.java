@@ -70,6 +70,22 @@ public class LibraryDatabaseTest {
         assertEquals(2,indexedBranches);
     }
 
+    @Test public void restoringIncompleteFolderKeysKeepsOfflineMediaInTheirOriginalDirectory()throws Exception{
+        var image=media("legacy-folder.png");
+        var sql=db.getWritableDatabase();
+        sql.execSQL("UPDATE media SET folder_key=NULL WHERE id=?",new Object[]{image.id});
+        var zip=File.createTempFile("incomplete-folders-",".zip",directory);
+        LibraryBackup.export(context,Uri.fromFile(zip));
+        var stage=LibraryBackup.inspect(context,Uri.fromFile(zip));
+        try{LibraryBackup.restore(context,stage);}
+        finally{LibraryBackup.discardStage(context,stage);}
+        assertEquals(1,scalar("SELECT COUNT(*) FROM media WHERE folder_key='Test' AND relative_path='Test/' AND offline=1"));
+        assertEquals(0,FolderSelection.query("primary|Test",false).count(db));
+        sql.execSQL("UPDATE media SET offline=0 WHERE id=?",new Object[]{image.id});
+        assertEquals(List.of(image.id),FolderSelection.query("primary|Test",false).ids(db));
+        assertTrue(FolderSelection.query("primary|未分类",false).ids(db).isEmpty());
+    }
+
     @Test public void sidecarQueueAndExternalRemovals()throws Exception{
         Models.MediaItem m=media("one.png");db.addTagToMedia(m.id,"角色 A","MANUAL",1);db.setRating(m.id,5);db.setFavorite(m.id,true);
         assertEquals("PENDING",state(m.id));SidecarManager manager=new SidecarManager(context,db);assertTrue(manager.exportById(m.id));assertEquals("SAVED",state(m.id));

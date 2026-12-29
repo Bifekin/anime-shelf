@@ -515,7 +515,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             if(hit.gallery()==null){add(hit);return;}
             record();startActivity(new Intent(this,GalleryActivity.class).putExtra("title",hit.label()).putExtra("query",hit.gallery().json()));
         };
-        String glyph=hit.key().startsWith("album:")?"collection":hit.key().startsWith("folder:")?"folder":"tag";
+        String glyph=hit.key().startsWith("album:")?"collection":SearchCandidates.folderKey(hit.key())?"folder":"tag";
         if(tab==0)ui.split(row,hit.label(),glyph,false,false,visit);
         else{
             row.addView(ui.glyph(glyph,ui.accent));
@@ -537,7 +537,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
             suggestions.removeView(row);
             suggestions.addView(row,0);
         }
-        String label="模型 · "+spec.term.trim()+" "+ui.number(f.modelCount());
+        String label="模型 · "+f.matchLabel();
         Button b=ui.action(row,label,this::openModelMatches);
         b.setTextSize(13);b.setMinWidth(0);b.setMinimumWidth(0);
         b.setSingleLine();b.setEllipsize(TextUtils.TruncateAt.END);
@@ -552,16 +552,17 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         switchPage(MATCH);
     }
     private void add(SearchCandidates.Hit hit){
+        if(SearchCandidates.folderKey(hit.key())){
+            String id=hit.gallery().folder;
+            spec.filters.remove("folder:"+id);
+            spec.filters.remove("nestedFolder:"+id);
+        }
         spec.filters.put(hit.key(),hit.label());spec.term="";apply(spec);MediaBrowseUi.focusSearch(input);
     }
     void choose(SearchSpec draft,String keyword,int kind,CancellationSignal token,
                 Consumer<List<SearchCandidates.Hit>> done,Consumer<String> failed){
         SearchSpec query=SearchSpec.parse(draft.json());query.term=keyword;
-        // A second choice broadens its own dimension but preserves the other restrictions.
-        if(kind==3)query.filters.keySet().removeIf(k->k.startsWith("album:"));
-        if(kind==4)query.filters.keySet().removeIf(k->k.startsWith("folder:")||k.equals("children"));
-        if(kind==5)query.filters.keySet().removeIf(k->k.startsWith("origin:"));
-        if(kind==2&&query.filters.containsKey("any"))query.filters.keySet().removeIf(k->k.startsWith("tag:")||k.equals("any"));
+        // All candidate surfaces share the per-dimension witness checks.
         if(kind==5){query.fields.clear();query.fields.add(GlobalSearch.Category.STATUS);}
         else query.fields.addAll(new SearchSpec().fields);
         hints.execute(()->{
@@ -757,8 +758,8 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         });
     }
     private boolean canConvert(){
-        if(!spec.modelSearch())return true;
-        status.setText(SearchSpec.LIVE_ONLY);
+        if(!spec.modelSearch()&&!spec.entityOnly())return true;
+        status.setText(spec.entityOnly()?SearchSpec.PICK_FIRST:SearchSpec.LIVE_ONLY);
         return false;
     }
     private void advanced(){
@@ -969,7 +970,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         if(!summary.candidates().isEmpty()){
             section("可追加条件");
             for(var hit:summary.candidates())showHit(hit);
-        }else if(summary.rows().isEmpty()&&pager.rawSearchCount()==0)section("没有匹配的标签组或来源");
+        }else if(summary.rows().isEmpty()&&pager.rawSearchCount()==0)section(spec.entityOnly()?"没有匹配的相册或标签组":"没有匹配的标签组或来源");
         int y=matchY;
         scroll.post(()->{if(tab==MATCH&&!stopped)scroll.scrollTo(0,y);});
     }
@@ -1094,6 +1095,7 @@ public final class GlobalSearchActivity extends BaseGalleryActivity {
         status.setText(ready?resultStatus():"搜索");
     }
     private String resultStatus(){
+        if(spec.entityOnly())return "选择候选查看图片，点 ＋ 追加条件";
         String count=pager.total==0?getString(R.string.live_search_empty):ui.count(pager.rawSearchCount(),pager.displayedTotal());
         if(tab==MATCH&&pager.total>0)count=ui.number(pager.rawSearchCount())+" 个媒体"+
                 (pager.rawSearchCount()==pager.displayedTotal()?"":" · 折叠后 "+ui.number(pager.displayedTotal())+" 项");

@@ -68,7 +68,10 @@ public final class LibraryQuery {
     }
     SmartRule.Sql where(){return where(null);}
     SmartRule.Sql where(AppDatabase db){return where(db,false,false,false);}
-    SmartRule.Sql indexScope(AppDatabase db,boolean preview){return where(db,false,false,false,preview);}
+    private enum Purpose { BROWSE, PREVIEW, COUNT }
+    SmartRule.Sql indexScope(AppDatabase db,boolean preview){
+        return where(db,false,false,false,preview?Purpose.PREVIEW:Purpose.BROWSE);
+    }
     SmartRule.Sql whereForIds(AppDatabase db){return where(db,false,false,true);}
     SmartRule.Sql whereForSource(boolean inheritState){return where(null,inheritState,true,false);}
 
@@ -185,10 +188,10 @@ public final class LibraryQuery {
     }
 
     private SmartRule.Sql where(AppDatabase db,boolean inheritState,boolean compilingSource,boolean byId){
-        return where(db,inheritState,compilingSource,byId,false);
+        return where(db,inheritState,compilingSource,byId,Purpose.BROWSE);
     }
 
-    private SmartRule.Sql where(AppDatabase db,boolean inheritState,boolean compilingSource,boolean byId,boolean preview){
+    private SmartRule.Sql where(AppDatabase db,boolean inheritState,boolean compilingSource,boolean byId,Purpose purpose){
         List<String> a=new ArrayList<>();
         String w;
         boolean bySearchIds=false;
@@ -231,7 +234,14 @@ public final class LibraryQuery {
                 w+=byId?" AND EXISTS(SELECT 1 FROM media_tags mt WHERE mt.tag_id=? AND mt.media_id=m.id)"
                         :" AND m.id IN(SELECT mt.media_id FROM media_tags mt WHERE mt.tag_id=?)";
                 a.add(Long.toString(id));break;
-            case "tagGroup":w+=" AND EXISTS(SELECT 1 FROM media_tags mt JOIN tag_group_items gi ON gi.tag_id=mt.tag_id WHERE mt.media_id=m.id AND gi.group_id=?)";a.add(""+id);break;
+            case "tagGroup":
+                if(purpose==Purpose.COUNT && TagQueryPlan.smallGroup(db.getReadableDatabase(),id)){
+                    w+=" AND m.id IN(SELECT mt.media_id FROM tag_group_items gi CROSS JOIN media_tags mt"
+                            +" ON mt.tag_id=gi.tag_id WHERE gi.group_id=?)";
+                    bySearchIds=true;
+                }else w+=" AND EXISTS(SELECT 1 FROM media_tags mt JOIN tag_group_items gi ON gi.tag_id=mt.tag_id"
+                        +" WHERE mt.media_id=m.id AND gi.group_id=?)";
+                a.add(""+id);break;
             case "smart":break;
             case "folder":
                 String path=folder;int separator=path.indexOf('|');
@@ -284,7 +294,7 @@ public final class LibraryQuery {
                                 searchSignal==null?new android.os.CancellationSignal():searchSignal,featureProgress);
                         else feature.check();
                         search=feature.sql;
-                    }else search=spec.compile(db,searchSignal,preview);
+                    }else search=spec.compile(db,searchSignal,purpose==Purpose.PREVIEW);
                     a.addAll(search.args);
                     if(search instanceof SearchPrefix prefix)return prefix.withVisibility(w,a);
                     w+=" AND ("+search.where+")";
@@ -628,6 +638,10 @@ public final class LibraryQuery {
     }
 
     private String orderedRows(Browse source,String columns,String bound,PageCursor after,boolean nullAnchor){
+        if(!source.folded && bound==null && "filter".equals(mode) && PictureBookmarks.page(this)
+                && PictureBookmarks.ORDER.equals(sort) && "media m".equals(source.from)){
+            return PictureBookmarks.orderedPage(columns,source.where,isAscending());
+        }
         String base=source.select(columns);
         if(MediaSections.chronological(sort)&&supportsKeyset()&&!"similarImages".equals(mode)
                 &&(isAscending()||after!=null)){
@@ -693,7 +707,7 @@ public final class LibraryQuery {
     }
 
     public int count(AppDatabase db){
-        SmartRule.Sql scope=where(db);
+        SmartRule.Sql scope=where(db,false,false,false,Purpose.COUNT);
         String sql=folds(db)?"SELECT COUNT(*) FROM ("+foldedCards(scope,true,false)+")"
                 :"SELECT COUNT(*) FROM "+browseFrom(scope)+" WHERE "+scope.where;
         try(Cursor c=db.getReadableDatabase().rawQuery(sql,scope.args.toArray(new String[0]))){

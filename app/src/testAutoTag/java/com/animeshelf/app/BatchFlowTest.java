@@ -53,10 +53,13 @@ public class BatchFlowTest {
     }
 
     private Models.MediaItem image(String folder, String name, int contents, long leader) throws Exception {
+        return image(folder,name,new byte[]{1,2,3,(byte)contents},leader);
+    }
+
+    private Models.MediaItem image(String folder,String name,byte[] bytes,long leader)throws Exception {
         File dir = new File(root, folder);
         assertTrue(dir.isDirectory() || dir.mkdirs());
         File file = new File(dir, name);
-        byte[] bytes = {1, 2, 3, (byte) contents};
         Files.write(file.toPath(), bytes);
         Models.MediaItem item = new Models.MediaItem();
         item.uri = Uri.fromFile(file).toString();
@@ -64,7 +67,7 @@ public class BatchFlowTest {
         item.name = file.getName();
         item.volume = "primary";
         item.relativePath = folder + "/";
-        item.mime = "image/jpeg";
+        item.mime = name.endsWith(".png")?"image/png":"image/jpeg";
         item.size = bytes.length;
         item.dateModified = file.lastModified();
         FileOperations files=new FileOperations(context);
@@ -720,6 +723,54 @@ public class BatchFlowTest {
         assertEquals(0,db.mediaState(copy.id));
         assertTrue(db.getMedia(keep.id).stackId>0);
     }
+    private static byte[] expression(int[] pixels){
+        var image=android.graphics.Bitmap.createBitmap(pixels,96,96,android.graphics.Bitmap.Config.ARGB_8888);
+        try{
+            var out=new java.io.ByteArrayOutputStream();
+            assertTrue(image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out));
+            return out.toByteArray();
+        }finally{image.recycle();}
+    }
+
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    public void twelveExpressionDifferencesCannotAuthorizeEvenOneRecycle()throws Exception{
+        Map<Long,byte[]> originals=new LinkedHashMap<>();
+        int similar=0;
+        for(int n=0;n<12;n++){
+            int[] pixels=new int[96*96];
+            for(int y=0;y<96;y++)for(int x=0;x<96;x++){
+                int off=x-48;
+                boolean face=off*off+(y-48)*(y-48)<1300;
+                int color=face?0xffffe0ba:0xff6384ba+(n<<16)+y/8;
+                if(y>=35&&y<=43&&Math.abs(Math.abs(off)-14)<3)color=0xff302c40;
+                if(y==61&&Math.abs(off)<9)color=0xffb0434c;
+                pixels[y*96+x]=color;
+            }
+            byte[] first=expression(pixels);
+            var fp=new VisualFingerprint(new VisualFingerprint.Frame(96,96,pixels));
+            for(int x=43;x<=53;x++)pixels[(62+n%3)*96+x]=0xffb0434c;
+            byte[] second=expression(pixels);
+            var other=new VisualFingerprint(new VisualFingerprint.Frame(96,96,pixels));
+            // Deliberately strong simulated SSCD score with real, differing pixels.
+            if(VisualAlignment.copyEvidence(fp.new Lookup().compare(other.summary()),null,.99f))similar++;
+            assertFalse(Arrays.equals(first,second));
+            var a=image("faces"+n,"a.png",first,0);
+            var b=image("faces"+n,"b.png",second,a.id);
+            originals.put(a.id,first);originals.put(b.id,second);
+        }
+        assertEquals(12,similar);
+        var q=new QuickStack(new BatchStore(context),SimilarImageClusters.gridQuery(),"scan",null,
+                new ArrayList<>(originals.keySet()),v->{});
+        assertNull(q.advance(null));
+        q.finish(0);
+        assertEquals(q.summary(),12,q.stacked);assertEquals(0,q.trashed);assertEquals(0,q.moved);
+        for(var entry:originals.entrySet()){
+            var m=db.getMedia(entry.getKey());
+            assertTrue(m.stackId>0);assertEquals(0,db.mediaState(m.id));
+            assertArrayEquals(entry.getValue(),Files.readAllBytes(new File(m.path).toPath()));
+        }
+    }
+
     @Test public void selectedGroupsAreFilteredBeforeRestrictingToPickedFiles()throws Exception{
         var diff=image("first","expression.jpg",7,keep.id);
         var other=image("unselected","same.jpg",1,0);

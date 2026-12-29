@@ -34,6 +34,44 @@ public class ImageSearchSharedQueryTest {
         assertNull(ImageSearchSharedQuery.incoming(send));
     }
 
+    @Test public void deepSearchOfGrantedShareUsesOnlyVisibleFilesInTheCurrentFolder() throws Exception {
+        new com.animeshelf.app.ActivitySmokeTest().setup();
+        Context app=RuntimeEnvironment.getApplication();
+        Uri incoming=Uri.parse("content://pictures/external");
+        byte[] plain;
+        try(var input=getClass().getResourceAsStream("/plain.jpg")){
+            assertNotNull(input);plain=input.readAllBytes();
+        }
+        Shadows.shadowOf(app.getContentResolver()).registerInputStreamSupplier(incoming,()->new ByteArrayInputStream(plain));
+        Intent intent=new Intent(Intent.ACTION_SEND).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM,incoming);
+        Context granted=new ContextWrapper(app){
+            @Override public int checkUriPermission(Uri value,int pid,int uid,int flags){
+                return incoming.equals(value)?PackageManager.PERMISSION_GRANTED:PackageManager.PERMISSION_DENIED;
+            }
+        };
+        Uri privateQuery=ImageSearchSharedQuery.persist(granted,ImageSearchSharedQuery.incoming(intent));
+        var engine=new ImageSearchEngine(app);
+        long first=0;
+        for(int i=0;i<3;i++){
+            File copy=File.createTempFile("external-"+i,".jpg",app.getCacheDir());
+            Files.write(copy.toPath(),plain);
+            var media=new com.animeshelf.app.Models.MediaItem();
+            media.name=copy.getName();media.uri=Uri.fromFile(copy).toString();media.size=plain.length;
+            media.volume="primary";media.relativePath=i==2?"Other/":"Scope/";
+            media.width=24;media.height=36;media.dateModified=copy.lastModified();
+            long id=engine.index.library.upsertMedia(media);
+            if(i==0)first=id;
+            if(i==1)engine.index.library.getWritableDatabase().execSQL("UPDATE media SET hidden=1 WHERE id="+id);
+        }
+        var scope=new com.animeshelf.app.LibraryQuery();scope.mode="folder";scope.folder="primary|Scope";
+        var result=engine.searchAll(privateQuery,0,null,scope,engine.index.coverage(scope),null,
+                ImageSearchEngine.Depth.DEEP,()->false);
+        assertEquals(1,result.size());assertEquals(first,result.get(0).media().id);
+        assertEquals("文件内容一致",result.get(0).evidence());
+        assertEquals("相同",result.get(0).badgeLabel());
+        assertArrayEquals(plain,Files.readAllBytes(new File(privateQuery.getPath()).toPath()));
+    }
+
     @Test public void persistsOnlyGrantedExternalContentInPrivateCache() throws Exception {
         Context app=RuntimeEnvironment.getApplication();
         Uri uri=Uri.parse("content://pictures/query");

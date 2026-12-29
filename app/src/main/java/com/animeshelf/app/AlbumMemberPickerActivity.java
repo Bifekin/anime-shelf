@@ -62,8 +62,8 @@ public final class AlbumMemberPickerActivity extends BaseGalleryActivity {
         int total=pager==null?0:pager.total;
         if(active){
             SelectionUi.bindCountButton(title,chosen.size(),total,"张",this::toggleAll);
-            title.setText("已选 "+chosen.size()+" ▾");
-            title.setContentDescription("已选 "+chosen.size()+" 张，点击全选或取消全选当前结果");
+            title.setText(getString(R.string.album_member_selection_title,chosen.size()));
+            title.setContentDescription(getString(R.string.album_member_selection_hint,chosen.size()));
         }else{
             title.setText("选择图片");
             MarqueeTitleUi.enable(title);
@@ -116,8 +116,8 @@ public final class AlbumMemberPickerActivity extends BaseGalleryActivity {
         else{
             int current=0;
             if(pager!=null)for(long id:chosen)if(pager.hasSearchId(id))current++;
-            status.setText(target+" · 累计 "+chosen.size()+" 张 · 当前 "+current+"/"+(pager==null?0:pager.total)
-                    +(selectingAll?" · 正在全选…":""));
+            status.setText(getString(R.string.album_member_selection_status,target,chosen.size(),current,
+                    pager==null?0:pager.total,selectingAll?getString(R.string.album_member_selecting_all):""));
         }
     }
     @Override protected void onStart(){super.onStart();if(job!=null){job.listener=new WeakReference<>(this);renderJob();}}

@@ -70,7 +70,36 @@ public class Workflow43Test {
   }
  }
  @Test public void restoredProviderNumberCannotTransferOldTagsToADifferentImage()throws Exception{
-  Models.MediaItem original=f.media("original.jpg");original.uri="content://media/external/images/media/55";f.db.getWritableDatabase().execSQL("UPDATE media SET uri=? WHERE id=?",new Object[]{original.uri,original.id});f.db.addTagToMedia(original.id,"原标签","MANUAL",1);File zip=File.createTempFile("identity-",".zip",f.context.getCacheDir());LibraryBackup.export(f.context,Uri.fromFile(zip));LibraryBackup.restore(f.context,LibraryBackup.inspect(f.context,Uri.fromFile(zip)));
-  Models.MediaItem other=new Models.MediaItem();other.uri=original.uri;other.name="another.jpg";other.relativePath="Elsewhere/";other.size=7;long otherId=f.db.upsertMedia(other);assertNotEquals(original.id,otherId);assertTrue(f.db.getTagsForMedia(otherId).isEmpty());original.uri="content://media/external/images/media/56";assertEquals(original.id,f.db.upsertMedia(original));assertEquals("原标签",f.db.getTagsForMedia(original.id).get(0).name);
+  Models.MediaItem original=f.media("original.jpg");
+  original.uri="content://media/external/images/media/55";
+  f.db.getWritableDatabase().execSQL("UPDATE media SET uri=? WHERE id=?",new Object[]{original.uri,original.id});
+  f.db.addTagToMedia(original.id,"原标签","MANUAL",1);
+  File zip=File.createTempFile("identity-",".zip",f.context.getCacheDir());
+  LibraryBackup.export(f.context,Uri.fromFile(zip));
+  LibraryBackup.restore(f.context,LibraryBackup.inspect(f.context,Uri.fromFile(zip)));
+
+  Models.MediaItem other=new Models.MediaItem();
+  other.uri=original.uri;other.name="another.jpg";other.relativePath="Elsewhere/";other.size=7;
+  long otherId=f.db.upsertMedia(other);
+  assertNotEquals(original.id,otherId);
+  assertTrue(f.db.getTagsForMedia(otherId).isEmpty());
+
+  // A different provider ID is insufficient. The new stream must match the backed-up digest.
+  original.uri="content://media/external/images/media/56";
+  File image=new File(original.path);
+  original.dateModified=image.lastModified();
+  byte[] bytes=Files.readAllBytes(image.toPath());
+  var resolver=Shadows.shadowOf(f.context.getContentResolver());
+  resolver.registerInputStreamSupplier(Uri.parse(original.uri),()->new ByteArrayInputStream(bytes,0,1));
+  assertThrows(OfflineIdentity.Retry.class,()->f.db.upsertMedia(original));
+  assertTrue(f.db.getMedia(original.id).offline);
+  assertEquals("原标签",f.db.getTagsForMedia(original.id).get(0).name);
+
+  resolver.registerInputStreamSupplier(Uri.parse(original.uri),()->new ByteArrayInputStream(bytes));
+  assertEquals(original.id,f.db.upsertMedia(original));
+  assertFalse(f.db.getMedia(original.id).offline);
+  assertEquals("原标签",f.db.getTagsForMedia(original.id).get(0).name);
+  assertTrue(f.db.getTagsForMedia(otherId).isEmpty());
+  assertEquals(2,f.scalar("SELECT COUNT(*) FROM media"));
  }
 }

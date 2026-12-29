@@ -466,7 +466,11 @@ final class SearchEditors {
         BooleanSupplier active=()->!token.isCanceled()&&panel.sheet.isShowing()&&!host.isDestroyed();
         String prefix=type+":";
         Map<String,String> initial=new LinkedHashMap<>();
-        spec.filters.forEach((key,value)->{if(key.startsWith(prefix))initial.put(key.substring(prefix.length()),value);});
+        boolean folders=type.equals("folder");
+        spec.filters.forEach((key,value)->{
+            if(key.startsWith(prefix)||folders&&SearchCandidates.folderKey(key))
+                initial.put(key.substring(key.indexOf(':')+1),value);
+        });
         if(type.equals("tag")||type.equals("exclude")){
             List<Long> ids=initial.keySet().stream().map(Long::parseLong).collect(java.util.stream.Collectors.toList());
             String mode=type.equals("exclude")?"noTags":spec.filters.containsKey("any")?"anyTags":"allTags";
@@ -489,8 +493,13 @@ final class SearchEditors {
             if(!active.getAsBoolean())return;
             new ScopeCatalog(host,ui.title(type),roots,initial,false,active,chosen->{
                 if(!active.getAsBoolean())return;
-                spec.filters.keySet().removeIf(k->k.startsWith(prefix));
-                chosen.forEach((key,name)->spec.filters.put(prefix+key,name));
+                var nested=new HashSet<String>();
+                if(folders)for(String key:spec.filters.keySet())if(key.startsWith("nestedFolder:"))nested.add(key.substring(13));
+                spec.filters.keySet().removeIf(k->k.startsWith(prefix)||folders&&SearchCandidates.folderKey(k));
+                chosen.forEach((key,name)->{
+                    if(nested.contains(key))spec.filters.put("nestedFolder:"+key,initial.get(key));
+                    else spec.filters.put(prefix+key,name);
+                });
                 normalize(spec);refresh();
             },dialog->picker=dialog);
         });

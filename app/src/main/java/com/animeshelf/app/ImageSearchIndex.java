@@ -258,36 +258,87 @@ public final class ImageSearchIndex {
         }
     }
 
-    /** Reuses verified visual descriptors from any already-indexed copy with the exact same file digest. */
+    // A scan owns one index instance. Two 20-bit maps can reject a cold miss
+    // without scanning feature blobs or adding a permanent SQLite index.
+    // A stale negative only costs an inference. Positives never authorize reuse.
+    private static final class DigestHints {
+        private static final int MASK=(1<<20)-1;
+        private final java.util.BitSet first=new java.util.BitSet(MASK+1),second=new java.util.BitSet(MASK+1);
+
+        private static long key(String prefix){
+            if(prefix==null||prefix.length()<10)return -1;
+            long value=0;
+            for(int i=0;i<10;i++){
+                int digit=Character.digit(prefix.charAt(i),16);
+                if(digit<0)return -1;
+                value=(value<<4)|digit;
+            }
+            return value;
+        }
+        synchronized void add(String digest){
+            long value=key(digest);
+            if(value>=0){first.set((int)(value>>>20));second.set((int)value&MASK);}
+        }
+        synchronized boolean missing(String digest){
+            long value=key(digest);
+            return value>=0&&(!first.get((int)(value>>>20))||!second.get((int)value&MASK));
+        }
+    }
+    private volatile DigestHints scanDigests;
+
+    public void prepareDigestHints(java.util.function.BooleanSupplier stop) throws InterruptedException {
+        DigestHints hints=new DigestHints();
+        long after=0;
+        final int page=1024;
+        String query="SELECT e.media_id,substr(e.digest,1,10) FROM image_search_features e"
+                +" CROSS JOIN media m ON m.id=e.media_id WHERE e.media_id>? AND e.version=?"
+                +" AND e.summary IS NOT NULL AND "+AutoTagStore.visible()+" ORDER BY e.media_id LIMIT "+page;
+        for(;;){
+            if(stop.getAsBoolean())throw new InterruptedException();
+            int rows=0;
+            try(Cursor c=db().rawQuery(query,new String[]{Long.toString(after),Integer.toString(VERSION)})){
+                while(c.moveToNext()){
+                    after=c.getLong(0);hints.add(c.getString(1));rows++;
+                }
+            }
+            if(rows<page)break;
+        }
+        if(stop.getAsBoolean())throw new InterruptedException();
+        scanDigests=hints;
+    }
+
+    /** A digest narrows the lookup. Recheck the complete digest, version and live source. */
     public Features byDigest(String digest) {
-        if (digest == null || digest.isEmpty()) return null;
-        try (Cursor rows = db().rawQuery("SELECT "+FEATURES+" FROM image_search_features e "+
-                "WHERE e.version=? AND e.digest=? AND e.summary IS NOT NULL AND length(e.dino_global)="
-                +DINO_DIMS+" AND "+HAS_COPY+" LIMIT 1",
-                new String[]{Integer.toString(VERSION),digest})) {
+        if (digest==null||digest.isEmpty())return null;
+        DigestHints hints=scanDigests;
+        if (hints!=null&&hints.missing(digest))return null;
+        try (Cursor rows=db().rawQuery("SELECT "+FEATURES+" FROM image_search_features e"
+                +" CROSS JOIN media m ON m.id=e.media_id WHERE e.digest=? AND e.summary IS NOT NULL"
+                +" AND length(e.dino_global)="+DINO_DIMS+" AND "+MATCH+" AND "+AutoTagStore.visible()+" LIMIT 1",
+                new String[]{digest})) {
             return features(rows);
         }
     }
 
     /** Finds live images in scope already verified in SQLite to have the exact same SHA-256 digest. */
-    public List<Models.MediaItem> exactDigestMatches(LibraryQuery query, long exclude, String digest) {
+    public List<Models.MediaItem> exactDigestMatches(LibraryQuery query, long exclude, String digest, int limit) {
         if (digest == null || digest.isEmpty()) return new ArrayList<>();
         SmartRule.Sql scope = scope(query);
         String sql = "SELECT m.* FROM media m WHERE "+scope.where+" AND m.id<>? AND ("
                 +"EXISTS(SELECT 1 FROM image_search_features e WHERE e.media_id=m.id AND "+MATCH+" AND e.digest=?)"
                 +" OR EXISTS(SELECT 1 FROM duplicate_checks d WHERE d.media_id=m.id AND d.uri=m.uri"
                 +" AND d.indexed_size=COALESCE(m.size,0) AND d.modified=COALESCE(m.date_modified,0) AND d.hash=?)"
-                +") ORDER BY m.id";
-        return library.rawMedia(sql, AutoTagStore.args(scope, exclude, digest, digest));
+                +") ORDER BY m.id LIMIT ?";
+        return library.rawMedia(sql, AutoTagStore.args(scope, exclude, digest, digest, limit));
     }
 
     /** Finds live images in scope with the exact same byte length (including unindexed images). */
-    public List<Models.MediaItem> sameSizeCandidates(LibraryQuery query, long exclude, long bytes, int limit) {
+    public List<Models.MediaItem> sameSizeCandidates(LibraryQuery query, long exclude, long bytes, long after, int limit) {
         if (bytes <= 0 || limit <= 0) return new ArrayList<>();
         SmartRule.Sql scope = scope(query);
         return library.rawMedia("SELECT m.* FROM media m WHERE "+scope.where
-                +" AND m.id<>? AND m.size=? ORDER BY m.id LIMIT ?",
-                AutoTagStore.args(scope, exclude, bytes, limit));
+                +" AND m.id>? AND m.id<>? AND m.size=? ORDER BY m.id LIMIT ?",
+                AutoTagStore.args(scope, after, exclude, bytes, limit));
     }
 
     public String duplicateDigest(Models.MediaItem item) {
@@ -368,6 +419,8 @@ public final class ImageSearchIndex {
             sql.endTransaction();
         }
         if (!committedEntries.isEmpty()) {
+            DigestHints hints=scanDigests;
+            if (hints!=null)for(var entry:committedEntries)if(entry.features!=null)hints.add(entry.features.digest());
             if (notifyAfterCommit) notifyVectorCacheBatchUpsert(library.appContext(),committedEntries,dbId,revBefore,revAfter);
             else notifyVectorCacheDirty();
         }

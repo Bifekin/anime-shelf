@@ -24,7 +24,7 @@ final class FeatureSearch {
     private final MappingReadAccess access;
     private final AssistRecommendationCache.ReviewRevision revision;
     private final String generation;
-    private final boolean degraded;
+    private final boolean degraded, related;
     private final int[] activeFeatures;
     private final BitSet activeBits;
     private final boolean filtered;
@@ -79,7 +79,7 @@ final class FeatureSearch {
         revision=AssistRecommendationCache.reviewRevision(store);
         access=new MappingReadAccess(library.appContext());
         String visible=MappingHits.visible()+" AND "+AssistStore.cached(store.engine);
-        boolean hasExclusions=false;
+        boolean hasExclusions=false, containsMatch=found!=null&&!found.exact();
         EvalResult eval=null;
         if(!modelDegraded&&generation!=null){
             guard(scope.args);
@@ -104,6 +104,7 @@ final class FeatureSearch {
                     EvalResult fallback=evaluate(library,db,scope,visible,contains,hasExclusions,resolver,false,access,notify,stop);
                     if(fallback.accepted.n>0){
                         eval=fallback;
+                        containsMatch=true;
                         String base=lexicon.baseNotice();
                         message=base.isEmpty()?FALLBACK_NOTICE:base+" · "+FALLBACK_NOTICE;
                     }else if(fallback.denied.n>0){
@@ -121,6 +122,7 @@ final class FeatureSearch {
             }
         }
         degraded=modelDegraded;
+        related=containsMatch;
         filtered=hasExclusions;
         activeFeatures=eval==null||eval.accepted.n==0?EMPTY_INT:eval.present;
         activeBits=new BitSet(activeFeatures.length==0||lexicon==null?0:lexicon.words.length);
@@ -504,6 +506,12 @@ final class FeatureSearch {
     }
 
     int modelCount(){return modelIds.length;}
+    int exactCount(){return related?0:modelCount();}
+    int relatedCount(){return related?modelCount():0;}
+    String matchLabel(){
+        // Exact hits end the lookup. Do not imply that a related search ran in that case.
+        return related?"精确 0 · 相关 "+relatedCount():"精确 "+exactCount();
+    }
     int activeFeatureCount(){return activeFeatures.length;}
     boolean isDegraded(){return degraded;}
     boolean hasModel(long id){return Arrays.binarySearch(modelIds,id)>=0;}

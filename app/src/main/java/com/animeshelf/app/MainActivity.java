@@ -77,6 +77,7 @@ public class MainActivity extends BaseGalleryActivity {
     private String query = "";
     private int loadSeq;
     private boolean checkingInterruptedTasks,foreground;
+    BookmarkPanel drawerBookmarks;
     private boolean recoveringStartup;
     private TextView startupStatusView;
     private Runnable showStartupIndicator;
@@ -273,6 +274,7 @@ public class MainActivity extends BaseGalleryActivity {
             photosGrid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(this));
         }
         foreground=true;
+        if(drawerBookmarks!=null)drawerBookmarks.resume();
         boolean hideShortcuts=hideHomeShortcuts();
         int visibility=hideShortcuts?View.GONE:View.VISIBLE;
         findViewById(R.id.bottomNav).setVisibility(visibility);
@@ -610,6 +612,7 @@ public class MainActivity extends BaseGalleryActivity {
     @Override public Object onRetainNonConfigurationInstance(){return shuffle==null?shuffleState:shuffle.retained();}
 
     @Override protected void onStop(){
+        if(drawerBookmarks!=null)drawerBookmarks.suspend();
         if(!isChangingConfigurations()&&shuffleState!=null)ShuffleHistory.background();
         super.onStop();
     }
@@ -621,6 +624,7 @@ public class MainActivity extends BaseGalleryActivity {
 
     @Override void onThemePrivacyChanged(){
         super.onThemePrivacyChanged();
+        if(drawerBookmarks!=null)drawerBookmarks.reload();
         if(shuffle!=null)shuffle.checkPrivacy();
         else if(shuffleState!=null&&!shuffleState.session.current(this))shuffleState=null;
     }

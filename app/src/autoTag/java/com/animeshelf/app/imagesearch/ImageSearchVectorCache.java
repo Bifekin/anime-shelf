@@ -760,6 +760,12 @@ public final class ImageSearchVectorCache {
     }
 
     public static CacheSnapshot openSnapshot(Context context, ImageSearchIndex index, BooleanSupplier stop) {
+        return openSnapshot(context,index,stop,true);
+    }
+
+    // A second-pass search must never trigger an index or sidecar rebuild.
+    // The caller can score the same in-scope vectors directly from SQLite.
+    static CacheSnapshot openSnapshot(Context context, ImageSearchIndex index, BooleanSupplier stop, boolean rebuildAllowed) {
         File dir = context.getNoBackupFilesDir();
         String dirPath = dir.getAbsolutePath();
         synchronized (SYNC_LOCK) {
@@ -781,6 +787,7 @@ public final class ImageSearchVectorCache {
                     return snapshotFromLockedState();
                 }
             }
+            if (!rebuildAllowed || stop.getAsBoolean()) return null;
             boolean wasUnloaded = cachedBuffer == null;
             cachedBuffer = null;
             cachedIvf = null;

@@ -127,7 +127,8 @@ final class SearchEvidence {
                 int size=f==MODEL_FEATURES?features.modelCount():fields.size()==1?count:select(f,null,stop).cardinality();
                 if(size==0)continue;
                 sum+=size;
-                var row=new Row(f,null,f==FILES?"文件名包含 "+spec.term.trim():f.label,size);
+                var row=new Row(f,null,f==FILES?"文件名包含 "+spec.term.trim():
+                        f==MODEL_FEATURES?f.label+(features.relatedCount()>0?" · 相关":" · 精确"):f.label,size);
                 rows.add(row);check();emit.accept(row);
             }
         }

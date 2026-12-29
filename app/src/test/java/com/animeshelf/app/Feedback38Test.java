@@ -22,12 +22,29 @@ public class Feedback38Test {
  @Test public void offlineIsHiddenFromEveryRegularScopeAndFolderCounts(){f.db.getWritableDatabase().execSQL("UPDATE media SET offline=1 WHERE id=?",new Object[]{f.first});for(LibraryQuery q:Arrays.asList(new LibraryQuery(),AlbumSelection.query(f.db.getAlbum(f.album)),CategoryCovers.folderQuery("primary|Pictures/Test"))){assertFalse(q.ids(f.db).contains(f.first));}assertEquals(1,f.db.getAlbum(f.album).count);LibraryQuery offline=new LibraryQuery();offline.filter="offline";
  assertEquals(Collections.singletonList(f.first),offline.ids(f.db));
  assertEquals(1,FolderBrowser.flat(f.db.getFolderTree()).size());}
- @Test public void restoredProviderIdReusesAnnotationsAndAlbumMembership(){Models.MediaItem old=f.db.getMedia(f.first);f.db.getWritableDatabase().execSQL("UPDATE media SET offline=1 WHERE id=?",new Object[]{old.id});old.uri="content://media/external/images/media/800";
- assertEquals(old.id,f.db.upsertMedia(old));
- assertEquals(4,f.db.getMedia(old.id).rating);
- assertEquals(1,f.db.getTagsForMedia(old.id).size());
- assertEquals(2,f.db.getAlbum(f.album).count);
- assertEquals(2,new LibraryQuery().count(f.db));}
+ @Test public void restoredProviderIdReusesAnnotationsAndAlbumMembership(){
+  // With no trusted digest, reattachment requires a known size and modification time.
+  f.db.getWritableDatabase().execSQL("UPDATE media SET offline=1,size=300,date_modified=1700000000000 WHERE id=?",new Object[]{f.first});
+  Models.MediaItem old=f.db.getMedia(f.first);
+  old.uri="content://media/external/images/media/800";
+  assertEquals(f.first,f.db.upsertMedia(old));
+  assertEquals(4,f.db.getMedia(f.first).rating);
+  assertEquals(1,f.db.getTagsForMedia(f.first).size());
+  assertEquals(2,f.db.getAlbum(f.album).count);
+  assertEquals(2,new LibraryQuery().count(f.db));
+ }
+ @Test public void missingSizeOrTimeCannotClaimThePreviousProviderIdentity(){
+  f.db.getWritableDatabase().execSQL("UPDATE media SET offline=1 WHERE id=?",new Object[]{f.first});
+  var incoming=f.db.getMedia(f.first);
+  incoming.uri="content://media/external/images/media/800";
+  long fresh=f.db.upsertMedia(incoming);
+  assertNotEquals(f.first,fresh);
+  assertTrue(f.db.getMedia(f.first).offline);
+  assertEquals(4,f.db.getMedia(f.first).rating);
+  assertEquals(0,f.db.getMedia(fresh).rating);
+  assertTrue(f.db.getTagsForMedia(fresh).isEmpty());
+  assertEquals(1,f.db.getAlbum(f.album).count);
+ }
  @Test public void ambiguousOrChangedOfflineIdentityDoesNotStealAnnotations(){Models.MediaItem old=f.db.getMedia(f.first);f.db.getWritableDatabase().execSQL("UPDATE media SET offline=1 WHERE id=?",new Object[]{old.id});old.uri="content://restored/different";old.size++;
  assertNotEquals(old.id,f.db.upsertMedia(old));
  assertTrue(f.db.getMedia(f.first).offline);
@@ -89,7 +106,24 @@ public class Feedback38Test {
  assertEquals(1,f.db.getTagsForMedia(m.id).size());
  assertEquals(1,AlbumSelection.query(f.db.getAlbum(album)).count(f.db));FolderOps.recover(f.c);
  assertEquals(changed.path,f.db.getMedia(m.id).path);}
- @Test public void deletingOfflineRecordLeavesRestoredFileUntouched()throws Exception{File file=new File(f.c.getCacheDir(),"restored-safe.jpg");Files.write(file.toPath(),new byte[]{7,8,9});f.db.getWritableDatabase().execSQL("UPDATE media SET offline=1,path=? WHERE id=?",new Object[]{file.getAbsolutePath(),f.first});try(ActivityController<Activity> h=Robolectric.buildActivity(Activity.class).setup()){TrashUi.confirm(h.get(),Collections.singletonList(f.first));AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();dialog.getButton(-1).performClick();settle();assertNull(f.db.getMedia(f.first));assertNotNull(f.db.getMedia(f.second));assertArrayEquals(new byte[]{7,8,9},Files.readAllBytes(file.toPath()));}}
+ @Test public void deletingOfflineRecordLeavesRestoredFileUntouched()throws Exception{
+  File file=new File(f.c.getCacheDir(),"restored-safe.jpg");
+  Files.write(file.toPath(),new byte[]{7,8,9});
+  f.db.getWritableDatabase().execSQL("UPDATE media SET offline=1,path=? WHERE id=?",new Object[]{file.getAbsolutePath(),f.first});
+  try(ActivityController<Activity> h=Robolectric.buildActivity(Activity.class).setup()){
+   TrashUi.confirm(h.get(),Collections.singletonList(f.first));
+   settle();
+   AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+   assertTrue(dialog.isShowing());
+   assertEquals("移除 1 条离线记录",Shadows.shadowOf(dialog).getTitle().toString());
+   assertNotNull(f.db.getMedia(f.first));
+   assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick());
+   settle();
+   assertNull(f.db.getMedia(f.first));
+   assertNotNull(f.db.getMedia(f.second));
+   assertArrayEquals(new byte[]{7,8,9},Files.readAllBytes(file.toPath()));
+  }
+ }
  @Test public void slideshowImageQueryKeepsCustomOrderAndSkipsVideo(){LibraryQuery q=AlbumSelection.query(f.db.getAlbum(f.album));CustomOrder.save(f.db,q,Arrays.asList(f.first,f.second));q.sort="custom";assertEquals(Arrays.asList(f.first,f.second),q.imageIds(f.db));f.db.getWritableDatabase().execSQL("UPDATE media SET is_video=1 WHERE id=?",new Object[]{f.first});assertEquals(Collections.singletonList(f.second),q.imageIds(f.db));}
 
 }

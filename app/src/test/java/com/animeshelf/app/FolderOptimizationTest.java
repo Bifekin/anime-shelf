@@ -538,6 +538,39 @@ public class FolderOptimizationTest {
         assertNull(other.coverUri);
     }
 
+    @Test public void reopeningRepairsMissingDirectoryKeysBeforeShowingCountsOrOpeningMedia() throws Exception {
+        db=AppDatabase.get(ctx);
+        SQLiteDatabase sql=db.getWritableDatabase();
+        long named=seedMedia("primary","未分类/","named.jpg",2_000);
+        long root=seedMedia("primary","","root.jpg",2_001);
+        long other=seedMedia("card","RC3 Check/","other.jpg",2_002);
+        sql.execSQL("WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<513)"
+                +" INSERT INTO media(uri,name,volume,folder_key,relative_path,date_modified)"
+                +" SELECT 'content://test/missing/'||i,i||'.png','primary',"
+                +" CASE WHEN i%2=0 THEN '' ELSE NULL END,'RC3 Check/',i FROM seq");
+        var ids=new LibraryQuery().ids(db);
+        assertEquals(516,ids.size());
+        resetDbSingleton();
+        db=AppDatabase.get(ctx);
+        var folders=FolderStatsCache.readTree(ctx,db,false,true);
+        var fixed=folders.nodes.get("primary|RC3 Check");
+        assertNotNull(fixed);
+        assertEquals(513,fixed.directCount);
+        var scoped=FolderSelection.query(fixed.path,false).ids(db);
+        assertEquals(513,scoped.size());
+        assertFalse(scoped.contains(other));
+        assertEquals(List.of(other),FolderSelection.query("card|RC3 Check",false).ids(db));
+        assertEquals(List.of(named),FolderSelection.query("primary|未分类",false).ids(db));
+        assertEquals(List.of(root),FolderSelection.query("primary|",false).ids(db));
+        assertEquals(ids,new LibraryQuery().ids(db));
+        assertEquals(0,android.database.DatabaseUtils.longForQuery(db.getReadableDatabase(),
+                "SELECT COUNT(*) FROM sidecar_jobs",null));
+        long revision=LibrarySchema.readLibraryRevision(db.getReadableDatabase());
+        db.close();
+        db.getWritableDatabase();
+        assertEquals(revision,LibrarySchema.readLibraryRevision(db.getReadableDatabase()));
+    }
+
     @Test
     public void multiVolumeAndStorageRootVersusUncategorizedFolderStayIsolated() {
         db = AppDatabase.get(ctx);

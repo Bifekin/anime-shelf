@@ -76,11 +76,30 @@ final class IntegrityLibraryAccess {
         }
     }
 
+    private static final String PRIMARY_IMAGES="content://media/external_primary/images/media/";
+    private static final String EXTERNAL_IMAGES="content://media/external/images/media/";
+
+    // A strict subset of accept(..., false) for the full image grant only.
+    // SQL is also applied to the eventual read, so a newly inserted or changed
+    // non-canonical URI cannot borrow the earlier proof. See PictureBookmarksTest.
+    String directImagesSql() {
+        if (!images) return null;
+        String files=all||Build.VERSION.SDK_INT<30
+                ?" OR (m.uri GLOB 'file:///*' AND m.uri NOT GLOB '*[?#]*'"
+                    +" AND instr(m.uri,'..')=0 AND instr(lower(m.uri),'%2e')=0)"
+                :"";
+        return "(m.uri IS NOT NULL AND instr(m.uri,char(0))=0 AND ("
+                +imageUriSql(PRIMARY_IMAGES)+" OR "+imageUriSql(EXTERNAL_IMAGES)+files+"))";
+    }
+
+    private static String imageUriSql(String prefix) {
+        return "(m.uri GLOB '"+prefix+"[1-9]*' AND length(m.uri)<="+(prefix.length()+18)
+                +" AND substr(m.uri,"+(prefix.length()+1)+") NOT GLOB '*[^0-9]*')";
+    }
+
     private static boolean canonical(String value, boolean video) {
-        String primary = video ? "content://media/external_primary/video/media/"
-                : "content://media/external_primary/images/media/";
-        String external = video ? "content://media/external/video/media/"
-                : "content://media/external/images/media/";
+        String primary = video ? "content://media/external_primary/video/media/" : PRIMARY_IMAGES;
+        String external = video ? "content://media/external/video/media/" : EXTERNAL_IMAGES;
         int at = value.startsWith(primary) ? primary.length() : value.startsWith(external) ? external.length() : -1;
         if (at < 0 || at == value.length() || value.length() - at > 18 || value.charAt(at) == '0') return false;
         for (int i = at; i < value.length(); i++)

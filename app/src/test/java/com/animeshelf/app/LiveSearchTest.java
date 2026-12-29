@@ -82,7 +82,7 @@ public class LiveSearchTest {
         s.term="";s.filters.put("album:"+x,"父级");s.filters.put("album:"+y,"孩子");
         assertEquals(Set.of(a,b),new HashSet<>(s.raw(db,signal)));
         var folders=new SearchCandidates(db,s,signal,10).get(4,s.fields);
-        assertTrue(folders.stream().anyMatch(h->h.key().equals("folder:primary|Pictures")));
+        assertTrue(folders.stream().anyMatch(h->h.key().equals("nestedFolder:primary|Pictures")&&h.gallery().descendants));
         s.filters.put("folder:primary|Pictures","Pictures");s.filters.put("children","1");
         assertEquals(Set.of(a,b),new HashSet<>(s.raw(db,signal)));
         s.filters.remove("folder:primary|Pictures");s.filters.remove("children");

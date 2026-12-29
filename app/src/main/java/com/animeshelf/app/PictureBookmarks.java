@@ -30,45 +30,86 @@ final class PictureBookmarks {
                 +(allowHidden?HiddenSql.visibilityClause("m","all"):" AND m.hidden=0")
                 +HiddenSql.notPending("m");
     }
-    private static final String SOURCE="picture_bookmarks b CROSS JOIN media m ON m.id=b.media_id";
-    private static final String ORDER_BY=" ORDER BY b.added_at DESC,b.id DESC";
+    private static final String MEDIA_JOIN=" CROSS JOIN media m ON m.id=b.media_id";
+    private static final String SOURCE="picture_bookmarks b"+MEDIA_JOIN;
+    // The ordinary page can stream the existing (added_at,id) index. Explicit
+    // stack folding and non-bookmark sorts retain the gallery's normal plan.
+    static String orderedPage(String columns,String where,boolean ascending){
+        String dir=ascending?" ASC":" DESC";
+        // The membership subquery can otherwise convince SQLite to walk the
+        // unique media_id index and sort every matching image before LIMIT.
+        return "SELECT "+columns+" FROM picture_bookmarks b INDEXED BY picture_bookmark_time"
+                +MEDIA_JOIN+" WHERE ("+where+") ORDER BY b.added_at"+dir+",b.id"+dir;
+    }
     private record Visible(int count,long newest,String cover,String restricted) {}
 
     // Only this collection pays for a grant check. A partial MediaStore grant can
     // change while keeping the same permission flags. Never infer it from cached counts.
     private static Visible visible(AppDatabase db,android.os.CancellationSignal cancel){
+        return visible(db,cancel,true);
+    }
+
+    private static Visible visible(AppDatabase db,android.os.CancellationSignal cancel,boolean summarize){
         if(cancel==null)cancel=new android.os.CancellationSignal();
         var access=new IntegrityLibraryAccess(db.appContext());
-        var blocked=new StringJoiner(",");
-        int count=0;
-        long newest=0;
-        String cover=null;
-        try(var c=db.getReadableDatabase().rawQuery("SELECT m.id,m.uri,b.id FROM "+SOURCE
-                +" WHERE "+live(true)+ORDER_BY,null,cancel)){
-            var page=new LinkedHashMap<Long,String>();
-            var allowed=new HashMap<Long,Long>();
-            while(c.moveToNext()){
-                long id=c.getLong(0);
-                String uri=c.getString(1);
-                page.put(id,uri);
-                if(access.accept(id,uri,false))allowed.put(id,c.getLong(2));
-                if(page.size()<PAGE&&!c.isLast())continue;
-                cancel.throwIfCanceled();
-                access.filter(allowed,cancel);
-                for(var row:page.entrySet()){
-                    Long record=allowed.get(row.getKey());
-                    if(record==null){blocked.add(row.getKey().toString());continue;}
-                    newest=Math.max(newest,record);
-                    if(count++==0)cover=row.getValue();
+        var sql=db.getReadableDatabase();
+        String direct=access.directImagesSql();
+        if(direct!=null){
+            // The check is per request and has no persistent or shared grant cache.
+            // Fall back for the entire collection if any URI needs a provider or path check.
+            try(var c=sql.rawQuery("SELECT 1 FROM "+SOURCE+" WHERE NOT "+direct+" LIMIT 1",null,cancel)){
+                if(!c.moveToFirst()){
+                    String guard=" AND "+direct;
+                    if(!summarize)return new Visible(0,0,null,guard);
+                    String scope=live(true)+guard;
+                    String summary="SELECT count(*),max(b.id),("+orderedPage("m.uri",scope,false)
+                            +" LIMIT 1) FROM "+SOURCE+" WHERE "+scope;
+                    try(var totals=sql.rawQuery(summary,null,cancel)){
+                        totals.moveToFirst();
+                        return new Visible(totals.getInt(0),totals.getLong(1),totals.getString(2),guard);
+                    }
                 }
-                page.clear();allowed.clear();
             }
         }
+        var blocked=new StringJoiner(",");
+        int count=0;
+        long newest=0,coverTime=Long.MIN_VALUE,before=0;
+        String cover=null;
+        // A single wide CursorWindow can repeatedly replay the prefix of a
+        // large collection. Seek by the unique bookmark ID instead. Check the
+        // real timestamp for the cover, including out-of-order restored rows.
+        record Entry(long media,String uri,long id,long added) {}
+        var page=new ArrayList<Entry>(PAGE);
+        var allowed=new HashMap<Long,Entry>();
+        String select="SELECT m.id,m.uri,b.id,b.added_at FROM "+SOURCE+" WHERE "+live(true);
+        String order=" ORDER BY b.id DESC LIMIT "+PAGE;
+        boolean first=true;
+        do{
+            cancel.throwIfCanceled();
+            page.clear();allowed.clear();
+            try(var c=db.getReadableDatabase().rawQuery(select+(first?"":" AND b.id<?")+order,
+                    first?null:new String[]{Long.toString(before)},cancel)){
+                while(c.moveToNext()){
+                    var item=new Entry(c.getLong(0),c.getString(1),c.getLong(2),c.getLong(3));
+                    page.add(item);
+                    if(access.accept(item.media,item.uri,false))allowed.put(item.media,item);
+                    before=item.id;
+                }
+            }
+            first=false;
+            access.filter(allowed,cancel);
+            for(Entry item:page){
+                if(!allowed.containsKey(item.media)){blocked.add(Long.toString(item.media));continue;}
+                newest=Math.max(newest,item.id);
+                if(cover==null||item.added>coverTime){cover=item.uri;coverTime=item.added;}
+                count++;
+            }
+        }while(page.size()==PAGE);
         return new Visible(count,newest,cover,count==0?" AND 0":blocked.length()==0?"":" AND m.id NOT IN("+blocked+")");
     }
 
     static String restricted(AppDatabase db,android.os.CancellationSignal cancel){
-        return db==null?"":visible(db,cancel).restricted;
+        return db==null?"":visible(db,cancel,false).restricted;
     }
 
     static Bookmarks.Card card(AppDatabase db){

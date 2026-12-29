@@ -463,7 +463,7 @@ final class MetadataConflict {
             if (info.dualNamingConflict) {
                 TextView callout = new TextView(activity);
                 callout.setTag("diff_dual_naming");
-                callout.setText("发现同名 .xmp 和旧命名 .ext.xmp。合并时标签取并集、评分取较高值、收藏取并集。选择图库或外部会替换标注。只有扩展字段能完整保留时才清理旧命名。");
+                callout.setText(R.string.metadata_dual_naming_help);
                 callout.setTextSize(13);
                 callout.setTextColor(isDark() ? 0xFFFDE68A : 0xFF92400E);
                 callout.setPadding(Ui.dp(activity, 10), Ui.dp(activity, 8), Ui.dp(activity, 10), Ui.dp(activity, 8));

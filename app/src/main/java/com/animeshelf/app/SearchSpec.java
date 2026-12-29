@@ -26,7 +26,11 @@ final class SearchSpec {
     String dateField(){return filters.getOrDefault("dateField","dateModified");}
     boolean hasDates(){return filters.containsKey("minDate")||filters.containsKey("maxDate");}
     final EnumSet<Category> fields=Category.regular();
+    boolean entityOnly(){
+        return !legacy&&!term.trim().isEmpty()&&!fields.isEmpty()&&fields.stream().allMatch(Category::entity);
+    }
     boolean modelSearch(){return fields.contains(Category.MODEL_FEATURES)&&!term.trim().isEmpty();}
+    static final String PICK_FIRST="请先点相册或标签组旁的 ＋ 添加条件";
     static final String LIVE_ONLY="模型特征仅用于实时搜索，请先取消该字段再保存或编辑组合条件";
     EnumSet<Category> choices(boolean album){
         var result=Category.regular();
@@ -101,6 +105,9 @@ final class SearchSpec {
         if(!active())return new SmartRule.Sql("0",List.of());
         if(signal==null)signal=new CancellationSignal();
         signal.throwIfCanceled();
+        // No media text predicate is required before the user picks an entity.
+        // Publish an empty, revisioned result for the independent match list.
+        if(entityOnly())return new SmartRule.Sql("0",List.of());
         if(modelSearch())return FeatureSearch.prepare(db,this,signal,null).sql;
         if(legacy)return compileLegacy(db,signal);
         SmartRule tree=rule(db,true);
@@ -193,12 +200,14 @@ final class SearchSpec {
     }
     SmartRule rule(AppDatabase db,boolean converting){
         if(converting&&modelSearch())throw new IllegalArgumentException(LIVE_ONLY);
+        if(converting&&entityOnly())throw new IllegalArgumentException(PICK_FIRST);
         var rule=new SmartRule();
         List<Long> includeIds=new ArrayList<>(),excludeIds=new ArrayList<>();
         var tags=new SmartRule.Group();
         tags.match=filters.containsKey("any")?"any":"all";
         var albums=new SmartRule.Group();
         var folders=new ArrayList<String>();
+        var nested=new ArrayList<String>();
         var origins=new ArrayList<String>();
         var sql=db.getReadableDatabase();
         if(filters.containsKey("dateField")&&(!hasDates()||!SmartRule.DATE_FIELDS.contains(dateField())))
@@ -222,7 +231,7 @@ final class SearchSpec {
                 case "album":
                     if(!converting)AlbumRules.resolve(db,Long.parseLong(id),new LinkedHashSet<>());
                     albums.conditions.add(new SmartRule.Condition("albumRef","eq",id));break;
-                case "folder":
+                case "folder":case "nestedFolder":
                     int separator=id.indexOf('|');
                     if(separator<1)throw new IllegalArgumentException("目录引用已失效");
                     String path=id.substring(separator+1);
@@ -231,7 +240,7 @@ final class SearchSpec {
                             new String[]{id.substring(0,separator),path,path+"/",path+"0"})){
                         if(!rows.moveToFirst())throw new IllegalArgumentException("目录已不可用，请修改条件");
                     }
-                    folders.add(id);break;
+                    (key.equals("nestedFolder")?nested:folders).add(id);break;
                 case "origin":
                     var config=OriginStore.config(sql);
                     if(!config.enabled||!config.keys(false).contains(id)||config.disabled.contains(id))
@@ -284,7 +293,15 @@ final class SearchSpec {
             rule.groups.add(tags);
         }
         if(!albums.conditions.isEmpty())rule.groups.add(albums);
-        if(!folders.isEmpty())rule.conditions.add(new SmartRule.Condition("folder","in",SmartValues.folders(folders,filters.containsKey("children"))));
+        if(folders.size()+nested.size()>200)throw new IllegalArgumentException("最多选择 200 个文件夹");
+        if(filters.containsKey("children")){nested.addAll(folders);folders.clear();}
+        if(!folders.isEmpty()||!nested.isEmpty()){
+            var dirs=new SmartRule.Group();
+            if(!folders.isEmpty())dirs.conditions.add(new SmartRule.Condition("folder","in",SmartValues.folders(folders,false)));
+            if(!nested.isEmpty())dirs.conditions.add(new SmartRule.Condition("folder","in",SmartValues.folders(nested,true)));
+            if(dirs.conditions.size()==1)rule.conditions.add(dirs.conditions.get(0));
+            else rule.groups.add(dirs);
+        }
         if(!origins.isEmpty())rule.conditions.add(new SmartRule.Condition("origin","in",new JSONArray(origins).toString()));
         if(converting){
             if(legacy)throw new IllegalArgumentException("旧搜索保留原范围，请先明确切换为新版规则");

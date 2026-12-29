@@ -273,7 +273,8 @@ public class ImageSearchVectorCacheTest {
         assertEquals(1, hits.size());
         assertEquals(reencoded.id, hits.get(0).media().id);
         assertTrue("Pixel-identical copy with strong SSCD must be marked same=true", hits.get(0).same());
-        assertEquals("画面完全一致", hits.get(0).evidence());
+        assertEquals("画面特征一致 · 疑似同图", hits.get(0).evidence());
+        assertEquals("疑似",hits.get(0).badgeLabel());
     }
 
     @Test
@@ -560,6 +561,70 @@ public class ImageSearchVectorCacheTest {
         assertTrue("Planted visually similar neighbor must be recalled under IVF", foundNear);
         System.out.println("IVF32000 searchMs="+searchMs);
         assertTrue("32k IVF batch scan exceeded 100ms SLA: " + searchMs + "ms", searchMs < 100L);
+    }
+
+    @Test public void deepWholeImageAndScreenCaptureUseAllVectorsWithoutRebuilding() throws Exception {
+        // Deliberately adversarial: a screenshot and its full image share SSCD,
+        // while the DINO sketch puts the image in the opposite cluster.
+        int[] pixels=new int[64*64];
+        java.util.Arrays.fill(pixels,0xff2068ba);
+        var artwork=new VisualFingerprint(new VisualFingerprint.Frame(64,64,pixels));
+        java.util.Arrays.fill(pixels,0xffdfa130);
+        var filler=new VisualFingerprint(new VisualFingerprint.Frame(64,64,pixels));
+        byte[] dino=new byte[ImageSearchIndex.DINO_DIMS*ImageSearchModel.BLOCKS];
+        dino[0]=127;
+        byte[] left=new byte[384],right=new byte[384],related=new byte[512],other=new byte[512];
+        left[1]=127;right[1]=-127;related[0]=127;other[1]=127;
+        var q=new ImageSearchIndex.Features("capture",artwork.summary(),artwork.local(),dino,related);
+        var sql=db.getWritableDatabase();
+        sql.beginTransaction();
+        try{
+            sql.execSQL("WITH RECURSIVE data(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM data WHERE n<32000)"
+                    +" INSERT INTO media(id,uri,name,size,width,height,date_modified,folder_key,relative_path,volume)"
+                    +" SELECT n,'content://deep/'||n,'capture-'||n,1024,64,64,n,CASE WHEN n>16000 THEN 'B' ELSE 'A' END,"
+                    +"CASE WHEN n>16000 THEN 'B/' ELSE 'A/' END,'primary' FROM data");
+            sql.execSQL("INSERT INTO image_search_features(media_id,version,uri,bytes,modified,width,height,digest,summary,dino_global,sscd,dino,local)"
+                    +" SELECT id,1,uri,size,date_modified,width,height,'other-'||id,?,CASE WHEN id>16000 THEN ? ELSE ? END,"
+                    +" ?,zeroblob(384),? FROM media",new Object[]{filler.summary(),right,left,other,filler.local()});
+            sql.execSQL("UPDATE image_search_features SET summary=?,sscd=?,local=? WHERE media_id IN(31998,31999)",
+                    new Object[]{artwork.summary(),related,artwork.local()});
+            sql.execSQL("UPDATE media SET hidden=1 WHERE id=31998");
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+        var snap=ImageSearchVectorCache.openSnapshot(context,index,()->false);
+        assertNotNull(snap);assertNotNull(snap.ivf);
+        long builds=ImageSearchVectorCache.rebuildCountForTest();
+        long revision=index.revisionNumber();
+        var depth=ImageSearchEngine.Depth.DEEP;
+        var fast=engine.shortlist(q,artwork,fullLibrary,1,false,()->false);
+        assertFalse(fast.stream().anyMatch(c->c.id()==31999));
+        var all=engine.shortlistDirect(q,artwork,fullLibrary,1,false,()->false);
+        var expected=all.stream().map(ImageSearchEngine.Candidate::id).toList();
+        assertEquals(31999L,all.get(0).id());
+        long[] times=new long[5];
+        for(int i=0;i<times.length;i++){
+            long t=System.nanoTime();
+            var deep=engine.shortlist(q,artwork,fullLibrary,1,false,depth,()->false);
+            times[i]=(System.nanoTime()-t)/1000;
+            assertEquals(expected,deep.stream().map(ImageSearchEngine.Candidate::id).toList());
+            assertFalse(deep.stream().anyMatch(c->c.id()==31998||c.id()==1));
+        }
+        java.util.Arrays.sort(times);
+        var external=engine.shortlist(q,artwork,fullLibrary,0,false,depth,()->false);
+        assertEquals(31999L,external.get(0).id());
+        var a=new LibraryQuery();a.mode="folder";a.folder="primary|A";
+        var restricted=engine.shortlist(q,artwork,a,1,false,depth,()->false);
+        assertFalse(restricted.isEmpty());assertTrue(restricted.stream().allMatch(c->c.id()>1&&c.id()<=16000));
+        var cancel=new java.util.concurrent.atomic.AtomicInteger();
+        assertThrows(InterruptedException.class,()->engine.shortlist(q,artwork,a,1,false,depth,()->cancel.incrementAndGet()>32));
+        assertEquals(revision,index.revisionNumber());
+        assertEquals(builds,ImageSearchVectorCache.rebuildCountForTest());
+        ImageSearchVectorCache.awaitIvfPersistForTest();
+        ImageSearchVectorCache.resetInMemoryForTest();
+        assertEquals(expected,engine.shortlist(q,artwork,fullLibrary,1,false,depth,()->false).stream()
+                .map(ImageSearchEngine.Candidate::id).toList());
+        assertEquals(builds,ImageSearchVectorCache.rebuildCountForTest());
+        System.out.println("ivf=32000 quickMissing=true deepRank=1 verified="+expected.size()+" full_us="+java.util.Arrays.toString(times));
     }
 
     @Test

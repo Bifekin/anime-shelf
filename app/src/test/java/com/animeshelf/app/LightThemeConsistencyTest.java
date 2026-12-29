@@ -135,8 +135,8 @@ public class LightThemeConsistencyTest {
                 View bookmarksRow = drawer.findViewById(R.id.navigationBookmarks);
                 bookmarksRow.performClick();
                 SettingsLayoutTest.settle();
-                TextView helpNote = findLabel(scroll,
-                        "要添加一个书签，请长按一个相册、文件夹、标签、评级、嵌套文件夹或模型推荐标签，然后选择「添加到书签」。");
+                assertEquals("书签，已展开", bookmarksRow.getContentDescription().toString());
+                TextView helpNote = findLabel(scroll, activity.getString(R.string.bookmark_empty_help));
                 assertNotNull(helpNote);
                 assertEquals(activity.getColor(R.color.drawer_muted), helpNote.getCurrentTextColor());
                 assertTrue("Empty bookmark note contrast >= 3.0",

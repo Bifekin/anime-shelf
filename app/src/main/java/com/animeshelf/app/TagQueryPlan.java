@@ -16,6 +16,17 @@ final class TagQueryPlan {
 
     private TagQueryPlan() {}
 
+    // Counting only. Bound both member probes and fan-out, including empty
+    // tags. Never materialize all the postings of a large group for page one.
+    static boolean smallGroup(SQLiteDatabase db,long group){
+        String sql="SELECT NOT EXISTS(SELECT 1 FROM tag_group_items WHERE group_id=?1 LIMIT 1 OFFSET 128)"
+                +" AND NOT EXISTS(SELECT 1 FROM tag_group_items gi CROSS JOIN media_tags mt ON mt.tag_id=gi.tag_id"
+                +" WHERE gi.group_id=?1 LIMIT 1 OFFSET "+RARE_LIMIT+")";
+        try(var c=db.rawQuery(sql,new String[]{Long.toString(group)})){
+            return c.moveToFirst()&&c.getInt(0)!=0;
+        }
+    }
+
     static void choose(SQLiteDatabase db,SmartRule rule,CancellationSignal cancel) {
         // A direct positive operand in an AND must hold for every result. Never promote
         // an operand from below an OR, a NOT, an album reference or an exclusion.

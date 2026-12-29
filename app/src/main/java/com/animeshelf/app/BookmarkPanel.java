@@ -16,7 +16,7 @@ import android.widget.*;
 import java.util.List;
 
 final class BookmarkPanel {
-    private static final String HELP="要添加一个书签，请长按一个相册、文件夹、标签、评级、嵌套文件夹或模型推荐标签，然后选择「添加到书签」。";
+
     private final Activity activity;
     private final Dialog drawer;
     private static final int SLIDE_DURATION_MS=170;
@@ -30,6 +30,7 @@ final class BookmarkPanel {
     private boolean expanded=expandedInProcess;
     private int generation;
     private FileTaskMedia.Stamp displayed;
+    private boolean suspended;
 
     BookmarkPanel(Activity a,Dialog drawer,LinearLayout root,LinearLayout header,TextView count){
         activity=a;
@@ -56,7 +57,21 @@ final class BookmarkPanel {
         updateHeader();
     }
 
+    void suspend(){
+        suspended=true;
+        generation++;
+        displayed=null;
+        body.removeAllViews();
+    }
+
+    void resume(){
+        if(!suspended)return;
+        suspended=false;
+        if(drawer.isShowing())reload();
+    }
+
     void reload(){
+        if(suspended)return;
         int token=++generation;
         boolean show=expanded;
         if(displayed!=null&&!displayed.current(activity)){
@@ -74,7 +89,7 @@ final class BookmarkPanel {
                     if(token!=generation||!drawer.isShowing()||activity.isFinishing()||activity.isDestroyed())return;
                     if(!stamp.current(activity)){reload();return;}
                     // The badge counts user-created collections. The fixed card shows its own photo count.
-                    count.setText(java.text.NumberFormat.getIntegerInstance().format(total));
+                    count.setText(total==0?"":activity.getString(R.string.bookmark_collection_count,total));
                     updateHeader();
                     if(show){
                         displayed=stamp;
@@ -147,20 +162,27 @@ final class BookmarkPanel {
 
     private void render(List<Bookmarks.Card> cards){
         body.removeAllViews();
-        if(cards.isEmpty()){
-            TextView note=SettingsUi.note(activity,HELP);
-            int muted=activity.getColor(R.color.drawer_muted);
-            note.setTextColor(activity instanceof MainActivity a&&a.drawerArt!=null
-                    ?a.drawerArt.drawerInk(muted):muted);
-            body.addView(note);
-            return;
-        }
+        boolean empty=cards.size()==1&&PictureBookmarks.page(cards.get(0).row().query())&&cards.get(0).count()==0;
         int size=Ui.dp(activity,88),gap=Ui.dp(activity,4);
         for(int i=0;i<cards.size();i+=3){
             LinearLayout row=new LinearLayout(activity);
             row.setPadding(0,gap,0,0);
+            row.setGravity(Gravity.CENTER_VERTICAL);
             body.addView(row);
             for(int col=0;col<3;col++){
+                if(empty&&col==1){
+                    // Use the two free cells for instructions. Allow the row to grow with font scale.
+                    TextView note=Ui.muted(activity,activity.getString(R.string.bookmark_empty_help));
+                    int muted=activity.getColor(R.color.drawer_muted);
+                    note.setTextColor(activity instanceof MainActivity a&&a.drawerArt!=null
+                            ?a.drawerArt.drawerInk(muted):muted);
+                    note.setLineSpacing(Ui.dp(activity,2),1);
+                    note.setPadding(gap,gap,gap,gap);
+                    var helpSize=new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,2);
+                    helpSize.setMargins(gap,0,gap,0);
+                    row.addView(note,helpSize);
+                    break;
+                }
                 Bookmarks.Card card=i+col<cards.size()?cards.get(i+col):null;
                 View tile=card==null?new Space(activity):tile(activity,row,card);
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,size,1);

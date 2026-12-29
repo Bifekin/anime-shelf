@@ -169,11 +169,19 @@ final class GlobalSearch {
     static String ftsTrigramQuery(String term){
         if(term==null)return null;
         String clean=term.trim();
-        if(clean.length()<3)return null;
+        if(clean.codePointCount(0,clean.length())<3)return null;
+        boolean literal=false;
+        int start=0,best=0,length=0;
         for(int i=0;i<clean.length();i++){
             char ch=clean.charAt(i);
-            if(ch=='"'||ch=='*'||ch=='%'||ch=='_'||ch=='\\'||Character.isISOControl(ch))return null;
+            if(ch=='"'||ch=='*'||ch=='\\'||Character.isISOControl(ch))return null;
+            if(ch=='%'||ch=='_')literal=true;
+            if(ch<'0'||ch>'9')start=i+1;
+            else if(i+1-start>length){best=start;length=i+1-start;}
         }
+        // Screen by a long artwork number only. All call sites verify the
+        // original literal (including '_' and '%') with an escaped LIKE.
+        if(literal)return length>=7?"\""+clean.substring(best,best+length)+"\"":null;
         return "\""+clean+"\"";
     }
 
@@ -184,7 +192,8 @@ final class GlobalSearch {
     static String cjkBigramQuery(String term){
         if(term==null)return null;
         String clean=term.trim();
-        if(clean.length()!=2)return null;
+        // The compact bigram table stores two BMP code units, never half a surrogate pair.
+        if(clean.length()!=2||clean.codePointCount(0,clean.length())!=2)return null;
         char c0=clean.charAt(0),c1=clean.charAt(1);
         if(isSpecialSearchChar(c0)||isSpecialSearchChar(c1))return null;
         if(c0<=0x7F&&c1<=0x7F)return null;
@@ -332,7 +341,7 @@ final class GlobalSearch {
         if(len<2)return;
         for(int i=0;i<len-1;i++){
             char c0=text.charAt(i),c1=text.charAt(i+1);
-            if(c0>0x7F||c1>0x7F){
+            if((c0>0x7F||c1>0x7F)&&!Character.isSurrogate(c0)&&!Character.isSurrogate(c1)){
                 out.add(new String(new char[]{Character.toLowerCase(c0),Character.toLowerCase(c1)}));
             }
         }

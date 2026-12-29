@@ -92,7 +92,9 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private ImageSearchGrid grid;
     private ImageSearchPreview queryPreview;
     private ImageButton moreButton;
-    private Button scopeButton,resetCrop,similarButton,copiesButton;
+    private Button scopeButton,resetCrop,similarButton,copiesButton,deepButton;
+    private boolean deepRunning,quickReady;
+    private String quickStatus;
     private ImageSearchEngine.SimilarityLevel similarity;
     private TextView indexStatus,indexProgress;
     private boolean canScan;
@@ -194,6 +196,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         actions.addView(primaryActions,new LinearLayout.LayoutParams(-1,-2));
         queryActions=new SearchWrap(this);
         addButton(queryActions,"框选区域",this::editCrop);
+        deepButton=addButton(queryActions,"深入查找",this::toggleDeepSearch);
+        deepButton.setTooltipText("在当前范围复查全部已索引向量，继续核对同大小文件");
         resetCrop=addButton(queryActions,"恢复整图",()->{crop=null;showPreview();search(false);});
         LinearLayout.LayoutParams regionActions=new LinearLayout.LayoutParams(-1,-2);
         regionActions.topMargin=dp(6);
@@ -257,8 +261,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
 
     private Button button(String label,Runnable action) {
         Button button=Ui.button(this,label);
-        button.setMinHeight(dp(48));
-        button.setTextSize(14);
+        com.animeshelf.app.ActionStyle.choice(button,false);
         button.setSingleLine(true);
         button.setEllipsize(TextUtils.TruncateAt.END);
         button.setOnClickListener(view->action.run());
@@ -315,6 +318,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     }
 
     private void openResultsInGallery(boolean copiesOnly) {
+        if (copiesOnly && crop!=null) return;
         if (!active||isFinishing()||isDestroyed()||!scopeReady||visibility!=HiddenPrefs.visibilityRevision()) return;
         int request=generation;
         List<Long> ids=new ArrayList<>();
@@ -371,6 +375,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     }
 
     @Override protected void onStop() {
+        if(deepRunning) cancelDeepSearch();
         if (active) unregisterReceiver(changes);
         active=false;
         coveragePending=false;
@@ -425,7 +430,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         visibility=current;
         explicitHiddenQuery=0;
         ++generation;
-        if(searchWork!=null)searchWork.cancel(true);
+        interruptSearch();
         if(comparisonDialog!=null)comparisonDialog.dismiss();
         restoreComparisonId=0;
         if(grid.images.isSelectionMode())endResultSelection();
@@ -463,7 +468,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private void importShare(Uri shared) {
         pendingShare=shared;
         int request=++previewGeneration;
-        if (searchWork!=null) searchWork.cancel(true);
+        interruptSearch();
         generation++;
         metaWorker.execute(()->{
             if (request!=previewGeneration) return;
@@ -538,7 +543,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
 
     private void scopeUnavailable(RuntimeException error) {
         ++generation;
-        if(searchWork!=null)searchWork.cancel(true);
+        interruptSearch();
         scopeReady=savingScope=canScan=wasIndexing=false;
         scopeProblem=SidecarManager.message(error);
         lastReady=lastTotal=-1;
@@ -643,7 +648,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         // An explicit choice of the current temporary scope is also a preference change.
         if (grid.images.isSelectionMode()) endResultSelection();
         ++generation;
-        if(searchWork!=null)searchWork.cancel(true);
+        interruptSearch();
         scope=next;
         scopeRequest=next.json();
         scopeName=label;
@@ -696,7 +701,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         boolean explicitlyHidden=explicitHiddenQuery==id;
         Uri external=source;
         if (id==0 && external==null) return;
-        if (searchWork!=null) searchWork.cancel(true);
+        interruptSearch();
         ++generation;
         allMatches=java.util.Collections.emptyList();
         int request=++previewGeneration;
@@ -740,6 +745,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         queryPreview.setVisibility(hasImage?View.VISIBLE:View.GONE);
         queryActions.setVisibility(hasImage?View.VISIBLE:View.GONE);
 
+        if (crop!=null) onlyCopies=false;
+        deepButton.setVisibility(crop==null?View.VISIBLE:View.GONE);
         resetCrop.setVisibility(crop==null?View.GONE:View.VISIBLE);
         queryPreview.setContentDescription(getString(sourceId>0?R.string.image_search_open_original
                 :R.string.image_search_share_preview_title));
@@ -944,11 +951,45 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         prompt.show();
     }
 
-    private void search(boolean keepAnchor) {
+    private void interruptSearch(){
+        if(searchWork!=null)searchWork.cancel(true);
+        deepRunning=quickReady=false;
+        updateDeepButton();
+    }
+
+    private void updateDeepButton(){
+        if(deepButton.isSelected()!=deepRunning){
+            deepButton.setText(deepRunning?"取消查找":"深入查找");
+            com.animeshelf.app.ActionStyle.choice(deepButton,deepRunning);
+        }
+        deepButton.setEnabled(deepRunning || (scopeReady && quickReady && pendingShare==null
+                && crop==null && preview!=null && !grid.images.isSelectionMode()));
+    }
+
+    private void cancelDeepSearch(){
+        ++generation;
+        interruptSearch();
+        quickReady=true;
+        searchStatus=quickStatus;
+        updateDeepButton();
+        updateSearchStatus();
+    }
+
+    private void toggleDeepSearch(){
+        if (deepRunning){cancelDeepSearch();return;}
+        if (!active || !quickReady || crop!=null || pendingShare!=null || resetVisibility())return;
+        search(true,true);
+    }
+
+    private void search(boolean keepAnchor){search(keepAnchor,false);}
+
+    private void search(boolean keepAnchor,boolean deep) {
         if(!scopeReady)return;
-        if (searchWork!=null) searchWork.cancel(true);
+        interruptSearch();
         int request=++generation;
-        allMatches=java.util.Collections.emptyList();
+        long expectedVisibility=visibility;
+        if (deep) quickStatus=searchStatus;
+        else allMatches=java.util.Collections.emptyList();
         Uri uri=source;
         long id=sourceId;
         LibraryQuery requested=scope;
@@ -956,7 +997,9 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         long[] anchor=restoreAnchor!=null?restoreAnchor:keepAnchor?grid.scrollAnchor():null;
         Bitmap queryBitmap=preview;
         boolean ready=uri!=null&&queryBitmap!=null;
-        searchStatus=ready?"正在查找…":null;
+        deepRunning=deep&&ready;
+        updateDeepButton();
+        searchStatus=deepRunning?"正在深入查找…":ready?"正在查找…":null;
         if (!keepAnchor) {
             results=new ArrayList<>();
             render(null);
@@ -965,12 +1008,29 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         if (!ready) return;
         searchWork=searchWorker.submit(()->{
             try {
+                long epoch=com.animeshelf.app.FileJobs.epoch(this);
+                Thread worker=Thread.currentThread();
                 LibraryQuery current=ImageScope.validate(engine.index.library,requested);
                 ImageSearchIndex.Coverage count=engine.index.coverage(current);
                 List<ImageSearchEngine.Hit> found=engine.searchAll(uri,id,selected,current,count,selected==null?queryBitmap:null,
-                        Thread.currentThread()::isInterrupted);
+                        deep?ImageSearchEngine.Depth.DEEP:ImageSearchEngine.Depth.QUICK,
+                        ()->worker.isInterrupted() || expectedVisibility!=HiddenPrefs.visibilityRevision());
+                if (deep) {
+                    // The second pass may outlive a scope edit, hide, move or removal.
+                    LibraryQuery checked=ImageScope.validate(engine.index.library,requested);
+                    var ids=new ArrayList<Long>(found.size());
+                    for(var hit:found)ids.add(hit.media().id);
+                    var latest=new java.util.HashMap<Long,Models.MediaItem>();
+                    for(var media:engine.index.media(checked,ids))latest.put(media.id,media);
+                    found.removeIf(hit->!AutoTagStore.same(hit.media(),latest.get(hit.media().id)));
+                }
                 runOnUiThread(()->{
-                    if (request!=generation||isDestroyed()||visibility!=HiddenPrefs.visibilityRevision()) return;
+                    if (request!=generation||isDestroyed()||resetVisibility()) return;
+                    if (epoch!=com.animeshelf.app.FileJobs.epoch(this)){
+                        scopeUnavailable(new IllegalStateException("图库已变更，请重新选择图片和范围"));
+                        return;
+                    }
+                    deepRunning=false;quickReady=true;
                     restoreAnchor=null;
                     lastReady=count.ready();
                     lastTotal=count.total();
@@ -981,14 +1041,20 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     } else {
                         searchStatus=null;
                     }
-                    render(anchor);
+                    render(deep?null:anchor);
+                    if (deep)Ui.toast(this,"深入查找完成");
                     restoreComparison();
                 });
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
+                runOnUiThread(()->{
+                    if (request==generation&&!isDestroyed()&&!resetVisibility()&&deepRunning)cancelDeepSearch();
+                });
             } catch (Exception error) {
                 runOnUiThread(()->{
-                    if (request!=generation||isDestroyed()) return;
+                    if (request!=generation||isDestroyed()||resetVisibility()) return;
+                    deepRunning=false;quickReady=deep;
+                    updateDeepButton();
                     searchStatus=getString(R.string.image_search_query_error,SidecarManager.message(error));
                     updateSearchStatus();
                 });
@@ -997,12 +1063,14 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     }
 
     private void switchTab(boolean copies) {
+        if(copies && crop!=null)return;
         if(onlyCopies!=copies&&grid.images.isSelectionMode())endResultSelection();
         onlyCopies=copies;
         render(null);
     }
 
     private void render(long[] anchor) {
+        if(crop!=null)onlyCopies=false;
         visible=new ArrayList<>();
         List<Models.MediaItem> items=new ArrayList<>();
         java.util.Map<Long,String> badges=new java.util.HashMap<>();
@@ -1015,7 +1083,9 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
             badges.put(result.media().id,result.badgeLabel());
         }
         similarButton.setText(getString(R.string.image_search_similar,results.size()));
-        copiesButton.setText(getString(R.string.image_search_copies,copies));
+        copiesButton.setEnabled(crop==null);
+        copiesButton.setText(crop==null?getString(R.string.image_search_copies,copies):"框选仅查相似");
+        copiesButton.setTooltipText(crop==null?getString(R.string.image_search_tab_long_press_hint):"恢复整图后可查看同图候选");
         similarButton.setSelected(!onlyCopies);
         copiesButton.setSelected(onlyCopies);
         com.animeshelf.app.ActionStyle.choice(similarButton,!onlyCopies);
@@ -1040,6 +1110,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
 
     private void updateResultSelection(){
         boolean selecting=grid.images.isSelectionMode();
+        updateDeepButton();
         int visibility=selecting?View.VISIBLE:View.GONE;
         resultSelection.setVisibility(visibility);
         resultSelectionCount.setVisibility(visibility);
@@ -1056,7 +1127,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     }
 
     @Override public void onBackPressed(){
-        if(grid!=null&&grid.images.isSelectionMode())endResultSelection();
+        if(deepRunning)cancelDeepSearch();
+        else if(grid!=null&&grid.images.isSelectionMode())endResultSelection();
         else super.onBackPressed();
     }
 
@@ -1082,6 +1154,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                 }
             }
         }
+        if(message==null && onlyCopies && !visible.isEmpty())message="相同为文件摘要一致，疑似需核对画面";
         resultsStatus.setText(message);
         resultsStatus.setVisibility(message==null?View.GONE:View.VISIBLE);
     }

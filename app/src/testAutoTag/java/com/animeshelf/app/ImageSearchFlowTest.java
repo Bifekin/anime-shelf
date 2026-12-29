@@ -181,6 +181,24 @@ public class ImageSearchFlowTest {
         assertEquals(List.of(old.id),index.pending(all,0,index.ceiling()).stream().map(row->row.id).toList());
     }
 
+    @Test public void digestHintsRejectStaleOrHiddenMatchesAndObserveSuccessfulBatchInserts()throws Exception {
+        var a=image("same-name","A/");
+        var b=image("other-name","A/");
+        String d="01".repeat(32),newDigest="23".repeat(32);
+        assertTrue(index.save(a,features(d,0)));
+        assertThrows(InterruptedException.class,()->index.prepareDigestHints(()->true));
+        assertNotNull(index.byDigest(d));
+        index.prepareDigestHints(()->false);
+        assertNull(index.byDigest(newDigest));
+        assertTrue(index.save(b,features(newDigest,1)));
+        assertEquals(newDigest,index.byDigest(newDigest).digest());
+        assertNull(index.byDigest(newDigest.substring(0,10)+"bb".repeat(27)));
+        db.getWritableDatabase().execSQL("UPDATE media SET hidden=1 WHERE id="+a.id);
+        assertNull(index.byDigest(d));
+        db.getWritableDatabase().execSQL("UPDATE media SET size=size+1 WHERE id="+b.id);
+        assertNull(index.byDigest(newDigest));
+    }
+
     @Test public void copyModelImportChecksIntegrityAndRemovesPartialFiles() throws Exception {
         ImageSearchModel.Kind sscd=ImageSearchModel.Kind.SSCD;
         File corrupted=new File(context.getCacheDir(),"corrupt-sscd.onnx");
@@ -616,6 +634,7 @@ public class ImageSearchFlowTest {
         context.getSharedPreferences("display",0).edit().putBoolean("showFilenames",false).commit();
         Models.MediaItem query=readableImage("menu-query","Pictures/A/"),
                 result=readableImage("menu-result","Pictures/B/");
+        assertTrue(new IntegrityLibraryAccess(context).accept(result.id,result.uri,false));
         assertTrue(index.save(query,features("menu-sha",0)));
         assertTrue(index.save(result,features("menu-sha",0)));
         Intent intent=new Intent(context,ImageSearchActivity.class).putExtra("imageSearchSource",query.id);
@@ -643,6 +662,14 @@ public class ImageSearchFlowTest {
             assertTrue(popup.getMenu().performIdentifierAction(select.getItemId(),0));
             assertTrue(grid.images.isSelectionMode());
             assertTrue(grid.performItemClick(tile,0,result.id));
+            assertEquals(java.util.Set.of(result.id),grid.images.getSelected());
+            assertTrue(activity.findViewById(R.id.btnMoreViewer).performClick());
+            var selectionMenu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            assertTrue(selectionMenu.getMenu().performIdentifierAction(PictureBookmarks.MENU,0));
+            TaskUi.quickWriteWorker.submit(()->{}).get(10,TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(org.robolectric.shadows.ShadowToast.getTextOfLatestToast(),
+                    List.of(result.id),PictureBookmarks.query().ids(db));
             assertEquals(java.util.Set.of(result.id),grid.images.getSelected());
             activity.onBackPressed();
             assertFalse(grid.images.isSelectionMode());
@@ -672,6 +699,92 @@ public class ImageSearchFlowTest {
             GalleryInteractionTest.layout(grid,360,400);
             tile=grid.findViewWithTag(result.id);
             assertEquals(View.GONE,tile.findViewById(R.id.mediaFilename).getVisibility());
+        }
+    }
+
+    @Test @Config(sdk=34,qualifiers="zh-rCN-w320dp-h650dp-mdpi") @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void cropResetsTheCopiesTabUntilTheWholeImageIsRestored() throws Exception {
+        Models.MediaItem query=readableImage("crop-tab","Pictures/A/");
+        assertTrue(index.save(query,features("crop-sha",0)));
+        Intent intent=new Intent(context,ImageSearchActivity.class).putExtra("imageSearchSource",query.id);
+        try (var host=Robolectric.buildActivity(ImageSearchActivity.class,intent).setup().visible()) {
+            var a=host.get();settleSearch(a);
+            View root=a.getWindow().getDecorView();
+            android.widget.Button copies=ReflectionHelpers.getField(a,"copiesButton");
+            copies.performClick();assertTrue(copies.isSelected());
+            recordSearch(a,"copies",320,650);
+            ActivitySmokeTest.text(root,"框选区域").performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
+            var selector=(ImageSearchPreview)findByContentDescription(dialog.getWindow().getDecorView(),
+                    a.getString(R.string.image_crop_hint));
+            selector.show(ReflectionHelpers.getField(a,"preview"),new RectF(.04f,.05f,.96f,.95f),true);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertFalse(dialog.isShowing());
+            assertNotNull("missing crop after confirmation",ReflectionHelpers.getField(a,"crop"));
+            assertFalse("still selected: "+copies.getText(),copies.isSelected());
+            assertFalse("still enabled: "+copies.getText(),copies.isEnabled());
+            android.widget.Button similar=ReflectionHelpers.getField(a,"similarButton");
+            assertTrue(similar.isSelected());
+            settleSearch(a);
+            assertFalse(copies.isEnabled());
+            recordSearch(a,"crop",320,650);
+            host.recreate();a=host.get();settleSearch(a);
+            copies=ReflectionHelpers.getField(a,"copiesButton");assertFalse(copies.isEnabled());
+            ActivitySmokeTest.text(a.getWindow().getDecorView(),"恢复整图").performClick();
+            settleSearch(a);
+            assertTrue(copies.isEnabled());assertFalse(copies.isSelected());
+            copies.performClick();assertTrue(copies.isSelected());
+        }
+    }
+
+    @Test @Config(sdk=34,qualifiers="zh-rCN-w360dp-h740dp-mdpi") @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void deepLookupTraversesUnindexedNeighborsAt256Through300() throws Exception {
+        context.getSharedPreferences("display",0).edit().putString("theme","light").commit();
+        Models.MediaItem query=readableImage("byte-query","Pictures/A/");
+        List<Long> wanted=new java.util.ArrayList<>();
+        var sql=db.getWritableDatabase();sql.beginTransaction();
+        try{
+            for(int n=1;n<=300;n++){
+                var item=readableImage("byte-copy-"+n,"Pictures/B/");
+                if(n==256||n==257||n==300)wanted.add(item.id);
+                else try(var bytes=new java.io.RandomAccessFile(new File(Uri.parse(item.uri).getPath()),"rw")){
+                    bytes.seek(0);bytes.write(0);
+                }
+            }
+            var hidden=readableImage("byte-hidden","Pictures/B/");
+            sql.execSQL("UPDATE media SET hidden=1 WHERE id="+hidden.id);
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+        Intent intent=new Intent(context,ImageSearchActivity.class).putExtra("imageSearchSource",query.id);
+        try(var host=Robolectric.buildActivity(ImageSearchActivity.class,intent).setup().visible()){
+            var a=host.get();settleSearch(a);
+            List<ImageSearchEngine.Hit> fast=ReflectionHelpers.getField(a,"allMatches");
+            assertEquals(List.of(wanted.get(0)),fast.stream().map(h->h.media().id).toList());
+            var deep=ActivitySmokeTest.text(a.getWindow().getDecorView(),"深入查找");
+            assertNotNull(deep);
+            recordSearch(a,"quick",360,740);
+            CountDownLatch pending=new CountDownLatch(1);
+            ExecutorService worker=ReflectionHelpers.getField(a,"searchWorker");
+            worker.submit(()->{pending.await(8,TimeUnit.SECONDS);return null;});
+            try{
+                deep.performClick();
+                assertEquals("取消查找",((android.widget.TextView)deep).getText().toString());
+                recordSearch(a,"running",360,740);
+                deep.performClick();
+                assertSame(fast,ReflectionHelpers.getField(a,"allMatches"));
+                assertEquals("深入查找",((android.widget.TextView)deep).getText().toString());
+            }finally{pending.countDown();}
+            settleSearch(a);
+            assertSame(fast,ReflectionHelpers.getField(a,"allMatches"));
+            deep.performClick();settleSearch(a);
+            List<ImageSearchEngine.Hit> full=ReflectionHelpers.getField(a,"allMatches");
+            assertEquals(wanted,full.stream().map(h->h.media().id).toList());
+            recordSearch(a,"full",360,740);
+            for(var hit:full)assertEquals("文件内容一致",hit.evidence());
+            ImageSearchEngine.awaitHashBackfillForTest();
+            assertEquals(0,index.coverage(all).ready());
         }
     }
 
@@ -958,7 +1071,9 @@ public class ImageSearchFlowTest {
         }
         Models.MediaItem media=new Models.MediaItem();
         media.name=name+".jpg";
-        media.uri=Uri.fromFile(file).toString();
+        // Uri.fromFile encodes Windows drive paths with literal backslashes.
+        // Mirror the slash-separated file URI the Android permission guard receives.
+        media.uri=File.separatorChar=='\\'?file.toURI().toASCIIString():Uri.fromFile(file).toString();
         media.relativePath=directory;
         media.dateModified=file.lastModified();
         media.size=file.length();
@@ -1026,6 +1141,20 @@ public class ImageSearchFlowTest {
             ImageSearchService.liveToken=null;
             ReflectionHelpers.setStaticField(ImageSearchService.class,"liveProgress",null);
         }
+    }
+
+    private static void recordSearch(ImageSearchActivity activity,String name,int width,int height)throws Exception{
+        String directory=System.getProperty("reviewScreens");
+        if(directory==null)return;
+        View root=activity.findViewById(android.R.id.content);
+        GalleryInteractionTest.layout(root,width,height);
+        root.getViewTreeObserver().dispatchOnPreDraw();
+        android.graphics.Bitmap image=android.graphics.Bitmap.createBitmap(width,height,android.graphics.Bitmap.Config.ARGB_8888);
+        root.draw(new android.graphics.Canvas(image));
+        var file=new File(directory,"image-search-"+name+".png");file.getParentFile().mkdirs();
+        try(var output=new java.io.FileOutputStream(file)){
+            assertTrue(image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,output));
+        }finally{image.recycle();}
     }
 
     private static void settleSearch(ImageSearchActivity activity) throws Exception {
@@ -1096,7 +1225,12 @@ public class ImageSearchFlowTest {
             selected.add(unavailable.id);
             assertTrue(more.performClick());
             menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
-            assertFalse(AssistNavigationTest.item(menu.getMenu(),"以图搜图").isEnabled());
+            // Since 3.3.7, an offline selection has a dedicated, restricted menu.
+            assertTrue(AssistNavigationTest.item(menu.getMenu(),"重新检查所选媒体").isEnabled());
+            assertNull(menu.getMenu().findItem(11));
+            for(int i=0;i<menu.getMenu().size();i++)
+                assertNotEquals("以图搜图",menu.getMenu().getItem(i).getTitle().toString());
+            assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
             menu.dismiss();
 
             selected.clear();

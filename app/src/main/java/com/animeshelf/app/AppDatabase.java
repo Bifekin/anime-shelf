@@ -235,6 +235,9 @@ public class AppDatabase extends SQLiteOpenHelper {
             MenuCounts.install(db);
             ImageScope.install(db);
             SimilarIgnoreState.install(db);
+            // Old imported rows can have a relative path but no key. Repair before a
+            // persisted folder count is used, even when the first page is a deep link.
+            backfillFolderKeys(db);
         }
         try(Cursor row=db.rawQuery("SELECT value FROM library_settings WHERE key='file_epoch'",null)){
             fileEpoch=row.moveToFirst()?Long.parseLong(row.getString(0)):
@@ -670,7 +673,7 @@ public class AppDatabase extends SQLiteOpenHelper {
     }
 
     public List<Models.MediaItem> getMediaByFolder(String folderPath, int limit) {
-        backfillFolderKeys();
+        backfillFolderKeys(getWritableDatabase());
         String key = folderPath == null ? "未分类" : folderPath;
         String sql = "SELECT m.* FROM media m WHERE m.deleted=0 AND m.folder_key=? " +
                 "ORDER BY m.date_added DESC, m.id DESC LIMIT ?";
@@ -682,12 +685,12 @@ public class AppDatabase extends SQLiteOpenHelper {
         return select+"folder_key IS NULL UNION ALL "+select+"folder_key='' LIMIT "+limit;
     }
 
-    private void backfillFolderKeys() {
-        SQLiteDatabase db=getWritableDatabase();
+    static void backfillFolderKeys(SQLiteDatabase db) {
         try(Cursor check=db.rawQuery(missingFolderKeys("1",1),null)){
             if(!check.moveToFirst())return;
         }
-        db.beginTransactionNonExclusive();
+        boolean ownTransaction=!db.inTransaction();
+        if(ownTransaction)db.beginTransactionNonExclusive();
         try(android.database.sqlite.SQLiteStatement update=db.compileStatement("UPDATE media SET folder_key=? WHERE id=?")){
             List<Long> ids=new ArrayList<>(512);
             List<String> keys=new ArrayList<>(512);
@@ -707,8 +710,8 @@ public class AppDatabase extends SQLiteOpenHelper {
                     update.executeUpdateDelete();
                 }
             }
-            db.setTransactionSuccessful();
-        }finally{db.endTransaction();}
+            if(ownTransaction)db.setTransactionSuccessful();
+        }finally{if(ownTransaction)db.endTransaction();}
     }
 
     public List<Models.FolderNode> getFolderTree(){return getFolderTree(true);}

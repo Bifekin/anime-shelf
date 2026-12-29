@@ -271,9 +271,19 @@ public class FeatureBroadSearchTest {
         var s1=FeatureSearch.prepare(f.fixture.db,f.request("白",MODEL_FEATURES),f.stop,null);
         assertEquals(List.of(4L),s1.raw(f.stop));
         assertEquals(FeatureSearch.FALLBACK_NOTICE,s1.notice);
+        assertEquals(0,s1.exactCount());assertEquals(1,s1.relatedCount());
+        assertEquals("精确 0 · 相关 1",s1.matchLabel());
+        List<Long> locked=new ArrayList<>();
+        s1.eachPostForFeature(exactFid,f.stop,locked::add);
+        assertTrue("The exact ID must not capture a related posting",locked.isEmpty());
+        s1.eachPostForFeature(containsFid1,f.stop,locked::add);
+        assertEquals(List.of(4L),locked);
 
         // Case 2: Exact exists in Folder A, searching inside Folder B -> fallback + notice
         f.recognize(1,1,exactFid);
+        var exact=FeatureSearch.prepare(f.fixture.db,f.request("白",MODEL_FEATURES),f.stop,null);
+        assertEquals(1,exact.exactCount());assertEquals(0,exact.relatedCount());
+        assertEquals("精确 1",exact.matchLabel());
         var qFolderB=f.request("白",MODEL_FEATURES);
         qFolderB.filters.put("folder:primary|Pictures/B","Pictures/B");
         var s2=FeatureSearch.prepare(f.fixture.db,qFolderB,f.stop,null);

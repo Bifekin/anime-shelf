@@ -56,6 +56,9 @@ public final class ImageSearchEngine {
     private record ExtractedQuery(ImageSearchIndex.Features features,VisualFingerprint.Frame frame) {}
     private final Context context;
     public final ImageSearchIndex index;
+    // Only the query descriptors for the current screen. No path, pixels or gallery-sized cache.
+    private ImageSearchIndex.Features previewFeatures;
+    public enum Depth { QUICK, DEEP }
 
     public record Hit(Models.MediaItem media, boolean same, String evidence, VisualAlignment.Box queryBox,
                       VisualAlignment.Box matchBox, float rank, SimilarityLevel strictestLevel, int matchPercent) {
@@ -66,8 +69,8 @@ public final class ImageSearchEngine {
         }
 
         public String badgeLabel() {
-            if ("文件内容一致".equals(evidence) || "画面完全一致".equals(evidence)) return "相同";
-            if (same) return "同图";
+            if ("文件内容一致".equals(evidence)) return "相同";
+            if (same) return "疑似";
             int pct=matchPercent>0?matchPercent:Math.max(1,Math.min(99,Math.round(rank*75f)));
             return pct+"%";
         }
@@ -355,22 +358,24 @@ public final class ImageSearchEngine {
         } catch (Exception ignored) {}
     }
 
-    /**
-     * Functionality-first exact-byte matching across ALL live media in scope (indexed OR unindexed),
-     * ensuring byte-identical copies are always found even before AI scanning or model installation.
-     */
+    // Quick searches bound direct file I/O. A user-requested second pass walks the
+    // remaining equal-length files in key order, holding only one page at a time.
     private Map<Long,Hit> findExactByteMatches(Models.MediaItem sourceItem, Uri source, long sourceId,
-                                               String sourceDigest, LibraryQuery scope, BooleanSupplier stop) throws InterruptedException {
+                                               String sourceDigest, LibraryQuery scope, Depth depth,
+                                               BooleanSupplier stop) throws InterruptedException {
         Map<Long,Hit> exactHits=new java.util.LinkedHashMap<>();
         if (sourceDigest==null || sourceDigest.isEmpty()) return exactHits;
-        for (Models.MediaItem matched:index.exactDigestMatches(scope,sourceId,sourceDigest)) {
+        for (Models.MediaItem matched:index.exactDigestMatches(scope,sourceId,sourceDigest,LIMIT)) {
             check(stop);
             if (exactHits.size()>=LIMIT) break;
             exactHits.put(matched.id,new Hit(matched,true,"文件内容一致",WHOLE,WHOLE,5,SimilarityLevel.HIGH));
         }
         long sourceBytes=resolveBytes(sourceItem,source);
-        if (sourceBytes>0 && exactHits.size()<LIMIT) {
-            List<Models.MediaItem> rawCandidates=index.sameSizeCandidates(scope,sourceId,sourceBytes,EXACT_SIZE_SCAN_LIMIT);
+        long after=0;
+        while (sourceBytes>0 && exactHits.size()<LIMIT) {
+            check(stop);
+            List<Models.MediaItem> rawCandidates=index.sameSizeCandidates(scope,sourceId,sourceBytes,after,EXACT_SIZE_SCAN_LIMIT);
+            if (rawCandidates.isEmpty()) break;
             List<Models.MediaItem> pending=new ArrayList<>(rawCandidates.size());
             for (Models.MediaItem candidate:rawCandidates) {
                 if (!exactHits.containsKey(candidate.id)) pending.add(candidate);
@@ -415,7 +420,7 @@ public final class ImageSearchEngine {
                 for (int i=0;i<count;i++) {
                     String candDigest=digests[i];
                     Models.MediaItem candidate=pending.get(i);
-                    if (isValidSha256(candDigest) && !candDigest.equals(candidate.hash)) {
+                    if (depth==Depth.QUICK && isValidSha256(candDigest) && !candDigest.equals(candidate.hash)) {
                         updates.add(new ImageSearchIndex.HashUpdate(
                                 candidate.id,candidate.uri,candidate.size,candidate.dateModified,candDigest,candidate.hash));
                     }
@@ -423,13 +428,15 @@ public final class ImageSearchEngine {
                         exactHits.put(candidate.id,new Hit(candidate,true,"文件内容一致",WHOLE,WHOLE,5,SimilarityLevel.HIGH));
                     }
                 }
-                if (!updates.isEmpty()) {
+                if (depth==Depth.QUICK && !updates.isEmpty()) {
                     HASH_BACKFILL_POOL.execute(()->{
                         try { index.backfillMediaHashes(updates); }
                         catch (Exception ignored) {}
                     });
                 }
             }
+            if (depth==Depth.QUICK || rawCandidates.size()<EXACT_SIZE_SCAN_LIMIT) break;
+            after=rawCandidates.get(rawCandidates.size()-1).id;
         }
         return exactHits;
     }
@@ -460,6 +467,13 @@ public final class ImageSearchEngine {
 
     List<Hit> searchAll(Uri source,long sourceId,RectF region,LibraryQuery scope,
                         ImageSearchIndex.Coverage coverage,Bitmap decoded,BooleanSupplier stop) throws Exception {
+        return searchAll(source,sourceId,region,scope,coverage,decoded,Depth.QUICK,stop);
+    }
+
+    List<Hit> searchAll(Uri source,long sourceId,RectF region,LibraryQuery scope,
+                        ImageSearchIndex.Coverage coverage,Bitmap decoded,Depth depth,BooleanSupplier stop) throws Exception {
+        check(stop);
+        if (depth==Depth.QUICK) previewFeatures=null;
         Models.MediaItem sourceItem=sourceId==0?null:index.media(sourceId);
         if (sourceId!=0 && sourceItem==null) throw new IOException("查询图已移出普通图库");
         ImageSearchIndex.Features query=sourceId>0&&region==null?index.cached(sourceId):null;
@@ -470,9 +484,9 @@ public final class ImageSearchEngine {
         }
         check(stop);
 
-        // Phase 1: Guaranteed byte-identical matching across all live media in scope (including unindexed copies).
+        // Phase 1: Exact digest matching in the same live scope, independent of model availability.
         Map<Long,Hit> exactHits=region==null
-                ?findExactByteMatches(sourceItem,source,sourceId,sourceDigest,scope,stop)
+                ?findExactByteMatches(sourceItem,source,sourceId,sourceDigest,scope,depth,stop)
                 :new java.util.LinkedHashMap<>();
 
         // Phase 2: Visual & semantic matching across indexed images in scope.
@@ -483,6 +497,10 @@ public final class ImageSearchEngine {
             directOnly.sort(Comparator.comparingDouble(Hit::rank).reversed().thenComparingLong(hit->hit.media.id));
             return new ArrayList<>(directOnly.subList(0,Math.min(LIMIT,directOnly.size())));
         }
+        if (query==null && region==null && depth==Depth.DEEP && previewFeatures!=null
+                && isValidSha256(sourceDigest) && sourceDigest.equals(previewFeatures.digest())) {
+            query=previewFeatures;
+        }
         if (query==null) {
             ImageSearchModel.Kind missing=ImageSearchModel.missing(context);
             if (missing==null) {
@@ -490,6 +508,7 @@ public final class ImageSearchEngine {
                     ExtractedQuery extracted=extract(source,region,sourceDigest,model,region==null,decoded);
                     query=extracted.features();
                     cachedQueryFrame=extracted.frame();
+                    if (region==null && decoded!=null) previewFeatures=query;
                 }
             } else {
                 hasModels=false;
@@ -507,7 +526,7 @@ public final class ImageSearchEngine {
         }
         check(stop);
         VisualFingerprint fingerprint=new VisualFingerprint(query.summary(),query.local());
-        List<Candidate> selected=shortlist(query,fingerprint,scope,sourceId,region!=null,stop);
+        List<Candidate> selected=shortlist(query,fingerprint,scope,sourceId,region!=null,depth,stop);
         List<Long> ids=new ArrayList<>();
         for (Candidate candidate:selected) if (!exactHits.containsKey(candidate.id)) ids.add(candidate.id);
         Map<Long,Models.MediaItem> items=new HashMap<>();
@@ -605,7 +624,7 @@ public final class ImageSearchEngine {
             }
             VisualFingerprint.Similarity f=candidate.fingerprint;
             if (region==null && f!=null && f.identical() && (!hasModels || candidate.copy>=.75f)) {
-                hits.add(new Hit(item,true,"画面完全一致",WHOLE,WHOLE,4.5f,SimilarityLevel.HIGH,100));
+                hits.add(new Hit(item,true,"画面特征一致 · 疑似同图",WHOLE,WHOLE,4.5f,SimilarityLevel.HIGH,100));
                 continue;
             }
             VisualAlignment.Evidence evidence=alignedEvidence.get(item.id);
@@ -621,7 +640,7 @@ public final class ImageSearchEngine {
                 explanation="局部可对齐";
                 rank+=.55f+.65f*evidence.agreement()+.35f*evidence.coverage();
             } else if (candidate.copy>=.69f || same) explanation="画面高度相近";
-            if (same) rank+=1.15f;
+            if (same) { rank+=1.15f;explanation+=" · 疑似同图"; }
             float sim=Math.max(candidate.semantic,candidate.copy);
             if (evidence!=null) sim=Math.max(sim,evidence.agreement());
             if (!hasModels && f!=null) sim=Math.max(sim,Math.max(0f,1f-f.wholeDistance()/32f));
@@ -689,10 +708,16 @@ public final class ImageSearchEngine {
 
     public List<Candidate> shortlist(ImageSearchIndex.Features query,VisualFingerprint fingerprint,LibraryQuery scope,
                                      long sourceId,boolean crop,BooleanSupplier stop) throws InterruptedException {
+        return shortlist(query,fingerprint,scope,sourceId,crop,Depth.QUICK,stop);
+    }
+
+    public List<Candidate> shortlist(ImageSearchIndex.Features query,VisualFingerprint fingerprint,LibraryQuery scope,
+                                     long sourceId,boolean crop,Depth depth,BooleanSupplier stop) throws InterruptedException {
+        check(stop);
         if (ImageSearchVectorCache.isFullLibraryScope(scope)) {
             try {
-                ImageSearchVectorCache.CacheSnapshot snap=ImageSearchVectorCache.openSnapshot(context,index,stop);
-                if (snap!=null) return shortlistMapped(snap,query,fingerprint,sourceId,crop,index.hiddenSearchIds(),stop);
+                ImageSearchVectorCache.CacheSnapshot snap=ImageSearchVectorCache.openSnapshot(context,index,stop,depth==Depth.QUICK);
+                if (snap!=null) return shortlistMapped(snap,query,fingerprint,sourceId,crop,index.hiddenSearchIds(),depth,stop);
             } catch (VectorSimd.InvalidCache invalid) {
                 ImageSearchVectorCache.markDirty();
                 check(stop);
@@ -712,7 +737,7 @@ public final class ImageSearchEngine {
                 check(stop);
                 long id=rows.getLong(0);
                 String rowDigest=rows.getString(1);
-                boolean exact=query.digest()!=null && query.digest().equals(rowDigest);
+                boolean exact=!crop && query.digest()!=null && query.digest().equals(rowDigest);
                 if (exact) {
                     if (identical.size()<LIMIT) identical.add(new Candidate(id,null,true,1,1,5));
                     continue;
@@ -744,7 +769,7 @@ public final class ImageSearchEngine {
 
     private List<Candidate> shortlistMapped(ImageSearchVectorCache.CacheSnapshot snap,ImageSearchIndex.Features query,
                                             VisualFingerprint fingerprint,long sourceId,boolean crop,long[] hiddenIds,
-                                            BooleanSupplier stop) throws InterruptedException {
+                                            Depth depth,BooleanSupplier stop) throws InterruptedException {
         long[] skipMain=hiddenIds.length==0?snap.skipMainIds:java.util.stream.LongStream.concat(
                 java.util.Arrays.stream(snap.skipMainIds),java.util.Arrays.stream(hiddenIds)).sorted().toArray();
         byte[] qDino=query.dino();
@@ -757,9 +782,9 @@ public final class ImageSearchEngine {
             qSscdInv[r]=VectorSimd.inverseL2Norm(qSscd,r*ImageSearchVectorCache.SSCD_BYTES,ImageSearchVectorCache.SSCD_BYTES);
         }
 
-        // For crop queries, bypass IVF so global DINO quantization never drops a local crop match;
-        // NEON SIMD scans all ASV3 records directly in milliseconds, then Stage 2 re-scores full 6-block DINO.
-        int[] candidateIndices=(!crop && snap.ivf!=null)
+        // Crops and explicit deep searches score every eligible vector. Ranking,
+        // local verification, delta overlay, hidden IDs and final limits stay identical.
+        int[] candidateIndices=(depth==Depth.QUICK && !crop && snap.ivf!=null)
                 ?snap.ivf.selectCandidates(qDino,qDinoInv,ImageSearchVectorCache.IVF_PROBE_BUCKETS)
                 :null;
         int total=candidateIndices!=null?candidateIndices.length:snap.mainCount;

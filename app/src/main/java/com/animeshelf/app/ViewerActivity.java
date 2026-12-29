@@ -66,6 +66,7 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
     static final String SEARCH_PREVIEW="searchSinglePreview";
     private boolean searchPreview;
+    private boolean bookmarkView;
     private android.os.CancellationSignal previewCheck;
     private java.util.Set<Long> reviewPicks;
     private boolean reviewDirty;
@@ -137,6 +138,7 @@ public class ViewerActivity extends BaseGalleryActivity {
         searchPreview=getIntent().getBooleanExtra(SEARCH_PREVIEW,false);
         ids = searchPreview?null:getIntent().getLongArrayExtra("ids");
         LibraryQuery stackScope = LibraryQuery.parse(getIntent().getStringExtra("query"));
+        bookmarkView=PictureBookmarks.page(stackScope)&&playlist==null&&!searchPreview;
         compareGroup="similarImages".equals(stackScope.mode);
         stackGrid="stack".equals(stackScope.mode);
         if(savedInstanceState==null)inlineOrder=getIntent().getLongArrayExtra("stackOrder");
@@ -266,10 +268,13 @@ public class ViewerActivity extends BaseGalleryActivity {
                         if(ids.length==0){finish();return;}
                         index=Math.max(0,Math.min(index,ids.length-1));
                         if(allowedVersion>0&&allowedVersion!=ids[index]){lastIndex=index;stackVersion=allowedVersion;}
-                        load();});
+                        if(bookmarkView)onFilesChanged();else load();});
                 }catch(Exception e){runOnUiThread(()->{Ui.toast(this,e.getMessage());finish();});}
             });
-        }else if(ids!=null&&ids.length>0){index=Math.max(0,Math.min(index,ids.length-1));load();}else finish();
+        }else if(ids!=null&&ids.length>0){
+            index=Math.max(0,Math.min(index,ids.length-1));
+            if(!bookmarkView)load();
+        }else finish();
     }
 
     private void attachReviewCheck(){
@@ -1192,7 +1197,11 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(historyExpired())return;
         if(shuffle!=null)shuffle.changed();
         else if(searchPreview)refreshSearchPreview();
-        else if(media!=null)refreshFiles(false);
+        else if(bookmarkView){
+            // A selection token records order, not permission. Recheck neighbours
+            // as well as the current image before showing a resumed bookmark view.
+            if(!stopped&&bookmarkLibraryCurrent())refreshFiles(true);
+        }else if(media!=null)refreshFiles(false);
     }
 
     private void refreshFiles(boolean forcePrune){
@@ -1244,7 +1253,7 @@ public class ViewerActivity extends BaseGalleryActivity {
                 if(!Thread.currentThread().isInterrupted())runOnUiThread(()->{
                     if(currentFileRefresh(token,snapshot)){
                         Ui.toast(this,SidecarManager.message(error));
-                        if(playlist!=null)finish();
+                        if(playlist!=null||bookmarkView)finish();
                     }
                 });
             }
@@ -1305,14 +1314,22 @@ public class ViewerActivity extends BaseGalleryActivity {
         });
     }
 
+    private boolean bookmarkLibraryCurrent(){
+        if(java.util.Objects.equals(viewerEpoch,db.cachedFileEpoch()))return true;
+        findViewById(android.R.id.content).setVisibility(View.INVISIBLE);
+        finish();
+        return false;
+    }
+
     private boolean currentFileRefresh(int token,long[] snapshot){
-        return token==filesGeneration&&ids==snapshot&&!isFinishing()&&!isDestroyed();
+        return token==filesGeneration&&ids==snapshot&&!isFinishing()&&!isDestroyed()
+                &&(!bookmarkView||!stopped&&bookmarkLibraryCurrent());
     }
 
     private void applyLiveSelection(int token,long[] snapshot,LibraryQuery scope){
         SmartRule.Sql filter=scope==null?new SmartRule.Sql("m.deleted=0"+com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")
                 +com.animeshelf.app.hidden.HiddenSql.notPending("m"),java.util.Collections.emptyList()):scope.where(db);
-        String from=scope==null?"media m":scope.from();
+        String from=scope==null?"media m":bookmarkView?"media m NOT INDEXED":scope.from();
         java.util.Set<Long> live=new java.util.HashSet<>();
         try(android.database.Cursor rows=db.getReadableDatabase().rawQuery("SELECT m.id FROM "+from+" WHERE "+filter.where,
                 filter.args.toArray(new String[0]))){
@@ -1334,11 +1351,16 @@ public class ViewerActivity extends BaseGalleryActivity {
             if(!currentFileRefresh(token,snapshot))return;
             if(compareGroup&&!live.contains(snapshot[index]))Ui.toast(this,getString(R.string.compare_unavailable));
             index=Math.min(positions[index],visible.length-1);
+            if(bookmarkView && stackVersion!=0){
+                if(live.contains(stackVersion))lastIndex=index;
+                else stackVersion=0;
+            }
             if(installRefreshedIds(visible))load();
         });
     }
 
     private boolean installRefreshedIds(long[] visible){
+        if(bookmarkView)findViewById(android.R.id.content).setVisibility(View.VISIBLE);
         ids=visible;
         boolean finishEmpty=finishIfHiddenEmptiesViewer;
         finishIfHiddenEmptiesViewer=false;
@@ -1469,7 +1491,12 @@ public class ViewerActivity extends BaseGalleryActivity {
             resetShuffleTimer();
         else move(1);
     }
-    @Override protected void onStart(){super.onStart();stopped=false;onFilesChanged();if(isFinishing())return;if(pendingFull!=null)upgrade.run();else if(decodeRequest!=null){slideHandler.removeCallbacks(decodeRequest);slideHandler.postDelayed(decodeRequest,160);}}
+    @Override protected void onStart(){
+        super.onStart();stopped=false;onFilesChanged();
+        if(isFinishing()||bookmarkView)return;
+        if(pendingFull!=null)upgrade.run();
+        else if(decodeRequest!=null){slideHandler.removeCallbacks(decodeRequest);slideHandler.postDelayed(decodeRequest,160);}
+    }
     @Override protected void onResume(){
         super.onResume();
         if(reviewBookmark!=null&&media!=null&&!isFinishing())bindReviewBookmark(media);
@@ -1484,7 +1511,11 @@ public class ViewerActivity extends BaseGalleryActivity {
     }
     @Override protected void onStop(){
         if(shuffle!=null&&!isChangingConfigurations())ShuffleHistory.background();
-        if(searchPreview||(playlist!=null&&media!=null)){
+        if(bookmarkView){
+            filesGeneration++;
+            if(fileRefresh!=null)fileRefresh.cancel(true);
+        }
+        if(searchPreview||(playlist!=null&&media!=null)||(bookmarkView&&ids!=null&&ids.length>0)){
             if(previewCheck!=null)previewCheck.cancel();
             findViewById(android.R.id.content).setVisibility(View.INVISIBLE);
         }

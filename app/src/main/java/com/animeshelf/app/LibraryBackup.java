@@ -1259,6 +1259,9 @@ public final class LibraryBackup {
                                 }
                             }
                             db.execSQL("INSERT INTO media("+String.join(",",cols)+") SELECT "+projected+" FROM restored.media");
+                            // Restore keeps this database open. Repair missing derived keys inside
+                            // the import transaction, before rebuilding dependent scopes.
+                            AppDatabase.backfillFolderKeys(db);
                         }else if("file_journal".equals(table)){
                             // Keep physical file job history without ever replaying old jobs.
                             StringBuilder projected=new StringBuilder();

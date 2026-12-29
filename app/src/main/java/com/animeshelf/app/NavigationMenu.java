@@ -91,6 +91,7 @@ public final class NavigationMenu {
             Ui.applySystemBarContrast(window,false,android.graphics.Color.luminance(drawerBackground)>0.5f);
         }
         dialog.show();
+        if(activity instanceof MainActivity home)home.drawerBookmarks=bookmarks;
         if(window!=null)window.setLayout(drawerWidth,-1);
         final ThemeSurface surface=art;
         if(surface!=null&&activity instanceof MainActivity home){
@@ -157,6 +158,7 @@ public final class NavigationMenu {
         if(android.os.Build.VERSION.SDK_INT>=33)activity.registerReceiver(changes,changesFilter,Context.RECEIVER_NOT_EXPORTED);
         else activity.registerReceiver(changes,changesFilter);
         dialog.setOnDismissListener(d -> {
+            if(activity instanceof MainActivity home&&home.drawerBookmarks==bookmarks)home.drawerBookmarks=null;
             if(surface!=null&&activity instanceof MainActivity home){
                 surface.clear();
                 if(home.drawerArt==surface)home.drawerArt=null;

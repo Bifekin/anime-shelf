@@ -628,6 +628,25 @@ public class ShuffleGridTest {
         }
     }
 
+    @Test public void wholeStackPreferenceStillBookmarksOnlyTheRandomCardOnScreen()throws Exception{
+        long a=make(1,false),b=make(2,false);
+        new StackRepository(f.db).group(List.of(a,b),null);
+        try(var host=grid(false)){
+            var activity=host.get();
+            StackUi.setWholeGroupEnabled(activity,true);
+            long shown=activity.controller.pager.adapter.getItem(0).id;
+            activity.controller.tap(0,true);
+            var before=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            assertTrue(activity.findViewById(R.id.btnMoreViewer).performClick());
+            await(()->org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu()!=before);
+            var menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            assertTrue(menu.getMenu().performIdentifierAction(PictureBookmarks.MENU,0));
+            await(()->PictureBookmarks.contains(f.db,shown));
+            assertEquals(List.of(shown),PictureBookmarks.query().ids(f.db));
+            assertEquals(0,f.scalar("SELECT count(*) FROM media WHERE favorite=1"));
+            assertEquals(View.VISIBLE,activity.findViewById(R.id.selectionBar).getVisibility());
+        }
+    }
     @Test public void ratingAndOrdinaryAlbumUseOnlyTheExplicitRepresentative()throws Exception{
         long one=make(1,false),two=make(2,false);
         new StackRepository(f.db).group(List.of(one,two),null);

@@ -225,6 +225,219 @@ public class PictureBookmarksTest {
             assertEquals(List.of(second.id),page.ids(db));
         }
     }
+    private static void settlePage(PagedGrid pager)throws Exception{
+        for(int i=0;i<3;i++){
+            pager.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        }
+        assertTrue(pager.ready());
+    }
+
+    @Test public void bookmarkPageWaitsForFreshVisibilityWhenReturningFromAnotherApp()throws Exception{
+        var a=f.media("page-a.png");var b=f.media("page-b.png");
+        save(List.of(a.id,b.id),true);
+        var intent=new android.content.Intent(f.context,GalleryActivity.class)
+                .putExtra("query",q.json()).putExtra("title",PictureBookmarks.TITLE);
+        try(var host=org.robolectric.Robolectric.buildActivity(GalleryActivity.class,intent).setup().visible()){
+            GalleryActivity page=host.get();
+            PagedGrid pager=org.robolectric.util.ReflectionHelpers.getField(page,"pager");
+            var grid=page.findViewById(R.id.grid);settlePage(pager);
+            assertEquals(2,pager.displayedTotal());
+            host.pause().stop();
+            assertEquals(android.view.View.INVISIBLE,grid.getVisibility());
+            db.getWritableDatabase().execSQL("UPDATE media SET hidden=1 WHERE id="+a.id);
+            host.start().resume();settlePage(pager);
+            assertEquals(android.view.View.VISIBLE,grid.getVisibility());
+            assertEquals(List.of(b.id),pager.searchOrder());
+            host.pause().stop();FileJobs.invalidateLibrary(f.context);
+            host.start().resume();
+            assertTrue(page.isFinishing());
+            assertNotEquals(android.view.View.VISIBLE,grid.getVisibility());
+        }
+    }
+
+    @Test public void bookmarkDrawerDropsOldCardsUntilRechecked()throws Exception{
+        var a=f.media("card-a.png");save(List.of(a.id),true);
+        var type=BookmarkPanel.class;
+        boolean old=org.robolectric.util.ReflectionHelpers.getStaticField(type,"expandedInProcess");
+        org.robolectric.util.ReflectionHelpers.setStaticField(type,"expandedInProcess",true);
+        try(var host=org.robolectric.Robolectric.buildActivity(MainActivity.class).setup().visible()){
+            var home=host.get();
+            NavigationMenu.show(home,NavigationMenu.ALL,noOp->{});
+            var drawer=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            try{
+                SettingsLayoutTest.settle();
+                var button=drawer.findViewById(R.id.navigationBookmarks);
+                assertEquals("书签，已展开",button.getContentDescription().toString());
+                assertNull(SettingsLayoutTest.text(drawer.getWindow().getDecorView(),
+                        home.getString(R.string.bookmark_empty_help)));
+                var parent=(android.view.ViewGroup)button.getParent();
+                var panel=(android.widget.FrameLayout)parent.getChildAt(parent.indexOfChild(button)+1);
+                var body=(android.view.ViewGroup)panel.getChildAt(0);
+                assertTrue(body.getChildCount()>0);
+                android.view.View previous=body.getChildAt(0);
+                Bookmarks.changed(home);host.pause().stop();SettingsLayoutTest.settle();
+                assertEquals(0,body.getChildCount());
+                db.getWritableDatabase().execSQL("UPDATE media SET hidden=1 WHERE id="+a.id);
+                host.start().resume();SettingsLayoutTest.settle();
+                assertTrue(body.getChildCount()>0);assertNotSame(previous,body.getChildAt(0));
+                assertNull(PictureBookmarks.card(db).cover());
+                var filter=new LibraryQuery();filter.mode="album";filter.id=db.createAlbum("天空",null,false,null);
+                assertEquals(1,Bookmarks.insert(db,List.of(new Bookmarks.Target("天空",filter))));
+                home.drawerBookmarks.reload();SettingsLayoutTest.settle();
+                assertEquals("书签，1 个集合，已展开",button.getContentDescription().toString());
+                assertNull(SettingsLayoutTest.text(drawer.getWindow().getDecorView(),
+                        home.getString(R.string.bookmark_empty_help)));
+            }finally{drawer.dismiss();}
+        }finally{org.robolectric.util.ReflectionHelpers.setStaticField(type,"expandedInProcess",old);}
+    }
+
+    private static void drainBookmarkViewer(ViewerActivity viewer)throws Exception{
+        java.util.concurrent.ExecutorService files=org.robolectric.util.ReflectionHelpers.getField(viewer,"filesWorker");
+        for(int i=0;i<2;i++){
+            drainViewer(viewer);
+            files.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        }
+    }
+
+    @Test public void bookmarkViewerRevalidatesNeighboursAndRejectsAReplacedLibrary()throws Exception{
+        var first=f.media("first.png");var revoked=f.media("old.png");var next=f.media("next.png");
+        var selected=List.of(first.id,revoked.id,next.id);
+        save(selected,true);
+        var intent=new android.content.Intent(f.context,ViewerActivity.class)
+                .putExtra("query",q.json()).putExtra("selectedId",first.id)
+                .putExtra("selection",SelectionStore.save(f.context,selected));
+        var sql=db.getWritableDatabase();
+        sql.execSQL("UPDATE media SET hidden=1 WHERE id="+revoked.id);
+        try(var host=org.robolectric.Robolectric.buildActivity(ViewerActivity.class,intent).setup().visible()){
+            var viewer=host.get();drainBookmarkViewer(viewer);
+            assertTrue(viewer.viewing(first.id));
+            assertArrayEquals(new long[]{first.id,next.id},org.robolectric.util.ReflectionHelpers.getField(viewer,"ids"));
+            host.pause().stop();
+            assertEquals(android.view.View.INVISIBLE,viewer.findViewById(android.R.id.content).getVisibility());
+            sql.execSQL("UPDATE media SET offline=1 WHERE id="+next.id);
+            host.start().resume();drainBookmarkViewer(viewer);
+            assertTrue(viewer.viewing(first.id));
+            assertEquals(android.view.View.VISIBLE,viewer.findViewById(android.R.id.content).getVisibility());
+            assertArrayEquals(new long[]{first.id},org.robolectric.util.ReflectionHelpers.getField(viewer,"ids"));
+            host.pause().stop();
+            FileJobs.invalidateLibrary(f.context);
+            host.start().resume();drainBookmarkViewer(viewer);
+            assertTrue(viewer.isFinishing());
+            assertEquals(android.view.View.INVISIBLE,viewer.findViewById(android.R.id.content).getVisibility());
+        }
+    }
+
+    @Test public void searchAndStackMenusAcrossPagesNeverExpandImplicitMembers()throws Exception{
+        var sql=db.getWritableDatabase();
+        sql.execSQL("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<500)"
+                +" INSERT INTO media(id,uri,name) SELECT i,'content://media/external_primary/images/media/'||i,'act-'||i||'.jpg' FROM n");
+        long stack=new StackRepository(db).group(List.of(1L,2L),null);
+        var query=new SearchSpec();query.term="act-";query.fields.clear();query.fields.add(GlobalSearch.Category.FILES);
+        try(var host=org.robolectric.Robolectric.buildActivity(android.app.Activity.class).setup().visible()){
+            var a=host.get();Ui.prepare(a);var anchor=a.getWindow().getDecorView();
+            StackUi.setWholeGroupEnabled(a,true);
+            List<Long> chosen=new ArrayList<>();
+            for(long id=2;id<=500;id+=2)chosen.add(id);
+            var selection=new StackSelection.Targets(chosen,Map.of(2L,new StackSelection.Card(stack,2)),chosen.size()+1);
+            var searchMenu=SelectionActions.show(a,anchor,selection,query.query(),()->{});
+            TaskUi.interactionWorker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            ActivitySmokeTest.drain();
+            assertTrue(searchMenu.getMenu().performIdentifierAction(PictureBookmarks.MENU,0));
+            TaskUi.quickWriteWorker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            ActivitySmokeTest.drain();
+            assertEquals(250,q.count(db));assertEquals(new HashSet<>(chosen),new HashSet<>(q.ids(db)));
+            assertFalse(PictureBookmarks.contains(db,1L));
+            var first=q.page(db,0,240);var next=q.page(db,240,240);
+            assertEquals(240,first.size());assertEquals(10,next.size());
+            assertEquals(500,first.get(0).id);assertEquals(2,next.get(9).id);
+            var separate=SelectionActions.show(a,anchor,List.of(3L,4L),com.animeshelf.app.imagesearch.SimilarImageClusters.gridQuery(),()->{});
+            assertTrue(separate.getMenu().performIdentifierAction(PictureBookmarks.MENU,0));
+            TaskUi.quickWriteWorker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
+            ActivitySmokeTest.drain();
+            assertEquals(251,q.count(db));assertEquals(3L,(long)q.ids(db).get(0));
+            assertFalse(PictureBookmarks.contains(db,1L));
+        }
+    }
+
+    @Test @Config(sdk=34,shadows=TrashDeletionTest.PermissionEnvironment.class)
+    public void fullGrantOptimizationNeverAcceptsMoreThanTheUriGuard(){
+        var app=org.robolectric.Shadows.shadowOf((android.app.Application)f.context);
+        var sql=db.getReadableDatabase();
+        String primary="content://media/external_primary/images/media/";
+        String local="file:///storage/emulated/0/Pictures/";
+        List<String> uris=List.of(primary+"1",primary+"012",primary+"0",primary+"3?x",primary+"1#12",
+                primary+"123456789012345678",primary+"123456789012345678999",primary+"-2",
+                primary+"1/../2",primary+"123a","content://media/external/images/media/99",
+                "content://media/external_primary/video/media/9","content://else/tree/root/document/secret",
+                local+"猫.jpg",local+"a%20b.png",local+"%E7%8C%AB.png",local+"..%2fsecret",
+                local+"%2E%2E/secret",local+"../secret",local+"x.png?v",local+"x.png#part",
+                "file:outside","file://remote/share/a","file:/storage/abc.png","",primary+"12%2f..");
+        try{
+            for(boolean all:new boolean[]{false,true}){
+                TrashDeletionTest.PermissionEnvironment.allowed=all;
+                var access=new IntegrityLibraryAccess(f.context);
+                String direct=access.directImagesSql();
+                assertNotNull(direct);
+                var allowed=new ArrayList<String>();
+                for(String uri:uris){
+                    try(var r=sql.rawQuery("SELECT "+direct+" FROM (SELECT ? uri) m",new String[]{uri})){
+                        assertTrue(r.moveToFirst());
+                        if(r.getInt(0)==0)continue;
+                        assertTrue(uri,access.accept(1L,uri,false));
+                        assertFalse(access.hasDeferredChecks());
+                        allowed.add(uri);
+                    }
+                }
+                assertTrue(allowed.contains(primary+"1"));
+                assertEquals(all,allowed.contains(local+"猫.jpg"));
+                assertEquals(all,allowed.contains(local+"%E7%8C%AB.png"));
+                assertFalse(allowed.contains(primary+"123a"));
+                assertFalse(allowed.contains(local+"%2E%2E/secret"));
+            }
+            TrashDeletionTest.PermissionEnvironment.allowed=false;
+            app.denyPermissions(android.Manifest.permission.READ_MEDIA_IMAGES);
+            app.grantPermissions(android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
+            assertNull(new IntegrityLibraryAccess(f.context).directImagesSql());
+        }finally{
+            TrashDeletionTest.PermissionEnvironment.allowed=false;
+            app.denyPermissions(android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
+        }
+    }
+
+    @Test public void restoredTimesControlPagesAndCoverEvenWhenRowIdsAreOutOfOrder()throws Exception{
+        var sql=db.getWritableDatabase();
+        sql.execSQL("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<489)"
+                +" INSERT INTO media(id,uri,name) SELECT i,'content://media/external_primary/images/media/'||i,i||'.jpg' FROM n");
+        // Restores can retain original times but assign new row IDs.
+        sql.execSQL("INSERT INTO picture_bookmarks(id,media_id,added_at)"
+                +" SELECT id*5,id,CASE WHEN id<4 THEN 9999 ELSE id/2 END FROM media");
+        sql.execSQL("UPDATE media SET hidden=1 WHERE id=3");
+        var expected=new ArrayList<Long>();
+        try(var c=sql.rawQuery("SELECT media_id FROM picture_bookmarks WHERE media_id<>3 ORDER BY added_at DESC,id DESC",null)){
+            while(c.moveToNext())expected.add(c.getLong(0));
+        }
+        var card=PictureBookmarks.card(db);
+        assertEquals(488,card.count());
+        assertEquals(db.getMedia(2L).uri,card.cover());
+        assertEquals(expected,q.ids(db));
+        var pages=new ArrayList<Long>();
+        for(int start=0;start<expected.size();start+=240){
+            for(var item:q.page(db,start,240))pages.add(item.id);
+        }
+        assertEquals(expected,pages);
+        q.ascending=true;
+        Collections.reverse(expected);
+        assertEquals(expected,q.ids(db));
+        q.filename="89.";
+        assertEquals(List.of(89L,189L,289L,389L,489L),q.ids(db));
+        assertEquals(488,PictureBookmarks.clear(db,scope,PictureBookmarks.snapshot(db)));
+        assertNull(PictureBookmarks.card(db).cover());
+        sql.execSQL("UPDATE media SET hidden=0 WHERE id=3");
+        assertEquals(List.of(3L),PictureBookmarks.query().ids(db));
+    }
+
     @Test public void manyManualExclusionsKeepOrderingAndDoNotAdoptTheRest()throws Exception{
         var sql=db.getWritableDatabase();
         sql.execSQL("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2000)"

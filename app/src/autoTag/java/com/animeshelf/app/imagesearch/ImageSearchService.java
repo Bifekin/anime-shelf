@@ -227,6 +227,13 @@ public final class ImageSearchService extends Service {
                     if (stop.getAsBoolean()) break;
                     if (items.isEmpty()) break;
                     int pageSize=items.size();
+                    // Pay for one bounded digest pass only for a substantial batch.
+                    // This index instance, including its hints, dies with the task.
+                    if(after==0 && pageSize>=16){
+                        engine.index.prepareDigestHints(stop);
+                        lastCheck.set(-400L);
+                        if(stop.getAsBoolean())break;
+                    }
                     ArrayBlockingQueue<ImageSearchEngine.PreparedImage> queue=new ArrayBlockingQueue<>(PREP_QUEUE_CAPACITY);
                     AtomicInteger nextIdx=new AtomicInteger(0);
                     AtomicBoolean pageAbort=new AtomicBoolean(false);

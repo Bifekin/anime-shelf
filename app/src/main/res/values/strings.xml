@@ -67,6 +67,8 @@
     <string name="nav_section_tasks">任务</string>
     <string name="nav_dest_search">搜索</string>
     <string name="nav_dest_bookmarks">书签</string>
+    <string name="bookmark_collection_count">%1$d 个集合</string>
+    <string name="bookmark_empty_help">在大图或多选的「更多」中添加图片书签。长按相册、文件夹等可添加集合书签。</string>
     <string name="nav_dest_albums">相册</string>
     <string name="nav_dest_folders">文件夹</string>
     <string name="nav_dest_nested">嵌套文件夹</string>
@@ -193,13 +195,13 @@
     <string name="image_search_index_error">无法读取索引 · %1$s</string>
     <string name="image_search_query_error">搜索失败 · %1$s</string>
     <string name="image_search_similar">相似图片 %1$d</string>
-    <string name="image_search_copies">同图版本 %1$d</string>
+    <string name="image_search_copies">同图候选 %1$d</string>
     <string name="image_search_show_filenames">切换文件名可见</string>
     <string name="image_search_locate_query">定位查询图</string>
     <string name="image_search_locate_query_missing">当前结果中未找到查询图</string>
     <string name="image_search_tab_long_press_hint">长按进入完整缩略图浏览</string>
     <string name="image_search_similar_gallery_title">相似图片</string>
-    <string name="image_search_copies_gallery_title">同图版本</string>
+    <string name="image_search_copies_gallery_title">同图候选</string>
     <string name="image_search_open_gallery_empty">当前没有可浏览的搜索结果</string>
     <string name="image_search_query_not_in_library">该查询图不在图库中，无法打开大图</string>
     <string name="image_search_empty_library">图库暂无可搜图片</string>
@@ -207,7 +209,7 @@
     <string name="image_search_empty_indexing">正在补齐索引，完成后将自动刷新</string>
     <string name="image_search_empty_lower_similarity">当前相似度没有匹配 · 可点「更多选项 → 设置相似度」调低</string>
     <string name="image_search_empty_no_match">没有相似图片</string>
-    <string name="image_search_empty_no_copies">未找到可确认的同图版本</string>
+    <string name="image_search_empty_no_copies">未找到同图候选</string>
     <string name="image_search_partial_exact_hint">已匹配完全一致的图片 · 可点「更多选项 → 补齐索引」搜更多相似图</string>
     <string name="image_search_scope_all">范围：全库 ▾</string>
     <string name="image_search_scope_title">搜索范围</string>
@@ -320,4 +322,9 @@
     <string name="details_favorite_no">未收藏</string>
     <string name="details_path_copied">已复制路径</string>
     <string name="tag_quality_member_info">"别名  %1$s\n正式组  %2$s"</string>
+    <string name="album_member_selection_title">已选 %1$d ▾</string>
+    <string name="album_member_selection_hint">已选 %1$d 张，点击全选或取消全选当前结果</string>
+    <string name="album_member_selection_status">%1$s · 累计 %2$d 张 · 当前 %3$d/%4$d%5$s</string>
+    <string name="album_member_selecting_all">" · 正在全选…"</string>
+    <string name="metadata_dual_naming_help">发现同名 .xmp 和旧命名 .ext.xmp。合并时标签取并集、评分取较高值、收藏取并集。选择图库或外部会替换标注。只有扩展字段能完整保留时才清理旧命名。</string>
 </resources>
