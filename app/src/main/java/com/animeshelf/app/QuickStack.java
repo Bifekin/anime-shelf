@@ -179,7 +179,7 @@ final class QuickStack {
                         +"COALESCE(m.relative_path,'') folder,COALESCE(m.volume,'') storage "
                         +"FROM review_scope s JOIN review_group g ON g.batch=s.batch AND g.leader=s.leader "
                         +"JOIN similar_image_members p ON p.run=s.run AND p.leader=s.leader AND p.media_id=s.media "
-                        +"JOIN media m ON m.id=s.media WHERE s.batch=? AND s.run=? AND s.leader BETWEEN ? AND ? "
+                        +"JOIN media m ON m.id=s.media"+FROZEN_JOIN+"WHERE s.batch=? AND s.run=? AND s.leader BETWEEN ? AND ? "
                         +"AND m.deleted=0 AND m.offline=0 AND m.is_video=0 AND m.hidden=0 AND m.excluded=0 "
                         +"AND m.stack_id=0 AND lower(COALESCE(m.mime,''))<>'image/webp'"
                         +com.animeshelf.app.hidden.HiddenSql.notPending("m")
@@ -254,6 +254,7 @@ final class QuickStack {
         plan=null;
         if(current.count()<2)throw new IOException("仅命中一张图片");
         ids=store.members(current);
+        store.checkFrozen(current,ids);
         rows=stacks.selected(ids,null);
         check(rows.size()==ids.size());
         appendCover=StackRepository.appendTarget(store.sql,rows);
@@ -356,19 +357,19 @@ final class QuickStack {
     private boolean stackLocal()throws Exception{
         synchronized(SidecarManager.LOCK){
             if(stop)return false;
-            checkLibrary();
-            store.checkScope(current,ids);
-            if(store.jobs.busy(ids,store.epoch))throw new IOException("已有文件任务占用");
-            if(appendCover>0||!copies.isEmpty()){
-                var live=stacks.selected(ids,null);
-                check(live.size()==rows.size());
-                Map<Long,Long> original=new HashMap<>();
-                for(var row:rows)original.put(row.id,row.stackId);
-                for(var row:live)check(original.get(row.id)==row.stackId);
-                check(StackRepository.appendTarget(store.sql,live)==appendCover);
-            }
+            long stack;
             boolean fresh=rows.stream().allMatch(m->m.stackId==0);
-            long stack=stacks.groupSimilar(ids,current.leader());
+            store.sql.beginTransactionNonExclusive();
+            try{
+                checkLibrary();
+                store.checkFrozen(current,ids);
+                if(store.jobs.busy(ids,store.epoch))throw new IOException("已有文件任务占用");
+                if(appendCover>0)check(StackRepository.appendCover(store.sql,
+                        StackRepository.singleStack(rows))==appendCover);
+                stack=stacks.groupSimilar(ids,current.leader());
+                checkLibrary();
+                store.sql.setTransactionSuccessful();
+            }finally{store.sql.endTransaction();}
             if(total==1&&fresh)undo=new Undo(stack,List.copyOf(ids));
             stacked++;
             return true;

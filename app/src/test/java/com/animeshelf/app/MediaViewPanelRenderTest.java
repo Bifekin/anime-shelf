@@ -34,6 +34,38 @@ import org.robolectric.annotation.GraphicsMode;
 @Config(sdk=34, qualifiers="zh-rCN-w360dp-h800dp-night-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class MediaViewPanelRenderTest {
+    @Test @Config(qualifiers="zh-rCN-w320dp-h640dp-night-mdpi",fontScale=1.4f)
+    public void narrowStackMenu()throws Exception{stackPanel(320,580,"stack-narrow",false);}
+    @Test @Config(qualifiers="zh-rCN-w700dp-h350dp-land-notnight-mdpi")
+    public void splitStackMenu()throws Exception{stackPanel(680,312,"stack-wide",true);}
+    @Test public void regularStackMenu()throws Exception{stackPanel(360,740,"stack-normal",false);}
+
+    private void stackPanel(int width,int height,String name,boolean light)throws Exception{
+        new ActivitySmokeTest().setup();
+        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
+            var a=host.get();
+            a.getSharedPreferences("display",0).edit().clear().putString("theme",light?"light":"dark").commit();
+            Ui.prepare(a);
+            var data=new MediaAdapter(a);
+            var grid=new MediaRecyclerView(a);grid.setMasonrySupported(true);grid.setMediaAdapter(data);a.setContentView(grid);
+            try(var pager=new PagedGrid(a,grid,data,n->{})){
+                pager.load(new LibraryQuery());new MediaBrowseTest().drain(pager);
+                var dialog=DisplayOptions.views(a,grid,grid::refreshPresentation);
+                try{
+                    var decor=dialog.getWindow().getDecorView();
+                    layout(decor,width,height);
+                    var panel=decor.findViewWithTag("media-view-panel");
+                    var buttons=options(panel);
+                    assertTrue(buttons.get("堆叠").isSelected());
+                    assertTrue(buttons.get("原地展开").performClick());
+                    new MediaBrowseTest().drain(pager);
+                    layout(decor,width,height);
+                    assertTrue(options(panel).get("原地展开").isSelected());
+                    capture(decor,name);
+                }finally{dialog.dismiss();}
+            }
+        }
+    }
     @Test public void phone() throws Exception {
         check("dark-360", false, false);
     }
@@ -559,7 +591,7 @@ public class MediaViewPanelRenderTest {
     }
 
     private static void capture(View decor,String name) throws Exception {
-        File folder=new File("build/reports/collected364/views");
+        File folder=new File(System.getProperty("reviewScreens","build/reports/collected364/views"));
         assertTrue(folder.isDirectory() || folder.mkdirs());
         var bitmap=Bitmap.createBitmap(decor.getWidth(),decor.getHeight(),Bitmap.Config.ARGB_8888);
         try (var out=new FileOutputStream(new File(folder,name+".png"))) {

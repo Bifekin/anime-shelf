@@ -71,6 +71,15 @@ public final class SelectionUi {
         final java.util.function.Supplier<List<Long>> ids;
         final java.util.function.Supplier<LibraryQuery> query;
         volatile long readGeneration;
+        boolean previewQueued,smartPreview;
+        final Runnable preview=()->{
+            previewQueued=false;
+            readFavorite(this,readGeneration,smartPreview,false);
+        };
+        void cancelPreview(){
+            if(previewQueued)removeCallbacks(preview);
+            previewQueued=false;
+        }
         StackSelection selection;
         LinearLayout top;
         void files(boolean restricted,boolean offlineOnly){
@@ -108,6 +117,7 @@ public final class SelectionUi {
         }
         @Override protected void onDetachedFromWindow(){
             ++readGeneration;
+            cancelPreview();
             super.onDetachedFromWindow();
         }
         @Override protected void onMeasure(int widthSpec,int heightSpec){
@@ -460,7 +470,7 @@ public final class SelectionUi {
         if(!(row instanceof SelectionBar bar))return;
         long token=++bar.readGeneration;
         ViewerButton heart=bar.findViewById(R.id.btnFav);
-        if(!enabled){bindFavorite(heart,false);return;}
+        if(!enabled){bar.cancelPreview();bindFavorite(heart,false);return;}
         LibraryQuery scopeQuery=bar.query.get();
         boolean smart=scopeQuery!=null&&"smart".equals(scopeQuery.mode);
         if(scopeQuery!=null&&"offline".equals(scopeQuery.filter))bar.files(true,true);
@@ -469,13 +479,30 @@ public final class SelectionUi {
             for(int key:new int[]{R.id.btnFileTools,R.id.btnViewerSave})bar.findViewById(key).setEnabled(false);
             buttonsEnabled(bar.top,false);
         }
+        // A drag can change the range many times in one frame. Do not copy it until
+        // the preview is due. Clicks still resolve and check their own full selection.
+        if(!frozen&&bar.isAttachedToWindow()){
+            bar.smartPreview=smart;
+            if(!bar.previewQueued){
+                bar.previewQueued=true;
+                bindFavorite(heart,null);
+                bar.postOnAnimation(bar.preview);
+            }
+            return;
+        }
+        bar.cancelPreview();
+        bindFavorite(heart,null);
+        readFavorite(bar,token,smart,frozen);
+    }
+
+    private static void readFavorite(SelectionBar bar,long token,boolean smart,boolean frozen){
+        ViewerButton heart=bar.findViewById(R.id.btnFav);
         // All-favorite reads do not need to sort the selection in visual order.
         List<Long> chosen=frozen?bar.ids.get():bar.selection==null?snapshot(bar.ids.get()):
                 bar.selection.snapshot(new ArrayList<>(bar.selection));
         if(chosen.isEmpty()){bindFavorite(heart,false);return;}
         StackSelection.Targets cards=StackUi.targets(chosen);
-        String scope=cards!=null&&StackUi.wholeGroupEnabled(row.getContext())?bar.query.get().json():null;
-        bindFavorite(heart,null);
+        String scope=cards!=null&&StackUi.wholeGroupEnabled(bar.getContext())?bar.query.get().json():null;
         Context app=bar.getContext().getApplicationContext();
         TaskUi.worker.execute(()->{
             // Only UI reads share this generation. Never cancel or discard a write.

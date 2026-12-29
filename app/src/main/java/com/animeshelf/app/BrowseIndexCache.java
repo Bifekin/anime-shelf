@@ -143,6 +143,7 @@ final class BrowseIndexCache {
     private static long estimateBytes(PagedGrid.ScrollIndex index, String key) {
         long bytes = 1024L + 2L * key.length() + 48L * index.ids.length + 384L * index.stacks.size()
                 + 128L * index.anchorCount + 160L * index.sectionCounts.size();
+        if(index.dateRuns!=null)bytes+=index.dateRuns.bytes();
         if (bytes > MAX_BYTES) return bytes;
         for (String label : index.sectionCounts.keySet()) bytes += 2L * label.length();
         if (index.lastText != null) bytes += 2L * index.lastText.length();

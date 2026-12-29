@@ -120,6 +120,28 @@ public class SeriesMatcherTest {
         }
     }
 
+    @Test public void appendDoesNotTurnLooseSingletonsIntoTwoCuratedCompetitors()throws Exception{
+        for(boolean userStack:new boolean[]{false,true}){
+            long[] full=null;
+            for(boolean incremental:new boolean[]{false,true})try(SeriesMatcher matcher=create()){
+                add(matcher,1,point(100,0),userStack?7:0);
+                add(matcher,2,point(50,87),0);
+                if(userStack)add(matcher,3,axis(7),7);
+                add(matcher,4,point(87,50),0);
+                long[] previous=userStack?new long[]{1,2,1,0}:new long[]{1,2,0};
+                long[] out=matcher.finish(()->false,n->{},incremental?previous:null);
+                if(incremental){
+                    assertArrayEquals("existing stack="+userStack,full,out);
+                    assertFalse(matcher.rebuiltForReview());
+                }else{
+                    full=out;
+                    assertEquals(1,full[full.length-1]);
+                    if(!userStack)assertEquals(1,full[1]);
+                }
+            }
+        }
+    }
+
     @Test public void incrementalReuseDoesNotRescoreFrozenRowsAndStillAllowsNewMembers() throws Exception {
         try (SeriesMatcher matcher = create()) {
             add(matcher, 1, axis(1), 0);

@@ -145,7 +145,7 @@ public class GalleryActivity extends BaseGalleryActivity {
                 restoredToken=savedInstanceState.getString("sessionToken");
                 long[] ids=savedInstanceState.getLongArray("sessionAnchor");
                 if(ids!=null)restoredAnchor=new PagedGrid.Position(ids,savedInstanceState.getInt("sessionIndex"),-1,
-                        savedInstanceState.getInt("sessionOffset"),savedInstanceState.getLong("sessionStack"));
+                        savedInstanceState.getInt("sessionOffset"),savedInstanceState.getLong("sessionStack"),savedInstanceState.getInt("sessionHeight"));
                 if(savedInstanceState.getBoolean("entered"))getIntent().removeExtra("searchPick");
             }
         }
@@ -157,7 +157,7 @@ public class GalleryActivity extends BaseGalleryActivity {
             long[] ids=savedInstanceState.getLongArray("masonryIds");
             if(ids!=null)masonryAnchor=new PagedGrid.Position(ids,savedInstanceState.getInt("masonryIndex"),
                     savedInstanceState.getInt("masonryPrefix",-1),savedInstanceState.getInt("masonryOffset"),
-                    savedInstanceState.getLong("masonryStack"));
+                    savedInstanceState.getLong("masonryStack"),savedInstanceState.getInt("masonryHeight"));
         }
         grid.setAdaptiveThumbnails(browsingPage() && !"hidden".equals(filter) && !"trash".equals(filter));
         if("hidden".equals(filter))com.animeshelf.app.hidden.HiddenRecovery.request(db,()->runOnUiThread(()->{
@@ -745,12 +745,12 @@ public class GalleryActivity extends BaseGalleryActivity {
         if(duplicateResults()){q.sort="duplicates";q.grouping="duplicates";return q;}
         if(managing()){SessionSort.copyView(sessionView,q);return q;}
         boolean localOrder=q.matchedStack==0&&DisplayOptions.applyMedia(this,q);
-        boolean flat=false;
+        Boolean flat=null;
         if("smart".equals(q.mode)){
             Models.Album album=q.id>0?AlbumRules.definition(db,q.id):null;
             if(album!=null)q.rule=album.ruleJson;
             SmartRule tree=SmartRule.fromJson(q.rule);
-            flat=tree.view!=null&&!tree.view.fold();
+            if(tree.view!=null)flat=!tree.view.fold();
             if(overrideView)SessionSort.copyView(sessionView,q);
             else if(tree.view!=null&&!localOrder)tree.view.apply(q);
             pager.onLoadError(error->Ui.toast(this,"条件失效或查询失败 · "+SidecarManager.message(error)));
@@ -864,7 +864,7 @@ public class GalleryActivity extends BaseGalleryActivity {
                 out.putInt("masonryIndex",pos.index());
                 out.putInt("masonryPrefix",pos.prefix());
                 out.putInt("masonryOffset",pos.offset());
-                out.putLong("masonryStack",pos.stack());
+                out.putLong("masonryStack",pos.stack());out.putInt("masonryHeight",pos.height());
             }
         }
         if(sessionView!=null){
@@ -876,7 +876,7 @@ public class GalleryActivity extends BaseGalleryActivity {
                 PagedGrid.Position pos=pager.ready()?pager.position():restoredAnchor;
                 if(pos!=null){
                     out.putLongArray("sessionAnchor",pos.ids());out.putInt("sessionIndex",pos.index());
-                    out.putInt("sessionOffset",pos.offset());out.putLong("sessionStack",pos.stack());
+                    out.putInt("sessionOffset",pos.offset());out.putLong("sessionStack",pos.stack());out.putInt("sessionHeight",pos.height());
                 }
                 if(restoredToken!=null)out.putString("sessionToken",restoredToken);
                 else if(restoredSelection!=null)out.putLongArray("sessionSelection",restoredSelection);

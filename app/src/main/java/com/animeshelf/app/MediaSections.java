@@ -101,26 +101,54 @@ public final class MediaSections {
     }
     /** Sorted timestamps already pass through the scroll index. Only format the date when
      * crossing a local calendar boundary, including daylight-saving transitions. */
+    static final class DateRuns {
+        private int[] start=new int[16];
+        private long[] time=new long[16];
+        private int size;
+        void begin(int position,long value){
+            if(size==start.length){
+                start=java.util.Arrays.copyOf(start,size*2);
+                time=java.util.Arrays.copyOf(time,size*2);
+            }
+            start[size]=position;
+            time[size++]=value;
+        }
+        long at(int position){
+            int index=java.util.Arrays.binarySearch(start,0,size,position);
+            return time[index>=0?index:-index-2];
+        }
+        long bytes(){return 12L*start.length+64;}
+    }
+
     static final class DateCounts {
         private final String unit;
         private final java.time.ZoneId zone;
         private final Map<String,Integer> counts = new HashMap<>();
         private long first, limit;
         private String key;
-        private int size;
+        private int size, position;
+        final DateRuns runs;
 
-        DateCounts(String unit, java.time.ZoneId zone) {
+        DateCounts(String unit, java.time.ZoneId zone) { this(unit,zone,false); }
+        DateCounts(String unit, java.time.ZoneId zone, boolean preview) {
+            runs=preview?new DateRuns():null;
             this.unit = unit;
             this.zone = zone;
         }
 
         void add(long time) {
+            int at=position++;
             if (LibrarySchema.validTime(time)==0) {
+                if(runs!=null && (at==0||limit!=0)){
+                    runs.begin(at,0);
+                    first=limit=0;
+                }
                 counts.merge("", 1, Integer::sum);
                 return;
             }
             if (time < first || time >= limit) {
                 flush();
+                if(runs!=null)runs.begin(at,time);
                 java.time.LocalDate day = java.time.Instant.ofEpochMilli(time).atZone(zone).toLocalDate();
                 java.time.LocalDate end;
                 switch (unit) {
@@ -135,13 +163,15 @@ public final class MediaSections {
                         key = java.time.YearMonth.from(day).toString();
                     }
                     case "week" -> {
-                        day = day.minusDays(day.getDayOfWeek().getValue() - 1L);
-                        end = day.plusWeeks(1);
-                        key = day.toString();
+                        java.time.LocalDate monday=day.minusDays(day.getDayOfWeek().getValue()-1L);
+                        key=monday.toString();
+                        // The bubble displays a day even when the section title is a week.
+                        if(runs==null)day=monday;
+                        end=runs!=null?day.plusDays(1):day.plusWeeks(1);
                     }
                     default -> {
                         end = day.plusDays(1);
-                        key = day.toString();
+                        key = "none".equals(unit)?null:day.toString();
                     }
                 }
                 first = day.atStartOfDay(zone).toInstant().toEpochMilli();
@@ -151,7 +181,7 @@ public final class MediaSections {
         }
 
         private void flush() {
-            if (size > 0) counts.merge(key, size, Integer::sum);
+            if (size > 0 && key!=null) counts.merge(key, size, Integer::sum);
             size = 0;
         }
 

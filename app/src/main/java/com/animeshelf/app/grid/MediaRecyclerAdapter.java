@@ -980,6 +980,20 @@ public final class MediaRecyclerAdapter extends RecyclerView.Adapter<RecyclerVie
         mh.bindSelection(selectionMode && selected.contains(item.id));
     }
 
+    void prefetchGallery(int start, int end) {
+        // Media indices skip prefixes and group headers. The position is a
+        // lower bound; jump by the remaining media distance on each probe.
+        int from = Math.max(0, start), limit = Math.min(end, from + 18);
+        for (int pos = from; pos < entries.size();) {
+            Entry entry = entries.get(pos);
+            if (!entry.isMedia()) { pos++; continue; }
+            if (entry.mediaIndex < from) { pos += from - entry.mediaIndex; continue; }
+            if (entry.mediaIndex >= limit) return;
+            loader.prefetch(entry.media, thumbnailBucket(pos));
+            pos++;
+        }
+    }
+
     private int thumbnailBucket(int position) {
         if (masonry) return masonryBucket(entries.get(position).media, cellSide);
         int side = info != null ? info.side : gallery == null ? cellSide

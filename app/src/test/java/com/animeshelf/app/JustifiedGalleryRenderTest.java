@@ -183,6 +183,48 @@ public class JustifiedGalleryRenderTest {
         if(varying)assertTrue("Expected distinct image widths within a row",mixed);
     }
 
+    @Test public void lookaheadReadsTheSameBucketAsTheFinalTile()throws Exception{
+        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
+            var a=host.get();
+            var loader=ThumbnailLoader.get(a);
+            for(int dp:new int[]{100,148}){
+                var data=sample(a,96);
+                for(int i=42;i<60;i++){
+                    var m=data.get(i);
+                    var file=new File(a.getFilesDir(),"poster-"+dp+"-"+i+".png");
+                    var art=poster(i%SHAPES.length,m.width,m.height);
+                    try(var output=new FileOutputStream(file)){
+                        assertTrue(art.compress(Bitmap.CompressFormat.PNG,100,output));
+                    }finally{art.recycle();}
+                    m.uri=android.net.Uri.fromFile(file).toString();m.video=false;
+                }
+                var grid=grid(a,data,2,dp,true);
+                layout(grid,360,540);
+                assertTrue(grid.lastMediaPosition()<42);
+                grid.prefetchMediaRange(42,60);
+                long until=System.nanoTime()+10_000_000_000L;
+                while(System.nanoTime()<until){
+                    synchronized(loader.requests){
+                        if(loader.requests.isEmpty())break;
+                    }
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                    Thread.sleep(5);
+                }
+                int hits=0,baseline=0;
+                var adapter=grid.recyclerAdapter();
+                for(int p=0;p<adapter.getItemCount();p++){
+                    var item=adapter.getItem(p);
+                    if(!item.isMedia()||item.mediaIndex<42||item.mediaIndex>=60)continue;
+                    int bind=ReflectionHelpers.callInstanceMethod(adapter,"thumbnailBucket",
+                            ReflectionHelpers.ClassParameter.from(int.class,p));
+                    if(bind==MediaAdapter.thumbBucket(grid.thumbnailSide()))baseline++;
+                    if(loader.peek(item.media,bind)!=null)hits++;
+                }
+                System.out.println("prefetch dp="+dp+" rows=18 uniformMatches="+baseline+" actualHits="+hits);
+                assertEquals(18,hits);
+            }
+        }
+    }
     @Test public void mixedPostersKeepIdentityAcrossFarSeekAndReversal() throws Exception {
         try(var host=Robolectric.buildActivity(Activity.class).setup().visible()) {
             var data=sample(host.get(),245);

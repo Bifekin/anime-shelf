@@ -87,6 +87,51 @@ public class BatchFlowTest {
         return new QuickStack(new BatchStore(context),SimilarImageClusters.gridQuery(),"scan",null,null,v->{});
     }
 
+    @Test public void staleLocalGroupIsSkippedWithoutStoppingTheFollowingGroup()throws Exception{
+        var b=image("first","B.jpg",2,keep.id);
+        var c=image("first","C.jpg",3,keep.id);
+        var x=image("first","X.jpg",4,0);
+        var y=image("first","Y.jpg",5,x.id);
+        var action=new QuickStack(new BatchStore(context),SimilarImageClusters.gridQuery(),"scan",null,
+                List.of(keep.id,b.id,c.id,x.id,y.id),v->{});
+        action.chooseBatchMode(false);
+        sql.execSQL("UPDATE media SET size=size+1,date_modified=date_modified+1 WHERE id="+c.id);
+        assertNull(action.advance(null));action.finish(0);
+        assertEquals(1,action.skipped);assertNotNull(action.error);
+        assertEquals(1,action.stacked);assertEquals(0,action.trashed);
+        for(var i:List.of(keep,b,c))assertEquals(0,db.getMedia(i.id).stackId);
+        assertTrue(db.getMedia(x.id).stackId>0);
+        assertEquals(db.getMedia(x.id).stackId,db.getMedia(y.id).stackId);
+    }
+
+    @Test public void reindexedOrMissingSummaryDoesNotRestoreAnOldApproval()throws Exception{
+        var b=image("first","B.jpg",2,keep.id);
+        for(String change:List.of("modified","summary","digest","offline")){
+            var action=new QuickStack(new BatchStore(context),SimilarImageClusters.gridQuery(),"scan",keep.id,
+                    List.of(keep.id,b.id),v->{});
+            action.chooseBatchMode(false);
+            if(change.equals("modified"))time(b,1500000000000L);
+            else if(change.equals("summary"))sql.execSQL("UPDATE image_search_features SET summary=NULL WHERE media_id="+b.id);
+            else if(change.equals("digest"))sql.execSQL("UPDATE image_search_features SET digest=? WHERE media_id="+b.id,new Object[]{keep.hash});
+            else sql.execSQL("UPDATE media SET offline=1 WHERE id="+b.id);
+            assertNull(action.advance(null));action.finish(0);
+            assertEquals(change,1,action.skipped);assertEquals(0,action.stacked);
+            assertEquals(0,db.getMedia(keep.id).stackId);
+            sql.execSQL("UPDATE image_search_features SET summary=X'00' WHERE media_id="+b.id);
+        }
+    }
+
+    @Test public void crossDirectoryQuestionCannotCommitWithExpiredFeatures()throws Exception{
+        var action=quickAll();
+        action.chooseBatchMode(false);
+        assertEquals(QuickStack.Kind.MOVE,action.advance(null).kind());
+        sql.execSQL("UPDATE image_search_features SET version=version-1 WHERE media_id="+copy.id);
+        assertNull(action.advance(new QuickStack.Answer(true,false)));action.finish(0);
+        assertEquals(1,action.skipped);assertNotNull(action.error);
+        assertEquals(0,action.moved+action.stacked+action.trashed);
+        assertTrue(new File(copy.path).exists());assertTrue(new File(keep.path).exists());
+    }
+
     @Test public void localAppendKeepsStackIdentityCoverAndCustomOrder()throws Exception{
         var old=image("first","old.jpg",3,keep.id);
         var incoming=image("first","next.jpg",4,keep.id);

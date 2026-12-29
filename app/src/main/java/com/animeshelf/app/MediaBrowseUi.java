@@ -112,7 +112,7 @@ public final class MediaBrowseUi {
         if(save==null&&visible){save=ToolbarIcons.button(a,"metadataUpdate","保存全部元数据",()->MetadataSave.confirm(a));save.setId(R.id.btnSaveMetadata);save.setImageDrawable(new ToolbarIcons.Icon("metadataUpdate",Color.WHITE));View sort=a.findViewById(R.id.btnSort);LinearLayout bar=(LinearLayout)sort.getParent();bar.addView(save,bar.indexOfChild(sort));}
         if(save!=null)save.setVisibility(visible?View.VISIBLE:View.GONE);
     }
-    /** The two expansion modes share a submenu. Collapsing is always a direct action. */
+    /** Live search has its own temporary display controls. Ordinary galleries use MediaViewPanel. */
     static void stackMenu(Menu items,PagedGrid pager,Consumer<Runnable> dispatch){
         var expand=items.addSubMenu(4,94,5,"展开所有堆叠");
         expand.getItem().setContentDescription("展开所有堆叠，当前"+pager.stackLabel());
@@ -166,8 +166,7 @@ public final class MediaBrowseUi {
         items.add(1,2,3,"设置自定义排序");
         items.add(1,8,4,com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp()
                 ?"隐藏已隐藏媒体":"显示已隐藏媒体");
-        if(pager!=null&&query.canFoldStacks()&&pager.hasStackActions())
-            stackMenu(items,pager,Runnable::run);
+
         if(pager!=null && pager.canShuffle(query))
             shuffleMenu(items,query,()->{
                 if(a.isFinishing()||a.isDestroyed()||!pager.canShuffle(query))return;

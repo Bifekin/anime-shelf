@@ -510,7 +510,7 @@ public final class MediaRecyclerView extends RecyclerView {
     private int tileHeight(int position, int side) {
         if (position < 0 || position >= recyclerAdapter.getItemCount()) return side;
         if (gallery != null) return gallery.itemHeight(position);
-        return masonry != null ? MediaRecyclerAdapter.cellHeightFor(
+        return masonry != null || LAYOUT_WATERFALL.equals(layoutMode) ? MediaRecyclerAdapter.cellHeightFor(
                 recyclerAdapter.getItem(position).media, side, layoutMode) : side;
     }
 
@@ -536,6 +536,10 @@ public final class MediaRecyclerView extends RecyclerView {
     public void prefetchMediaRange(int start, int end) {
         if (media == null) return;
         var items = media.getItems();
+        if (gallery != null) {
+            recyclerAdapter.prefetchGallery(start,end);
+            return;
+        }
         if (masonry == null) {
             loader.prefetchRange(items, start, end, MediaAdapter.thumbBucket(thumbnailSide()));
             return;
@@ -1075,7 +1079,7 @@ public final class MediaRecyclerView extends RecyclerView {
             if (e.isMedia()) {
                 View child = getLayoutManager().findViewByPosition(i);
                 int topOffset = child != null ? child.getTop() - getPaddingTop() : 0;
-                return new long[]{e.media.id, topOffset};
+                return new long[]{e.media.id, topOffset, child == null ? 0 : child.getHeight()};
             }
         }
         return null;
@@ -1089,7 +1093,15 @@ public final class MediaRecyclerView extends RecyclerView {
         restoreAnchor(anchor,false);
     }
 
+    public void restoreMediaAnchor(long id, int offset, int oldHeight) {
+        restoreAnchor(new long[]{id,offset},true,oldHeight);
+    }
+
     private void restoreAnchor(long[] anchor,boolean stop){
+        restoreAnchor(anchor,stop,0);
+    }
+
+    private void restoreAnchor(long[] anchor,boolean stop,int oldHeight){
         if (anchor == null || anchor.length < 2) return;
         if (anchor[0] == Long.MIN_VALUE) {
             if (hasPrefix() && anchor.length >= 3) {
@@ -1104,6 +1116,10 @@ public final class MediaRecyclerView extends RecyclerView {
             MediaRecyclerAdapter.Entry e = list.get(i);
             if (e.isMedia() && e.media.id == anchor[0]) {
                 int offset = (int) anchor[1];
+                if (stop && oldHeight > 0 && offset < 0) {
+                    int height = tileHeight(i, computeCellSide());
+                    if (height > 0) offset = Math.max(1-height, Math.round(offset*(float)height/oldHeight));
+                }
                 if (masonry != null && stop) {
                     int height = tileHeight(i, computeCellSide());
                     int viewport = getHeight() - getPaddingTop() - getPaddingBottom();

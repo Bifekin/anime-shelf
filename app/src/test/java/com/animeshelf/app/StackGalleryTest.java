@@ -62,7 +62,7 @@ public class StackGalleryTest {
         }
     }
 
-    @Test public void expansionOptionsShareOneSubmenuAndCollapseStaysOnTop() throws Exception {
+    @Test public void stackOptionsShareTheViewPanelAndCollapseAlsoResetsOneTemporaryStack() throws Exception {
         var fixture=new StackRepositoryTest();
         fixture.prepare();
         var a=fixture.image("one.jpg","Menu/",10,8,8,10);
@@ -81,44 +81,33 @@ public class StackGalleryTest {
                         activity,grid,pager.query,()->{},()->{},pager,null);
                 var popup=show.get();
                 var items=popup.getMenu();
-                assertEquals(6,items.size());
+                assertEquals(4,items.size());
                 assertEquals("更改视图",items.getItem(0).getTitle());
                 assertNull(items.findItem(1)); // filenames belong in the presentation panel
                 assertEquals("随机浏览",items.findItem(R.id.navigationShuffle).getTitle());
-                var expand=items.getItem(3);
-                var collapse=items.getItem(4);
-                assertEquals(94,expand.getItemId());
-                assertEquals(91,collapse.getItemId());
-                assertEquals("展开所有堆叠",expand.getTitle());
-                assertEquals("收起所有堆叠",collapse.getTitle());
-                assertNotEquals(items.getItem(2).getGroupId(),expand.getGroupId());
-                assertEquals(expand.getGroupId(),collapse.getGroupId());
-                assertFalse(collapse.isEnabled());
-                var children=expand.getSubMenu();
-                assertNotNull(children);
-                assertEquals(2,children.size());
-                assertEquals("原地展开所有堆叠",children.getItem(0).getTitle());
-                assertEquals("按原位置平铺堆叠",children.getItem(1).getTitle());
-                assertTrue(children.getItem(1).isEnabled());
-                assertTrue(children.performIdentifierAction(90,0));
-                popup.dismiss();idlePager(pager);
+                assertNull(items.findItem(94));
+                assertNull(items.findItem(91));
+                pager.toggleStackExpand(adapter.getItem(0));
+                idleInteraction();
+                assertEquals(2,adapter.getCount());
+                assertTrue(items.performIdentifierAction(0,0));
+                var display=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+                var view=display.getWindow().getDecorView();
+                assertNotNull(ActivitySmokeTest.text(view,"堆叠显示"));
+                assertTrue(ActivitySmokeTest.text(view,"堆叠").isSelected());
+                assertTrue(ActivitySmokeTest.text(view,"堆叠").performClick());
+                idlePager(pager);
+                assertEquals(1,adapter.getCount());
+                assertTrue(ActivitySmokeTest.text(view,"原地展开").performClick());
+                idlePager(pager);
                 assertTrue(pager.isInlineExpandAll());
-
-                popup=show.get();
-                children=popup.getMenu().findItem(94).getSubMenu();
-                assertNotNull(children);
-                assertFalse(children.getItem(0).isEnabled());
-                assertTrue(children.performIdentifierAction(93,0));
-                popup.dismiss();idlePager(pager);
+                assertTrue(ActivitySmokeTest.text(view,"平铺").performClick());
+                idlePager(pager);
                 assertFalse(pager.query.foldStacks);
-                popup=show.get();
-                children=popup.getMenu().findItem(94).getSubMenu();
-                assertNotNull(children);
-                assertTrue(children.getItem(0).isEnabled());
-                assertFalse(children.getItem(1).isEnabled());
-                assertTrue(popup.getMenu().performIdentifierAction(91,0));
-                popup.dismiss();idlePager(pager);
+                assertTrue(ActivitySmokeTest.text(view,"恢复默认").performClick());
+                idlePager(pager);
                 assertEquals(0,pager.stackMode());
+                display.dismiss();popup.dismiss();
 
                 var flat=new LibraryQuery();
                 flat.filter="videos";
@@ -128,6 +117,10 @@ public class StackGalleryTest {
                 assertNull(popup.getMenu().findItem(94));
                 assertNull(popup.getMenu().findItem(R.id.navigationShuffle));
                 assertNull(popup.getMenu().findItem(91));
+                popup.getMenu().performIdentifierAction(0,0);
+                display=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+                assertNull(ActivitySmokeTest.text(display.getWindow().getDecorView(),"堆叠显示"));
+                display.dismiss();
                 popup.dismiss();
             }
         }

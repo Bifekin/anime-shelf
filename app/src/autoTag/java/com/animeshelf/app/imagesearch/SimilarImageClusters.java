@@ -116,13 +116,13 @@ public final class SimilarImageClusters {
     }
 
     // The grouping algorithm changed. The six-block feature index did not.
-    private static final String STAMP_KEY="similar_series_v3";
+    private static final String STAMP_KEY="similar_series_v4";
     private static final String REVIEW_STAMP="similar_series_v2";
     private static final String LEGACY_STAMP="similar_series_v1";
     private record Previous(String run,int size,long revision) {}
 
     private long stackRevision(){
-        try(Cursor r=db().rawQuery("SELECT value FROM library_settings WHERE key='stack_rev'",null)){
+        try(Cursor r=db().rawQuery("SELECT value FROM library_settings WHERE key='stack_members_rev'",null)){
             return r.moveToFirst()?r.getLong(0):0;
         }
     }
@@ -257,7 +257,7 @@ public final class SimilarImageClusters {
                 if(!request.equals(StackScopeState.capture(sql))||!SimilarIgnoreState.publish(sql,ignored,stopped))
                     throw new IndexChanged();
                 StackScopeState.publish(sql,run,request);
-                sql.delete("library_settings","key IN (?,?)",new String[]{LEGACY_STAMP,REVIEW_STAMP});
+                sql.delete("library_settings","key IN (?,?,?)",new String[]{LEGACY_STAMP,REVIEW_STAMP,"similar_series_v3"});
                 check(stopped,epoch);
                 sql.execSQL("INSERT OR REPLACE INTO similar_image_state(id,active_run,compared) VALUES(1,?,?)",
                         new Object[]{run,counts.compared});

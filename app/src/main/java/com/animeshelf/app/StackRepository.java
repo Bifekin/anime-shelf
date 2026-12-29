@@ -368,20 +368,23 @@ final class StackRepository {
             for (Models.MediaItem row : allMembers(stack)) all.putIfAbsent(row.id, row);
         List<Models.MediaItem> rows = new ArrayList<>(all.values());
         if (!canGroup(rows)) throw new IOException("版本组的目录已变化，请刷新后重试");
-        if (prior.size() == 1 && picked.stream().allMatch(row -> row.stackId > 0))
-            return prior.iterator().next();
+        if (prior.size()==1) {
+            long stack=prior.iterator().next();
+            if(picked.stream().allMatch(row -> row.stackId>0))return stack;
+            // A folded selection may contain just the representative. Validate the
+            // complete live stack inside the merge transaction before appending.
+            var visible=scope(null);
+            if(android.database.DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM "+MEMBERS
+                    +" WHERE si.stack_id="+stack+" AND ("+visible.where+")",
+                    visible.args.toArray(new String[0]))!=memberCount(sql,stack))throw BatchStore.changed();
+            return append(sql,stack,rows);
+        }
         Map<Long, String> roles = new LinkedHashMap<>();
-        long keepCover=0;
         for (long stack : prior) {
-            if(prior.size()==1){
-                try(Cursor cover=sql.rawQuery("SELECT cover_media_id FROM media_stacks WHERE id=?",args(List.of(stack)))){
-                    if(cover.moveToFirst())keepCover=cover.getLong(0);
-                }
-            }
             roles.putAll(roles(sql, stack));
             sql.delete("media_stacks", "id=?", args(List.of(stack)));
         }
-        return insert(sql, rows, roles, keepCover, "version");
+        return insert(sql, rows, roles, 0, "version");
     }
 
     private List<Models.MediaItem> allMembers(long stack) {
@@ -680,7 +683,7 @@ final class StackRepository {
                     update.bindLong(3, entry.getKey());
                     if (update.executeUpdateDelete() != 1) throw new IOException("版本组已变化");
                 }
-                if(!chosen.isEmpty()) LibrarySchema.bumpStackRevision(sql);
+                if(!chosen.isEmpty()) LibrarySchema.bumpStackDisplayRevision(sql);
                 sql.setTransactionSuccessful();
             } finally {
                 sql.endTransaction();

@@ -31,6 +31,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     private long selectionHash;
     private int selectionCount=-1;
     private volatile int generation;
+    private int seekGeneration;
     private int windowStart,windowEnd;
     private volatile int pendingSeek=-1;
     private boolean pendingSmoothSeek;
@@ -56,7 +57,8 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     private int lastScrollFirst=-1,lastPrefetchStart=-1,lastPrefetchEnd=-1;
     Runnable scrollSettled=()->{};
 
-    record Position(long[] ids,int index,int prefix,int offset,long stack) {
+    record Position(long[] ids,int index,int prefix,int offset,long stack,int height) {
+        Position(long[] ids,int index,int prefix,int offset,long stack){this(ids,index,prefix,offset,stack,0);}
         Position(long[] ids,int index,int prefix,int offset){this(ids,index,prefix,offset,0);}
         int locate(Map<Long,Integer> positions,int count){
             for(long id:ids){
@@ -174,6 +176,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         Map<Long,Long> similarLeaders=Map.of();
         String browseRevision;
         Map<String,Integer> sectionCounts;
+        MediaSections.DateRuns dateRuns;
         final long[] ids;
         final int size;
         private final LongIntMap positions;
@@ -218,6 +221,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
             view.flatMatches=flatMatches;
             view.browseRevision=browseRevision;
             view.sectionCounts=sectionCounts;
+            view.dateRuns=dateRuns;
             return view;
         }
 
@@ -252,7 +256,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
 
     static final class IndexedRange {
         private IdOrder order;
-        private int inlineGeneration=-1;
+        private int inlineGeneration=-1,seekGeneration;
         private int start;
         private final Set<Long> before;
         private final boolean select;
@@ -316,7 +320,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         int tapped=order.position(id);
         if(tapped<0)return null;
         int anchor=order.position(prior);
-        boolean windowed=inlineExpandAll&&grid.isMasonry();
+        boolean windowed=inlineExpandAll;
         if(windowed&&anchor>=0){
             // A previous tap outside this window no longer has its expanded siblings.
             // Do not extend a new gesture across partially represented stacks.
@@ -324,15 +328,16 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
             if(card<windowStart||card>=windowEnd)anchor=-1;
         }
         IndexedRange range=new IndexedRange(order,anchor<0?tapped:anchor,selected,select);
+        range.seekGeneration=seekGeneration;
         if(windowed)range.inlineGeneration=generation;
         return range;
     }
 
     boolean currentRange(IndexedRange range,long previous){
-        if(!initialized||closed)return false;
+        if(!initialized||closed||range.seekGeneration!=seekGeneration)return false;
         IdOrder current=displayOrder();
         if(range.order==current)return true;
-        if(!inlineExpandAll||range.inlineGeneration!=generation||!grid.isMasonry())return false;
+        if(!inlineExpandAll||range.inlineGeneration!=generation)return false;
         int card=index.position(representativeId(previous));
         return card>=windowStart&&card<windowEnd&&range.rebase(current,previous);
     }
@@ -384,8 +389,64 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         return result;
     }
 
-    private boolean forceExpanded,albumFlat;
-    void albumView(boolean flat){albumFlat=flat;}
+    private boolean forceExpanded;
+    private Boolean albumFlat;
+    private boolean albumRuleChanged;
+    private StackView lastPreference;
+    private Runnable stackViewChanged;
+    private static final String STACK_VIEW="mediaStackView";
+
+    enum StackView { FOLDED, FLAT, INLINE }
+    void albumView(Boolean flat){
+        if(!java.util.Objects.equals(albumFlat,flat))albumRuleChanged=true;
+        albumFlat=flat;
+    }
+    boolean supportsStackView(){
+        return !closed&&!forceExpanded&&activeQuery()!=null&&activeQuery().canFoldStacks();
+    }
+    boolean temporaryStackView(){
+        return temporaryStackView(activeQuery());
+    }
+    private boolean temporaryStackView(LibraryQuery scope){
+        return "globalSearch".equals(scope.mode)||managingSearch()||("smart".equals(scope.mode)&&albumFlat!=null);
+    }
+    private StackView preference(){
+        String raw=activity.getSharedPreferences("display",0).getString(STACK_VIEW,"");
+        return "FLAT".equals(raw)?StackView.FLAT:"INLINE".equals(raw)?StackView.INLINE:StackView.FOLDED;
+    }
+    StackView stackView(){
+        return sessionExpandAll?StackView.FLAT:inlineExpandAll?StackView.INLINE:StackView.FOLDED;
+    }
+    private void initialStackView(LibraryQuery scope,boolean inline){
+        albumRuleChanged=false;
+        lastPreference=null;
+        StackView mode=StackView.FOLDED;
+        if(!forceExpanded&&scope.canFoldStacks()){
+            if(!temporaryStackView(scope))mode=lastPreference=preference();
+            else if("smart".equals(scope.mode)&&Boolean.TRUE.equals(albumFlat)
+                    ||"globalSearch".equals(scope.mode)&&!scope.foldStacks)mode=StackView.FLAT;
+            if(inline&&mode!=StackView.FLAT)mode=StackView.INLINE;
+        }
+        sessionExpandAll=mode==StackView.FLAT;
+        inlineExpandAll=mode==StackView.INLINE;
+        inlineCollapsed.clear();
+    }
+    boolean stackViewNeedsReset(){
+        return hasExpandedStacks()||!temporaryStackView()&&preference()!=StackView.FOLDED;
+    }
+    void observeStackView(Runnable update){stackViewChanged=update;}
+    void chooseStackView(StackView view){
+        if(!supportsStackView())return;
+        if(!temporaryStackView()){
+            lastPreference=view;
+            activity.getSharedPreferences("display",0).edit().putString(STACK_VIEW,view.name()).apply();
+        }
+        switch(view){
+            case FOLDED->collapseAllStacks();
+            case FLAT->expandAllFlatStacks();
+            case INLINE->expandAllInlineStacks();
+        }
+    }
     private static final int INLINE_GROUP_LIMIT=480;
     java.util.function.Consumer<String> searchProgress;
     java.util.function.Consumer<List<Models.MediaItem>> firstSearchPage;
@@ -488,8 +549,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
             if(start<end&&(start!=lastPrefetchStart||end!=lastPrefetchEnd)){
                 lastPrefetchStart=start;
                 lastPrefetchEnd=end;
-                if(masonry)grid.prefetchMediaRange(start,end);
-                else ThumbnailLoader.get(activity).prefetchRange(adapter.getItems(),start,end,MediaAdapter.thumbBucket(grid.thumbnailSide()));
+                grid.prefetchMediaRange(start,end);
             }
         }
         if(busy||pendingSeek>=0||grid.isSmoothScrolling())return;
@@ -607,8 +667,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     void load(LibraryQuery source,Position position,boolean inline){
         if(closed)return;
         initialized=false;total=0;selectionToken=null;selectionCount=-1;selectionHash=0L;
-        sessionExpandAll="globalSearch".equals(source.mode)&&!source.foldStacks;
-        inlineExpandAll=inline&&!sessionExpandAll;
+        initialStackView(source,inline);
         clearInline();
         baseWindow=List.of();
         grid.setInlineStacks(null,Map.of());
@@ -643,10 +702,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         comparison.foldStacks=previous.foldStacks;
         boolean same=previous.json().equals(comparison.json());
         Position anchor=!same?null:pendingQuery!=null?pendingPosition:position();
-        if(!same){
-            sessionExpandAll=false;
-            inlineExpandAll=false;
-        }
+        if(!same)initialStackView(source,false);
         reload(source,anchor);
     }
 
@@ -690,7 +746,8 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         long[] anchor=grid.scrollAnchor();
         if(anchor==null)return null;
         if(anchor[0]==Long.MIN_VALUE)return new Position(new long[0],0,(int)anchor[1],(int)anchor[2]);
-        return mediaPosition(anchor[0],(int)anchor[1]);
+        Position pos=mediaPosition(anchor[0],(int)anchor[1]);
+        return pos==null||anchor.length<3?pos:new Position(pos.ids,pos.index,pos.prefix,pos.offset,pos.stack,(int)anchor[2]);
     }
 
     private Position mediaPosition(long id,int offset){
@@ -738,6 +795,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     private void oversizedFallback(){
         Ui.toast(activity,"命中成员超过 "+INLINE_GROUP_LIMIT+" 张，已改为平铺");
         inlineExpandAll=false;expandAllFlatStacks();
+        if(stackViewChanged!=null)stackViewChanged.run();
     }
 
     void expandAllInlineStacks(){
@@ -924,7 +982,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     private void applyInlineWindow(List<Models.MediaItem> window,Map<Long,List<Models.MediaItem>> members,boolean replace){
         if(!adapter.getSelected().isEmpty())for(var cover:expandedCovers.entrySet())
             if(adapter.getSelected().contains(cover.getValue()))selectedInlineCovers.put(cover.getKey(),cover.getValue());
-        if(expandedOrder!=null && (grid.isMasonry() || adapter.selected.hasInlineRanks()))
+        if(expandedOrder!=null && !adapter.getSelected().isEmpty())
             expandedOrder.rememberLeaving(index,windowStart,windowEnd,adapter.selected);
         if(replace)expandedMembers.clear();
         expandedMembers.putAll(members);
@@ -1044,7 +1102,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
             long[] ids=Arrays.copyOf(position.ids,position.ids.length+1);
             System.arraycopy(ids,0,ids,1,position.ids.length);
             ids[0]=entry.getKey();
-            return new Position(ids,position.index,position.prefix,position.offset,position.stack);
+            return new Position(ids,position.index,position.prefix,position.offset,position.stack,position.height);
         }
         return position;
     }
@@ -1069,7 +1127,11 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         if(live||"smart".equals(spec.mode)){
             searchSignal=spec.searchSignal=new android.os.CancellationSignal();
         }
-        spec.foldStacks=!forceExpanded&&(!albumFlat||inlineExpandAll)&&spec.canFoldStacks()&&!sessionExpandAll;
+        // A second gallery may have changed the shared preference while this one
+        // was paused. A local safety fallback must survive an ordinary refresh.
+        if(albumRuleChanged || lastPreference!=null && lastPreference!=preference())
+            initialStackView(spec,false);
+        spec.foldStacks=!forceExpanded&&spec.canFoldStacks()&&!sessionExpandAll;
         boolean sameQuery=spec.json().equals(query.json())||("globalSearch".equals(spec.mode)
                 &&spec.rule.equals(query.rule)&&spec.filename.equals(query.filename)&&!live);
         boolean allInline=inlineExpandAll&&spec.foldStacks;
@@ -1207,11 +1269,11 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
                         if(anchor!=null&&anchor.prefix()>=0&&grid.hasPrefix())
                             grid.restoreAnchor(new long[]{Long.MIN_VALUE,anchor.prefix(),anchor.offset()});
                         else if(anchor!=null&&anchor.ids().length>0&&!page.isEmpty()){
-                            long oldTop=grid.isMasonry()&&position!=null&&position.ids().length>0
+                            long oldTop=position!=null&&position.ids().length>0
                                     ?position.ids()[0]:anchor.ids()[0];
                             long top=expandedOrder!=null&&expandedOrder.representative(oldTop)==loaded.idAt(fallback)
                                     &&expandedOrder.position(oldTop)>=0?oldTop:loaded.idAt(fallback);
-                            grid.restoreAnchor(new long[]{top,anchor.offset()});
+                            grid.restoreMediaAnchor(top,anchor.offset(),anchor.height());
                         }
                         else if(grid.hasPrefix()||!page.isEmpty())grid.setSelectionFromTop(0,0);
                         firstSearchRevision=null;
@@ -1319,9 +1381,11 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         Map<Long,StackSelection.Card> stackCards=indexedStacks?new HashMap<>():Map.of();
         Map<Long,Integer> stackSizes=indexedStacks?new HashMap<>():Map.of();
         boolean grouped=!"none".equals(spec.grouping)&&MediaSections.supported(spec.sort);
-        MediaSections.DateCounts dates=grouped&&MediaSections.chronological(spec.sort)&&spec.canFoldStacks()
-                ?new MediaSections.DateCounts(spec.grouping,java.time.ZoneId.systemDefault()):null;
-        boolean collectSections=(indexedStacks||spec.searchSignal!=null)&&grouped&&dates==null;
+        boolean calendar=MediaSections.chronological(spec.sort)&&!spec.similarClusters();
+        boolean dateGroups=calendar&&grouped&&spec.canFoldStacks();
+        MediaSections.DateCounts dates=calendar
+                ?new MediaSections.DateCounts(spec.grouping,java.time.ZoneId.systemDefault(),true):null;
+        boolean collectSections=(indexedStacks||spec.searchSignal!=null)&&grouped&&!dateGroups;
         Map<String,Integer> sectionCounts=collectSections?new HashMap<>():Map.of();
         boolean checkFlat=!spec.foldStacks&&"globalSearch".equals(spec.mode);
         Set<Long> seenStacks=checkFlat?new HashSet<>():null;
@@ -1452,7 +1516,8 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         ScrollIndex result=new ScrollIndex(ids,n,positions,anchorCount,anchorIds,anchorNumeric,anchorText,
                 anchorSortText,anchorCursorValid,lastNumeric,lastText,hash);
         result.browseRevision=revision;
-        if(dates!=null)result.sectionCounts=dates.finish();
+        if(dates!=null)result.dateRuns=dates.runs;
+        if(dateGroups)result.sectionCounts=dates.finish();
         else if(indexedStacks||similar||spec.searchSignal!=null)result.sectionCounts=sectionCounts;
         result.stacks=stackCards;
         result.stackSizes=stackSizes;
@@ -1817,6 +1882,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
 
     @Override public int seek(int position){
         if(!initialized||closed||total==0)return firstVisibleIndex();
+        seekGeneration++;
         masonryViewer=null;
         int target=Math.max(0,Math.min(total-1,position));
         pendingSmoothSeek=false;
@@ -1836,6 +1902,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         if(!initialized||closed||total==0)return false;
         int target=index.position(mediaId);
         if(target<0)return false;
+        seekGeneration++;
         if(target>=windowStart&&target<windowEnd&&!adapter.getItems().isEmpty()){
             pendingSeek=-1;
             pendingSmoothSeek=false;
@@ -1916,7 +1983,9 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
                 }
             }
         }
-        // For unloaded positions, resolve O(1) from 256-stride sampled anchors (or exact tail anchor).
+        // Dates change at local calendar boundaries, not at page or sampling boundaries.
+        if(index.dateRuns!=null)return formatDateLabel(index.dateRuns.at(position));
+        // Other sorts use the 256-stride sampled anchors (or exact tail anchor).
         if(index.isLast(position)){
             String cached=index.formattedLastCache;
             if(cached==null){
@@ -2102,6 +2171,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     }
 
     @Override public void close(){
+        stackViewChanged=null;
         closed=true;generation++;
         if(searchSignal!=null)searchSignal.cancel();
         clearInline();

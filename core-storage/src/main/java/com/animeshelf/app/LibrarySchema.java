@@ -352,6 +352,11 @@ final class LibrarySchema {
     }
     // A stack edit changes the folded scroll order without changing physical collection counts.
     static void bumpStackRevision(SQLiteDatabase db){
+        bumpStackDisplayRevision(db);
+        if(db!=null)db.execSQL("INSERT OR REPLACE INTO library_settings(key,value) "
+                +"SELECT 'stack_members_rev',value FROM library_settings WHERE key='stack_rev'");
+    }
+    static void bumpStackDisplayRevision(SQLiteDatabase db){
         bumpRevisionKey(db,"stack_rev");
     }
     static long readAlbumDefRevision(SQLiteDatabase db){

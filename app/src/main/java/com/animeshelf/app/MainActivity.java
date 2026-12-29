@@ -140,7 +140,7 @@ public class MainActivity extends BaseGalleryActivity {
         if(savedInstanceState!=null&&savedInstanceState.containsKey("homeAnchor")){
             savedPhotoAnchor=new PagedGrid.Position(savedInstanceState.getLongArray("homeAnchor"),
                     savedInstanceState.getInt("homeIndex"),-1,savedInstanceState.getInt("homeOffset"),
-                    savedInstanceState.getLong("homeStack"));
+                    savedInstanceState.getLong("homeStack"),savedInstanceState.getInt("homeHeight"));
         }
         if(savedInstanceState!=null)savedAlbumSelection=savedInstanceState.getLongArray("albumSelection");
         if(savedInstanceState!=null)albumSearchExpanded=savedInstanceState.getBoolean("albumSearchExpanded",!albumSearch.isEmpty());
@@ -1056,6 +1056,7 @@ public class MainActivity extends BaseGalleryActivity {
                 out.putInt("homeIndex",position.index());
                 out.putInt("homeOffset",position.offset());
                 out.putLong("homeStack",position.stack());
+                out.putInt("homeHeight",position.height());
             }
         }
         if(recoveringStartup){if(deferredStartupState!=null)out.putAll(deferredStartupState);super.onSaveInstanceState(out);return;}if(folderBrowser!=null&&folderBrowser.selection!=null)out.putStringArray("folderSelection",folderBrowser.selection.selected.toArray(new String[0]));if(albumBrowser!=null)out.putLongArray("albumSelection",albumBrowser.selection.ids());out.putBoolean("albumSearchExpanded",albumBrowser==null?albumSearchExpanded:albumBrowser.header.expanded());out.putBoolean("folderSearchExpanded",folderBrowser!=null&&folderBrowser.header!=null?folderBrowser.header.expanded():folderSearchExpanded);out.putBoolean("mediaFilterExpanded",browseUi==null?mediaFilterExpanded:browseUi.expanded());out.putInt("tab",tab);out.putLong("tagGroup",tagGroup);out.putString("filter",filter);out.putString("query",query);out.putString("albumSearch",albumBrowser==null?albumSearch:albumBrowser.text);out.putString("folderSearch",folderBrowser==null?folderSearch:folderBrowser.text);out.putString("tagSearch",tagBrowser==null?tagSearch:tagBrowser.search.getText().toString());out.putBoolean("tagSearchVisible",tagBrowser==null?tagSearchVisible:tagBrowser.searchVisible());if(tagBrowser!=null){out.putBoolean("tagSelecting",tagBrowser.isSelecting());out.putLongArray("tagSelection",tagBrowser.selectedIds());}super.onSaveInstanceState(out);}

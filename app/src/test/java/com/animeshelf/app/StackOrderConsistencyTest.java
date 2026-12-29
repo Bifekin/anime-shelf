@@ -25,6 +25,52 @@ public class StackOrderConsistencyTest {
         assertEquals(expected,strip.images().stream().map(m->m.id).toList());
     }
 
+    @Test public void ordinaryAppendKeepsManualOrderEvenWhenOnlyRepresentativeWasPicked()throws Exception{
+        f.prepare();
+        var ids=new java.util.ArrayList<Long>();
+        for(int i=0;i<6;i++)ids.add(f.image("entry"+i+".jpg","Append/",10+i,80,80,20).id);
+        long a=ids.get(0),b=ids.get(1),c=ids.get(2),d=ids.get(3),e=ids.get(4),g=ids.get(5);
+        q.mode="stack";
+        q.id=f.stacks.group(List.of(a,b,c,d),null);
+        f.stacks.covers(Map.of(q.id,b),null);
+        var sort=new MediaSort(f.context,q);
+        sort.setLocal(true);
+        sort.prefs.edit().putString(sort.key("sort"),"custom").apply();
+        CustomOrder.save(f.db,q,List.of(d,c,b,a));
+        var chosen=List.of(b,e);
+        var confirmation=f.stacks.previewMerge(chosen,null);
+        var sql=f.db.getWritableDatabase();
+        assertEquals(q.id,f.stacks.groupConfirmed(chosen,null,confirmation));
+        check(List.of(d,c,b,a,e),b);
+        assertThrows(java.io.IOException.class,()->f.stacks.groupConfirmed(chosen,null,confirmation));
+        assertEquals(q.id,f.stacks.group(chosen,null));
+        check(List.of(d,c,b,a,e),b);
+        sql.execSQL("CREATE TEMP TRIGGER stop_append AFTER INSERT ON media_stack_items BEGIN SELECT RAISE(ABORT,'stop'); END");
+        try{
+            assertThrows(android.database.SQLException.class,()->f.stacks.group(List.of(b,g),null));
+        }finally{sql.execSQL("DROP TRIGGER stop_append");}
+        check(List.of(d,c,b,a,e),b);
+        assertEquals(0,f.db.getMedia(g).stackId);
+    }
+
+    @Test public void oneHundredMembersAreNotRewrittenWhenOneIsAdded()throws Exception{
+        f.prepare();
+        var ids=new java.util.ArrayList<Long>();
+        for(int i=0;i<101;i++)ids.add(f.image(i+".jpg","Cost/",10+i,80,80,20).id);
+        long stack=f.stacks.group(ids.subList(0,100),null);
+        var sql=f.db.getWritableDatabase();
+        sql.beginTransactionNonExclusive();
+        try{
+            long before=android.database.DatabaseUtils.longForQuery(sql,"SELECT total_changes()",null);
+            assertEquals(stack,f.stacks.group(ids,null));
+            long writes=android.database.DatabaseUtils.longForQuery(sql,"SELECT total_changes()",null)-before;
+            assertEquals(101,StackRepository.memberCount(sql,stack));
+            assertTrue("writes="+writes,writes>0&&writes<16);
+            System.out.println("append rows=100 incoming=1 changes="+writes);
+            sql.setTransactionSuccessful();
+        }finally{sql.endTransaction();}
+    }
+
     @Test public void reverseCreationCoverAndLocalCustomOrder() throws Exception {
         f.prepare();
         long a=f.image("a.jpg","Order/",10,8,8,10).id;

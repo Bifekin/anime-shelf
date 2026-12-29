@@ -59,6 +59,19 @@ public class SeriesSupplementTest {
         }
     }
 
+    @Test public void oneEligibleNonCoverSurvivesSevenEightNineHigherWeakHits()throws Exception{
+        for(int noise:new int[]{0,1000})for(int count:new int[]{7,8,9})for(boolean valid:new boolean[]{true,false}){
+            try(var matcher=new SeriesMatcher(temp.newFile(),count+noise+2)){
+                for(int i=1;i<=count;i++)add(matcher,i,82,57,0,0,7,0);
+                if(valid)add(matcher,count+1,0,0,72,69,7,0);
+                add(matcher,count+2,100,0,100,0,0,0);
+                for(int i=0;i<noise;i++)add(matcher,40+i,-100,0,-100,0,0,0);
+                long[] out=matcher.finish(()->false);
+                assertEquals("weak="+count+" noise="+noise,valid,out[0]==out[count+(valid?1:0)]);
+            }
+        }
+    }
+
     @Test public void weakTransitiveHitCannotUseAnUnconfirmedSupplementAsAnOldMember() throws Exception {
         for (boolean cached : new boolean[]{false,true}) {
             try (var m = new SeriesMatcher(temp.newFile(), 4)) {

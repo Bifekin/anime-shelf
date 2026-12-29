@@ -33,7 +33,7 @@ final class BatchStore {
         MergeArchive.install(s);
         s.execSQL("CREATE TABLE IF NOT EXISTS review_batch(id TEXT PRIMARY KEY,epoch INTEGER,created INTEGER,state TEXT,revision INTEGER DEFAULT 0,rule TEXT)");
         String owner="batch TEXT REFERENCES review_batch(id) ON DELETE CASCADE,leader INTEGER,";
-        s.execSQL("CREATE TABLE IF NOT EXISTS review_scope("+owner+"media INTEGER,run TEXT,visible INTEGER,PRIMARY KEY(batch,leader,media))");
+        s.execSQL("CREATE TABLE IF NOT EXISTS review_scope("+owner+"media INTEGER,run TEXT,visible INTEGER,proof TEXT,PRIMARY KEY(batch,leader,media))");
         s.execSQL("CREATE TABLE IF NOT EXISTS review_group("+owner+"state TEXT DEFAULT 'NEW',revision INTEGER DEFAULT 0,reason TEXT DEFAULT '',"
                 +"[plan] TEXT,count INTEGER,visible INTEGER,trash INTEGER DEFAULT 0,moves INTEGER DEFAULT 0,PRIMARY KEY(batch,leader))");
         s.execSQL("CREATE INDEX IF NOT EXISTS review_work ON review_group(batch,state,leader)");
@@ -83,6 +83,14 @@ final class BatchStore {
             return c.moveToFirst()&&!c.isNull(0)?c.getString(0):"";
         }
     }
+    // Scope proof is short lived. A matching live index alone cannot prove that a
+    // re-indexed record is the one the user originally reviewed.
+    private static final String PROOF="printf('%lld:%lld:%d:%d:%lld:%s:%s',e.bytes,e.modified,e.width,e.height,"
+            +"m.stack_id,quote(e.digest),e.uri)";
+    private static final String INDEX_JOIN=" JOIN image_search_features e ON e.media_id=m.id AND "
+            +ImageSearchIndex.MATCH+" AND e.summary IS NOT NULL ";
+    static final String FROZEN_JOIN=INDEX_JOIN+"AND s.proof="+PROOF+" ";
+
     // null selection means the caller explicitly chose all filtered hits. Empty never means all.
     String freeze(LibraryQuery scope,List<Long> selection,Long leader,String expectedRun)throws Exception{
         check(scope.similarClusters()&&(selection==null||!selection.isEmpty()));
@@ -119,8 +127,13 @@ final class BatchStore {
                 }
                 restrict+=" AND m.id IN (SELECT id FROM batch_picks)";
             }
-            sql.execSQL("INSERT INTO review_scope SELECT ?,g.leader,m.id,g.run,clusters.visible_count FROM "
-                    +scope.from(leaders,false)+" WHERE ("+w.where+") AND NOT "
+            boolean upgrade;
+            try(Cursor old=sql.rawQuery("SELECT * FROM review_scope LIMIT 0",null)){
+                upgrade=old.getColumnIndex("proof")<0;
+            }
+            if(upgrade)sql.execSQL("ALTER TABLE review_scope ADD COLUMN proof TEXT");
+            sql.execSQL("INSERT INTO review_scope(batch,leader,media,run,visible,proof) SELECT ?,g.leader,m.id,g.run,clusters.visible_count,"
+                    +PROOF+" FROM "+scope.from(leaders,false)+INDEX_JOIN+" WHERE ("+w.where+") AND NOT "
                     +SimilarIgnoreState.ignored("g.run","g.leader")+restrict,args.toArray());
             if(selection!=null)sql.execSQL("DELETE FROM batch_picks");
             sql.execSQL("INSERT INTO review_group(batch,leader,count,visible) SELECT batch,leader,COUNT(*),MAX(visible) FROM review_scope WHERE batch=? GROUP BY leader",new Object[]{batch});
@@ -166,6 +179,22 @@ final class BatchStore {
                 +" AND NOT "+SimilarIgnoreState.ignored("p.run","p.leader"),new String[]{g.batch,""+g.leader});
         check(valid==ids.size());
     }
+    // Only called before the first mutation. Approved moves and trash operations
+    // subsequently change these exact stamps and have their own recovery proofs.
+    void checkFrozen(Group g,Collection<Long> selected)throws Exception{
+        check(selected.size()==g.count);
+        var ids=new ArrayList<>(selected);
+        checkScope(g,ids);
+        for(int start=0;start<ids.size();start+=StackRepository.PAGE){
+            var page=ids.subList(start,Math.min(ids.size(),start+StackRepository.PAGE));
+            long count=DatabaseUtils.longForQuery(sql,"SELECT COUNT(*) FROM review_scope s JOIN media m ON m.id=s.media"
+                    +FROZEN_JOIN+"WHERE s.batch=? AND s.leader=? AND s.media IN ("+android.text.TextUtils.join(",",page)+")"
+                    +" AND m.deleted=0 AND m.offline=0 AND m.is_video=0 AND m.excluded=0"
+                    +com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")
+                    +com.animeshelf.app.hidden.HiddenSql.notPending("m"),new String[]{g.batch,""+g.leader});
+            if(count!=page.size())throw new IOException("图片或索引已变化，已跳过此组，请刷新后重试");
+        }
+    }
     void state(Group g,String state,String reason){
         sql.execSQL("UPDATE review_group SET state=?,reason=? WHERE batch=? AND leader=? AND revision=?",
                 new Object[]{state,reason,g.batch,g.leader,g.revision});
@@ -177,6 +206,7 @@ final class BatchStore {
         try{
             Batch b=get(g.batch);
             check("RUNNING".equals(b.state)&&"NEW".equals(g.state));
+            checkFrozen(g,plan.members.keySet());
             List<String> resources=new ArrayList<>(plan.resources());
             for(int start=0;start<resources.size();start+=128){
                 int count=Math.min(128,resources.size()-start);
@@ -216,6 +246,7 @@ final class BatchStore {
             check(get(g.batch).state.equals("RUNNING"));
             Group saved=group(g.batch,g.leader);
             check(saved.revision==g.revision&&saved.plan.toString().equals(plan.doc.toString()));
+            if("READY".equals(saved.state))checkFrozen(saved,plan.members.keySet());
             // Claim all keys in the transaction. Check actual keys, not just their
             // count: a partial replay or a different owner must roll back the group.
             String[] args={g.batch,""+g.leader};

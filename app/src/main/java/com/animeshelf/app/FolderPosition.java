@@ -19,7 +19,8 @@ final class FolderPosition {
             JSONArray ids=value.getJSONArray("ids");
             long[] nearby=new long[Math.min(17,ids.length())];
             for(int i=0;i<nearby.length;i++)nearby[i]=ids.getLong(i);
-            return new PagedGrid.Position(nearby,value.getInt("index"),value.getInt("prefix"),value.getInt("offset"));
+            return new PagedGrid.Position(nearby,value.getInt("index"),value.getInt("prefix"),value.getInt("offset"),
+                    value.optLong("stack"),value.optInt("height"));
         }catch(JSONException ignored){return null;}
     }
 
@@ -33,6 +34,8 @@ final class FolderPosition {
             value.put("index",position.index());
             value.put("prefix",position.prefix());
             value.put("offset",position.offset());
+            value.put("height",position.height());
+            value.put("stack",position.stack());
             c.getSharedPreferences("folderPositions",0).edit().putString(key(folder,nested),value.toString()).apply();
         }catch(JSONException ignored){}
     }

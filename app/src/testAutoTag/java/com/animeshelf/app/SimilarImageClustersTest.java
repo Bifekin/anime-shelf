@@ -69,7 +69,7 @@ public class SimilarImageClustersTest {
         var sql=db.getWritableDatabase();
         sql.execSQL("UPDATE similar_image_members SET leader=CASE WHEN media_id<=? THEN ? ELSE media_id END WHERE run=?",
                 new Object[]{last,leader,run});
-        sql.execSQL("UPDATE library_settings SET key=? WHERE key='similar_series_v3'",new Object[]{key});
+        sql.execSQL("UPDATE library_settings SET key=? WHERE key='similar_series_v4'",new Object[]{key});
         assertEquals(1,android.database.DatabaseUtils.longForQuery(sql,
                 "SELECT COUNT(*) FROM library_settings WHERE key=?",new String[]{key}));
         return run;
@@ -251,6 +251,9 @@ public class SimilarImageClustersTest {
         String initial=activeRun();
         scan();
         assertEquals("An unchanged refresh must keep the published run",initial,activeRun());
+        new StackRepository(db).covers(java.util.Map.of(oldStack,alternate),null);
+        scan();
+        assertEquals("Cover changes do not alter series membership",initial,activeRun());
         long incoming=add(3,2,100);
         assertEquals(List.of(original,alternate),group(original));
         scan();

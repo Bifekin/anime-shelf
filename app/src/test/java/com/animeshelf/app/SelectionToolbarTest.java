@@ -29,6 +29,29 @@ public class SelectionToolbarTest {
         assertEquals(View.GONE,bar.getVisibility());
         assertFalse(a.isFinishing());
     }
+    @Test public void oneThousandSelectionChangesOnlyReadTheFinalFavoriteSnapshot()throws Exception{
+        db.getWritableDatabase().execSQL("WITH RECURSIVE r(n) AS (SELECT 302 UNION ALL SELECT n+1 FROM r WHERE n<1000)"
+                +" INSERT INTO media(id,uri,name) SELECT n,'content://selection/'||n||'x','m'||n FROM r");
+        db.getWritableDatabase().execSQL("UPDATE media SET favorite=1");
+        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
+            var a=host.get();int[] counts={0,0};
+            var ids=new java.util.ArrayList<Long>();
+            var bar=SelectionUi.bar(a,()->{
+                counts[0]++;counts[1]+=ids.size();return new java.util.ArrayList<>(ids);
+            },LibraryQuery::new,()->{});
+            a.setContentView(bar);
+            for(long id=1;id<=1000;id++){ids.add(id);SelectionUi.enabled(bar,true);}
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(40,java.util.concurrent.TimeUnit.MILLISECONDS);
+            drain();
+            System.out.println("favorite snapshots="+counts[0]+" totalIds="+counts[1]);
+            assertEquals(1,counts[0]);assertEquals(1000,counts[1]);
+            assertEquals("取消收藏所选图片",bar.findViewById(R.id.btnFav).getContentDescription());
+            SelectionUi.enabled(bar,true);
+            SelectionUi.enabled(bar,false);
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(40,java.util.concurrent.TimeUnit.MILLISECONDS);
+            drain();assertEquals(1,counts[0]);assertFalse(bar.findViewById(R.id.btnFav).isEnabled());
+        }
+    }
     @Test public void largeSelectionUsesReaderAndKeepsStackActionsAndSmartArchiveLimits() throws Exception {
         try(var host=Robolectric.buildActivity(Activity.class).setup()){
             Activity activity=host.get();

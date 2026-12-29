@@ -63,14 +63,20 @@ final class MediaViewPanel {
     private final TextView columnHint;
     private final int width;
     private MediaPresentation value;
+    private final PagedGrid pager;
+    private final SearchWrap stackChoices;
+    private static final String[] STACK_LABELS={"堆叠","平铺","原地展开"};
 
     static AlertDialog open(Activity host, View anchor, Runnable refresh) {
         View grid = anchor instanceof MediaRecyclerView ? anchor : host.findViewById(R.id.grid);
-        return new MediaViewPanel(host, grid == null ? 0 : grid.getWidth(),
+        PagedGrid pager=grid instanceof MediaRecyclerView g && g.pagedHost() instanceof PagedGrid p
+                && p.supportsStackView()?p:null;
+        return new MediaViewPanel(host, pager, grid == null ? 0 : grid.getWidth(),
                 grid instanceof MediaRecyclerView media && media.supportsMasonry(), refresh).dialog;
     }
 
-    private MediaViewPanel(Activity host, int width, boolean supportsMasonry, Runnable refresh) {
+    private MediaViewPanel(Activity host, PagedGrid pager, int width, boolean supportsMasonry, Runnable refresh) {
+        this.pager=pager;
         this.host = host;
         this.width = width;
         this.supportsMasonry = supportsMasonry;
@@ -90,8 +96,11 @@ final class MediaViewPanel {
         TextView title = ui.text("更改视图", 17, ui.ink, true);
         title.setAccessibilityHeading(true);
         header.addView(title, Ui.lp(0, -2, 1));
-        reset = ui.action(header, "恢复默认", () -> apply(
-                MediaPresentation.DEFAULT, MediaOverlay.DEFAULT, MediaPresentation.DEFAULT_GALLERY_HEIGHT_DP, 0, false, 0));
+        reset = ui.action(header, "恢复默认", () -> {
+            if(pager!=null && pager.stackViewNeedsReset())pager.chooseStackView(PagedGrid.StackView.FOLDED);
+            apply(MediaPresentation.DEFAULT, MediaOverlay.DEFAULT, MediaPresentation.DEFAULT_GALLERY_HEIGHT_DP, 0, false, 0);
+            render();
+        });
         ActionStyle.secondary(reset);
         reset.setTextSize(13);
         ActionStyle.compactSize(reset, 0, 34);
@@ -125,6 +134,14 @@ final class MediaViewPanel {
         if (supportsMasonry) layoutIcon(3, "masonryGrid");
         else layouts.getChildAt(3).setVisibility(View.GONE);
         layoutIcon(4, "menu");
+        stackChoices=pager==null?null:choices(fields,"堆叠显示",STACK_LABELS,index->{
+            pager.chooseStackView(PagedGrid.StackView.values()[index]);
+            render();
+        });
+        if(pager!=null){
+            pager.observeStackView(this::render);
+            dialog.setOnDismissListener(ignored->pager.observeStackView(null));
+        }
         columnSection = TagUi.column(host);
         gallerySection = TagUi.column(host);
         density.addView(columnSection);
@@ -336,7 +353,7 @@ final class MediaViewPanel {
         if (split) button.setPaddingRelative(ui.dp(6), button.getPaddingTop(), ui.dp(6), button.getPaddingBottom());
     }
 
-    private void heading(LinearLayout parent, String label, TextView hint) {
+    private LinearLayout heading(LinearLayout parent, String label, TextView hint) {
         var row = ui.row();
         row.setPadding(0, ui.dp(split ? 5 : 12), 0, ui.dp(split ? 4 : 6));
         var title = ui.text(label, 14, ui.ink, true);
@@ -347,6 +364,7 @@ final class MediaViewPanel {
             row.addView(hint, Ui.lp(0, -2, 1));
         }
         parent.addView(row);
+        return row;
     }
 
     private SearchWrap choices(LinearLayout parent, String label, String[] options, IntConsumer choose) {
@@ -354,7 +372,11 @@ final class MediaViewPanel {
     }
 
     private SearchWrap choices(LinearLayout parent, String label, String[] options, IntConsumer choose, TextView hint) {
-        heading(parent, label, hint);
+        var header=heading(parent, label, hint);
+        if(options==STACK_LABELS)header.addView(ContextHelp.tip(host,label,
+                "堆叠每组只显示一张，点角标可临时展开，再选「堆叠」收起全部。平铺让每张图按当前排序显示。原地展开在代表图的位置按组内顺序连续显示当前范围的成员。"
+                +(pager.temporaryStackView()?"本页临时生效。":"普通图库共用此设置。")
+                +"单叠命中过多时本次改用平铺。"));
         SearchWrap row = new SearchWrap(host, Gravity.START, ui.narrow || split ? 4 : 6);
         for (int i = 0; i < options.length; i++) {
             int index = i;
@@ -366,7 +388,7 @@ final class MediaViewPanel {
                 button.setContentDescription(i + " 列");
             }
             button.setOnClickListener(v -> {
-                if (!button.isSelected()) choose.accept(index);
+                if (!button.isSelected() || options==STACK_LABELS && index==0) choose.accept(index);
             });
             row.addView(button, Ui.lp(-2, -2));
         }
@@ -450,6 +472,7 @@ final class MediaViewPanel {
         boolean gallery = MediaRecyclerView.LAYOUT_JUSTIFIED.equals(value.layout());
         boolean list = MediaRecyclerView.LAYOUT_INFO.equals(value.layout());
         mark(layouts, LAYOUTS.indexOf(value.layout()));
+        if(stackChoices!=null)mark(stackChoices,pager.stackView().ordinal());
         columnSection.setVisibility(gallery || list ? View.GONE : View.VISIBLE);
         gallerySection.setVisibility(gallery ? View.VISIBLE : View.GONE);
         adaptation.setVisibility(MediaRecyclerView.LAYOUT_GRID.equals(value.layout()) ? View.VISIBLE : View.GONE);
@@ -458,7 +481,7 @@ final class MediaViewPanel {
         listSection.setVisibility(list ? View.VISIBLE : View.GONE);
         reset.setEnabled(!value.equals(MediaPresentation.DEFAULT) || !overlay.equals(MediaOverlay.DEFAULT)
                 || galleryHeight != MediaPresentation.DEFAULT_GALLERY_HEIGHT_DP || listDateField != 0 || pathEnabled
-                || masonryColumns != 0);
+                || masonryColumns != 0 || pager!=null && pager.stackViewNeedsReset());
         if (list) {
             collapse();
             renderList();
