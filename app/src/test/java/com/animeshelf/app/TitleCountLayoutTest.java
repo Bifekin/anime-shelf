@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.view.View;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 import java.util.concurrent.TimeUnit;
 import org.junit.Before;
@@ -32,11 +33,14 @@ public class TitleCountLayoutTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    public void shortTitleSitsFlushAndLongTitleMarqueesWithoutClippingCount() {
+    public void longTitleStartsStaticAndKeepsCountPinnedDuringOnePass() {
         try (ActivityController<Activity> host = Robolectric.buildActivity(Activity.class).setup()) {
             Activity activity = host.get();
             TitleCountLayout layout = new TitleCountLayout(activity);
-            TextView title = new MarqueeTitleView(activity);
+            FrameLayout parent = new FrameLayout(activity);
+            activity.setContentView(parent);
+            parent.addView(layout, new FrameLayout.LayoutParams(240, 56));
+            MarqueeTitleView title = new MarqueeTitleView(activity);
             title.setId(R.id.title);
             title.setTextSize(18);
             MarqueeTitleUi.enable(title);
@@ -50,7 +54,7 @@ public class TitleCountLayoutTest {
             // 1. Short title: flush adjacent, count immediately follows title
             title.setText("壁纸");
             count.setText(" (128)");
-            GalleryInteractionTest.layout(layout, 240, 56);
+            GalleryInteractionTest.layout(parent, 360, 56);
             assertEquals(0, title.getLeft());
             assertEquals(title.getRight(), count.getLeft());
             assertTrue(count.getMeasuredWidth() > 0);
@@ -58,17 +62,36 @@ public class TitleCountLayoutTest {
 
             // 2. Long title: count keeps full width pinned at trailing edge, title gets exact remainder
             int fullCountWidth = count.getMeasuredWidth();
-            title.setText("这是一个非常非常非常非常非常长的相册标题需要跑马灯循环展示");
-            GalleryInteractionTest.layout(layout, 240, 56);
+            title.setText("这是一个非常非常非常非常非常长的相册标题，点按查看完整名称");
+            GalleryInteractionTest.layout(parent, 360, 56);
             assertEquals(fullCountWidth, count.getMeasuredWidth());
             assertEquals(240 - fullCountWidth, title.getMeasuredWidth());
             assertEquals(title.getRight(), count.getLeft());
             assertEquals(240, count.getRight());
             assertEquals(TextUtils.TruncateAt.END, title.getEllipsize());
             assertTrue(MarqueeTitleUi.isEnabled(title));
-            assertTrue(((MarqueeTitleView) title).isOverflowing());
+            assertTrue(title.isOverflowing());
+            assertFalse(title.hasPendingCallbacks());
+            assertTrue(title.performClick());
+            title.advanceScroll(1200);
+            assertTrue(title.isMarqueeActive());
+            assertEquals(240 - fullCountWidth, count.getLeft());
+            assertEquals(" (128)", count.getText());
+            title.advanceScroll(60000);
+            assertFalse(title.hasPendingCallbacks());
             assertTrue(title.isHorizontalFadingEdgeEnabled());
         }
+    }
+
+    private static void awaitGallery(PagedGrid pager) throws Exception {
+        for (int i = 0; i < 5; i++) {
+            pager.worker.submit(() -> {}).get(10, TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            if (pager.ready() && pager.activeQuery() == pager.query) break;
+        }
+        assertTrue(pager.ready());
+        assertSame(pager.query, pager.activeQuery());
+        assertEquals(2, pager.adapter.getCount());
     }
 
     @Test
@@ -88,10 +111,7 @@ public class TitleCountLayoutTest {
             java.lang.reflect.Field pagerField = GalleryActivity.class.getDeclaredField("pager");
             pagerField.setAccessible(true);
             PagedGrid pager = (PagedGrid) pagerField.get(activity);
-            for (int i = 0; i < 3; i++) {
-                pager.worker.submit(() -> {}).get(10, TimeUnit.SECONDS);
-                Shadows.shadowOf(Looper.getMainLooper()).idle();
-            }
+            awaitGallery(pager);
 
             TextView title = activity.findViewById(R.id.title);
             TextView titleCount = activity.findViewById(R.id.titleCount);
@@ -109,6 +129,8 @@ public class TitleCountLayoutTest {
             assertEquals(View.GONE, container.getVisibility());
             activity.findViewById(R.id.btnSearch).performClick();
             assertEquals(View.VISIBLE, container.getVisibility());
+            // Closing filename search reloads the grid. Start the gesture on the new page.
+            awaitGallery(pager);
 
             // Entering selection mode hides titleCount and disables marquee
             java.lang.reflect.Field dragField = GalleryActivity.class.getDeclaredField("drag");
@@ -117,6 +139,7 @@ public class TitleCountLayoutTest {
             assertEquals(View.GONE, titleCount.getVisibility());
             assertFalse(MarqueeTitleUi.isEnabled(title));
             assertEquals("1 / 2 ▾", title.getText().toString());
+            assertFalse(((MarqueeTitleView) title).hasPendingCallbacks());
 
             // Exiting selection mode restores titleCount and marquee
             activity.onBackPressed();

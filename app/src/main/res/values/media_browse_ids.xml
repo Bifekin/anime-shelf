@@ -1,1 +1,4 @@
-<resources><item name="mediaFilenameFilter" type="id"/></resources>
+<resources>
+    <item name="mediaFilenameFilter" type="id"/>
+    <item name="playTitleOnce" type="id"/>
+</resources>

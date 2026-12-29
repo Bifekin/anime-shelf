@@ -38,6 +38,7 @@
     <string name="nav_tab_search_desc">全局搜索</string>
     <string name="action_search">搜索</string>
     <string name="action_search_filename">搜索文件名</string>
+    <string name="title_play_once">滚动查看完整标题</string>
     <string name="action_new_album">新建相册</string>
     <string name="action_sort">排序</string>
     <string name="action_view_mode">展示方式</string>

@@ -1,37 +1,33 @@
 package com.animeshelf.app;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import android.os.Bundle;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.text.Layout;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.util.AttributeSet;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.TextView;
 
-/**
- * Controllable marquee title view with readable pacing:
- * 1.8s initial hold -> 40dp/s scroll -> four em of blank space (at least 56dp) -> 1.2s pause.
- * Short titles and disabled/reduced-motion states remain completely IDLE with zero frame callbacks.
- */
+/** Static, end-ellipsized title. Tapping the ellipsis requests one pass of the full text. */
 public class MarqueeTitleView extends TextView {
-    static final long INITIAL_HOLD_MS = 1800L;
-    static final long LOOP_PAUSE_MS = 1200L;
     static final float MIN_GAP_DP = 56f;
     static final float GAP_EM = 4f;
     static final float SPEED_DP_PER_SEC = 40f;
     static final float EDGE_FADE_DP = 12f;
     private static final long MAX_DT_MS = 64L;
 
-    enum State {
-        IDLE,
-        HOLD_INITIAL,
-        SCROLLING,
-        HOLD_LOOP
-    }
+    enum State { IDLE, SCROLLING }
+
+    private enum Tap { TITLE, ELLIPSIS, CANCELLED }
 
     private final float minGapPx;
     private final Rect ink = new Rect();
@@ -43,33 +39,19 @@ public class MarqueeTitleView extends TextView {
     private boolean marqueeEnabled = true;
     private boolean attached;
     private boolean overflowing;
-    private boolean scheduledDelay;
+    private Tap tap;
+    private final Runnable clearTap = () -> tap = null;
     private boolean scheduledFrame;
     private float textWidth;
     private float offsetPx;
     private long lastTickMs;
     private String lastText = "";
 
-    private final Runnable beginScrollRunnable = new Runnable() {
-        @Override
-        public void run() {
-            scheduledDelay = false;
-            if (!canAnimateNow() || (state != State.HOLD_INITIAL && state != State.HOLD_LOOP)) {
-                enterIdle();
-                return;
-            }
-            state = State.SCROLLING;
-            lastTickMs = SystemClock.uptimeMillis();
-            invalidate();
-            scheduleNextFrame();
-        }
-    };
-
     private final Runnable frameTicker = new Runnable() {
         @Override
         public void run() {
             scheduledFrame = false;
-            if (!canAnimateNow() || state != State.SCROLLING) {
+            if (state != State.SCROLLING || !canAnimateNow() || !ValueAnimator.areAnimatorsEnabled()) {
                 enterIdle();
                 return;
             }
@@ -115,18 +97,9 @@ public class MarqueeTitleView extends TextView {
     }
 
     public void setMarqueeEnabled(boolean enabled) {
-        if (marqueeEnabled == enabled) {
-            if (enabled && state == State.IDLE && canAnimateNow()) {
-                startInitialHold();
-            }
-            return;
-        }
+        if (marqueeEnabled == enabled) return;
         marqueeEnabled = enabled;
-        if (!enabled) {
-            enterIdle();
-        } else {
-            resetMarquee();
-        }
+        resetMarquee();
     }
 
     public boolean isMarqueeEnabled() {
@@ -134,15 +107,8 @@ public class MarqueeTitleView extends TextView {
     }
 
     public void resetMarquee() {
-        stopCallbacks();
-        offsetPx = 0f;
+        enterIdle();
         updateMetrics();
-        if (canAnimateNow()) {
-            startInitialHold();
-        } else {
-            state = State.IDLE;
-            invalidate();
-        }
     }
 
     State state() {
@@ -166,7 +132,7 @@ public class MarqueeTitleView extends TextView {
     }
 
     boolean hasPendingCallbacks() {
-        return scheduledDelay || scheduledFrame;
+        return scheduledFrame;
     }
 
     boolean isMarqueeActive() {
@@ -180,14 +146,10 @@ public class MarqueeTitleView extends TextView {
     private void updateMetrics() {
         CharSequence text = getText();
         TextPaint paint = getPaint();
-        if (text == null || text.length() == 0 || paint == null) {
-            textWidth = 0f;
-            overflowing = false;
-            return;
-        }
-        textWidth = paint.measureText(text, 0, text.length());
+        textWidth = TextUtils.isEmpty(text) ? 0f : paint.measureText(text, 0, text.length());
         int avail = availWidth();
         overflowing = avail > 0 && textWidth > avail + 0.5f;
+        if (!hasOnClickListeners()) setClickable(marqueeEnabled && overflowing);
         gapPx = Math.max(minGapPx, GAP_EM * paint.getTextSize());
         if (overflowing) {
             // Keep the blank space between visible glyphs even when the ink extends
@@ -210,46 +172,95 @@ public class MarqueeTitleView extends TextView {
     }
 
     private boolean canAnimateNow() {
-        return initialized
-                && marqueeEnabled
-                && overflowing
-                && attached
-                && isShown()
-                && getWindowVisibility() == VISIBLE
-                && !isSystemAnimationsDisabled();
+        return marqueeEnabled && overflowing && isEnabled() && attached
+                && isShown() && getWindowVisibility() == VISIBLE;
     }
 
-    private void stopCallbacks() {
-        if (scheduledDelay) {
-            removeCallbacks(beginScrollRunnable);
-            scheduledDelay = false;
+    private boolean hitsEllipsis(float x) {
+        Layout layout = getLayout();
+        int left = getCompoundPaddingLeft();
+        int right = getWidth() - getCompoundPaddingRight();
+        if (x < left || x >= right || layout == null || layout.getLineCount() == 0
+                || layout.getEllipsisCount(0) == 0) return false;
+        // Use TextView's actual truncation point, leaving the adjacent picker arrow alone.
+        float start = left + layout.getPrimaryHorizontal(layout.getEllipsisStart(0)) - getScrollX();
+        float center = start + layout.getParagraphDirection(0) * getPaint().measureText("…") / 2f;
+        return Math.abs(x - center) <= Math.max(Ui.dp(getContext(), 18), getTextSize());
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            removeCallbacks(clearTap);
+            if (marqueeEnabled && overflowing) {
+                tap = hitsEllipsis(event.getX()) ? Tap.ELLIPSIS : Tap.TITLE;
+            } else {
+                tap = null;
+            }
+        } else if (tap != null && action == MotionEvent.ACTION_POINTER_DOWN) {
+            tap = Tap.CANCELLED;
+        } else if (action == MotionEvent.ACTION_UP && tap == Tap.ELLIPSIS && !hitsEllipsis(event.getX())) {
+            tap = Tap.CANCELLED;
         }
+        // Let View decide whether this was a click, long press, or cancelled gesture.
+        boolean handled = super.dispatchTouchEvent(event);
+        if (!handled || action == MotionEvent.ACTION_CANCEL) tap = null;
+        else if (action == MotionEvent.ACTION_UP && tap != null) {
+            // View can post performClick. Expire the hint after it, including on a long press.
+            post(clearTap);
+        }
+        return handled;
+    }
+
+    @Override
+    public boolean performClick() {
+        Tap target = tap;
+        tap = null;
+        if (target == Tap.CANCELLED) return true;
+        // Keyboard/accessibility activation keeps the original menu or selection action.
+        if (target == Tap.TITLE || (target == null && hasOnClickListeners())) return super.performClick();
+        return playOnce() || (target == Tap.ELLIPSIS && super.performClick());
+    }
+
+    @Override
+    public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfo(info);
+        if (!canAnimateNow() || !ValueAnimator.areAnimatorsEnabled()) return;
+        // A title that already opens a menu keeps its primary accessibility action.
+        int action = hasOnClickListeners() ? R.id.playTitleOnce : AccessibilityNodeInfo.ACTION_CLICK;
+        info.addAction(new AccessibilityNodeInfo.AccessibilityAction(
+                action, getResources().getString(R.string.title_play_once)));
+    }
+
+    @Override
+    public boolean performAccessibilityAction(int action, Bundle arguments) {
+        if (action == R.id.playTitleOnce) return playOnce();
+        return super.performAccessibilityAction(action, arguments);
+    }
+
+    private boolean playOnce() {
+        if (!canAnimateNow()) return false;
+        if (state == State.SCROLLING) return true;
+        if (isSystemAnimationsDisabled() || !ValueAnimator.areAnimatorsEnabled()) return false;
+        state = State.SCROLLING;
+        lastTickMs = SystemClock.uptimeMillis();
+        invalidate();
+        scheduleNextFrame();
+        return true;
+    }
+
+    private void enterIdle() {
+        // Do not carry an in-flight ellipsis press across a media or mode change.
+        if (tap == Tap.ELLIPSIS) tap = Tap.CANCELLED;
         if (scheduledFrame) {
             removeCallbacks(frameTicker);
             scheduledFrame = false;
         }
-    }
-
-    private void enterIdle() {
-        stopCallbacks();
-        boolean changed = state != State.IDLE || offsetPx != 0f;
+        if (state == State.IDLE) return;
         state = State.IDLE;
         offsetPx = 0f;
-        if (changed) invalidate();
-    }
-
-    private void startInitialHold() {
-        stopCallbacks();
-        offsetPx = 0f;
-        state = State.HOLD_INITIAL;
         invalidate();
-        scheduleDelayedScroll(INITIAL_HOLD_MS);
-    }
-
-    private void scheduleDelayedScroll(long delayMs) {
-        stopCallbacks();
-        scheduledDelay = true;
-        postDelayed(beginScrollRunnable, delayMs);
     }
 
     private void scheduleNextFrame() {
@@ -271,26 +282,18 @@ public class MarqueeTitleView extends TextView {
         }
         offsetPx += speedPxPerSec * (dtMs / 1000f);
         if (offsetPx >= cycle) {
-            offsetPx = 0f;
-            state = State.HOLD_LOOP;
-            invalidate();
-            scheduleDelayedScroll(LOOP_PAUSE_MS);
+            enterIdle();
             return;
         }
         invalidate();
         scheduleNextFrame();
     }
 
-    private void reconcileState(boolean textChanged) {
+    private void reconcileState(boolean changed) {
         if (!initialized) return;
+        float previousWidth = textWidth;
         updateMetrics();
-        if (!canAnimateNow()) {
-            enterIdle();
-            return;
-        }
-        if (textChanged || state == State.IDLE) {
-            startInitialHold();
-        }
+        if (changed || textWidth != previousWidth || !overflowing) enterIdle();
     }
 
     @Override
@@ -306,7 +309,7 @@ public class MarqueeTitleView extends TextView {
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        reconcileState(false);
+        if (w != oldw) enterIdle();
     }
 
     @Override
@@ -325,6 +328,8 @@ public class MarqueeTitleView extends TextView {
     @Override
     protected void onDetachedFromWindow() {
         attached = false;
+        removeCallbacks(clearTap);
+        tap = null;
         enterIdle();
         super.onDetachedFromWindow();
     }
@@ -332,13 +337,19 @@ public class MarqueeTitleView extends TextView {
     @Override
     protected void onVisibilityChanged(View changedView, int visibility) {
         super.onVisibilityChanged(changedView, visibility);
-        reconcileState(false);
+        if (visibility != VISIBLE) enterIdle();
     }
 
     @Override
     protected void onWindowVisibilityChanged(int visibility) {
         super.onWindowVisibilityChanged(visibility);
-        reconcileState(false);
+        if (visibility != VISIBLE) enterIdle();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasWindowFocus) {
+        super.onWindowFocusChanged(hasWindowFocus);
+        if (!hasWindowFocus) enterIdle();
     }
 
     @Override

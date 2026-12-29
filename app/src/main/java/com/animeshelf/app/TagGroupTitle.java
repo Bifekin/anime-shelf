@@ -6,7 +6,7 @@ import android.graphics.Color;
 import android.view.Gravity;
 import android.widget.Button;
 
-/** Single tap target with a pinned chevron, shared by tag browsing and management. */
+/** The title and pinned chevron open the picker. The ellipsis previews a long name. */
 final class TagGroupTitle extends MarqueeTitleView {
     private final ToolbarIcons.Icon arrow = new ToolbarIcons.Icon("down", Color.WHITE);
 

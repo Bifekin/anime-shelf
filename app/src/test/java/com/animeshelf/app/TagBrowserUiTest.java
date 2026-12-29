@@ -36,6 +36,7 @@ public class TagBrowserUiTest {
             rows.getChildAt(2).performClick();drain();
             assertEquals(group,browser.group);
             assertEquals(full,browser.groupButton.getText().toString());
+            assertFalse(browser.groupButton.hasPendingCallbacks());
             int sortWidth=a.findViewById(R.id.btnSort).getLayoutParams().width;
             a.findViewById(R.id.btnSearch).performClick();
             assertEquals(sortWidth,a.findViewById(R.id.btnSort).getLayoutParams().width);
@@ -270,7 +271,31 @@ public class TagBrowserUiTest {
         try(ActivityController<TagManagementActivity> host=Robolectric.buildActivity(TagManagementActivity.class,new Intent(c,TagManagementActivity.class).putExtra("groups",true)).setup()){
             TagManagementActivity a=host.get();drain();int index=0;while(a.rows.get(index).id!=group)index++;View row=a.adapter.getView(index,null,a.list);TagManagementActivity.Holder holder=(TagManagementActivity.Holder)row.getTag();assertEquals("编辑标签组：作品",holder.edit.getContentDescription());holder.edit.performClick();AlertDialog dialog=groupDialog();assertNull(org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu());EditText name=findType(dialog.getWindow().getDecorView(),EditText.class);assertEquals("作品",name.getText().toString());name.setText("取消的名称");clickGroupChip(dialog,shared);clickGroupChip(dialog,added);dialog.getButton(-2).performClick();assertEquals("作品",groups.get(group).name);assertEquals(2,groups.get(group).count);assertFalse(groups.forTag(added).contains(group));
             holder.edit.performClick();dialog=groupDialog();findType(dialog.getWindow().getDecorView(),EditText.class).setText("新作品");clickGroupChip(dialog,shared);clickGroupChip(dialog,added);dialog.getButton(-1).performClick();drain();assertFalse(dialog.isShowing());assertEquals("新作品",groups.get(group).name);assertEquals(2,groups.get(group).count);assertEquals(2,groups.get(group).recentCount);assertEquals(3,groups.get(group).frequentCount);assertEquals(java.util.Collections.singleton(other),groups.forTag(shared));assertEquals(java.util.Collections.singleton(group),groups.forTag(kept));assertEquals(java.util.Collections.singleton(group),groups.forTag(added));assertEquals(shared,db.getTagsForMedia(media).get(0).id);assertEquals("SAVED",db.getReadableDatabase().compileStatement("SELECT status FROM sidecar_jobs WHERE media_id="+media).simpleQueryForString());
-            index=0;while(a.rows.get(index).id!=group)index++;row=a.adapter.getView(index,row,a.list);holder=(TagManagementActivity.Holder)row.getTag();assertEquals("新作品",holder.name.getText().toString());row.performClick();groupDialog().getButton(-2).performClick();holder.delete.performClick();dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertNotNull(ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"删除标签组"));dialog.getButton(-2).performClick();assertNotNull(groups.get(group));holder.delete.performClick();org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getButton(-1).performClick();drain();assertNull(groups.get(group));assertNotNull(groups.get(other));assertNotNull(db.getTag(kept));assertEquals(shared,db.getTagsForMedia(media).get(0).id);
+            index=0;while(a.rows.get(index).id!=group)index++;
+            row=a.adapter.getView(index,row,a.list);
+            holder=(TagManagementActivity.Holder)row.getTag();
+            assertEquals("新作品",holder.name.getText().toString());
+            row.performClick();
+            groupDialog().getButton(-2).performClick();
+            // Each delete first checks smart-album references on the read worker.
+            holder.delete.performClick();
+            drain();
+            dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(dialog.isShowing());
+            assertNotNull(ActivitySmokeTest.text(dialog.getWindow().getDecorView(),"删除标签组"));
+            dialog.getButton(-2).performClick();
+            assertNotNull(groups.get(group));
+            holder.delete.performClick();
+            drain();
+            dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(dialog.isShowing());
+            assertEquals("删除标签组",Shadows.shadowOf(dialog).getTitle());
+            dialog.getButton(-1).performClick();
+            drain();
+            assertNull(groups.get(group));
+            assertNotNull(groups.get(other));
+            assertNotNull(db.getTag(kept));
+            assertEquals(shared,db.getTagsForMedia(media).get(0).id);
         }
     }
     @Test public void selectingTagsOffersPinBookmarkRenameAndRestoreInOrder()throws Exception{

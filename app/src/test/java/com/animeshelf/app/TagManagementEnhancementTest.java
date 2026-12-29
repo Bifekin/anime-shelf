@@ -234,8 +234,12 @@ public class TagManagementEnhancementTest {
             assertEquals("批量删除", menu.getMenu().getItem(1).getTitle());
             assertTrue(menu.getMenu().getItem(1).isEnabled());
             menu.getMenu().performIdentifierAction(20, 0);
+            drain(); // Wait for the smart-album reference check and its confirmation.
             AlertDialog confirm = ShadowAlertDialog.getLatestAlertDialog();
             assertNotNull(confirm);
+            assertTrue(confirm.isShowing());
+            assertEquals("批量删除标签组", Shadows.shadowOf(confirm).getTitle());
+            assertEquals(2, new TagGroups(fixture.db).groups().size());
             confirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
             drain();
             assertTrue(new TagGroups(fixture.db).groups().isEmpty());
