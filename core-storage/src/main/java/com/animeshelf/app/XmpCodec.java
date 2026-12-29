@@ -45,7 +45,6 @@ public final class XmpCodec {
     }
 
     private static final ThreadLocal<SAXParser> SAX_PARSER = new ThreadLocal<>();
-    private static final ThreadLocal<DocumentBuilder> DOM_BUILDER = new ThreadLocal<>();
     private static final ThreadLocal<Transformer> DOM_TRANSFORMER = new ThreadLocal<>();
 
     private static SAXParser newSaxParser() throws Exception {
@@ -85,18 +84,9 @@ public final class XmpCodec {
     }
 
     private static DocumentBuilder documentBuilder() throws Exception {
-        DocumentBuilder b = DOM_BUILDER.get();
-        if (b == null) {
-            b = newDocumentBuilder();
-            DOM_BUILDER.set(b);
-        } else {
-            try {
-                b.reset();
-            } catch (UnsupportedOperationException unsupported) {
-                b = newDocumentBuilder();
-                DOM_BUILDER.set(b);
-            }
-        }
+        // Android's DOM reset can disable namespace awareness on the next packet.
+        // Only packets with extension fields use this path. Keep the SAX fast path independent.
+        DocumentBuilder b = newDocumentBuilder();
         b.setEntityResolver((publicId, systemId) -> { throw new SAXException("不允许外部实体"); });
         b.setErrorHandler(new DefaultHandler() {
             @Override public void error(SAXParseException e) throws SAXException { throw e; }
@@ -625,6 +615,54 @@ public final class XmpCodec {
         byte[] result = wrapped.getBytes(StandardCharsets.UTF_8);
         read(result);
         return result;
+    }
+
+    /** Compare extension fields by namespace, tree structure and value, independent of prefix choice. */
+    public static boolean preservesExtensions(byte[] original, byte[] replacement) throws Exception {
+        if (Arrays.equals(original, replacement)) return true;
+        var before = new ArrayList<String>();
+        var after = new ArrayList<String>();
+        collectExtensions(parse(original), before, false);
+        collectExtensions(parse(replacement), after, false);
+        return before.equals(after);
+    }
+
+    private static boolean managed(String ns, String name) {
+        return XMP.equals(ns) && "Rating".equals(name) || SHELF.equals(ns) && "tagsCleared".equals(name)
+                || "favorite".equals(name) && favoriteNamespaceIndex(ns) >= 0;
+    }
+
+    private static void collectExtensions(Node node, List<String> fields, boolean inSubject) {
+        for (Node child=node.getFirstChild(); child!=null; child=child.getNextSibling()) {
+            String ns=child.getNamespaceURI(), name=child.getLocalName();
+            if (child instanceof Element element) {
+                boolean desc=RDF.equals(ns) && "Description".equals(name);
+                boolean packet=X_NS.equals(ns) && "xmpmeta".equals(name);
+                boolean subject=DC.equals(ns) && "subject".equals(name);
+                boolean wrapper=subject || managed(ns,name) || inSubject && RDF.equals(ns)
+                        && ("li".equals(name) || "Bag".equals(name));
+                if (!wrapper) fields.add("<"+ns+"#"+name);
+                NamedNodeMap attrs=element.getAttributes();
+                var ordered=new TreeMap<String,String>();
+                for(int i=0;i<attrs.getLength();i++){
+                    Node a=attrs.item(i);
+                    String uri=a.getNamespaceURI(), local=a.getLocalName();
+                    if(isXmlnsAttr(uri,a.getNodeName()) || desc && managed(uri,local)
+                            || packet && X_NS.equals(uri) && "xmptk".equals(local))continue;
+                    ordered.put("@"+uri+"#"+local,a.getNodeValue());
+                }
+                ordered.forEach((k,v)->{fields.add(k);fields.add(v);});
+                collectExtensions(child,fields,subject || inSubject);
+                if(!wrapper)fields.add(">");
+            } else if (child.getNodeType()==Node.TEXT_NODE || child.getNodeType()==Node.CDATA_SECTION_NODE) {
+                if(!child.getNodeValue().trim().isEmpty() && !managed(node.getNamespaceURI(),node.getLocalName())
+                        && !(inSubject && RDF.equals(node.getNamespaceURI()) && "li".equals(node.getLocalName())))
+                    fields.add("="+child.getNodeValue());
+            } else if(child.getNodeType()==Node.PROCESSING_INSTRUCTION_NODE && !"xpacket".equals(child.getNodeName())) {
+                fields.add("?"+child.getNodeName());
+                fields.add(child.getNodeValue());
+            }
+        }
     }
 
     private static void ensureNamespace(Element element, String prefix, String uri) {

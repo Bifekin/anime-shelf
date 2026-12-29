@@ -186,42 +186,36 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
             return;
         }
         ToolbarChoices.choose(this,batchConflicts,
-                new String[]{"批量无损合并（推荐）","批量采用图库数据","批量采用外部 XMP"},-1,index->{
-            if(index==0){
-                confirmBatchMerge(selection,targetCount);
-            }else if(index==1){
-                Ui.confirm(this,"批量采用图库数据",
-                        "将用图库数据覆盖处理 "+targetCount+" 项冲突。共享一个 XMP 且标注互不相同的项目会保留，供逐项处理。",
-                        ()->startConflictBatch(selection,MetadataWriteBatch.CONFLICT_LIBRARY));
-            }else if(index==2){
-                confirmBatchExternal(selection,targetCount);
-            }
-        });
+                new String[]{"批量无损合并（推荐）","批量采用图库数据","批量采用外部 XMP"},-1,index->
+                TaskUi.load(this,"核对冲突范围",()->ConflictSelection.preview(
+                        new MetadataWriteBatch(this),selection,index==0),frozen->{
+                    int count=frozen.entries.size();
+                    if(count==0){Ui.toast(this,"没有需要处理的冲突");reload();return;}
+                    if(index==0)confirmBatchMerge(frozen);
+                    else if(index==1)Ui.confirm(this,"批量采用图库数据",
+                            "确认用图库数据覆盖 "+count+" 项冲突对应的 XMP 标注？\n共享标注有分歧或确认后变化的项目留待核对。",
+                            ()->startConflictBatch(frozen,MetadataWriteBatch.CONFLICT_LIBRARY));
+                    else confirmBatchExternal(frozen,count);
+                }));
     }
 
-    private void confirmBatchMerge(List<Long> selection,long targetCount){
-        TaskUi.load(this,"生成合并摘要",()->MetadataWriteBatch.previewMerge(this,selection),preview->{
-            StringBuilder msg=new StringBuilder();
-            msg.append("将按无损规则合并 ").append(preview.total>0?preview.total:targetCount)
-                    .append(" 项冲突：\n• 标签取或集（并集互补不丢失）\n• 收藏逻辑或保留\n• 评分取较高值\n• 完整保留第三方 XMP 字段");
-            if(preview.externalDeleted>0){
-                msg.append("\n\n其中 ").append(preview.externalDeleted).append(" 项外部 XMP 已删，将保留图库标注并重建 XMP。");
-            }
-            if(preview.unreadable>0){
-                msg.append("\n另有 ").append(preview.unreadable).append(" 项外部 XMP 暂不可解析，会保留供单独核对。");
-            }
-            Ui.confirm(this,"批量无损合并（推荐）",msg.toString(),
-                    ()->startConflictBatch(selection,MetadataWriteBatch.CONFLICT_MERGE));
-        });
+    private void confirmBatchMerge(ConflictSelection frozen){
+        String msg="确认合并 "+frozen.entries.size()+" 项冲突？已详细预检 "+frozen.inspected+" 项。"
+                +"\n标签取并集，保留收藏和较高评分。外部 XMP 已删时保留图库标注并重建文件。"
+                +(frozen.missing>0?"\n预检发现 "+frozen.missing+" 项外部 XMP 已删。":"")
+                +(frozen.unreadable>0?"\n有 "+frozen.unreadable+" 项未能核实。":"")
+                +"\n逐项核对，版本变化或无法保留扩展字段的项目不写入。";
+        Ui.confirm(this,"批量无损合并（推荐）",msg,
+                ()->startConflictBatch(frozen,MetadataWriteBatch.CONFLICT_MERGE));
     }
 
-    private void confirmBatchExternal(List<Long> selection,long targetCount){
+    private void confirmBatchExternal(ConflictSelection selection,long targetCount){
         LinearLayout content=new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(Ui.dp(this,20),Ui.dp(this,12),Ui.dp(this,20),Ui.dp(this,4));
 
         TextView desc=new TextView(this);
-        desc.setText("将对 "+targetCount+" 项冲突采用外部 XMP 数据。\n\n为防止误洗白，默认跳过“外部 XMP 已被删除”的项（保留其图库标注）。");
+        desc.setText("将对 "+targetCount+" 项冲突采用外部 XMP 数据。\n\n默认跳过外部 XMP 已删除的项，保留图库标注。确认后发生变化的项目留待核对。");
         desc.setTextSize(14);
         desc.setTextColor(getColor(R.color.text));
         content.addView(desc);
@@ -246,8 +240,8 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
                 }).show();
     }
 
-    private void startConflictBatch(List<Long> selection,int policy){
-        TaskUi.load(this,"准备冲突处理",()->new MetadataWriteBatch(this).createConflicts(selection,policy),batch->{
+    private void startConflictBatch(ConflictSelection selection,int policy){
+        TaskUi.load(this,"准备冲突处理",()->new MetadataWriteBatch(this).startConflicts(selection,policy),batch->{
             multiSelect=false;
             selectedConflictIds.clear();
             MetadataWriteService.start(this,batch.id);
@@ -422,7 +416,9 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
                 noteColor=MetadataWriteService.busy()?SettingsUi.runningColor(this):SettingsUi.skippedColor(this);
             }else if("COMPLETED".equals(run.status)){
                 text="上次"+action+" · "+run.saved+" 张成功"+(run.failed==0?"":"，"+run.failed+" 张未完成")+" · "+Ui.operationTime(run.updated);
-                noteColor=run.failed==0?SettingsUi.doneColor(this):SettingsUi.dangerColor(this);
+                int skipped=run.processed-run.saved-run.failed;
+                if(run.conflictsOnly()&&skipped>0)text+=" · "+skipped+" 张跳过待核对";
+                noteColor=run.failed>0?SettingsUi.dangerColor(this):skipped>0?SettingsUi.skippedColor(this):SettingsUi.doneColor(this);
             }else if("INVALIDATED".equals(run.status)){
                 text="图库已还原，请重新开始保存";
                 noteColor=SettingsUi.dangerColor(this);

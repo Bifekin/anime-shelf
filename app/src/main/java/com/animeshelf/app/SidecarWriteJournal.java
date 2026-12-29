@@ -28,10 +28,16 @@ final class SidecarWriteJournal {
     }
 
     static SidecarWriteJournal prepare(File meta, StorageAccess.Ref target, byte[] prior, byte[] planned) throws Exception {
+        return prepare(meta,target,prior,planned,null);
+    }
+
+    static SidecarWriteJournal prepare(File meta, StorageAccess.Ref target, byte[] prior, byte[] planned,
+                                       String transfer) throws Exception {
         if (planned.length > MAX_BYTES) throw new IOException("XMP 数据文件过大");
         if (meta.exists()) throw new IOException("上次保存尚未恢复，请先重试保存队列");
         JSONObject j = new JSONObject().put("target", target.token()).put("identity", identity(target))
                 .put("hadOriginal", prior != null).put("expected", StorageAccess.hash(planned));
+        if (transfer != null) j.put("transfer",transfer);
         SidecarWriteJournal intent = new SidecarWriteJournal(meta, j);
         if (prior != null) {
             j.put("original", StorageAccess.hash(prior));
@@ -87,7 +93,27 @@ final class SidecarWriteJournal {
         catch (Exception invalid) { return false; }
     }
 
+    boolean transferOwned() { return record.has("transfer"); }
+
     void recover(StorageAccess access) throws Exception {
+        if (transferOwned()) throw new IOException("此共享 XMP 由文件任务保护，请先恢复文件任务");
+        recover(access,false);
+    }
+
+    // A verified write is provisional until the owning file transaction commits.
+    void settleTransfer(StorageAccess access,String transfer,String token,boolean committed) throws Exception {
+        if (!transfer.equals(record.optString("transfer")) || !token.equals(record.getString("target"))
+                || !record.getBoolean("hadOriginal")) throw unknown();
+        StorageAccess.Ref target=access.fromToken(token);
+        String key=record.optString("identity","");
+        if (key.isEmpty() || !key.equals(identity(target))) throw unknown();
+        if (committed) {
+            if (!expected().equals(StorageAccess.hash(access.read(target,MAX_BYTES)))) throw unknown();
+            finish();
+        } else recover(access,true);
+    }
+
+    private void recover(StorageAccess access, boolean rollback) throws Exception {
         StorageAccess.Ref target = access.fromToken(record.getString("target"));
         boolean hadOriginal = record.getBoolean("hadOriginal");
         if (!hadOriginal && target.file != null && Files.notExists(target.file.toPath(), LinkOption.NOFOLLOW_LINKS)) {
@@ -96,7 +122,8 @@ final class SidecarWriteJournal {
         }
         byte[] actual = access.read(target, MAX_BYTES);
         String observed = StorageAccess.hash(actual);
-        if (expected().equals(observed) || (hadOriginal && observed.equals(record.optString("original")))) {
+        boolean plannedVersion=expected().equals(observed);
+        if ((!rollback && plannedVersion) || (hadOriginal && observed.equals(record.optString("original")))) {
             finish(); // The write completed, or the original was never changed.
             return;
         }
@@ -105,7 +132,7 @@ final class SidecarWriteJournal {
         String identity = record.optString("identity", "");
         if (identity.isEmpty() || !identity.equals(identity(target)))
             throw new IOException("无法确认写入目标仍是原文件。已保留 XMP 和恢复记录");
-        if (completePacket(actual)) throw unknown();
+        if (!plannedVersion && completePacket(actual)) throw unknown();
         byte[] planned = record.has("plan") ? Base64.getDecoder().decode(record.getString("plan"))
                 : StorageAccess.bytes(new FileInputStream(payload), MAX_BYTES);
         if (!expected().equals(StorageAccess.hash(planned))) throw unknown();
@@ -114,7 +141,7 @@ final class SidecarWriteJournal {
             prior = StorageAccess.bytes(new FileInputStream(backup), MAX_BYTES);
             if (!StorageAccess.hash(prior).equals(record.optString("original"))) throw unknown();
         }
-        if (!prefix(actual, planned) && !prefix(actual, prior)) throw unknown();
+        if (!plannedVersion && !prefix(actual, planned) && !prefix(actual, prior)) throw unknown();
 
         // A provider can fail a second time during rollback. Retain both pieces of evidence until verified.
         requireOriginal(access, target, actual);

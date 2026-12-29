@@ -18,6 +18,7 @@ public final class SidecarManager {
     Runnable afterWrite=()->{};
     // Bound to one durable save run, including after service/process restart.
     long requiredSelection;
+    boolean conflictBatch;
     static final class OutsideSelection extends IllegalStateException {
         OutsideSelection(){super("共享 XMP 涉及未选图片，已跳过");}
     }
@@ -64,7 +65,10 @@ public final class SidecarManager {
                 try {
                     byte[] a = access.read(canonical, 16 * 1024 * 1024);
                     byte[] b = access.read(fullName, 16 * 1024 * 1024);
-                    if (StorageAccess.hash(a).equals(StorageAccess.hash(b))) return canonical;
+                    if (Arrays.equals(a,b)) {
+                        XmpCodec.read(a);
+                        return canonical;
+                    }
                 } catch (Exception ignored) {
                     // Fall through to explicit conflict if either file cannot be read.
                 }
@@ -154,8 +158,8 @@ public final class SidecarManager {
     }
     // A missing file can be an explicit reset. Only an opted-in deletion skip
     // omits both the import and its batch acknowledgement.
-    boolean adoptForBatch(long id,boolean skipIfDeleted,java.util.function.Consumer<SQLiteDatabase> acknowledge)throws Exception{
-        boolean present=acceptExternal(id,null,false,skipIfDeleted,acknowledge);
+    boolean adoptForBatch(long id,String compared,boolean skipIfDeleted,java.util.function.Consumer<SQLiteDatabase> acknowledge)throws Exception{
+        boolean present=acceptExternal(id,compared,true,skipIfDeleted,acknowledge);
         return present || !skipIfDeleted;
     }
     static boolean hasCoreFields(XmpCodec.Data data){
@@ -196,7 +200,7 @@ public final class SidecarManager {
         StorageAccess.Ref dir=access.directory(media);
         requireRecovered(dir,media);
         var reader=restoreReader();
-        var match=reader.find(dir,media,!verifyComparison,checkOwner);
+        var match=reader.find(dir,media,!verifyComparison||conflictBatch,checkOwner);
         StorageAccess.Ref ref=match.ref();
         byte[] raw;
         try{raw=ref==null?null:access.read(ref,16*1024*1024);}
@@ -257,6 +261,8 @@ public final class SidecarManager {
             byte[] chosenRaw=useLegacy?fullRaw:canonicalRaw;
             XmpCodec.Data chosenData=XmpCodec.read(chosenRaw);
             requireCoreFields(chosenData);
+            byte[] discarded=useLegacy?canonicalRaw:fullRaw;
+            XmpMerger.requirePreserved(XmpCodec.read(discarded),discarded,chosenRaw);
             StorageAccess.Ref written=canonical;
             if(useLegacy&&!fullHash.equals(canonicalHash)){
                 written=access.saveChecked(dir,canonicalName,canonical,fullRaw,canonicalRaw);
@@ -299,6 +305,7 @@ public final class SidecarManager {
             for(Models.Tag t:db.getTagsForMedia(id))localTags.add(t.name);
             XmpCodec.Data libData=XmpMerger.fromLibrary(localTags,media.rating,media.favorite);
 
+            checkSharedTarget(media,canonical==null&&fullRef!=null?fullName:canonicalName);
             if(canonical!=null&&fullRef!=null){
                 byte[] canonicalRaw=access.read(canonical,16*1024*1024);
                 byte[] fullRaw=access.read(fullRef,16*1024*1024);
@@ -309,19 +316,8 @@ public final class SidecarManager {
                     if(!Objects.equals(expected,comparedHash)&&!Objects.equals(dualComparisonHash(canonicalHash,fullHash),comparedHash))
                         throw new Conflict("外部 XMP 在比较后发生变化，请重新比较");
                 }
-                XmpCodec.Data canonicalData=null,fullData=null;
-                Exception firstParseError=null;
-                try{canonicalData=XmpCodec.read(canonicalRaw);}catch(Exception e){firstParseError=e;}
-                try{fullData=XmpCodec.read(fullRaw);}catch(Exception e){if(firstParseError==null)firstParseError=e;}
-                if(canonicalData==null&&fullData==null&&firstParseError!=null)throw firstParseError;
-                XmpMerger.MergedResult extMerged;
-                if(canonicalData!=null&&fullData!=null){
-                    extMerged=XmpMerger.merge(canonicalData,canonicalRaw,fullData,fullRaw);
-                }else if(canonicalData!=null){
-                    extMerged=XmpMerger.merge(canonicalData,canonicalRaw,null,null);
-                }else{
-                    extMerged=XmpMerger.merge(fullData,fullRaw,null,null);
-                }
+                XmpCodec.Data canonicalData=XmpCodec.read(canonicalRaw),fullData=XmpCodec.read(fullRaw);
+                XmpMerger.MergedResult extMerged=XmpMerger.merge(canonicalData,canonicalRaw,fullData,fullRaw);
                 XmpMerger.MergedResult combined=XmpMerger.merge(
                         libData,null,
                         XmpMerger.fromLibrary(extMerged.tags,extMerged.rating,extMerged.favorite),null);
@@ -986,7 +982,7 @@ public final class SidecarManager {
     }
 
     void refreshSharedSiblings(Models.MediaItem m,List<String> names){
-        if(m.hidden)return;
+        if(m.hidden||conflictBatch)return;
         List<Models.MediaItem> peers=db.rawMedia("SELECT * FROM media WHERE sidecar_key=? AND id<>? AND hidden=0 AND offline=0 AND deleted=0",
                 new String[]{LibrarySchema.key(m.volume,m.relativePath,m.name),Long.toString(m.id)});
         if(peers.isEmpty())return;
@@ -1155,6 +1151,7 @@ public final class SidecarManager {
                 StorageAccess.Ref ref;
                 StorageAccess.Ref redundantLegacy=null;
                 String redundantHash=null;
+                byte[] legacyPacket=null;
                 String writeName;
                 if(force){
                     String token=dir.token();
@@ -1164,7 +1161,7 @@ public final class SidecarManager {
                     StorageAccess.Ref canonical=named(files,canonicalName);
                     StorageAccess.Ref fullRef=named(files,fullName);
                     if (fullRef != null && (expected != null || canonical != null))
-                        redundantHash=StorageAccess.hash(access.read(fullRef,16*1024*1024));
+                        redundantHash=StorageAccess.hash(legacyPacket=access.read(fullRef,16*1024*1024));
                     if (expected != null && (!Objects.equals(expected.primary(),
                             canonical==null?null:StorageAccess.hash(access.read(canonical,16*1024*1024)))
                             || !Objects.equals(expected.secondary(),redundantHash)))
@@ -1194,6 +1191,10 @@ public final class SidecarManager {
                 if(expected!=null&&!Objects.equals(expected.primary()!=null?expected.primary():expected.secondary(),
                         original==null?null:StorageAccess.hash(original)))
                     throw new Conflict("外部 XMP 在比较后发生变化，请重新比较");
+                if(redundantLegacy!=null){
+                    XmpCodec.read(original);
+                    XmpMerger.requirePreserved(XmpCodec.read(legacyPacket),legacyPacket,original);
+                }
                 // The file can be verified just before process death, before the
                 // database commits SAVED. Recognize only our exact durable receipt.
                 boolean recovered=reconcileReceipt(id,ref,original);j=job(id);if(recovered&&"SAVED".equals(j.status)){
@@ -1217,6 +1218,7 @@ public final class SidecarManager {
                     if(!force&&(j.baseline==null||!j.baseline.equals(hash)))throw new Conflict("外部数据与本地版本不同，请先比较后选择");
                 }else if(j.baseline!=null&&!force)throw new Conflict("原有 XMP 已从外部删除，请确认是否重新创建");
                 byte[] data=XmpCodec.write(original,external,names,m.rating,m.favorite);
+                if(redundantLegacy!=null)XmpMerger.requirePreserved(external,original,data);
                 String hash=StorageAccess.hash(data),target=ref==null?dir.token()+"/"+canonicalName:ref.token();
                 db.getWritableDatabase().execSQL("INSERT OR REPLACE INTO sidecar_receipts(media_id,revision,expected_hash,target) VALUES(?,?,?,?)",new Object[]{id,j.revision,hash,target});
                 StorageAccess.Ref written=access.saveChecked(dir,writeName,ref,data,original);

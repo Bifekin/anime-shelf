@@ -22,9 +22,7 @@ final class MetadataWriteBatch {
         boolean shuffled(){return policy==SHUFFLE_SAVE;}
         boolean active(){return "READY".equals(status)||"RUNNING".equals(status)||"PAUSED".equals(status);}
     }
-    static final class MergePreview {
-        int total,mergeable,externalDeleted,tagsAdded,ratingUpgrades,favoritePreserved,unreadable;
-    }
+
     interface Progress {boolean stopped();void update(Run run);}
     final Context context;final AppDatabase db;final SQLiteDatabase sql;
     long directoryListings;Runnable afterItem=()->{};SidecarManager writer;
@@ -49,9 +47,16 @@ final class MetadataWriteBatch {
         return create(new ArrayList<>(new LinkedHashSet<>(selection)),RESTORE_DISK);
     }
     Run createConflicts(boolean external){return createConflicts(null,external?CONFLICT_EXTERNAL:CONFLICT_LIBRARY);}
-    Run createConflicts(List<Long> selection,int policy){return create(selection,policy);}
-    private Run create(List<Long> selection,int policy){
-        boolean conflictsOnly=policy==CONFLICT_LIBRARY||policy==CONFLICT_EXTERNAL||policy==CONFLICT_MERGE||policy==CONFLICT_EXTERNAL_SKIP_DELETED;
+    Run createConflicts(List<Long> selection,int policy){
+        return startConflicts(ConflictSelection.preview(this,selection,policy==CONFLICT_MERGE),policy);
+    }
+    Run startConflicts(ConflictSelection frozen,int policy){
+        if(policy<CONFLICT_LIBRARY||policy>CONFLICT_EXTERNAL_SKIP_DELETED)throw new IllegalArgumentException();
+        return create(null,policy,Objects.requireNonNull(frozen));
+    }
+    private Run create(List<Long> selection,int policy){return create(selection,policy,null);}
+    private Run create(List<Long> selection,int policy,ConflictSelection frozen){
+        boolean conflictsOnly=frozen!=null;
         synchronized(SidecarManager.LOCK){sql.beginTransaction();try{
             Run previous=latest();if(previous!=null&&previous.active()){
                 if(previous.restoring())throw new IllegalStateException("请在元数据任务中继续还原或结束当前还原批次");
@@ -63,11 +68,14 @@ final class MetadataWriteBatch {
             android.content.ContentValues values=new android.content.ContentValues();values.put("status","READY");values.put("force_write",policy);values.put("epoch",FileJobs.epoch(context));values.put("updated_at",System.currentTimeMillis());
             long id=sql.insertOrThrow("metadata_save_runs",null,values);
             String base="INSERT OR IGNORE INTO metadata_save_items(run_id,media_id,volume,folder,saved_before) SELECT ?,m.id,COALESCE(m.volume,''),COALESCE(m.folder_key,''),COALESCE(j.saved_at,0) FROM media m ";
-            if(policy==RESTORE_DISK)RestoreSelection.capture(sql,id,selection);
+            if(frozen!=null){
+                if(frozen.epoch!=FileJobs.epoch(context))throw new IllegalStateException("图库已还原，请重新确认冲突");
+                frozen.persist(sql,id);
+            }else if(policy==RESTORE_DISK)RestoreSelection.capture(sql,id,selection);
             else if(selection==null)sql.execSQL(base+"JOIN sidecar_jobs j ON j.media_id=m.id WHERE m.deleted=0"
                     +com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")
-                    +com.animeshelf.app.hidden.HiddenSql.notPending("m")+" AND j.status"+(conflictsOnly?"='CONFLICT'":"<>'SAVED'"),new Object[]{id});
-            else for(int start=0;start<selection.size();start+=PAGE){List<Long> part=selection.subList(start,Math.min(start+PAGE,selection.size()));List<String> marks=new ArrayList<>();List<Object> args=new ArrayList<>();args.add(id);for(long media:part){marks.add("?");args.add(media);}sql.execSQL(base+(conflictsOnly?"JOIN":"LEFT JOIN")+" sidecar_jobs j ON j.media_id=m.id WHERE m.deleted=0 "+(conflictsOnly?"AND j.status='CONFLICT' ":"")+"AND m.id IN("+String.join(",",marks)+")",args.toArray());}
+                    +com.animeshelf.app.hidden.HiddenSql.notPending("m")+" AND j.status<>'SAVED'",new Object[]{id});
+            else for(int start=0;start<selection.size();start+=PAGE){List<Long> part=selection.subList(start,Math.min(start+PAGE,selection.size()));List<String> marks=new ArrayList<>();List<Object> args=new ArrayList<>();args.add(id);for(long media:part){marks.add("?");args.add(media);}sql.execSQL(base+"LEFT JOIN sidecar_jobs j ON j.media_id=m.id WHERE m.deleted=0 AND m.id IN("+String.join(",",marks)+")",args.toArray());}
             sql.execSQL("UPDATE metadata_save_runs SET total=(SELECT COUNT(*) FROM metadata_save_items WHERE run_id=?) WHERE id=?",new Object[]{id,id});
             Run run=get(id);
             if(conflictsOnly&&run.total==0)throw new IllegalStateException("没有需要批量处理的元数据冲突");
@@ -76,62 +84,7 @@ final class MetadataWriteBatch {
             sql.setTransactionSuccessful();return run;
         }finally{sql.endTransaction();}}
     }
-    static MergePreview previewMerge(Context context,List<Long> selection){
-        MergePreview preview=new MergePreview();
-        AppDatabase db=AppDatabase.get(context);
-        SidecarManager manager=new SidecarManager(context,db,true);
-        List<Long> ids=new ArrayList<>();
-        if(selection!=null&&!selection.isEmpty()){
-            ids.addAll(selection);
-        }else{
-            ids.addAll(MetadataSave.conflictIds(context));
-        }
-        preview.total=ids.size();
-        int limit=Math.min(ids.size(),300);
-        for(int i=0;i<limit;i++){
-            long id=ids.get(i);
-            Models.MediaItem m=db.getMedia(id);
-            if(m==null||m.offline){preview.unreadable++;continue;}
-            List<String> localTags=new ArrayList<>();
-            for(Models.Tag t:db.getTagsForMedia(id))localTags.add(t.name);
-            XmpCodec.Data libData=XmpMerger.fromLibrary(localTags,m.rating,m.favorite);
-            try{
-                StorageAccess.Ref dir=manager.access.directory(m);
-                Map<String,StorageAccess.Ref> files=new SidecarManager.IndexedSidecars(manager.access.list(dir));
-                StorageAccess.Ref canonical=SidecarManager.named(files,SidecarManager.canonicalName(m));
-                StorageAccess.Ref full=SidecarManager.named(files,SidecarManager.legacyName(m));
-                if(canonical==null&&full==null){
-                    preview.externalDeleted++;
-                    preview.mergeable++;
-                    continue;
-                }
-                XmpCodec.Data extData;
-                if(canonical!=null&&full!=null){
-                    byte[] cRaw=manager.access.read(canonical,16*1024*1024);
-                    byte[] fRaw=manager.access.read(full,16*1024*1024);
-                    XmpCodec.Data cData=null,fData=null;
-                    Exception err=null;
-                    try{cData=XmpCodec.read(cRaw);}catch(Exception e){err=e;}
-                    try{fData=XmpCodec.read(fRaw);}catch(Exception e){if(err==null)err=e;}
-                    if(cData==null&&fData==null&&err!=null)throw err;
-                    XmpMerger.MergedResult extUnion=XmpMerger.merge(cData,cRaw,fData,fRaw);
-                    extData=XmpMerger.fromLibrary(extUnion.tags,extUnion.rating,extUnion.favorite);
-                }else{
-                    StorageAccess.Ref ref=canonical!=null?canonical:full;
-                    byte[] raw=manager.access.read(ref,16*1024*1024);
-                    extData=XmpCodec.read(raw);
-                }
-                XmpMerger.DiffSummary diff=XmpMerger.diff(libData,extData);
-                preview.mergeable++;
-                preview.tagsAdded+=diff.onlyInExternalTags.size()+diff.onlyInLibraryTags.size();
-                if(diff.ratingDiff)preview.ratingUpgrades++;
-                if(diff.favoriteDiff)preview.favoritePreserved++;
-            }catch(Exception unreadable){
-                preview.unreadable++;
-            }
-        }
-        return preview;
-    }
+
     void finish(long id,String status,String error){sql.execSQL("UPDATE metadata_save_runs SET status=?,error=?,updated_at=? WHERE id=?",new Object[]{status,error,System.currentTimeMillis(),id});}
     void cancel(long id){
         synchronized(SidecarManager.LOCK){
@@ -172,7 +125,13 @@ final class MetadataWriteBatch {
             }
         }
         writer=writer==null?new SidecarManager(context,db,true):writer;
-        writer.requiredSelection=initial.shuffled()?id:0;
+        writer.requiredSelection=initial.shuffled()||initial.conflictsOnly()?id:0;
+        writer.conflictBatch=initial.conflictsOnly();
+        ConflictSelection.Reader guards=null;
+        if(initial.conflictsOnly()){
+            ConflictSelection.install(sql);
+            guards=new ConflictSelection.Reader(this);
+        }
         finish(id,"RUNNING",null);long[] lastUpdate={0};
         try{
             while(true){
@@ -192,24 +151,22 @@ final class MetadataWriteBatch {
                         // If process death followed the file/database commit but preceded
                         // queue bookkeeping, acknowledge the SAVED job without touching disk.
                         boolean already=false;
-                        String jobStatus=null;
-                        try(Cursor q=sql.rawQuery("SELECT j.status,j.saved_at,i.saved_before FROM sidecar_jobs j "
+                        if(!current.conflictsOnly())try(Cursor q=sql.rawQuery("SELECT j.status,j.saved_at,i.saved_before FROM sidecar_jobs j "
                                 +"JOIN metadata_save_items i ON i.media_id=j.media_id WHERE i.run_id=? AND j.media_id=?",
                                 new String[]{""+id,""+media})){
-                            if(q.moveToFirst()){jobStatus=q.getString(0);already="SAVED".equals(jobStatus)&&q.getLong(1)>q.getLong(2);}
+                            if(q.moveToFirst())already="SAVED".equals(q.getString(0))&&q.getLong(1)>q.getLong(2);
                         }
                         boolean success=already;
                         boolean skippedDeleted=false,recorded=false;
                         String error=null;
-                        if(!already){
+                        if(!success){
                             try{
-                                if(current.conflictsOnly()&&!"CONFLICT".equals(jobStatus))
-                                    throw new IllegalStateException("冲突状态已变化，已保留当前数据");
+                                var proof=guards==null?null:guards.requireCurrent(id,media);
                                 if(current.policy==CONFLICT_MERGE){
-                                    writer.mergeConflict(media);
+                                    writer.mergeConflict(media,proof.compared(),true);
                                     success=true;
                                 }else if(current.external()){
-                                    recorded=writer.adoptForBatch(media,current.policy==CONFLICT_EXTERNAL_SKIP_DELETED,
+                                    recorded=writer.adoptForBatch(media,proof.compared(),current.policy==CONFLICT_EXTERNAL_SKIP_DELETED,
                                             transaction->recordItem(transaction,id,media,true,false,null));
                                     success=recorded;
                                     if(!recorded){
@@ -218,9 +175,10 @@ final class MetadataWriteBatch {
                                     }
                                 }else{
                                     if(current.policy==CONFLICT_LIBRARY)writer.checkBatchLibraryChoice(media);
-                                    success=writer.exportById(media,current.force);
+                                    success=proof==null?writer.exportById(media,current.force)
+                                            :writer.exportCompared(media,proof.primary(),proof.legacy());
                                 }
-                            }catch(SidecarManager.OutsideSelection skipped){
+                            }catch(SidecarManager.OutsideSelection | ConflictSelection.Changed skipped){
                                 skippedDeleted=true;
                                 error=skipped.getMessage();
                             }catch(Exception failed){

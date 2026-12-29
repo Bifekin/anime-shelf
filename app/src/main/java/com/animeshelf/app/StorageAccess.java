@@ -261,6 +261,19 @@ public final class StorageAccess {
             }
             for(String key:keys){
                 String id=hash(key.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                File meta=new File(dir,id+".json");
+                if(meta.exists()){
+                    try{
+                        if(SidecarWriteJournal.open(meta).transferOwned())
+                            throw new IOException("请先恢复共享 XMP 对应的文件任务");
+                    }catch(org.json.JSONException oldJournal){
+                        // Legacy garbage at a confirmed purge target cannot re-create its XMP.
+                        // A damaged live transfer must still keep its only backup.
+                        if(android.database.DatabaseUtils.longForQuery(AppDatabase.get(context).getReadableDatabase(),
+                                "SELECT EXISTS(SELECT 1 FROM file_journal WHERE status IN ('STAGING','COMMITTED'))",null)!=0)
+                            throw new IOException("共享 XMP 恢复记录不完整，请先核对文件任务",oldJournal);
+                    }
+                }
                 for(String suffix:new String[]{".json",".bak",".payload"}){
                     File file=new File(dir,id+suffix);
                     if(file.exists()&&!file.delete())throw new IOException("无法移除这张图片的元数据恢复记录，请重试");
@@ -269,6 +282,29 @@ public final class StorageAccess {
         }
     }
     private static final Object JOURNAL_LOCK = new Object();
+
+    // The file journal persists this nonce and the target before the sidecar can be changed.
+    void saveForTransfer(Ref dir,String name,Ref existing,byte[] data,byte[] prior,String nonce,
+                         long job,FileOperations.Checkpoint checkpoint)throws Exception {
+        synchronized(JOURNAL_LOCK) {
+            File meta=new File(journalDir(),pendingJournalName(dir,name));
+            SidecarWriteJournal intent=SidecarWriteJournal.prepare(meta,existing,prior,data,nonce);
+            checkpoint.reached("BEFORE_SHARED_WRITE",job);
+            intent.requireOriginal(this,existing,prior);
+            write(existing,data);
+            if(!hash(read(existing,16*1024*1024)).equals(intent.expected()))throw new IOException("共享 XMP 写入校验失败");
+        }
+    }
+
+    void settleTransfer(org.json.JSONObject payload,boolean committed)throws Exception {
+        if(!payload.has("sharedWrite"))return;
+        synchronized(JOURNAL_LOCK) {
+            var dir=fromToken(payload.getString("sharedDirectory"));
+            File meta=new File(journalDir(),pendingJournalName(dir,payload.getString("sharedName")));
+            if(meta.exists())SidecarWriteJournal.open(meta).settleTransfer(this,
+                    payload.getString("sharedWrite"),payload.getString("sharedDestXmp"),committed);
+        }
+    }
 
     public Ref save(Ref dir,String name,Ref existing,byte[] data)throws Exception{
         synchronized (JOURNAL_LOCK) {

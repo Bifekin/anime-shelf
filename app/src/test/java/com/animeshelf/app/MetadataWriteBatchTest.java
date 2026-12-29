@@ -59,6 +59,67 @@ public class MetadataWriteBatchTest {
         run.status="PAUSED";
         assertEquals("元数据保存已暂停",MetadataWriteService.outcome(run));
     }
+    @Test @Config(sdk=34) public void everyPolicyFreezesPreviewBeyondDetailLimitAndRejectsEmptySelections()throws Exception{
+        var batch=new MetadataWriteBatch(f.context);
+        var ids=images(302);
+        sql.execSQL("INSERT OR REPLACE INTO sidecar_jobs(media_id,status) SELECT id,'CONFLICT' FROM media");
+        for(int size:new int[]{0,1,299,300,301}){
+            var chosen=ids.subList(0,size);
+            for(int policy=2;policy<=5;policy++){
+                int mode=policy;
+                var frozen=ConflictSelection.preview(batch,chosen,mode==MetadataWriteBatch.CONFLICT_MERGE);
+                assertEquals(size,frozen.entries.size());
+                assertEquals(mode==4?Math.min(size,300):0,frozen.inspected);
+                if(size==0){
+                    assertThrows(IllegalStateException.class,()->batch.startConflicts(frozen,mode));
+                    continue;
+                }
+                var run=batch.startConflicts(frozen,mode);
+                assertEquals(size,run.total);
+                assertEquals(size,f.scalar("SELECT COUNT(*) FROM metadata_conflict_guards WHERE proof IS NOT NULL"));
+                assertEquals(0,f.scalar("SELECT COUNT(*) FROM metadata_save_items WHERE media_id="+ids.get(size)));
+                batch.cancel(run.id);
+            }
+        }
+    }
+
+    @Test public void confirmationCannotShiftToNewConflictsOrChangedFilesOnResume()throws Exception{
+        var batch=new MetadataWriteBatch(f.context);
+        var ids=images(7);
+        byte[] original=XmpCodec.write(null,List.of("first"),4,true);
+        byte[] changed=XmpCodec.write(null,List.of("other"),4,true);
+        for(int mode=2;mode<=5;mode++){
+            for(long id:ids){
+                f.db.setRating(id,1);
+                Files.write(xmp(id).toPath(),original);
+                Files.deleteIfExists(new File(f.directory,f.db.getMedia(id).name+".xmp").toPath());
+            }
+            sql.execSQL("UPDATE media SET excluded=0");
+            sql.execSQL("UPDATE sidecar_jobs SET status=CASE WHEN media_id=? THEN 'SAVED' ELSE 'CONFLICT' END",new Object[]{ids.get(6)});
+            var frozen=ConflictSelection.preview(batch,null,mode==4);
+            assertEquals(6,frozen.entries.size());
+            sql.execSQL("UPDATE sidecar_jobs SET status=CASE WHEN media_id=? THEN 'SAVED' ELSE 'CONFLICT' END",new Object[]{ids.get(0)});
+            var run=batch.startConflicts(frozen,mode);
+            assertEquals(6,run.total);
+            assertEquals(0,f.scalar("SELECT COUNT(*) FROM metadata_save_items WHERE media_id="+ids.get(6)));
+            f.db.addTagToMedia(ids.get(1),"new"+mode,"MANUAL",1);
+            sql.execSQL("UPDATE sidecar_jobs SET status='CONFLICT' WHERE media_id=?",new Object[]{ids.get(1)});
+            Files.write(xmp(ids.get(2)).toPath(),changed);
+            Files.write(new File(f.directory,f.db.getMedia(ids.get(3)).name+".xmp").toPath(),original);
+            sql.execSQL("UPDATE media SET excluded=1 WHERE id=?",new Object[]{ids.get(4)});
+            run=new MetadataWriteBatch(f.context).run(run.id,null);
+            assertEquals(6,run.processed);
+            assertEquals(1,run.saved);
+            assertEquals(0,run.failed);
+            assertEquals(5,f.scalar("SELECT COUNT(*) FROM metadata_save_items WHERE status='SKIPPED'"));
+            assertTrue(MetadataWriteService.outcome(run).contains("跳过待核对 5"));
+            for(int n:new int[]{0,1,2,3,4,6}){
+                assertEquals(1,f.db.getMedia(ids.get(n)).rating);
+                assertArrayEquals(n==2?changed:original,Files.readAllBytes(xmp(ids.get(n)).toPath()));
+            }
+        }
+    }
+
     @Test public void externalConflictBatchCoversEveryPageAndLeavesOrdinaryPendingItems()throws Exception{
         List<Long> ids=images(MetadataWriteBatch.PAGE+2);
         long pending=ids.remove(ids.size()-1);

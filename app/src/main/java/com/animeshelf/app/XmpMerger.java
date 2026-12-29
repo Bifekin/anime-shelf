@@ -7,15 +7,14 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Pure, lossless XMP metadata merger shared by file transfer operations and
+ * XMP metadata merger shared by file transfer operations and
  * metadata conflict resolution.
  *
  * Rules:
  * - Tags: union (OR), trimmed, deduplicated, preserving stable insertion order.
  * - Favorite: logical OR (favoriteA || favoriteB).
  * - Rating: max(ratingA, ratingB), clamped to [0, 5].
- * - Unknown / third-party XMP namespaces: preserved by choosing the richer
- *   existing raw XMP payload as template for XmpCodec.write(...).
+ * - Extension fields: two independent templates must agree before one is discarded.
  */
 final class XmpMerger {
     private XmpMerger() {}
@@ -37,7 +36,11 @@ final class XmpMerger {
         }
 
         byte[] toBytes() throws Exception {
-            return XmpCodec.write(templateBytes, templateParsed, tags, rating, favorite);
+            byte[] output=XmpCodec.write(templateBytes, templateParsed, tags, rating, favorite);
+            if(templateBytes!=null && templateParsed.hasUnknownFields)
+                requirePreserved(templateParsed,templateBytes,output);
+            if(!matchesData(XmpCodec.read(output)))throw new SidecarManager.Conflict("合并结果核验失败，保留原件");
+            return output;
         }
 
         boolean matchesData(XmpCodec.Data other) {
@@ -93,6 +96,11 @@ final class XmpMerger {
         return merge(a, null, b, null);
     }
 
+    static void requirePreserved(XmpCodec.Data prior,byte[] original,byte[] kept)throws Exception{
+        if(prior.hasUnknownFields && !XmpCodec.preservesExtensions(original,kept))
+            throw new SidecarManager.Conflict("两份 XMP 的扩展字段有差异，已保留原件，请先单独核对");
+    }
+
     static MergedResult merge(XmpCodec.Data a, byte[] rawA, XmpCodec.Data b, byte[] rawB) {
         LinkedHashSet<String> mergedTags = new LinkedHashSet<>();
         if (a != null) mergedTags.addAll(cleanTags(a.tags));
@@ -111,6 +119,11 @@ final class XmpMerger {
         if (rawA != null && rawB != null) {
             boolean unknownA = a != null && a.hasUnknownFields;
             boolean unknownB = b != null && b.hasUnknownFields;
+            if (a == null || b == null) throw new IllegalArgumentException("双份 XMP 无法解析，已保留原件");
+            if (unknownA && unknownB && !java.util.Arrays.equals(rawA,rawB)) {
+                try { requirePreserved(a,rawA,rawB); }
+                catch(Exception conflict){ throw new IllegalArgumentException("两份 XMP 的扩展字段无法安全合并，已保留原件",conflict); }
+            }
             if (unknownA && !unknownB) {
                 templateBytes = rawA;
                 templateParsed = a;

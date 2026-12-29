@@ -163,14 +163,8 @@ final class MetadataConflict {
                 String cHash = StorageAccess.hash(canonicalRaw);
                 String fHash = StorageAccess.hash(fullRaw);
                 if (!cHash.equals(fHash)) {
-                    XmpCodec.Data cData = null;
-                    XmpCodec.Data fData = null;
-                    Exception parseErr = null;
-                    try { cData = XmpCodec.read(canonicalRaw); } catch (Exception e) { parseErr = e; }
-                    try { fData = XmpCodec.read(fullRaw); } catch (Exception e) { if (parseErr == null) parseErr = e; }
-                    if (cData == null && fData == null && parseErr != null) {
-                        throw parseErr;
-                    }
+                    XmpCodec.Data cData = XmpCodec.read(canonicalRaw);
+                    XmpCodec.Data fData = XmpCodec.read(fullRaw);
                     XmpMerger.MergedResult extUnion = XmpMerger.merge(cData, canonicalRaw, fData, fullRaw);
                     XmpCodec.Data extPreview = XmpMerger.fromLibrary(extUnion.tags, extUnion.rating, extUnion.favorite);
                     XmpMerger.DiffSummary diff = XmpMerger.diff(libData, extPreview);
@@ -469,7 +463,7 @@ final class MetadataConflict {
             if (info.dualNamingConflict) {
                 TextView callout = new TextView(activity);
                 callout.setTag("diff_dual_naming");
-                callout.setText("检测到同名 .xmp 与旧格式 .ext.xmp 同时存在且内容不同\n点「合并保留（推荐）」可将图库与两份 XMP 无损合并到 .xmp 并清理旧命名；点「用图库」将以图库覆盖 .xmp 并清理旧命名；点「用外部」可单独指定保留哪一份。");
+                callout.setText("发现同名 .xmp 和旧命名 .ext.xmp。合并时标签取并集、评分取较高值、收藏取并集。选择图库或外部会替换标注。只有扩展字段能完整保留时才清理旧命名。");
                 callout.setTextSize(13);
                 callout.setTextColor(isDark() ? 0xFFFDE68A : 0xFF92400E);
                 callout.setPadding(Ui.dp(activity, 10), Ui.dp(activity, 8), Ui.dp(activity, 10), Ui.dp(activity, 8));

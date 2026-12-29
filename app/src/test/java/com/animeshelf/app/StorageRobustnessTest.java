@@ -155,6 +155,46 @@ public class StorageRobustnessTest {
         }
     }
 
+    private static byte[] attributed(String name,String value) {
+        return ("<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='"+XmpCodec.RDF+"'>"
+                +"<rdf:Description xmlns:xmp='"+XmpCodec.XMP+"' xmp:Rating='2' xmlns:art='urn:art' art:"+name+"='"+value+"'/>"
+                +"</rdf:RDF></x:xmpmeta>").getBytes(StandardCharsets.UTF_8);
+    }
+
+    @Test public void dualNamesNeverDiscardDamagedOrUnrelatedThirdPartyFields() throws Exception {
+        var manager=new SidecarManager(context,db);
+        var media=insertMedia(root,"dual/","risk.jpg",new byte[]{1});
+        var primary=new File(root,"risk.xmp").toPath();
+        var legacy=new File(root,"risk.jpg.xmp").toPath();
+        byte[] author=attributed("author","A"), source=attributed("origin","site"),
+               changed=attributed("author","B"), broken={8,2};
+        for(byte[][] pair:new byte[][][]{{author,source},{author,changed},{broken,author},{author,broken},{broken,broken}}){
+            Files.write(primary,pair[0]);
+            Files.write(legacy,pair[1]);
+            assertThrows(Exception.class,()->manager.mergeConflict(media.id));
+            assertFalse(manager.exportById(media.id,true));
+            for(boolean pick:new boolean[]{true,false})
+                assertThrows(Exception.class,()->manager.acceptDualExternal(media.id,pick,StorageAccess.hash(pair[0]),StorageAccess.hash(pair[1])));
+            assertArrayEquals(pair[0],Files.readAllBytes(primary));
+            assertArrayEquals(pair[1],Files.readAllBytes(legacy));
+        }
+        Files.write(primary,author);
+        Files.write(legacy,author);
+        assertTrue(manager.mergeConflict(media.id));
+        assertFalse(Files.exists(legacy));
+        assertTrue(new String(Files.readAllBytes(primary),StandardCharsets.UTF_8).contains("art:author=\"A\""));
+    }
+
+    @Test public void complexPacketsKeepAttributionOnConsecutiveWrites() throws Exception {
+        byte[] original=attributed("author","Artist");
+        for(int i=0;i<100;i++){
+            byte[] next=XmpCodec.write(original,List.of("tag"+i),4,true);
+            assertTrue(new String(next,StandardCharsets.UTF_8).contains("Artist"));
+            assertTrue(XmpCodec.read(next).tags.contains("tag"+i));
+        }
+        assertThrows(Exception.class,()->XmpCodec.write(new byte[]{12},List.of("tag"),4,false));
+    }
+
     // F2: Dual-naming XMP coexistence (a.xmp + a.jpg.xmp with different contents) must be inspectable
     // and cleanly resolvable via 3-way merge, force library overwrite, or explicit dual external choice.
     @Test

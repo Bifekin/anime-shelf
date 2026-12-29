@@ -579,6 +579,126 @@ public class FileConflictUxTest {
         assertFalse(new File(targetDir, "keepname (2).jpg").exists());
     }
 
+    private static final class PowerLoss extends Error {}
+
+    @Test public void sharedTargetGuardsDraftsWithAndWithoutSourceSidecar() throws Exception {
+        for (boolean move : new boolean[]{true,false}) for (boolean hasXmp : new boolean[]{false,true}) {
+            String stem="draft"+move+hasXmp;
+            var source=insertMedia(sourceDir,"src/",stem+".png",BYTES_A);
+            var peer=insertMedia(targetDir,"dst/",stem+".jpg",BYTES_B);
+            var sidecars=new SidecarManager(context,db);
+            db.addTagToMedia(source.id,"incoming","MANUAL",1);
+            if(hasXmp)assertTrue(sidecars.exportById(source.id));
+            db.setRating(peer.id,3);
+            assertTrue(sidecars.exportById(peer.id));
+            var target=new File(targetDir,stem+".xmp").toPath();
+            byte[] before=Files.readAllBytes(target);
+            db.setRating(peer.id,5);
+            db.setFavorite(peer.id,true);
+            db.addTagToMedia(peer.id,"角色A","MANUAL",1);
+            int revision=sidecars.job(peer.id).revision;
+            assertThrows(FileOperations.TargetConflict.class,()->new FileOperations(context).transfer(
+                    db.getMedia(source.id),new StorageAccess.Ref(null,targetDir),source.name,move,false,null));
+            assertArrayEquals(before,Files.readAllBytes(target));
+            assertEquals("PENDING",sidecars.job(peer.id).status);
+            assertEquals(revision,sidecars.job(peer.id).revision);
+            assertEquals(5,db.getMedia(peer.id).rating);
+            assertTrue(db.getMedia(peer.id).favorite);
+            assertEquals("角色A",db.getTagsForMedia(peer.id).get(0).name);
+            assertTrue(new File(source.path).isFile());
+            assertFalse(new File(targetDir,source.name).exists());
+        }
+    }
+
+    @Test public void sharedTargetChangedAtCommitRetainsTheNewDraft() throws Exception {
+        var source=insertMedia(sourceDir,"src/","changed.png",BYTES_A);
+        var peer=insertMedia(targetDir,"dst/","changed.jpg",BYTES_B);
+        db.setRating(source.id,2);
+        db.setRating(peer.id,1);
+        assertTrue(new SidecarManager(context,db).exportById(peer.id));
+        var target=new File(targetDir,"changed.xmp").toPath();
+        byte[] before=Files.readAllBytes(target);
+        var files=new FileOperations(context);
+        files.checkpoint=(point,job)->{if("PAIR_VERIFIED".equals(point))db.setRating(peer.id,5);};
+        assertThrows(FileOperations.TargetConflict.class,()->files.transfer(
+                db.getMedia(source.id),new StorageAccess.Ref(null,targetDir),source.name,true,false,null));
+        assertArrayEquals(before,Files.readAllBytes(target));
+        assertEquals(5,db.getMedia(peer.id).rating);
+        assertEquals("PENDING",new SidecarManager(context,db).job(peer.id).status);
+        assertTrue(new File(source.path).exists());
+    }
+
+    @Test public void malformedOrphanCannotBeTreatedAsEmptyAndNumberingStillWorks() throws Exception {
+        for(boolean move:new boolean[]{true,false})for(boolean annotated:new boolean[]{true,false})
+        for(boolean sibling:new boolean[]{true,false}){
+            String stem="orphan"+move+annotated+sibling;
+            var source=insertMedia(sourceDir,"src/",stem+".png",BYTES_A);
+            if(sibling)insertMedia(targetDir,"dst/",stem+".jpg",BYTES_B);
+            if(annotated)db.setRating(source.id,4);
+            var target=new File(targetDir,stem+".xmp").toPath();
+            Files.write(target,BYTES_B);
+            var files=new FileOperations(context);
+            var dir=new StorageAccess.Ref(null,targetDir);
+            assertThrows(FileOperations.TargetConflict.class,()->files.transfer(db.getMedia(source.id),dir,source.name,move,false,null));
+            assertArrayEquals(BYTES_B,Files.readAllBytes(target));
+            assertTrue(new File(source.path).exists());
+            var retried=files.transfer(db.getMedia(source.id),dir,stem+" (1).png",move,false,null);
+            assertEquals(annotated?4:0,db.getMedia(retried.id).rating);
+            assertArrayEquals(BYTES_B,Files.readAllBytes(target));
+        }
+    }
+
+    @Test public void sharedTransferRetainsJournalAcrossDeathUntilGalleryCommit() throws Exception {
+        for(String boundary:List.of("BEFORE_SHARED_WRITE","XMP_CREATED","COMMITTED"))
+        for(boolean move:new boolean[]{true,false}){
+            String stem=boundary+move;
+            var source=insertMedia(sourceDir,"src/",stem+".png",BYTES_A);
+            var peer=insertMedia(targetDir,"dst/",stem+".jpg",BYTES_B);
+            db.setRating(source.id,4);
+            db.setRating(peer.id,2);
+            assertTrue(new SidecarManager(context,db).exportById(peer.id));
+            var target=new File(targetDir,stem+".xmp").toPath();
+            byte[] before=Files.readAllBytes(target);
+            var files=new FileOperations(context);
+            files.checkpoint=(point,job)->{if(boundary.equals(point))throw new PowerLoss();};
+            var dir=new StorageAccess.Ref(null,targetDir);
+            assertThrows(PowerLoss.class,()->files.transfer(db.getMedia(source.id),dir,source.name,move,false,null));
+            assertTrue(new StorageAccess(context).hasPendingWrite(dir,stem+".xmp"));
+            new StorageAccess(context).recover();
+            for(int round=0;round<2;round++){
+                new FileOperations(context).recover(null);
+                boolean commit="COMMITTED".equals(boundary);
+                if(!commit)assertArrayEquals(before,Files.readAllBytes(target));
+                assertEquals(commit?4:2,XmpCodec.read(Files.readAllBytes(target)).rating.intValue());
+                assertEquals(commit?4:2,db.getMedia(peer.id).rating);
+                assertEquals(commit,new File(targetDir,source.name).exists());
+                assertEquals(!commit||!move,new File(source.path).exists());
+                assertFalse(new StorageAccess(context).hasPendingWrite(dir,stem+".xmp"));
+            }
+        }
+    }
+
+    @Test public void interruptedSharedTransferKeepsUnfamiliarExternalFileAndEvidence() throws Exception {
+        var source=insertMedia(sourceDir,"src/","keep.png",BYTES_A);
+        var peer=insertMedia(targetDir,"dst/","keep.jpg",BYTES_B);
+        db.setRating(source.id,4);
+        db.setRating(peer.id,2);
+        assertTrue(new SidecarManager(context,db).exportById(peer.id));
+        var dir=new StorageAccess.Ref(null,targetDir);
+        var files=new FileOperations(context);
+        files.checkpoint=(point,job)->{if("PAIR_VERIFIED".equals(point))throw new PowerLoss();};
+        assertThrows(PowerLoss.class,()->files.transfer(db.getMedia(source.id),dir,source.name,true,false,null));
+        var target=new File(targetDir,"keep.xmp").toPath();
+        byte[] external=XmpCodec.write(null,List.of("third party"),1,true);
+        Files.write(target,external);
+        for(int i=0;i<2;i++){
+            assertThrows(java.io.IOException.class,()->new FileOperations(context).recover(null));
+            assertArrayEquals(external,Files.readAllBytes(target));
+            assertTrue(new StorageAccess(context).hasPendingWrite(dir,"keep.xmp"));
+            assertEquals(2,db.getMedia(peer.id).rating);
+        }
+    }
+
     @Test
     public void sharedXmpMerge_rollbackRestoresOriginalXmp() throws Exception {
         Models.MediaItem incomingPng = insertMedia(sourceDir, "src/", "shared.png", BYTES_A);

@@ -100,15 +100,27 @@ final class TransferDirectories {
 
         boolean occupiedStem(String stem) { return stems.containsKey(stem); }
 
+        Set<String> sharedNames(String imageName) {
+            Set<String> result = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+            for (String name : stems.getOrDefault(SidecarManager.baseName(imageName), Collections.emptySet())) {
+                if (!name.equals(imageName) && sharesSidecar(name)) result.add(name);
+            }
+            return result;
+        }
+
+        private boolean sharesSidecar(String name) {
+            String extension = NaturalNames.extension(name);
+            String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);
+            if (!VaultSources.isImage(name, mime) && (mime == null || !mime.startsWith("video/"))) return false;
+            for (StorageAccess.Ref ref : names.get(name).values()) {
+                if (ref.file == null || ref.file.isFile()) return true;
+            }
+            return false;
+        }
+
         boolean sharesCanonicalXmp(String imageName) {
             for (String name : stems.getOrDefault(SidecarManager.baseName(imageName), Collections.emptySet())) {
-                if (name.equals(imageName)) continue;
-                String extension = NaturalNames.extension(name);
-                String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);
-                if (!VaultSources.isImage(name, mime) && (mime == null || !mime.startsWith("video/"))) continue;
-                for (StorageAccess.Ref ref : names.get(name).values()) {
-                    if (ref.file == null || ref.file.isFile()) return true;
-                }
+                if (!name.equals(imageName) && sharesSidecar(name)) return true;
             }
             return false;
         }

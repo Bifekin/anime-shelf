@@ -83,7 +83,8 @@ public final class MetadataWriteService extends Service {
             return "已保存 "+run.saved+" 张，共享 XMP 涉及未选图片，跳过 "+(failed-run.failed)+" 张，失败 "+run.failed+" 张";
         if(run.conflictsOnly()){
             if(failed==0)return "冲突处理完成";
-            return "处理 "+run.saved+"/"+run.total+" 张，失败 "+failed+" 张";
+            int skipped=failed-run.failed;
+            return "处理 "+run.saved+"/"+run.total+" 张，失败 "+run.failed+" 张"+(skipped>0?"，跳过待核对 "+skipped+" 张":"");
         }
         if(failed==0)return "元数据已保存";
         return (run.saved>0?"部分保存 ":"保存失败 ")+run.saved+"/"+run.total+" 张，失败 "+failed+" 张";

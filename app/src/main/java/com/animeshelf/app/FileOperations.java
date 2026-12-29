@@ -187,6 +187,7 @@ public class FileOperations {
         catch(java.nio.file.NoSuchFileException missing){return false;}
     }
     private void rollback(long job,JSONObject data)throws Exception{
+        storage.settleTransfer(data,false);
         Map<StorageAccess.Ref,JSONObject> verified=new LinkedHashMap<>();
         for(String key:new String[]{"destImage","destXmp","tempImage","tempXmp"})if(data.has(key)){
             if(key.equals("destImage")&&data.optBoolean("renamedImage"))continue;
@@ -576,6 +577,14 @@ public class FileOperations {
         long keepModified=archive&&targetState==0&&m.dateModified>0?m.dateModified:sourceModified;
         if(keepModified<=0)throw new IOException("无法核实图片修改时间，已保留原文件，未执行操作");
         Models.MediaItem destination=destinationPath(m,dest,name);
+        StorageAccess.Ref existingXmp=to.named(targetXmp);
+        if(existingXmp!=null && (isolateConvergence || archive))
+            throw new TargetConflict("目标已有 XMP，未覆盖："+targetXmp);
+        if(existingXmp==null && xmp!=null && !legacy && to.sharesCanonicalXmp(name))
+            throw new TargetConflict("同名媒体尚无可核对的共享 XMP，请使用编号重试");
+        if(existingXmp!=null && storage.hasPendingWrite(dest,targetXmp))
+            throw new TargetConflict("目标 XMP 有未完成的恢复记录");
+        SharedTransfer shared=existingXmp==null?null:new SharedTransfer(this,m,destination,xmp,existingXmp,to,legacy);
         JSONObject payload=new JSONObject().put("oldUri",m.uri).put("oldPath",m.path).put("oldVolume",m.volume)
             .put("oldRelative",m.relativePath).put("oldName",m.name).put("oldParent",m.documentParent==null?"":m.documentParent)
             .put("newPath",destination.path)
@@ -603,14 +612,7 @@ public class FileOperations {
         }
         long job=journal(m.id,operation,sourceToken,destToken,payload,"STAGING");
         StorageAccess.Ref newImage=null,newXmp=null;boolean committed=false;
-        StorageAccess.Ref overwrittenSharedXmp=null;
-        String overwrittenSharedXmpName=null;
-        byte[] previousSharedXmpBytes=null;
-        byte[] mergedSharedXmpBytes=null;
-        XmpMerger.MergedResult mergedXmpResult=null;
-        String mergedXmpHash=null;
-        long mergedXmpSize=0;
-        boolean syncMergedSiblings=false;
+        boolean syncMergedSiblings=shared!=null && shared.merged!=null;
         try{
             if(p!=null)p.check();
             if(plannedRenameTarget!=null)
@@ -621,124 +623,12 @@ public class FileOperations {
             }
             destination.uri=mediaUri(newImage);
             JSONObject imageProof=payload.getJSONObject("destImageProof");
-            if(xmp!=null){
-                newXmp=directories.get(dest).named(targetXmp);
-                if(newXmp!=null){
-                    if(isolateConvergence)throw new TargetConflict("目标已有 XMP，未覆盖："+targetXmp);
-                    JSONObject sourceProof=proof(xmp);
-                    boolean sameFile=newXmp.token().equals(xmp.token());
-                    JSONObject targetProof=sameFile?sourceProof:proof(newXmp);
-                    SidecarManager.Job srcJob=sameFile?null:new SidecarManager(context,db).job(m.id);
-                    boolean srcDirty=srcJob!=null&&!"SAVED".equals(srcJob.status);
-                    if(!sameFile&&(!sourceProof.getString("sha256").equals(targetProof.getString("sha256"))||srcDirty)){
-                        // Scenario A & C1: lossless auto-merge differing shared/orphan XMP (including unsaved source DB changes).
-                        byte[] sourceBytes=storage.read(xmp,16*1024*1024);
-                        byte[] targetBytes=storage.read(newXmp,16*1024*1024);
-                        XmpCodec.Data srcData,dstData;
-                        try{
-                            srcData=XmpCodec.read(sourceBytes);
-                            dstData=XmpCodec.read(targetBytes);
-                        }catch(Exception parseError){
-                            throw new TargetConflict("目标共享 XMP 无法解析，请先核对");
-                        }
-                        XmpMerger.MergedResult diskMerged=XmpMerger.merge(srcData,sourceBytes,dstData,targetBytes);
-                        if(srcDirty){
-                            List<String> srcDbTags=new ArrayList<>();
-                            for(Models.Tag t:db.getTagsForMedia(m.id))srcDbTags.add(t.name);
-                            XmpCodec.Data libData=XmpMerger.fromLibrary(srcDbTags,m.rating,m.favorite);
-                            XmpMerger.MergedResult combined=XmpMerger.merge(
-                                    XmpMerger.fromLibrary(diskMerged.tags,diskMerged.rating,diskMerged.favorite),
-                                    null,libData,null);
-                            mergedXmpResult=new XmpMerger.MergedResult(
-                                    combined.tags,combined.rating,combined.favorite,
-                                    diskMerged.templateBytes,diskMerged.templateParsed);
-                        }else{
-                            mergedXmpResult=diskMerged;
-                        }
-                        byte[] mergedBytes=mergedXmpResult.toBytes();
-                        if(!Arrays.equals(mergedBytes,targetBytes)){
-                            StorageAccess.Ref writtenXmp=storage.saveChecked(dest,targetXmp,newXmp,mergedBytes,targetBytes);
-                            overwrittenSharedXmp=writtenXmp;
-                            overwrittenSharedXmpName=targetXmp;
-                            previousSharedXmpBytes=targetBytes;
-                            mergedSharedXmpBytes=mergedBytes;
-                            directories.changed(dest,targetXmp,writtenXmp);
-                            newXmp=writtenXmp;
-                            targetProof=proof(writtenXmp);
-                            mergedXmpSize=mergedBytes.length;
-                        }else{
-                            mergedXmpSize=targetBytes.length;
-                        }
-                        mergedXmpHash=targetProof.getString("sha256");
-                        syncMergedSiblings=true;
-                    }
-                    payload.put("sharedDestXmp",newXmp.token()).put("sharedDestXmpProof",targetProof)
-                            .put("sourceXmpProof",sourceProof)
-                            .put("sourceXmpHash",sourceProof.getString("sha256"))
-                            .put("xmpHash",targetProof.getString("sha256"));
-                    if(sameFile)payload.put("retainSourceXmp",true);
-                    updatePayload(job,payload);
-                    checkpoint.reached("XMP_CREATED",job);
-                }else{
-                    newXmp=writeMember(xmp,dest,capabilityDir,targetXmp,"application/rdf+xml","Xmp",0,null,job,payload,p,move);
-                }
-            }else{
-                StorageAccess.Ref existingDestXmp=directories.get(dest).named(targetXmp);
-                if(existingDestXmp!=null&&!archive){
-                    if(isolateConvergence)throw new TargetConflict("目标已有 XMP，未覆盖："+targetXmp);
-                    boolean hasLiveSibling=directories.get(dest).sharesCanonicalXmp(name);
-                    byte[] targetBytes=storage.read(existingDestXmp,16*1024*1024);
-                    List<String> srcTags=new ArrayList<>();
-                    for(Models.Tag t:db.getTagsForMedia(m.id))srcTags.add(t.name);
-                    boolean srcHasMeta=!srcTags.isEmpty()||m.rating>0||m.favorite;
-                    if(!hasLiveSibling&&!srcHasMeta&&XmpCodec.isEmptyShell(targetBytes)){
-                        // Scenario C2 (empty orphan XMP + clean source): remove orphan shell cleanly.
-                        storage.delete(existingDestXmp);
-                        directories.changed(dest,targetXmp,null);
-                        checkpoint.reached("XMP_CREATED",job);
-                    }else{
-                        // Scenario B (live sibling with shared XMP) or Scenario C (orphan XMP with data): lossless merge.
-                        XmpCodec.Data dstData;
-                        try{
-                            dstData=XmpCodec.read(targetBytes);
-                        }catch(Exception parseError){
-                            if(!hasLiveSibling&&srcHasMeta){
-                                dstData=null;
-                            }else{
-                                throw new TargetConflict("目标共享 XMP 无法解析，请先核对");
-                            }
-                        }
-                        XmpCodec.Data srcData=XmpMerger.fromLibrary(srcTags,m.rating,m.favorite);
-                        mergedXmpResult=dstData==null
-                                ?XmpMerger.merge(srcData,null,null,null)
-                                :XmpMerger.merge(srcData,null,dstData,targetBytes);
-                        StorageAccess.Ref writtenXmp=existingDestXmp;
-                        byte[] finalBytes=targetBytes;
-                        if(dstData==null||!mergedXmpResult.matchesData(dstData)){
-                            finalBytes=mergedXmpResult.toBytes();
-                            writtenXmp=storage.saveChecked(dest,targetXmp,existingDestXmp,finalBytes,targetBytes);
-                            overwrittenSharedXmp=writtenXmp;
-                            overwrittenSharedXmpName=targetXmp;
-                            previousSharedXmpBytes=targetBytes;
-                            mergedSharedXmpBytes=finalBytes;
-                            directories.changed(dest,targetXmp,writtenXmp);
-                        }
-                        JSONObject targetProof=proof(writtenXmp);
-                        newXmp=writtenXmp;
-                        mergedXmpHash=targetProof.getString("sha256");
-                        mergedXmpSize=finalBytes.length;
-                        syncMergedSiblings=true;
-                        payload.put("xmpAbsent",false)
-                                .put("sharedDestXmp",writtenXmp.token())
-                                .put("sharedDestXmpProof",targetProof)
-                                .put("xmpHash",mergedXmpHash);
-                        updatePayload(job,payload);
-                        checkpoint.reached("XMP_CREATED",job);
-                    }
-                }else{
-                    checkpoint.reached("XMP_CREATED",job);
-                }
-            }
+            if(shared!=null){
+                newXmp=shared.publish(this,dest,targetXmp,job,payload);
+                checkpoint.reached("XMP_CREATED",job);
+            }else if(xmp!=null){
+                newXmp=writeMember(xmp,dest,capabilityDir,targetXmp,"application/rdf+xml","Xmp",0,null,job,payload,p,move);
+            }else checkpoint.reached("XMP_CREATED",job);
             checkpoint.reached("PAIR_VERIFIED",job);
             if(!payload.optBoolean("renamedImage")){
                 JSONObject sourceProof=payload.getJSONObject("sourceImageProof");
@@ -753,6 +643,10 @@ public class FileOperations {
                 checkFileState(newXmp,payload.getJSONObject(payload.has("sharedDestXmp")?"sharedDestXmpProof":"destXmpProof"));
             }else if(newXmp!=null&&payload.has("sharedDestXmp")){
                 checkFileState(newXmp,payload.getJSONObject("sharedDestXmpProof"));
+            }
+            if(shared!=null){
+                compareProof(payload.getJSONObject("sharedDestXmpProof"),proof(newXmp));
+                if(xmp!=null)compareProof(payload.getJSONObject("sourceXmpProof"),proof(xmp));
             }
             Models.MediaItem next=destination;
             next.dateModified=keepModified;
@@ -769,10 +663,11 @@ public class FileOperations {
                 catch(IOException|SecurityException unreadable){scoreDigest=null;}
                 if(scoreDigest!=null)checkFileState(newImage,imageProof);
             }
-            boolean completeDirectly=checkpoint==NOOP_CHECKPOINT&&(!move||(payload.optBoolean("renamedImage")&&xmp==null));
+            boolean completeDirectly=!payload.has("sharedWrite")&&checkpoint==NOOP_CHECKPOINT&&(!move||(payload.optBoolean("renamedImage")&&xmp==null));
             boolean[] tagCatalogMutated={false};
             SQLiteDatabase sql=db.getWritableDatabase();sql.beginTransaction();
             try{
+                if(shared!=null)shared.verify(sql);
                 if(move){
                     next.id=m.id;
                     ContentValues values=new ContentValues();
@@ -818,8 +713,8 @@ public class FileOperations {
                     LibrarySchema.bumpLibraryRevision(sql);
                     ContentValues jobState=row(sql,"sidecar_jobs","media_id",m.id);if(jobState==null)jobState=new ContentValues();jobState.put("media_id",next.id);sql.insertOrThrow("sidecar_jobs",null,jobState);
                 }
-                if(syncMergedSiblings&&mergedXmpResult!=null&&mergedXmpHash!=null){
-                    syncMergedMetadataInTransaction(sql,next,mergedXmpResult,mergedXmpHash,newXmp,mergedXmpSize,tagCatalogMutated);
+                if(syncMergedSiblings){
+                    syncMergedMetadataInTransaction(sql,next,shared.merged,payload.getString("xmpHash"),newXmp,shared.size(),tagCatalogMutated);
                 }
                 if(targetState==0)FolderRules.refresh(context,sql,next.id);
                 // A receipt is transferable only when it proves these exact bytes.
@@ -845,6 +740,7 @@ public class FileOperations {
                 return next.id;
             }
             checkpoint.reached("COMMITTED",job);
+            storage.settleTransfer(payload,true);
             if(move){
                 checkFileState(newImage,imageProof);
                 if(newXmp!=null)checkFileState(newXmp,payload.getJSONObject(payload.has("sharedDestXmp")?"sharedDestXmpProof":"destXmpProof"));
@@ -854,14 +750,7 @@ public class FileOperations {
             state(job,"COMPLETE");recordMediaChanges(payload,move);return next.id;
         }catch(Exception e){
             if(!committed){
-                if(overwrittenSharedXmp!=null&&previousSharedXmpBytes!=null){
-                    try{
-                        StorageAccess.Ref restored=storage.saveChecked(dest,overwrittenSharedXmpName,overwrittenSharedXmp,previousSharedXmpBytes,mergedSharedXmpBytes);
-                        directories.changed(dest,overwrittenSharedXmpName,restored);
-                    }catch(Exception restoreXmpError){
-                        e.addSuppressed(restoreXmpError);
-                    }
-                }
+                // Rollback also verifies and restores the owned shared sidecar.
                 try{rollback(job,payload);state(job,"ROLLED_BACK");}catch(Exception cleanup){e.addSuppressed(cleanup);}
             }
             throw e;
@@ -1159,6 +1048,7 @@ public class FileOperations {
                         continue;
                     }
                 }
+                storage.settleTransfer(data,true);
                 // Only remove originals when both verified destination members still exist.
                 verifyCommitted(data,"destImage","imageHash");
                 if(!data.optBoolean("xmpAbsent",false))
