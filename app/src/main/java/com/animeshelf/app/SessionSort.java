@@ -29,8 +29,8 @@ final class SessionSort {
                 asc->{view.ascending=asc;render();},
                 unit->{view.grouping="bySort".equals(unit)?"day":unit;render();},
                 chars->{view.namePrefixChars=chars;render();},
-                ()->{dialog.dismiss();custom.run();});
-        controls.hint("仅影响本次管理");
+                custom==null?null:()->{dialog.dismiss();custom.run();});
+        controls.hint(LibraryInsights.MODE.equals(source.mode)?"仅影响本次浏览":"仅影响本次管理");
         render();
         dialog.show();
         var window=dialog.getWindow();

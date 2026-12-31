@@ -14,12 +14,12 @@ import java.util.function.IntConsumer;
 /** Primary navigation; counters use the same predicates as destination galleries. */
 public final class NavigationMenu {
     public static final int SEARCH=0,BOOKMARKS=1,ALBUMS=2,FOLDERS=3,NESTED=4,TAGS=5,ALL=6,PENDING=7,TRASH=8,RATINGS=9,OFFLINE=10,VIDEOS=11,FAVORITES=12,UNTAGGED=13,IMPORT=14,SETTINGS=15,PROTECTION=16,METADATA_TASKS=17,FILE_TASKS=18,MODEL_TASKS=19,MODEL_RECOMMENDATIONS=20;
-    public static final int IMAGE_SEARCH=21,HIDDEN=22,IMAGE_STACKS=23;
-    static final String[] LABELS={"搜索","书签","相册","文件夹","嵌套文件夹","标签组","全部媒体","更新元数据","回收站","评分","离线媒体","视频","收藏夹","无标签","全量扫描图库","设置","加密保险箱","元数据任务","文件任务","模型任务","模型推荐标签","以图搜图","隐藏媒体","图片堆叠"};
-    static final int[] LABEL_RES={R.string.nav_dest_search,R.string.nav_dest_bookmarks,R.string.nav_dest_albums,R.string.nav_dest_folders,R.string.nav_dest_nested,R.string.nav_dest_tags,R.string.nav_dest_all,R.string.nav_dest_pending,R.string.nav_dest_trash,R.string.nav_dest_ratings,R.string.nav_dest_offline,R.string.nav_dest_videos,R.string.nav_dest_favorites,R.string.nav_dest_untagged,R.string.nav_dest_import,R.string.nav_dest_settings,R.string.nav_dest_protection,R.string.nav_dest_metadata_tasks,R.string.nav_dest_file_tasks,R.string.nav_dest_model_tasks,R.string.nav_dest_model_recommendations,R.string.nav_dest_image_search,R.string.nav_dest_hidden,R.string.nav_dest_image_stacks};
+    public static final int IMAGE_SEARCH=21,HIDDEN=22,IMAGE_STACKS=23,INSIGHTS=24;
+    static final String[] LABELS={"搜索","书签","相册","文件夹","嵌套文件夹","标签组","全部媒体","更新元数据","回收站","评分","离线媒体","视频","收藏夹","无标签","全量扫描图库","设置","加密保险箱","元数据任务","文件任务","模型任务","模型推荐标签","以图搜图","隐藏媒体","图片堆叠","图库统计"};
+    static final int[] LABEL_RES={R.string.nav_dest_search,R.string.nav_dest_bookmarks,R.string.nav_dest_albums,R.string.nav_dest_folders,R.string.nav_dest_nested,R.string.nav_dest_tags,R.string.nav_dest_all,R.string.nav_dest_pending,R.string.nav_dest_trash,R.string.nav_dest_ratings,R.string.nav_dest_offline,R.string.nav_dest_videos,R.string.nav_dest_favorites,R.string.nav_dest_untagged,R.string.nav_dest_import,R.string.nav_dest_settings,R.string.nav_dest_protection,R.string.nav_dest_metadata_tasks,R.string.nav_dest_file_tasks,R.string.nav_dest_model_tasks,R.string.nav_dest_model_recommendations,R.string.nav_dest_image_search,R.string.nav_dest_hidden,R.string.nav_dest_image_stacks,R.string.nav_dest_insights};
     static String label(Context context,int index){return context.getString(LABEL_RES[index]);}
-    static final String[] ICONS={"search","bookmark","album","folder","nested","tag","photos","metadataUpdate","trash","star","offline","video","heart","tag","sync","settings","lock","metadataTasks","fileTasks","modelTasks","modelRecommendations","imageSearch","hidden","imageStacks"};
-    static final int[] IDS={R.id.navigationSearch,R.id.navigationBookmarks,R.id.navigationAlbums,R.id.navigationFolders,R.id.navigationNested,R.id.navigationTags,R.id.navigationAll,R.id.navigationPending,R.id.navigationTrash,R.id.navigationRatings,R.id.navigationOffline,R.id.navigationVideos,R.id.navigationFavorites,R.id.navigationUntagged,R.id.navigationImport,R.id.navigationSettings,R.id.navigationProtection,R.id.navigationMetadataTasks,R.id.navigationFileTasks,R.id.navigationModelTasks,R.id.navigationModelRecommendations,R.id.navigationImageSearch,R.id.navigationHidden,R.id.navigationImageStacks};
+    static final String[] ICONS={"search","bookmark","album","folder","nested","tag","photos","metadataUpdate","trash","star","offline","video","heart","tag","sync","settings","lock","metadataTasks","fileTasks","modelTasks","modelRecommendations","imageSearch","hidden","imageStacks","insights"};
+    static final int[] IDS={R.id.navigationSearch,R.id.navigationBookmarks,R.id.navigationAlbums,R.id.navigationFolders,R.id.navigationNested,R.id.navigationTags,R.id.navigationAll,R.id.navigationPending,R.id.navigationTrash,R.id.navigationRatings,R.id.navigationOffline,R.id.navigationVideos,R.id.navigationFavorites,R.id.navigationUntagged,R.id.navigationImport,R.id.navigationSettings,R.id.navigationProtection,R.id.navigationMetadataTasks,R.id.navigationFileTasks,R.id.navigationModelTasks,R.id.navigationModelRecommendations,R.id.navigationImageSearch,R.id.navigationHidden,R.id.navigationImageStacks,R.id.navigationInsights};
     static int scalar(AppDatabase db,String sql){try(Cursor c=db.getReadableDatabase().rawQuery(sql,null)){return c.moveToFirst()?c.getInt(0):0;}}
     // Full counts for non-drawer consumers. The actual drawer has its own bookmark
     // panel and no "untagged" tile, so it never requests these two lookups.
@@ -34,7 +34,7 @@ public final class NavigationMenu {
     static final int TILE_LABEL_SP=12;
     private static final int[] COLLECTIONS=new int[]{ALBUMS,FOLDERS,TAGS,RATINGS,NESTED,MODEL_RECOMMENDATIONS};
     private static final int[] BROWSE={ALL,FAVORITES,PENDING,TRASH,OFFLINE,VIDEOS};
-    private static final int[] TOOLS=new int[]{SEARCH,IMAGE_SEARCH,IMAGE_STACKS,IMPORT,PROTECTION,HIDDEN};
+    private static final int[] TOOLS=new int[]{SEARCH,IMAGE_SEARCH,IMAGE_STACKS,IMPORT,PROTECTION,HIDDEN,INSIGHTS};
     private static final int[] TASKS=new int[]{METADATA_TASKS,FILE_TASKS,MODEL_TASKS};
 
     public static void show(Activity activity,int selected,IntConsumer select){
@@ -215,9 +215,13 @@ public final class NavigationMenu {
         root.addView(heading);
         int gap=Ui.dp(activity,8);
         for(int offset=0;offset<destinations.length;offset+=columns){
-            LinearLayout row=new LinearLayout(activity);
             LinearLayout.LayoutParams rowSize=new LinearLayout.LayoutParams(-1,-2);
             if(offset>0)rowSize.topMargin=gap;
+            if(destinations[offset]==INSIGHTS&&offset+1==destinations.length){
+                root.addView(button(activity,INSIGHTS,selected,false,badges,open),rowSize);
+                continue;
+            }
+            LinearLayout row=new LinearLayout(activity);
             root.addView(row,rowSize);
             for(int column=0;column<columns;column++){
                 int position=offset+column;
@@ -295,7 +299,7 @@ public final class NavigationMenu {
         button.addView(label,labelSize);
 
         button.setOnClickListener(view->open.accept(index));
-        if(index==SETTINGS){
+        if(index==SETTINGS||index==INSIGHTS){
             ImageView arrow=new ImageView(activity);
             arrow.setImageDrawable(new ToolbarIcons.Icon("submenu",iconColor));
             if(activity.getResources().getConfiguration().getLayoutDirection()==View.LAYOUT_DIRECTION_RTL)arrow.setScaleX(-1f);

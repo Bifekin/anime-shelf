@@ -311,6 +311,11 @@ public final class LibraryQuery {
                         :" AND m.id IN(SELECT media_id FROM global_search_media WHERE token=?)";
                 a.add(rule);
                 break;
+            case LibraryInsights.MODE:
+                if(db==null||!"all".equals(filter))return new SmartRule.Sql("0",List.of());
+                w+=" AND ("+LibraryInsights.condition(rule)+")";
+                w+=" AND "+LibraryInsights.access(db,w,a,searchSignal);
+                break;
             case "filter":break;
             default:throw new IllegalArgumentException("未知浏览类型");
         }

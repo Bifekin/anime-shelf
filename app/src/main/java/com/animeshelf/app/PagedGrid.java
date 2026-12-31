@@ -1124,7 +1124,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         boolean protectedSelection=FeatureSearch.fixed(spec);
         final android.os.CancellationSignal grants=protectedSelection
                 ?(searchSignal=new android.os.CancellationSignal()):null;
-        if(live||"smart".equals(spec.mode)){
+        if(live||"smart".equals(spec.mode)||LibraryInsights.MODE.equals(spec.mode)){
             searchSignal=spec.searchSignal=new android.os.CancellationSignal();
         }
         // A second gallery may have changed the shared preference while this one
@@ -1382,7 +1382,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         Map<Long,Integer> stackSizes=indexedStacks?new HashMap<>():Map.of();
         boolean grouped=!"none".equals(spec.grouping)&&MediaSections.supported(spec.sort);
         boolean calendar=MediaSections.chronological(spec.sort)&&!spec.similarClusters();
-        boolean dateGroups=calendar&&grouped&&spec.canFoldStacks();
+        boolean dateGroups=calendar&&grouped&&(spec.canFoldStacks()||LibraryInsights.MODE.equals(spec.mode));
         MediaSections.DateCounts dates=calendar
                 ?new MediaSections.DateCounts(spec.grouping,java.time.ZoneId.systemDefault(),true):null;
         boolean collectSections=(indexedStacks||spec.searchSignal!=null)&&grouped&&!dateGroups;
@@ -1618,7 +1618,8 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         List<Models.MediaItem> ordered=new ArrayList<>(end-start);
         if(start==end)return ordered;
         boolean folded=source.browseRevision!=null;
-        SmartRule.Sql scope=spec.searchSignal!=null
+        boolean insights=LibraryInsights.MODE.equals(spec.mode);
+        SmartRule.Sql scope=insights?LibraryInsights.pageScope(db,spec):spec.searchSignal!=null
                 ?new SmartRule.Sql("1=1"+com.animeshelf.app.hidden.HiddenSql.visibilityClause("m","all")+com.animeshelf.app.hidden.HiddenSql.notPending("m"),List.of())
                 :folded?spec.whereForIds(db):spec.where(db);
         int batchSize=Math.min(PAGE,Math.max(1,999-scope.args.size()));
@@ -1643,6 +1644,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
             String[] bindings=args.toArray(new String[0]);
             List<Models.MediaItem> items=folded?db.windowMedia(from,clause,bindings):
                     db.rawMedia("SELECT "+spec.mediaColumns()+" FROM "+from+clause,bindings);
+            if(insights&&!LibraryInsights.readablePage(db,items,spec.searchSignal))return Collections.emptyList();
             Map<Long,Models.MediaItem> found=new HashMap<>();
             for(Models.MediaItem item:items){
                 StackSelection.Card card=source.stacks.get(item.id);

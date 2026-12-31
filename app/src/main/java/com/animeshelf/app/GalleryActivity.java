@@ -50,13 +50,17 @@ public class GalleryActivity extends BaseGalleryActivity {
     private PagedGrid pager;private LinearLayout selectionTop;
     private volatile int childrenGeneration;
     private boolean childrenStopped;
-    private Long bookmarkEpoch;
+    private Long guardedEpoch;
+    private boolean insightsResumed,insightsVerified;
+    private boolean insights(){return LibraryInsights.MODE.equals(mode);}
     private final AtomicReference<Runnable> nextChildRead=new AtomicReference<>();
     private String childrenFolder;
     private boolean checkingDuplicates,readingDuplicateCache;
     private int unreadableDuplicates;
     private boolean lastShowGroupHeaders=true;
     private boolean showHidden = com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp();
+
+    @Override protected boolean allowsAutoScan(){return !insights()&&super.allowsAutoScan();}
 
     @Override boolean browsingPage(){
         // A search result opened by long press stays a browser, including filtered results.
@@ -131,7 +135,7 @@ public class GalleryActivity extends BaseGalleryActivity {
                 ||(folderSelection!=null&&folderSelection.active())||(albumSelection!=null&&albumSelection.active()));
 
         LibraryQuery original=LibraryQuery.parse(getIntent().getStringExtra("query"));
-        if(managing()){
+        if(managing()||LibraryInsights.MODE.equals(original.mode)){
             sessionView=LibraryQuery.parse(original.json());
             restoreInline=getIntent().getBooleanExtra("searchInline",false);
         }
@@ -151,9 +155,12 @@ public class GalleryActivity extends BaseGalleryActivity {
             }
         }
         if(getIntent().hasExtra("query")){mode=original.mode;id=original.id;folderPath=original.folder;ruleJson=original.rule;filter=original.filter;}
-        if(PictureBookmarks.FILTER.equals(filter)){
+        if(PictureBookmarks.FILTER.equals(filter)||insights()){
             long now=FileJobs.epoch(this);
-            bookmarkEpoch=savedInstanceState==null?now:savedInstanceState.getLong("bookmarkEpoch",now);
+            guardedEpoch=savedInstanceState==null
+                    ?(insights()?getIntent().getLongExtra("reviewEpoch",now):now)
+                    :savedInstanceState.getLong("bookmarkEpoch",now);
+            if(insights()&&!guardedLibraryCurrent())return;
         }
         // Browsing search results must keep the session's selection, order and restore token.
         // Dedicated management screens and hidden media retain their regular layout.
@@ -178,9 +185,9 @@ public class GalleryActivity extends BaseGalleryActivity {
         });
         selectBtn.setOnClickListener(v->viewMenu());
         android.widget.ImageButton sort=findViewById(R.id.btnSort);sort.setImageDrawable(new ToolbarIcons.Icon("sort",android.graphics.Color.WHITE));ActionStyle.icon(sort);ActionStyle.icon(findViewById(R.id.btnSearch));sort.setOnClickListener(v->{
-            if(managing()){
+            if(managing()||insights()){
                 if(pager==null||!pager.ready()){Ui.toast(this,"正在准备管理结果");return;}
-                new SessionSort(this,pager.activeQuery(),this::sortSession,this::editCustomOrder);
+                new SessionSort(this,pager.activeQuery(),this::sortSession,insights()?null:this::editCustomOrder);
             }else DisplayOptions.show(this,v,browseQuery(),pager!=null&&pager.ready()?pager.activeQuery():null,()->{
                 if("smart".equals(mode)){
                     sessionView=browseQuery();DisplayOptions.applyMedia(this,sessionView);
@@ -201,7 +208,7 @@ public class GalleryActivity extends BaseGalleryActivity {
 
         selectionBar.removeAllViews();selectionBar.setPadding(0,0,0,0);selectionBar.setBackground(null);selectionBar.addView(SelectionUi.bar(this,()->adapter.getSelectedList(),()->pager.query,this::load),new LinearLayout.LayoutParams(-2,-2));
         selectionTop=SelectionUi.top(this,()->adapter.getSelectedList(),()->pager.query,"trash".equals(filter));((ViewGroup)TitleCountLayout.toolbarOf(title)).addView(selectionTop);
-        View.OnClickListener toggleAll=v->{if(adapter.isSelectionMode()&&pager!=null)pager.toggleAll();};
+        View.OnClickListener toggleAll=v->{if(adapter.isSelectionMode()&&pager!=null&&(!insights()||insightsVerified))pager.toggleAll();};
         title.setOnClickListener(toggleAll);
         View titleContainer=findViewById(R.id.titleContainer);
         if(titleContainer!=null)titleContainer.setOnClickListener(toggleAll);
@@ -222,7 +229,8 @@ public class GalleryActivity extends BaseGalleryActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        if(!bookmarkLibraryCurrent())return;
+        if(!guardedLibraryCurrent())return;
+        insightsResumed=insights();
         if(grid!=null){
             grid.refreshPresentation();
             grid.recyclerAdapter().setShowInlineStackOutline(DisplayOptions.showInlineStackOutline(this));
@@ -241,6 +249,7 @@ public class GalleryActivity extends BaseGalleryActivity {
     }
     void completeFileSelection(){if(adapter!=null){adapter.setSelectionMode(false);updateSelection();}}
     @Override protected void onFilesChanged(){
+        if(insights())concealResults();
         View rootView=((ViewGroup)findViewById(android.R.id.content)).getChildAt(0);
         if(rootView instanceof ViewGroup)FileTaskBanner.refresh(this,(ViewGroup)rootView,1);
         refreshGallery(false);
@@ -324,7 +333,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         CustomOrder.show(this,scope,java.util.Collections.emptyList(),this::load);
     }
     void sortSession(LibraryQuery view){
-        if(!managing())return;
+        if(!managing()&&!insights())return;
         SessionSort.copyView(view,sessionView);
         pager.reorder(effectiveQuery());
     }
@@ -332,8 +341,8 @@ public class GalleryActivity extends BaseGalleryActivity {
         childrenStopped=false;
         super.onStart();
     }
-    private boolean bookmarkLibraryCurrent(){
-        if(bookmarkEpoch==null||bookmarkEpoch.equals(db.cachedFileEpoch()))return true;
+    private boolean guardedLibraryCurrent(){
+        if(guardedEpoch==null||guardedEpoch.equals(db.cachedFileEpoch()))return true;
         grid.setVisibility(View.INVISIBLE);
         finish();
         return false;
@@ -341,17 +350,38 @@ public class GalleryActivity extends BaseGalleryActivity {
 
     @Override void onThemePrivacyChanged(){
         super.onThemePrivacyChanged();
-        if(bookmarkEpoch!=null&&!childrenStopped&&pager!=null&&bookmarkLibraryCurrent()
-                &&showHidden!=com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp())refreshGallery(false);
+        if(guardedEpoch!=null&&!childrenStopped&&pager!=null&&guardedLibraryCurrent()){
+            if(insights()&&com.animeshelf.app.security.AppLockManager.needsUnlock(this)){
+                concealResults();
+                return;
+            }
+            if(showHidden!=com.animeshelf.app.hidden.HiddenPrefs.showHiddenInApp()){
+                if(insights())concealResults();
+                refreshGallery(false);
+            }
+        }
+    }
+
+    private void concealResults(){
+        if(insights()){
+            insightsVerified=false;
+            TextView heading=findViewById(R.id.title);
+            heading.setText(titleText);
+            heading.setContentDescription(null);
+            TextView total=findViewById(R.id.titleCount);
+            if(total!=null){total.setText("");total.setVisibility(View.GONE);}
+            selectBtn.setEnabled(false);
+            findViewById(R.id.btnSort).setEnabled(false);
+        }
+        if(guardedEpoch!=null)((TextView)findViewById(R.id.subtitle)).setText("");
+        grid.setVisibility(View.INVISIBLE);
+        if(selectionBar!=null)selectionBar.setVisibility(View.GONE);
+        if(selectionTop!=null)selectionTop.setVisibility(View.GONE);
     }
 
     @Override protected void onStop(){
-        if(bookmarkEpoch!=null)((TextView)findViewById(R.id.subtitle)).setText("");
-        if((bookmarkEpoch!=null||managing()&&sessionView!=null&&FeatureSearch.fixed(sessionView))&&grid!=null){
-            grid.setVisibility(View.INVISIBLE);
-            if(selectionBar!=null)selectionBar.setVisibility(View.GONE);
-            if(selectionTop!=null)selectionTop.setVisibility(View.GONE);
-        }
+        if((guardedEpoch!=null||managing()&&sessionView!=null&&FeatureSearch.fixed(sessionView))&&grid!=null)
+            concealResults();
         childrenStopped=true;
         childrenGeneration++;
         nextChildRead.set(null);
@@ -527,6 +557,11 @@ public class GalleryActivity extends BaseGalleryActivity {
         }
         if(pager==null||pager.query==null)return;
         MediaBrowseUi.menu(this,selectBtn,pager.query,grid::refreshPresentation,this::editCustomOrder,pager,menu->{
+            if(insights()){
+                // This is a temporary, bounded list. Neither control can widen or persist its scope.
+                menu.getMenu().removeItem(2); // Custom order
+                menu.getMenu().removeItem(8); // Global hidden-media switch
+            }
             if("stack".equals(mode)){
                 menu.getMenu().add(3,92,25,"解散此版本组").setOnMenuItemClickListener(item->{
                     Ui.confirm(this,"解散此版本组","将解除整组的版本关联，保留所有图片。",()->
@@ -663,7 +698,13 @@ public class GalleryActivity extends BaseGalleryActivity {
         if(pager==null){
             pager=new PagedGrid(this,grid,adapter,count->{
                 if(checkingDuplicates||duplicateResults()&&!pager.ready())return;
-                if(bookmarkEpoch!=null&&(childrenStopped||!bookmarkLibraryCurrent()))return;
+                if(guardedEpoch!=null&&(childrenStopped||!guardedLibraryCurrent()))return;
+                if(insights()){
+                    if(!insightsResumed||!pager.ready()||com.animeshelf.app.security.AppLockManager.needsUnlock(this))return;
+                    insightsVerified=true;
+                    selectBtn.setEnabled(true);
+                    findViewById(R.id.btnSort).setEnabled(true);
+                }
                 if(pager.ready()&&getIntent().hasExtra("searchPick")){
                     long pick=getIntent().getLongExtra("searchPick",0);
                     getIntent().removeExtra("searchPick");
@@ -684,6 +725,8 @@ public class GalleryActivity extends BaseGalleryActivity {
                         empty.setVisibility(View.GONE);
                         grid.setVisibility(View.VISIBLE);
                     }
+                }else if(insights()&&count==0){
+                    duplicateStatus("当前没有符合条件的媒体","可返回图库统计刷新范围");
                 }else if(managing()&&pager.ready()&&count==0){
                     duplicateStatus("当前范围内没有可显示的图片","可返回搜索刷新结果");
                 }else{
@@ -693,6 +736,10 @@ public class GalleryActivity extends BaseGalleryActivity {
                 updateSelection();
             });
             if(duplicateResults())pager.onLoadError(error->duplicateStatus("无法读取查找结果",SidecarManager.message(error)));
+            if(insights())pager.onLoadError(error->{
+                concealResults();
+                duplicateStatus("统计列表暂不可用","请返回图库统计刷新后重试");
+            });
             pager.scrollSettled=this::saveFolderPosition;
         }
         LibraryQuery q=effectiveQuery();
@@ -741,7 +788,11 @@ public class GalleryActivity extends BaseGalleryActivity {
         FolderPosition.save(this,pager.query.folder,nestedFolder,pager.position());
     }
 
-    @Override protected void onPause(){saveFolderPosition();super.onPause();}
+    @Override protected void onPause(){
+        if(insightsResumed){insightsResumed=false;concealResults();}
+        saveFolderPosition();
+        super.onPause();
+    }
 
     private boolean overrideView,restoreInline,sessionStarted;
     private LibraryQuery sessionView;
@@ -764,7 +815,7 @@ public class GalleryActivity extends BaseGalleryActivity {
     private LibraryQuery effectiveQuery(){
         LibraryQuery q=browseQuery();
         if(duplicateResults()){q.sort="duplicates";q.grouping="duplicates";return q;}
-        if(managing()){SessionSort.copyView(sessionView,q);return q;}
+        if(managing()||insights()){SessionSort.copyView(sessionView,q);return q;}
         boolean localOrder=q.matchedStack==0&&DisplayOptions.applyMedia(this,q);
         Boolean flat=null;
         if("smart".equals(q.mode)){
@@ -790,6 +841,7 @@ public class GalleryActivity extends BaseGalleryActivity {
     }
 
     private void updateSelection() {
+        if(insights()&&!insightsVerified)return;
         if(adapter!=null&&adapter.isSelectionMode()&&albumSelection!=null&&albumSelection.active())albumSelection.cancel();
         if(adapter.isSelectionMode()&&folderSelection!=null&&folderSelection.active())folderSelection.cancel();
         boolean mode = adapter.isSelectionMode();if(browseUi!=null)browseUi.selecting(mode);
@@ -835,7 +887,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         if(event.hasModifiers(android.view.KeyEvent.META_CTRL_ON)&&!(getCurrentFocus() instanceof android.widget.EditText)){
             if(key==android.view.KeyEvent.KEYCODE_F&&findViewById(R.id.btnSearch).isShown())
                 return findViewById(R.id.btnSearch).performClick();
-            if(key==android.view.KeyEvent.KEYCODE_A&&adapter.isSelectionMode()&&pager!=null){
+            if(key==android.view.KeyEvent.KEYCODE_A&&adapter.isSelectionMode()&&pager!=null&&(!insights()||insightsVerified)){
                 pager.toggleAll();return true;
             }
         }
@@ -852,10 +904,10 @@ public class GalleryActivity extends BaseGalleryActivity {
 
     private void openViewer(int position) {
         if(folderSelection!=null&&folderSelection.active()||albumSelection!=null&&albumSelection.active())return;
-        if(!bookmarkLibraryCurrent())return;
+        if(!guardedLibraryCurrent())return;
         long itemId=adapter.getItem(position).id;
         Intent it=new Intent(this,ViewerActivity.class);it.putExtra("query",pager.query.json());it.putExtra("selection",pager.selectionToken);it.putExtra("selectedId",pager.representativeId(itemId));it.putExtra("index",pager.absolutePosition(position));
-        if(bookmarkEpoch!=null)it.putExtra("reviewEpoch",bookmarkEpoch.longValue());
+        if(guardedEpoch!=null)it.putExtra("reviewEpoch",guardedEpoch.longValue());
         if(managing()&&getIntent().hasExtra(SearchEvidence.EXTRA))
             it.putExtra(SearchEvidence.EXTRA,getIntent().getStringExtra(SearchEvidence.EXTRA));
         if(pager.representativeId(itemId)!=itemId)it.putExtra("stackVersion",itemId);
@@ -880,7 +932,7 @@ public class GalleryActivity extends BaseGalleryActivity {
     private void export(List<Long> ids) {MetadataQueue.changed(this);}
 
     @Override protected void onSaveInstanceState(Bundle out){
-        if(bookmarkEpoch!=null)out.putLong("bookmarkEpoch",bookmarkEpoch);
+        if(guardedEpoch!=null)out.putLong("bookmarkEpoch",guardedEpoch);
         if(!managing() && grid!=null && grid.isMasonry() && pager!=null){
             PagedGrid.Position pos=pager.position();
             if(pos!=null){

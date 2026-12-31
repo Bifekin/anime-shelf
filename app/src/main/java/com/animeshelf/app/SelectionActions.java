@@ -170,7 +170,7 @@ final class SelectionActions {
         if(canEdit&&!"trash".equals(q.filter)&&!"hidden".equals(q.filter))
             menu.add(3,PictureBookmarks.MENU,21,PictureBookmarks.page(q)?"移除图片书签":"添加到图片书签");
         if("album".equals(q.mode))menu.add(6,44,48,"移出当前相册");
-        if(!groupedMode&&shuffle==null)menu.add(3,2,22,"设置自定义排序").setEnabled(hasAny);
+        if(!groupedMode&&shuffle==null&&!LibraryInsights.MODE.equals(q.mode))menu.add(3,2,22,"设置自定义排序").setEnabled(hasAny);
         if(single&&!groupedMode&&CategoryCovers.currentAction(q)!=null)menu.add(3,6,23,coverLabel(q));
         if(!"offline".equals(q.filter)&&!"trash".equals(q.filter)&&!"videos".equals(q.filter)){
             menu.add(4,10,30,"移入加密保险箱").setEnabled(hasAny);

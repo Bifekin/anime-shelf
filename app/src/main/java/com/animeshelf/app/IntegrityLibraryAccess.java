@@ -23,6 +23,7 @@ final class IntegrityLibraryAccess {
     private final boolean all, images, videos, selected;
     private final String privateRoot;
     private Set<Uri> roots;
+    private boolean unavailable;
     private Map<Uri, Map<String, List<Long>>> limited;
 
     IntegrityLibraryAccess(Context context) {
@@ -78,18 +79,44 @@ final class IntegrityLibraryAccess {
 
     private static final String PRIMARY_IMAGES="content://media/external_primary/images/media/";
     private static final String EXTERNAL_IMAGES="content://media/external/images/media/";
+    private static final String PRIMARY_VIDEOS="content://media/external_primary/video/media/";
+    private static final String EXTERNAL_VIDEOS="content://media/external/video/media/";
+
+    int grantFlags() {
+        return (all?1:0) | (images?2:0) | (videos?4:0) | (selected?8:0);
+    }
+
+    boolean fullMediaGrant() {return images && videos;}
+    boolean selectionUnavailable() {return unavailable;}
+
+    boolean rootsCurrent() {
+        return roots==null || roots.equals(new HashSet<>(new StorageAccess(context).roots()));
+    }
+
+    // Other volumes, private paths, SAF and selected photos still go through accept/filter.
+    String directMediaSql() {
+        String image=directImagesSql();
+        String video=videos?directSql(PRIMARY_VIDEOS,EXTERNAL_VIDEOS):null;
+        if(image==null && video==null)return "0";
+        if(image==null)return "(m.is_video=1 AND "+video+")";
+        if(video==null)return "(m.is_video=0 AND "+image+")";
+        return "(CASE m.is_video WHEN 0 THEN "+image+" WHEN 1 THEN "+video+" ELSE 0 END)";
+    }
 
     // A strict subset of accept(..., false) for the full image grant only.
     // SQL is also applied to the eventual read, so a newly inserted or changed
     // non-canonical URI cannot borrow the earlier proof. See PictureBookmarksTest.
     String directImagesSql() {
-        if (!images) return null;
+        return images?directSql(PRIMARY_IMAGES,EXTERNAL_IMAGES):null;
+    }
+
+    private String directSql(String primary,String external) {
         String files=all||Build.VERSION.SDK_INT<30
                 ?" OR (m.uri GLOB 'file:///*' AND m.uri NOT GLOB '*[?#]*'"
                     +" AND instr(m.uri,'..')=0 AND instr(lower(m.uri),'%2e')=0)"
                 :"";
         return "(m.uri IS NOT NULL AND instr(m.uri,char(0))=0 AND ("
-                +imageUriSql(PRIMARY_IMAGES)+" OR "+imageUriSql(EXTERNAL_IMAGES)+files+"))";
+                +imageUriSql(primary)+" OR "+imageUriSql(external)+files+"))";
     }
 
     private static String imageUriSql(String prefix) {
@@ -98,8 +125,8 @@ final class IntegrityLibraryAccess {
     }
 
     private static boolean canonical(String value, boolean video) {
-        String primary = video ? "content://media/external_primary/video/media/" : PRIMARY_IMAGES;
-        String external = video ? "content://media/external/video/media/" : EXTERNAL_IMAGES;
+        String primary = video ? PRIMARY_VIDEOS : PRIMARY_IMAGES;
+        String external = video ? EXTERNAL_VIDEOS : EXTERNAL_IMAGES;
         int at = value.startsWith(primary) ? primary.length() : value.startsWith(external) ? external.length() : -1;
         if (at < 0 || at == value.length() || value.length() - at > 18 || value.charAt(at) == '0') return false;
         for (int i = at; i < value.length(); i++)
@@ -143,6 +170,7 @@ final class IntegrityLibraryAccess {
             } catch (RuntimeException failure) {
                 complete = false;
             }
+            if(!complete)unavailable=true;
             for (var group : requested.values()) for (long local : group) {
                 if (!complete || !verified.contains(local)) rows.remove(local);
             }

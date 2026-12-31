@@ -48,6 +48,13 @@ public final class ToolbarIcons {
                     canvas.drawLine(18,y+3,21,y,p);
                 }
             }
+            else if("insights".equals(type)){
+                canvas.drawLine(3,21,21,21,p);
+                p.setStrokeWidth(3);
+                canvas.drawLine(6,17,6,11,p);
+                canvas.drawLine(12,17,12,4,p);
+                canvas.drawLine(18,17,18,8,p);
+            }
             else if("imageStacks".equals(type)){
                 canvas.drawLine(7,2,17,2,p);
                 canvas.drawLine(4.5f,5,19.5f,5,p);

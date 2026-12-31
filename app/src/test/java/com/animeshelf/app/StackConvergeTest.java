@@ -310,6 +310,36 @@ public class StackConvergeTest {
         assertEquals(fixture.db.getMedia(primary.id).stackId,fixture.db.getMedia(variant.id).stackId);
     }
 
+    @Test @Config(shadows=TrashDeletionTest.PermissionEnvironment.class)
+    public void insightsSelectionCannotAbsorbAnUnselectedStackAfterEnqueue()throws Exception{
+        TrashDeletionTest.PermissionEnvironment.allowed=true;
+        try{insightsQueuedMove();}finally{TrashDeletionTest.PermissionEnvironment.allowed=false;}
+    }
+
+    private void insightsQueuedMove()throws Exception{
+        var a=image("one.jpg","Source/",1700000000000L);
+        var b=image("two.jpg","Chosen/",1700000001000L);
+        var other=image("outside.jpg","Chosen/",1700000002000L);
+        fixture.db.setFavorite(a.id,true);
+        fixture.db.setFavorite(b.id,true);
+        var scope=LibraryInsights.read(fixture.db,java.time.Instant.now(),java.time.ZoneId.systemDefault(),
+                new android.os.CancellationSignal()).query(LibraryInsights.Bucket.FAVORITES);
+        assertEquals(2,scope.count(fixture.db));
+        String task=StackConvergeCoordinator.submit(context,ordinary(a,b),scope,b.id,FileJobs.epoch(context));
+        long prior=fixture.stacks.group(List.of(b.id,other.id),null);
+        jobs.run(task,ignored->{});
+        assertEquals("PARTIAL",jobs.summary(task).status);
+        assertTrue(new File(a.path).isFile());
+        assertEquals(prior,fixture.db.getMedia(other.id).stackId);
+        assertEquals(2,StackRepository.memberCount(fixture.db.getReadableDatabase(),prior));
+        fixture.stacks.remove(List.of(other.id),null);
+        jobs.run(task,ignored->{});
+        assertEquals("COMPLETE",jobs.summary(task).status);
+        assertEquals(0,fixture.db.getMedia(other.id).stackId);
+        assertTrue(fixture.db.getMedia(a.id).stackId>0);
+        assertEquals(fixture.db.getMedia(a.id).stackId,fixture.db.getMedia(b.id).stackId);
+    }
+
     @Test public void groupChangesAndAnotherStacksMembershipBlockEntireQueuedMove()throws Exception{
 
         var first=image("first.jpg","Before/",1700000000000L);

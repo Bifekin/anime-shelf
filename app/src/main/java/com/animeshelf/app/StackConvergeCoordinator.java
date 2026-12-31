@@ -32,6 +32,10 @@ final class StackConvergeCoordinator {
         StackRepository repo=new StackRepository(db);
         List<Models.MediaItem> rows=repo.selected(ids,scope);
         if(rows.size()<2)throw new IOException("请选择至少两张在线且有效的图片");
+        if(scope!=null&&LibraryInsights.MODE.equals(scope.mode)){
+            if(rows.size()!=ids.size())throw BatchStore.changed();
+            BatchStore.requireClosure(db.getReadableDatabase(),rows,0);
+        }
         long hidden=rows.stream().filter(m->m.hidden).count();
         if(hidden==rows.size())throw new IOException("隐藏媒体暂不支持跨目录汇聚");
         if(hidden>0)throw new IOException("隐藏媒体与普通媒体不能直接跨目录汇聚，请先统一隐藏状态");
@@ -115,6 +119,7 @@ final class StackConvergeCoordinator {
         JSONObject post=new JSONObject().put("action","CONVERGE_STACK").put("ids",new JSONArray(members))
                 .put("directory",dir.token()).put("similarLeader",scope!=null&&scope.similarClusters()?scope.id:0);
         if(ids instanceof ShuffleGrant)post.put("shuffleSelection",true);
+        if(scope!=null&&LibraryInsights.MODE.equals(scope.mode))post.put("selectionOnly",true);
         if(primary!=null){
             post.put("primaryId",primary.id).put("signature",signature)
                     .put("primaryProof",new FileOperations(context).sourceSnapshot(primary));
@@ -185,7 +190,8 @@ final class StackConvergeCoordinator {
                 var rows=repo.selected(ids,new LibraryQuery());
                 if(rows.size()!=ids.size())throw new IOException("所选图片已变化，请重新核对");
                 requireAppendMembers(action,rows,false);
-                if(action.has("batchUnit"))BatchStore.requireClosure(files.db.getReadableDatabase(),rows,0);
+                if(action.has("batchUnit")||action.optBoolean("selectionOnly"))
+                    BatchStore.requireClosure(files.db.getReadableDatabase(),rows,0);
                 if(leader==0){
                     if(!selectionSignature(ids).equals(action.getString("signature")))
                         throw new IOException("所选图片已变化，请重新核对");
@@ -255,7 +261,7 @@ final class StackConvergeCoordinator {
         var sql=AppDatabase.get(context).getWritableDatabase();
         sql.beginTransactionNonExclusive();
         try{
-            if(action.optBoolean("shuffleSelection")){
+            if(action.optBoolean("shuffleSelection")||action.optBoolean("selectionOnly")){
                 if(readyIds.size()!=ids.size())throw BatchStore.changed();
                 var target=repository.previewMerge(readyIds,null);
                 if(target.membership().size()!=readyIds.size())throw ShuffleGrant.incomplete();

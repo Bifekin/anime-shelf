@@ -165,21 +165,27 @@ final class StackRepository {
 
     List<Models.MediaItem> selected(Collection<Long> ids, LibraryQuery query) {
         SmartRule.Sql scope = scope(query);
+        boolean insights=query!=null&&LibraryInsights.MODE.equals(query.mode);
+        int limit=insights?LibraryInsights.PAGE:PAGE;
         List<Models.MediaItem> result = new ArrayList<>();
         List<Long> ordered = new ArrayList<>(new LinkedHashSet<>(ids));
-        for (int offset = 0, page = Math.min(PAGE, Math.max(1, 999 - scope.args.size()));
+        for (int offset = 0, page = Math.min(limit, Math.max(1, 999 - scope.args.size()));
                 offset < ordered.size(); offset += page) {
             List<Long> part = ordered.subList(offset, Math.min(ordered.size(), offset + page));
             List<String> args = new ArrayList<>(scope.args);
             args.addAll(List.of(args(part)));
-            result.addAll(db.rawMedia("SELECT m.* FROM media m WHERE (" + scope.where + ") AND m.id IN ("
-                    + marks(part.size()) + ")", args.toArray(new String[0]), false));
+            var rows=db.rawMedia("SELECT m.* FROM media m WHERE (" + scope.where + ") AND m.id IN ("
+                    + marks(part.size()) + ")", args.toArray(new String[0]), false);
+            if(insights&&!LibraryInsights.readablePage(db,rows,new android.os.CancellationSignal()))return List.of();
+            result.addAll(rows);
         }
         return result;
     }
 
     private SmartRule.Sql scope(LibraryQuery query) {
-        SmartRule.Sql filter = query != null && (query.canFoldStacks() || query.matchedStack>0 || "similarImages".equals(query.mode) || "stack".equals(query.mode))
+        SmartRule.Sql filter = query!=null && LibraryInsights.MODE.equals(query.mode)
+                ? LibraryInsights.pageScope(db,query)
+                : query != null && (query.canFoldStacks() || query.matchedStack>0 || "similarImages".equals(query.mode) || "stack".equals(query.mode))
                 ? query.whereForIds(db)
                 : new SmartRule.Sql("m.deleted=0" + HiddenSql.visibilityClause("m", "all")
                         + HiddenSql.notPending("m"), List.of());
@@ -249,6 +255,7 @@ final class StackRepository {
                 List<Models.MediaItem> picked = selected(ids, query);
                 if (picked.size() != new LinkedHashSet<>(ids).size() || !canGroup(picked))
                     throw new IOException("仅支持同目录内堆叠有效图片");
+                if(query!=null&&LibraryInsights.MODE.equals(query.mode))BatchStore.requireClosure(sql,picked,0);
                 if(confirmed!=null){
                     if(!confirmed.equals(mergeScope(picked,query)))throw BatchStore.changed();
                     long epoch=FileJobs.epoch(db.context());
@@ -729,16 +736,25 @@ final class StackRepository {
                             new String[]{Long.toString(target.stack)})){
                         while(c.moveToNext()){
                             long id=c.getLong(0);
-                            if(!picked.contains(id)&&jobs.busy(List.of(id),target.epoch))
-                                throw new IOException("剩余成员已有文件任务");
+                            if(picked.contains(id))continue;
+                            if(jobs.busy(List.of(id),target.epoch))throw new IOException("剩余成员已有文件任务");
+                            if(LibraryInsights.MODE.equals(query.mode)&&selected(List.of(id),query).isEmpty())
+                                throw new IOException("剩余成员不在当前统计范围，请回到原堆叠处理");
                         }
                     }
                 }
                 // Recheck the displayed subset once, before the first delete can change its status.
-                var scope=similar?query.where(db):query.whereForIds(db);
+                boolean insights=LibraryInsights.MODE.equals(query.mode);
+                var scope=insights?null:similar?query.where(db):query.whereForIds(db);
                 String from=similar?query.from(List.of(target.leader),false):query.from();
                 for(int first=0;first<ids.size();first+=PAGE){
                     var page=ids.subList(first,Math.min(first+PAGE,ids.size()));
+                    if(insights){
+                        var current=selected(page,query);
+                        if(current.size()!=page.size()||current.stream().anyMatch(m->m.stackId!=target.stack))
+                            throw BatchStore.changed();
+                        continue;
+                    }
                     var args=new ArrayList<>(scope.args);
                     args.add(Long.toString(target.stack));
                     for(long id:page)args.add(Long.toString(id));

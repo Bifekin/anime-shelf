@@ -947,6 +947,7 @@ public class MainActivity extends BaseGalleryActivity {
         });
     }
     void navigate(int index){
+        if(index==NavigationMenu.INSIGHTS){startActivity(new Intent(this,LibraryInsightsActivity.class));return;}
         if(index==NavigationMenu.SEARCH){startActivityForResult(new Intent(this,GlobalSearchActivity.class),SEARCH_REQUEST);return;}
         query="";mediaFilterExpanded=false;if(browseUi!=null&&browseUi.expanded())browseUi.toggle();
         if(index==NavigationMenu.METADATA_TASKS){startActivity(new Intent(this,MetadataStatusActivity.class));return;}

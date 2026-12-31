@@ -91,6 +91,7 @@
     <string name="nav_dest_model_recommendations">模型推荐标签</string>
     <string name="nav_dest_image_search">以图搜图</string>
     <string name="nav_dest_image_stacks">图片堆叠</string>
+    <string name="nav_dest_insights">图库统计</string>
     <string name="shuffle_browse">随机浏览</string>
     <string name="shuffle_favorites">收藏重温</string>
     <string name="shuffle_in_scope">在此范围随机浏览</string>

@@ -109,6 +109,11 @@ final class QueryDefinition {
         };
         if(!ok)throw new IllegalArgumentException("无效条件 · "+SmartRule.fieldLabel(c.field));
     }
+    static String stacked(boolean cover){
+        return "(m.stack_id>0 AND m.offline=0 AND EXISTS(SELECT 1 FROM media_stacks s WHERE s.id=m.stack_id"
+                +(cover?" AND s.cover_media_id=m.id":"")+") AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=m.stack_id))";
+    }
+
     static String predicate(SmartRule.Condition c,List<String> args){
         return switch(c.field){
             case "tagGroup" -> {
@@ -117,8 +122,7 @@ final class QueryDefinition {
                         ?"EXISTS(SELECT 1 FROM media_tags mt CROSS JOIN tag_group_items gi ON gi.group_id=? AND gi.tag_id=mt.tag_id WHERE mt.media_id=m.id)"
                         :"m.id IN(SELECT mt.media_id FROM media_tags mt JOIN tag_group_items gi ON gi.tag_id=mt.tag_id WHERE gi.group_id=?)";
             }
-            case "stack" -> ("none".equals(c.value)?"NOT ":"")+"(m.stack_id>0 AND m.offline=0 AND EXISTS(SELECT 1 FROM media_stacks s WHERE s.id=m.stack_id"
-                    +("cover".equals(c.value)?" AND s.cover_media_id=m.id":"")+") AND NOT EXISTS(SELECT 1 FROM stack_reconcile r WHERE r.stack_id=m.stack_id))";
+            case "stack" -> ("none".equals(c.value)?"NOT ":"")+stacked("cover".equals(c.value));
             case "pending" -> "EXISTS(SELECT 1 FROM sidecar_jobs j WHERE j.media_id=m.id AND j.status<>'SAVED')";
             case "mediaText" -> {
                 if(c.resolvedText==null)throw new IllegalArgumentException("请在图库中解析文字");
