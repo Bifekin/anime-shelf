@@ -22,6 +22,14 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Limit discovery to browsers. Never offer the query to generic HTML readers. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
     <application
         android:name=".GalleryApplication"
         android:allowBackup="false"
@@ -90,6 +98,7 @@
         <service android:name=".FileJobService" android:exported="false" android:foregroundServiceType="dataSync" />
         <provider android:name=".ShareProvider" android:authorities="${applicationId}.share" android:exported="false" android:grantUriPermissions="false">
             <grant-uri-permission android:pathPrefix="/media/" />
+            <grant-uri-permission android:pathPrefix="/online/" />
         </provider>
         <!-- Keep other Startup initializers. WorkManager is created on demand by GalleryApplication. -->
         <provider android:name="androidx.startup.InitializationProvider"

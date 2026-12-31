@@ -40,12 +40,20 @@ public final class ShareProvider extends ContentProvider {
     }
     @Override public ParcelFileDescriptor openFile(Uri uri,String mode)throws FileNotFoundException{
         if(!"r".equals(mode))throw new FileNotFoundException("分享仅允许读取");
+        if (online(uri)) return SearchHandoff.open(getContext(),uri,android.os.Binder.getCallingUid());
         synchronized(SidecarManager.LOCK){
             return ParcelFileDescriptor.open(new File(item(uri).path),ParcelFileDescriptor.MODE_READ_ONLY);
         }
     }
-    @Override public String getType(Uri uri){try{return item(uri).mime;}catch(FileNotFoundException error){return null;}}
+    private static boolean online(Uri uri) {
+        return uri.getPath()!=null && uri.getPath().startsWith("/online/");
+    }
+    @Override public String getType(Uri uri){
+        if (online(uri)) return "text/html";
+        try{return item(uri).mime;}catch(FileNotFoundException error){return null;}
+    }
     @Override public Cursor query(Uri uri,String[] projection,String selection,String[] args,String sort){
+        if (online(uri)) return SearchHandoff.describe(uri,android.os.Binder.getCallingUid(),projection);
         try{
             Models.MediaItem m=item(uri);String[] columns=projection==null?new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE}:projection;
             MatrixCursor result=new MatrixCursor(columns,1);Object[] row=new Object[columns.length];
