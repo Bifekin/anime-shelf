@@ -8,6 +8,7 @@ import android.widget.Toast;
 
 import com.animeshelf.app.AppDatabase;
 import com.animeshelf.app.Models;
+import com.animeshelf.app.TaskFeedback;
 import com.animeshelf.app.TaskUi;
 
 import java.util.List;
@@ -53,14 +54,14 @@ public final class HiddenUi {
                     HiddenRepository.Result result = execute(repository, ids, hide, rule, null, () -> false);
                     if (result.succeeded() > 0) changed(context);
                     a.runOnUiThread(() -> {
-                        Toast.makeText(context, summary(hide, result), Toast.LENGTH_SHORT).show();
+                        TaskFeedback.toast(context, summary(hide, result));
                         Runnable completion = result.succeeded() > 0 ? done : failed;
                         if (completion != null && !a.isFinishing() && !a.isDestroyed()) completion.run();
                     });
                 } catch (RuntimeException failure) {
                     a.runOnUiThread(() -> {
-                        Toast.makeText(context, failure.getMessage() == null ? title + "失败" : failure.getMessage(),
-                                Toast.LENGTH_LONG).show();
+                        TaskFeedback.toast(context, failure.getMessage() == null ? title + "失败" : failure.getMessage(),
+                                Toast.LENGTH_LONG);
                         if (failed != null && !a.isFinishing() && !a.isDestroyed()) failed.run();
                     });
                 }
@@ -74,7 +75,7 @@ public final class HiddenUi {
             if (result.succeeded() > 0) changed(context);
             return result;
         }, result -> {
-            Toast.makeText(context, summary(hide, result), Toast.LENGTH_LONG).show();
+            TaskFeedback.toast(context, summary(hide, result), Toast.LENGTH_LONG);
             if (result.succeeded() > 0 && done != null) done.run();
         });
     }
@@ -116,7 +117,7 @@ public final class HiddenUi {
                 dialog.getListView().setOnItemLongClickListener((list, row, position, id) -> {
                     HiddenRules.Rule rule = rules.get(position);
                     if (!"tag".equals(rule.type())) {
-                        Toast.makeText(a, "内置规则不可删除", Toast.LENGTH_SHORT).show();
+                        TaskFeedback.toast(a, "内置规则不可删除");
                     } else {
                         confirmDeleteRule(a, db, dialog, rule);
                     }

@@ -461,7 +461,6 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
     private void selectDefault(AssistEngine engine) {
         engine.select(this);
         ModelTasks.changed(this, "models");
-        Ui.toast(this, "已将 " + engine.shortTitle() + " 设为默认推荐模型");
         reload();
     }
 
@@ -544,7 +543,6 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
                     if (isFinishing() || isDestroyed()) return;
                     if (ok) {
                         ModelTasks.changed(this, "models");
-                        Ui.toast(this, slot.title + " 已就绪");
                     } else {
                         Ui.toast(this, cancelled.get() ? "已取消" : "未能完成模型准备");
                     }
@@ -627,7 +625,6 @@ public final class ModelManagementActivity extends BaseGalleryActivity {
                 if (isFinishing() || isDestroyed()) return;
                 if (ok) {
                     ModelTasks.changed(this, "models");
-                    Ui.toast(this, "已删除 " + slot.title + " 本地模型");
                 } else {
                     Ui.toast(this, "无法删除模型文件，请稍后重试");
                 }

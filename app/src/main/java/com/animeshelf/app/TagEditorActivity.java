@@ -603,11 +603,12 @@ public final class TagEditorActivity extends BaseGalleryActivity {
                 MetadataQueue.changed(this);
                 runOnUiThread(()->{if(alive()){
                     dialog.dismiss();setResult(RESULT_OK);
-                    Ui.toast(this,shuffleScope==null?"元数据已保存":"已保存 "+ids.size()+" 张图片的标签");
+                    Ui.toast(this,"标签已存入图库 · "+ids.size()+" 张");
                     finish();
                 }});
             }catch(Exception error){runOnUiThread(()->{if(alive()){
-                dialog.dismiss();saving=false;rebuild();Ui.toast(this,progress.cancelled?"已取消保存":"元数据保存失败");
+                dialog.dismiss();saving=false;rebuild();
+                Ui.toast(this,progress.cancelled?"已取消保存":"标签保存失败 · "+SidecarManager.message(error));
             }});}
         });
     }

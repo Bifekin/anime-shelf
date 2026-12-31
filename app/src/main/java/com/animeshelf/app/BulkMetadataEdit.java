@@ -60,9 +60,13 @@ final class BulkMetadataEdit {
             ids.addAll(pending);
             return ids;
         }
-        String message(){
+        String summary(){
             String action=favorite==null?"已设置评分":favorite?"已收藏":"已取消收藏";
-            String text=action+" "+changed.size()+" 张，原值相同 "+unchanged.size()+" 张";
+            if(changed.isEmpty()&&complete())return "无需修改 · "+unchanged.size()+" 张原值相同";
+            return action+" "+changed.size()+" 张"+(unchanged.isEmpty()?"":" · 原值相同 "+unchanged.size()+" 张");
+        }
+        String message(){
+            String text=summary();
             if(!complete())text=(cancelled?"已停止。":"")+text+"，失败 "+failed.size()+" 张，未处理 "+pending.size()+" 张。"
                     +(error==null?"":error);
             return changed.isEmpty()?text:text+"\n已修改的项目在保存元数据后写入 XMP。";

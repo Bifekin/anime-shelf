@@ -9,7 +9,8 @@ import java.util.concurrent.*;
 /** File work outlives its screen. After process death it resumes only on user request. */
 public final class FileJobService extends Service {
     private static final String CHANNEL="files";
-    private static final int PROGRESS_NOTIFICATION=29,RESULT_NOTIFICATION=30;
+    private static final int PROGRESS_NOTIFICATION=29;
+    static final int RESULT_NOTIFICATION=30;
     final ExecutorService worker=Executors.newSingleThreadExecutor();final Set<String> queued=new HashSet<>();
     static final ExecutorService controlWorker=Executors.newSingleThreadExecutor();
     private boolean stopping;
@@ -67,7 +68,7 @@ public final class FileJobService extends Service {
             }
         }
         worker.execute(()->{
-            final long[] lastNotification={-1000};
+            var updates=new TaskFeedback.Updates();
             try{
                 if(prepared!=null)prepared.get();
                 Future<?> pendingStop;
@@ -81,10 +82,7 @@ public final class FileJobService extends Service {
                 String action=FileJobs.action(queuedTask.operation);
                 progressNotice(task,"正在"+action,vault);
                 jobs.runQueued(task,text->{
-                    long now=SystemClock.elapsedRealtime();
-                    if(now-lastNotification[0]<750)return;
-                    lastNotification[0]=now;
-                    progressNotice(task,action+" · "+text,vault);
+                    if(updates.due(text))progressNotice(task,action+" · "+text,vault);
                 },numberConflicts,selectedItems);
                 MetadataQueue.changed(this);
             }catch(Exception error){
@@ -171,20 +169,25 @@ public final class FileJobService extends Service {
         if(startError==null&&"COMPLETE".equals(result.status)&&result.postResult!=null){
             message=result.postResult+(result.skipped>0?" · 已跳过 "+result.skipped+" 项":"");
         }
-        TaskFeedback.finished(context,feedback,message+(startError==null&&"PARTIAL".equals(result.status)&&result.done>0?count:""));
-        // A partial cleanup needs a durable link to the failed items, even for TRASH.
-        if(("TRASH".equals(result.operation)||"PURGE".equals(result.operation))
-                &&"COMPLETE".equals(result.status)&&result.skipped==0&&startError==null)return;
-        createChannel(context.getSystemService(NotificationManager.class));
+        boolean review=startError!=null||!"COMPLETE".equals(result.status)||result.failed>0;
         String details=message+count+(startError==null?"":" · "+startError);
-        TaskFeedback.post(context,task,RESULT_NOTIFICATION,taskNotice(context,task,RESULT_NOTIFICATION,details)
-                .setStyle(new Notification.BigTextStyle().bigText(details)).setAutoCancel(true).build());
+        String brief=startError!=null?details:message+(review&&result.done>0?count:"");
+        if(startError!=null)createChannel(context.getSystemService(NotificationManager.class));
+        Notification notice=taskNotice(context,task,RESULT_NOTIFICATION,details)
+                .setStyle(new Notification.BigTextStyle().bigText(details)).setAutoCancel(true).build();
+        TaskFeedback.result(context,feedback,task,RESULT_NOTIFICATION,brief,notice,review);
     }
-    static void recoveryNotice(Context context,String text,boolean ongoing){
+    static void retrying(Context context,String task){
+        TaskFeedback.retry(context,task,RESULT_NOTIFICATION);
+    }
+    static void recoveryProgress(Context context,String task,String text){
         createChannel(context.getSystemService(NotificationManager.class));
-        Notification.Builder notice=taskNotice(context,null,31,text).setOngoing(ongoing).setAutoCancel(!ongoing);
-        if(!ongoing)notice.setStyle(new Notification.BigTextStyle().bigText(text));
-        TaskFeedback.post(context,null,31,notice.build());
+        TaskFeedback.dialogProgress(context,task,31,taskNotice(context,null,31,text).setOngoing(true).build());
+    }
+    static void recoveryNotice(Context context,String task,String details,boolean review){
+        Notification notice=taskNotice(context,null,31,details)
+                .setStyle(new Notification.BigTextStyle().bigText(details)).setAutoCancel(true).build();
+        TaskFeedback.result(context,task,task,31,details,notice,review);
     }
     private void stopWork(){
         synchronized(queued){

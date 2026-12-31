@@ -9,7 +9,11 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
 
-public final class AutoTagActivity extends BaseGalleryActivity {
+public final class AutoTagActivity extends BaseGalleryActivity implements TaskFeedback.Detail {
+    @Override public boolean showingTask(String token,boolean needsReview){
+        return !needsReview&&registered&&scanJob!=null&&token.equals(scanJob.token)&&status.isShown();
+    }
+
     private static final int IMPORT_MODEL=152, PICK_PAGE=96;
     static final int PERSONAL=153;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();

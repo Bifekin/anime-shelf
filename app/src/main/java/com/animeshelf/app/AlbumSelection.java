@@ -37,7 +37,7 @@ final class AlbumSelection {
     boolean unpin=enabled&&ids.stream().allMatch(id->rows.stream().anyMatch(row->row.id==id&&row.sortOrder<0));
     String pin=unpin?"取消置顶":"置顶";
     menu.add(1,3,0,pin).setEnabled(enabled).setOnMenuItemClickListener(item->{
-        batch(pin,"已"+pin,ids,(db,sql,row)->{
+        batch(pin,ids,(db,sql,row)->{
             if(unpin)sql.execSQL("UPDATE albums SET sort_order=0 WHERE id=?",new Object[]{row.id});
             else if(row.sortOrder>=0)AlbumOps.pin(db,row.id);
         });
@@ -49,7 +49,7 @@ final class AlbumSelection {
         return true;
     });
     menu.add(1,2,2,"恢复默认缩略图").setEnabled(enabled).setOnMenuItemClickListener(item->{
-        batch("恢复默认缩略图","已恢复默认缩略图",ids,(db,sql,row)->
+        batch("恢复默认缩略图",ids,(db,sql,row)->
                 CategoryCovers.resetAlbum(sql,row.id));
         return true;
     });
@@ -81,8 +81,8 @@ final class AlbumSelection {
  }
 
  private interface Update {void run(AppDatabase db,SQLiteDatabase sql,Models.Album album);}
- private void batch(String title,String result,List<Long> ids,Update update){
-    TaskUi.notice(a,title,p->{
+ private void batch(String title,List<Long> ids,Update update){
+    TaskUi.update(a,title,()->{
         AppDatabase db=AppDatabase.get(a);
         SQLiteDatabase sql=db.getWritableDatabase();
         sql.beginTransaction();
@@ -90,7 +90,6 @@ final class AlbumSelection {
             for(long id:ids)update.run(db,sql,AlbumOps.require(db,id));
             sql.setTransactionSuccessful();
         }finally{sql.endTransaction();}
-        return result;
     },()->AlbumUi.changed(a,refresh));
  }
 

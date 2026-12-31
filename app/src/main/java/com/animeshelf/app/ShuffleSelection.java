@@ -378,7 +378,7 @@ final class ShuffleSelection {
                 dirty.addAll(result.changed());
                 dirty.addAll(result.unchanged());
             }
-            message=result.message();
+            message=result.complete()?result.summary():result.message();
             if(!result.changed().isEmpty())try{MetadataQueue.changed(app);}
             catch(RuntimeException error){message+=" · 待保存列表需刷新";}
         }
@@ -395,7 +395,8 @@ final class ShuffleSelection {
         if(n==result.total||n>ShuffleGridWindow.LIMIT)picked.clear();
         else for(long id:result.dirty)picked.remove(id);
         host.mirrorSelection();
-        Ui.toast(host.activity,result.message);
+        if(n==result.total)TaskFeedback.confirmation(host.activity,result.message);
+        else Ui.toast(host.activity,result.message);
         if(n>ShuffleGridWindow.LIMIT)host.reloadAll();
         else{
             host.session.dirty.addAll(result.dirty);

@@ -56,7 +56,6 @@ public final class AssistScanService extends Service {
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"辅助标注",NotificationManager.IMPORTANCE_LOW));
         String token=UUID.randomUUID().toString();liveToken=token;running=true;pausing=false;
         startForeground(NOTICE,notice("正在准备本地识别",true),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        TaskFeedback.started(this,token,"正在识别");
         worker.execute(()->scan(token,spec,intent.getData(),intent.getBooleanExtra("mirror",false)));
         return START_NOT_STICKY;
     }
@@ -67,8 +66,9 @@ public final class AssistScanService extends Service {
                 .setOngoing(active).setAutoCancel(!active)
                 .setContentIntent(PendingIntent.getActivity(this,NOTICE,intent,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE)).build();
     }
+    private final TaskFeedback.Updates updates=new TaskFeedback.Updates();
     private void report(String text){
-        TaskFeedback.post(this,null,NOTICE,notice(text,true));
+        if(updates.due(text))TaskFeedback.post(this,null,NOTICE,notice(text,true));
     }
     private static final int BATCH_COMMIT=12;
     private static final int INLINE_HASH_DECODE_MAX_BYTES=20*1024*1024;
@@ -131,10 +131,10 @@ public final class AssistScanService extends Service {
             if(!inferenceSummary.isEmpty())message+="\n"+inferenceSummary;
             try{store.finish(token,state,message);}finally{
                 String summary=message,feedback=TaskFeedback.modelOutcome("识别",state);
+                boolean review=!"DONE".equals(state);
                 new Handler(Looper.getMainLooper()).post(()->{
                     liveToken=null;running=false;stopForeground(STOP_FOREGROUND_REMOVE);
-                    TaskFeedback.finished(this,token,feedback);
-                    TaskFeedback.post(this,token,NOTICE+1,notice(feedback+" · "+summary,false));
+                    TaskFeedback.result(this,token,token,NOTICE+1,feedback,notice(feedback+" · "+summary,false),review);
                     ModelTasks.changed(this,ModelTasks.ASSIST);
                     if(coverage.committed>0)sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));
                     stopSelf();

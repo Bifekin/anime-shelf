@@ -72,7 +72,7 @@ final class SearchHandoff {
         try {
             for (ResolveInfo match:c.getPackageManager().queryIntentActivities(share,0)) {
                 var info=match.activityInfo;
-                if (info!=null && info.exported && info.enabled && info.applicationInfo!=null
+                if (info!=null && info.exported && info.enabled && info.applicationInfo!=null && info.applicationInfo.enabled
                         && GOOGLE.equals(info.packageName) && LENS_ENTRY.equals(info.name))
                     return new Target(OnlineSearchSite.LENS,GOOGLE,info.applicationInfo.uid);
             }
@@ -236,21 +236,31 @@ final class SearchHandoff {
             if(!nav || nav.type!=='navigate' || document.wasDiscarded || history.state){
               msg.textContent='此副本已失效，请返回相册重新搜图。';return;
             }
-            const data=atob('""";
+            const decode=()=>atob('""";
     private static final String TAIL="""
-            '), bytes=new Uint8Array(data.length);
-            for(let i=0;i<data.length;i++)bytes[i]=data.charCodeAt(i);
-            function end(reason){window.stop();stop.hidden=progress.hidden=true;msg.textContent=reason+'。请返回相册，已发送的内容无法撤回。';}
-            function send(){
-              if(document.visibilityState!=='visible')return;
+            ');
+            let used=false,timer;
+            function closePage(){
+              used=true;
               document.removeEventListener('visibilitychange',send);
-              if(Date.now()>EXPIRY){msg.textContent='副本已失效，请返回相册重新搜图。';return;}
+              clearTimeout(timer);stop.onclick=null;stop.hidden=progress.hidden=true;
+              msg.textContent='此副本已失效，请返回相册重新搜图。';
+            }
+            function end(reason){closePage();window.stop();msg.textContent=reason+'。请返回相册，已发送的内容无法撤回。';}
+            window.addEventListener('pagehide',closePage,{once:true});
+            window.addEventListener('pageshow',e=>{if(e.persisted)closePage();});
+            function send(){
+              if(used || document.visibilityState!=='visible')return;
+              if(Date.now()>=EXPIRY){closePage();return;}
+              used=true;
+              document.removeEventListener('visibilitychange',send);
               history.replaceState({sent:true},'');
+              const data=decode(),bytes=new Uint8Array(data.length);
+              for(let i=0;i<data.length;i++)bytes[i]=data.charCodeAt(i);
               form.addEventListener('formdata',e=>e.formData.append('file',new Blob([bytes],{type:'image/jpeg'}),'query.jpg'),{once:true});
               msg.textContent='正在发送副本并等待结果…';stop.hidden=progress.hidden=false;
-              let timer=setTimeout(()=>end('等待超时'),45000);
-              stop.onclick=()=>{clearTimeout(timer);end('已停止等待');};
-              window.addEventListener('pagehide',()=>clearTimeout(timer),{once:true});
+              timer=setTimeout(()=>end('等待超时'),45000);
+              stop.onclick=()=>end('已停止等待');
               form.submit();
             }
             document.addEventListener('visibilitychange',send);send();

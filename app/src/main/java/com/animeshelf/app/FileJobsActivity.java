@@ -10,7 +10,11 @@ import android.view.ViewGroup;
 import android.widget.*;
 import java.util.*;
 
-public final class FileJobsActivity extends BaseGalleryActivity {
+public final class FileJobsActivity extends BaseGalleryActivity implements TaskFeedback.Detail {
+    private String displayedTask;
+    @Override public boolean showingTask(String tag,boolean needsReview){
+        return resumed&&tag.equals(selected)&&tag.equals(displayedTask)&&!rendered.isEmpty();
+    }
     private static final String RECOVERY_TITLE="核对中断的文件操作";
     private static final int DETAIL_PAGE_SIZE=200;
     final Handler handler=new Handler(Looper.getMainLooper());
@@ -126,7 +130,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
             case "RUNNING":return "处理中，中断后可继续";
             case "COMPLETE":return "已完成";
             case "PARTIAL":return "部分未完成";
-            case "PAUSED":return "已停止";
+            case "PAUSED":return "已暂停";
             case "LIBRARY_CHANGED":return "图库已更换，旧任务已停用";
             default:return "等待处理";
         }
@@ -222,6 +226,7 @@ public final class FileJobsActivity extends BaseGalleryActivity {
         for(FileJobs.Item i:details)stamp.append(i.id).append(i.status).append(i.error).append(i.target).append(liveMedia.containsKey(i.media)?'1':'0').append(selectedItemIds.contains(i.id)?'s':'n');
         if(rendered.equals(stamp.toString()))return;
         rendered=stamp.toString();
+        displayedTask=task==null?null:task.id;
         String viewKey=selected+"/"+page+"/"+itemFilter+"/"+listPage+"/"+pageSize+"/"+unfinished;
         ScrollView scroll=(ScrollView)body.getParent();
         int offset=Objects.equals(viewKey,renderedSelection)?scroll.getScrollY():0;
@@ -615,23 +620,23 @@ public final class FileJobsActivity extends BaseGalleryActivity {
     private void startRecovery(){
         Context context=getApplicationContext();
         String feedback=UUID.randomUUID().toString();
-        TaskFeedback.started(this,feedback,"正在核对文件操作");
         TaskUi.result(this,RECOVERY_TITLE,progress->{
             String status="正在核对文件记录";
             progress.set(status);
-            FileJobService.recoveryNotice(context,status,true);
+            FileJobService.recoveryProgress(context,feedback,status);
             String details;
+            boolean review=false;
             try{
                 int count=new FileOperations(context).recover(progress);
                 status=details=count==0?"没有待核对操作":"已核对 "+count+" 项操作";
             }catch(Exception error){
-                status=progress.cancelled?"核对已暂停":"核对失败";
+                review=true;
+                status=progress.cancelled?"核对已取消":"核对失败";
                 details=status+" · "+SidecarManager.message(error);
             }finally{
                 context.sendBroadcast(new Intent(context.getPackageName()+".FILES_CHANGED").setPackage(context.getPackageName()));
             }
-            TaskFeedback.finished(context,feedback,status);
-            FileJobService.recoveryNotice(context,details,false);
+            FileJobService.recoveryNotice(context,feedback,details,review);
             return status;
         },result->render());
     }

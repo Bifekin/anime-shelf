@@ -274,9 +274,7 @@ final class SelectionActions {
                 +"\n\n没有外部 XMP 的项目会清空这三项，未保存的修改将丢失。读取失败的项目保留原标注。暂停后可在「元数据任务」继续还原。",()->{
             android.content.Context context=a.getApplicationContext();
             String task=UUID.randomUUID().toString();
-            TaskFeedback.started(a,task,"正在还原元数据");
             TaskUi.result(a,"还原元数据",p->{
-                MetadataWriteService.report(context,task,"正在还原元数据",true);
                 MetadataWriteBatch batch=new MetadataWriteBatch(context);
                 MetadataWriteBatch.Run run=null;
                 try{
@@ -285,21 +283,28 @@ final class SelectionActions {
                         ShuffleGrant.require(context,approved);
                         run=batch.createRestore(approved);
                     }
+                    String tag=Long.toString(run.id);
+                    MetadataWriteService.createChannel(context);
+                    MetadataWriteService.dialogProgress(context,tag,"正在还原元数据");
+                    var updates=new TaskFeedback.Updates();
                     run=batch.run(run.id,new MetadataWriteBatch.Progress(){
                         @Override public boolean stopped(){return p.cancelled||a.isDestroyed();}
                         @Override public void update(MetadataWriteBatch.Run current){
-                            String text="正在还原元数据 · "+current.processed+"/"+current.total+" 张"
-                                    +(current.failed>0?" · 失败 "+current.failed+" 张":"");
+                            String text=MetadataWriteService.progressText(current);
                             p.set(text);
-                            MetadataWriteService.report(context,task,text,true);
+                            if(updates.due(text))MetadataWriteService.dialogProgress(context,tag,text);
                         }
                     });
                     String result=MetadataWriteService.restoreOutcome(run);
-                    MetadataWriteService.showResult(context,task,result,result);
+                    MetadataWriteService.showResult(context,tag,result,result,
+                            MetadataWriteService.needsReview(run));
                 }catch(Exception error){
                     String reason=SidecarManager.message(error);
-                    String result=run==null?"还原未启动 · "+reason:MetadataWriteService.restoreOutcome(batch.get(run.id));
-                    MetadataWriteService.showResult(context,task,result,result+(run==null?"":" · "+reason));
+                    String result=run==null?"还原未启动":"元数据还原已停止";
+                    if(run!=null)try{result=MetadataWriteService.restoreOutcome(batch.get(run.id));}
+                    catch(RuntimeException unavailable){android.util.Log.w("MetadataRestore","Cannot read batch result",unavailable);}
+                    MetadataWriteService.showResult(context,run==null?task:Long.toString(run.id),
+                            result+" · "+reason,result+" · "+reason,true);
                 }
                 context.sendBroadcast(new Intent(context.getPackageName()+".FILES_CHANGED").setPackage(context.getPackageName()));
                 return true;

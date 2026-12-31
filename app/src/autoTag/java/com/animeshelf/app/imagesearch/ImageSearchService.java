@@ -123,9 +123,14 @@ public final class ImageSearchService extends Service {
         startForeground(NOTICE,notification("正在准备",true),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         String requested=intent.getStringExtra("setup");
         ImageSearchModel.Kind setup=requested==null?null:ImageSearchModel.Kind.valueOf(requested);
-        TaskFeedback.started(this,token,setup==null?"正在建立搜图索引":"正在准备 "+setup.label+" 模型");
+
         worker.execute(()->scan(id,token,spec,setup,intent.getData()));
         return START_NOT_STICKY;
+    }
+
+    private final TaskFeedback.Updates updates=new TaskFeedback.Updates();
+    private void report(String text) {
+        if(updates.due(text))TaskFeedback.post(this,null,NOTICE,notification(text,true));
     }
 
     private Notification notification(String detail,boolean ongoing) {
@@ -159,7 +164,7 @@ public final class ImageSearchService extends Service {
         ImageSearchEngine engine=new ImageSearchEngine(this);
         ModelTasks tasks=new ModelTasks(engine.index.library);
         String state="PAUSED", message="已暂停，可继续扫描";
-        String modelFeedback=null;
+        boolean needsModel=false;
         int done=0, failed=0, total=0;
         java.util.concurrent.atomic.AtomicLong lastCheck=new java.util.concurrent.atomic.AtomicLong(-400L);
         AtomicBoolean interrupted=new AtomicBoolean();
@@ -194,13 +199,13 @@ public final class ImageSearchService extends Service {
             if (setup==null) tasks.progress(token,done,failed,total);
             liveProgress=new Progress(token,scope,coverage,done,failed);
             ModelTasks.changed(this,ModelTasks.IMAGE_SEARCH);
-            TaskFeedback.post(this,null,NOTICE,notification(liveProgress.summary(this),true));
+            report(liveProgress.summary(this));
             if (setup!=null) {
                 if (!ImageSearchModel.install(this,setup,imported,stop,percent->{
                     if (percent%5==0) {
                         tasks.preparing(token,percent);
                         ModelTasks.changed(this,ModelTasks.IMAGE_SEARCH);
-                        TaskFeedback.post(this,null,NOTICE,notification(liveProgress.summary(this)+" · 正在准备 "+setup.label+" "+percent+"%",true));
+                        report(liveProgress.summary(this)+" · 正在准备 "+setup.label+" "+percent+"%");
                     }
                 })) {
                     if (!stop.getAsBoolean()) throw new IOException("无法保存 "+setup.label+" 模型");
@@ -212,7 +217,7 @@ public final class ImageSearchService extends Service {
             ImageSearchModel.Kind missing=ImageSearchModel.missing(this);
             if (missing!=null) {
                 message=(setup==null?"":setup.label+" 模型已就绪 · ")+"请继续准备 "+missing.label+" 模型";
-                modelFeedback=setup==null?"搜图模型尚未就绪":setup.label+" 模型已就绪";
+                needsModel=true;
                 return;
             }
             long ceiling=engine.index.ceiling(), after=0, reported=0;
@@ -324,8 +329,7 @@ public final class ImageSearchService extends Service {
                                 tasks.progress(token,done,failed,total);
                                 liveProgress=snapshot;
                                 ModelTasks.changed(this,ModelTasks.IMAGE_SEARCH);
-                                TaskFeedback.post(this,null,NOTICE,notification(snapshot.summary(this)
-                                        +(failed==0?"":" · 失败 "+failed+" 张"),true));
+                                report(snapshot.summary(this)+(failed==0?"":" · 失败 "+failed+" 张"));
                                 reported=now;
                                 wakeLock.renewIfNeeded();
                             }
@@ -376,9 +380,9 @@ public final class ImageSearchService extends Service {
                 liveToken=null;
                 ModelTasks.changed(this,ModelTasks.IMAGE_SEARCH);
                 stopForeground(STOP_FOREGROUND_REMOVE);
-                String feedback=modelFeedback==null?TaskFeedback.modelOutcome("搜图索引",state):modelFeedback;
-                TaskFeedback.finished(this,token,feedback);
-                TaskFeedback.post(this,token,NOTICE+1,notification(feedback+" · "+message,false));
+                String feedback=needsModel?message:TaskFeedback.modelOutcome("搜图索引",state);
+                String detail=needsModel?message:feedback+" · "+message;
+                TaskFeedback.result(this,token,token,NOTICE+1,feedback,notification(detail,false),!"DONE".equals(state));
                 stopSelf(id);
             }
         }

@@ -308,8 +308,9 @@ final class AssistWorkflow {
         memory.resumes.remove(route.group);
         if(pane!=null)pane.sheet.navigation.close();else closed();
         String summary="已加入 "+route.confirmed.size()+" 项，跳过 "+route.skipped.size()+" 项";
-        if(!state.staged.isEmpty())ActionSnackbar.show(a,summary,"查看待应用",5000,this::pending);
-        else Ui.toast(a,summary);
+        if(!state.staged.isEmpty()&&!ActionSnackbar.active(a))
+            ActionSnackbar.show(a,summary,"查看待应用",ActionSnackbar.DEFAULT_DURATION_MS,this::pending);
+        else TaskFeedback.confirmation(a,summary);
     }
     void move(int step,boolean confirmed){
         if(!canNavigate())return;

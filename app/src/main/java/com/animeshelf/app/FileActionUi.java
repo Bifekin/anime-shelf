@@ -71,7 +71,7 @@ public final class FileActionUi extends Fragment {
                 version.check(a);
                 StackConvergeDialog.show(a,selection,LibraryQuery.parse(convergeScope),dir,closed,version);
             }else submit(a,selection,operation,dir);
-        }catch(Exception e){Toast.makeText(a,"文件操作失败："+SidecarManager.message(e),Toast.LENGTH_LONG).show();if(closed!=null)closed.run();}
+        }catch(Exception e){TaskFeedback.toast(a,"文件操作失败："+SidecarManager.message(e),Toast.LENGTH_LONG);if(closed!=null)closed.run();}
     }
     static void submit(Activity a,List<Long> selection,String action,StorageAccess.Ref dir){
         if("directory".equals(action)){Ui.input(a,"新建文件夹","文件夹名","",name->TaskUi.notice(a,"新建文件夹",p->{new FileOperations(a).directory(dir,name);return "新建文件夹成功";},null));return;}

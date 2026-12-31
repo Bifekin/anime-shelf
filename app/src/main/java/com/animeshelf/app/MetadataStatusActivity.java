@@ -9,7 +9,10 @@ import android.view.*;
 import android.widget.*;
 import java.util.*;
 
-public final class MetadataStatusActivity extends BaseGalleryActivity {
+public final class MetadataStatusActivity extends BaseGalleryActivity implements TaskFeedback.Detail {
+    @Override public boolean showingTask(String tag,boolean needsReview){
+        return visible&&run!=null&&Long.toString(run.id).equals(tag);
+    }
     static final int PAGE_SIZE=100;
     static final long POLL_INTERVAL_MS=900L;
 
@@ -406,18 +409,20 @@ public final class MetadataStatusActivity extends BaseGalleryActivity {
             String action=run.conflictsOnly()?"冲突处理":"保存";
             String modeLabel=run.merge()?" · 无损合并":run.external()?" · 采用外部 XMP":run.force?" · 采用图库数据":"";
             if(run.restoring()){
-                text=MetadataWriteService.busy()?"正在还原 · "+run.processed+" / "+run.total+" 张 · 失败 "+run.failed+" 张"
-                        :MetadataWriteService.restoreOutcome(run);
+                text=MetadataWriteService.busy()?MetadataWriteService.progressText(run):MetadataWriteService.restoreOutcome(run);
                 noteColor=run.failed>0||"INVALIDATED".equals(run.status)?SettingsUi.dangerColor(this)
                         :MetadataWriteService.busy()?SettingsUi.runningColor(this)
                         :"COMPLETED".equals(run.status)?SettingsUi.doneColor(this):SettingsUi.skippedColor(this);
             }else if(run.active()){
-                text=(MetadataWriteService.busy()?"正在"+action:action+"已暂停或中断")+" · "+run.processed+" / "+run.total+(run.failed==0?"":" · "+run.failed+" 张未完成")+modeLabel;
+                text=(MetadataWriteService.busy()?MetadataWriteService.progressText(run)
+                        :action+"已暂停或中断 · "+run.processed+" / "+run.total+" 张"
+                        +(run.skipped()==0?"":" · 跳过 "+run.skipped()+" 张")
+                        +(run.failed==0?"":" · 失败 "+run.failed+" 张"))+modeLabel;
                 noteColor=MetadataWriteService.busy()?SettingsUi.runningColor(this):SettingsUi.skippedColor(this);
             }else if("COMPLETED".equals(run.status)){
                 text="上次"+action+" · "+run.saved+" 张成功"+(run.failed==0?"":"，"+run.failed+" 张未完成")+" · "+Ui.operationTime(run.updated);
-                int skipped=run.processed-run.saved-run.failed;
-                if(run.conflictsOnly()&&skipped>0)text+=" · "+skipped+" 张跳过待核对";
+                int skipped=run.skipped();
+                if(skipped>0)text+=" · "+skipped+(run.conflictsOnly()?" 张跳过待核对":" 张跳过");
                 noteColor=run.failed>0?SettingsUi.dangerColor(this):skipped>0?SettingsUi.skippedColor(this):SettingsUi.doneColor(this);
             }else if("INVALIDATED".equals(run.status)){
                 text="图库已还原，请重新开始保存";

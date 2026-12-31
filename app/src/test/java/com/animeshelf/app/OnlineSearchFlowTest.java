@@ -476,6 +476,98 @@ public class OnlineSearchFlowTest {
         }
     }
 
+    @Test @Config(qualifiers="w320dp-h720dp-mdpi")
+    public void lensPreferenceFollowsReceiverAcrossResumeWithoutSendingOrForgetting() throws Exception {
+        var receiver=installLens();
+        OnlineSearchSite.remember(f.context,OnlineSearchSite.LENS);
+        try(var host=Robolectric.buildActivity(ToolsActivity.class).setup().visible()){
+            var a=host.get();
+            var setting=SettingsLayoutTest.action(a,"以图搜图");
+            assertEquals("网络搜图 · Google Lens",OnlineSearchSite.summary(a));
+            host.pause();
+            var pm=a.getPackageManager();
+            pm.setComponentEnabledSetting(receiver,android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,0);
+            host.resume();idle();
+            assertNull(SearchHandoff.lens(a));
+            assertTrue(setting.getContentDescription().toString().contains("Google Lens 暂不可用 · 每次询问"));
+            render(a.findViewById(android.R.id.content),320,720,"settings-home-lens-off");
+            var summary=(android.widget.TextView)text(setting,OnlineSearchSite.summary(a));
+            assertEquals(1,summary.getLineCount());
+            assertEquals(0,summary.getLayout().getEllipsisCount(0));
+            setting.performClick();idle();
+            var dialog=ShadowAlertDialog.getLatestAlertDialog();
+            var body=dialog.getWindow().getDecorView();
+            assertTrue(text(body,"每次询问").isSelected());
+            assertNull(ActivitySmokeTest.text(body,"Google Lens"));
+            render(body,320,320,"settings-lens-off");
+            dialog.dismiss();idle();
+            assertEquals(OnlineSearchSite.LENS,OnlineSearchSite.saved(a));
+            host.pause();
+            pm.setComponentEnabledSetting(receiver,android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,0);
+            host.resume();idle();
+            assertEquals("网络搜图 · Google Lens",OnlineSearchSite.summary(a));
+            assertFalse(setting.getContentDescription().toString().contains("暂不可用"));
+            setting.performClick();idle();
+            var restored=ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(text(restored.getWindow().getDecorView(),"Google Lens").isSelected());
+            restored.dismiss();idle();
+            assertNull(Shadows.shadowOf(a).getNextStartedActivity());
+            var request=OnlineImageSearch.start(a,picture,f.db.fileEpoch(),null,null,null,()->true);
+            try {
+                settleOnline(request);
+                assertEquals(receiver,Shadows.shadowOf(a).getNextStartedActivity().getComponent());
+                assertNull(Shadows.shadowOf(a).getNextStartedActivity());
+            } finally {request.close();}
+        }
+    }
+
+    @Test public void settingsStillOpenRechecksOnReturnAndExplicitAskClearsTheSavedSite() throws Exception {
+        OnlineSearchSite.remember(f.context,OnlineSearchSite.LENS);
+        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
+            var a=host.get();
+            OnlineSearchPanel.settings(a,null);idle();
+            var panel=ShadowAlertDialog.getLatestAlertDialog();
+            var root=panel.getWindow().getDecorView();
+            assertTrue(text(root,"每次询问").isSelected());
+            var events=root.getViewTreeObserver();
+            java.util.function.Consumer<Boolean> focus=value->ReflectionHelpers.callInstanceMethod(events,
+                    "dispatchOnWindowFocusChange",ReflectionHelpers.ClassParameter.from(boolean.class,value));
+            focus.accept(false);
+            var receiver=installLens();
+            focus.accept(true);
+            assertTrue(text(root,"Google Lens").isSelected());
+            assertFalse(text(root,"每次询问").isSelected());
+            focus.accept(false);
+            a.getPackageManager().setComponentEnabledSetting(receiver,
+                    android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,0);
+            focus.accept(true);
+            assertNull(ActivitySmokeTest.text(root,"Google Lens"));
+            assertTrue(text(root,"每次询问").isSelected());
+            assertEquals(OnlineSearchSite.LENS,OnlineSearchSite.saved(a));
+            assertTrue(text(root,"每次询问").performClick());
+            idle();
+            assertNull(OnlineSearchSite.saved(a));
+            assertFalse(panel.isShowing());
+            assertNull(Shadows.shadowOf(a).getNextStartedActivity());
+        }
+    }
+
+    @Test public void missingLensAndBrowserKeepPreferenceAndDoNotSend() throws Exception {
+        OnlineSearchSite.remember(f.context,OnlineSearchSite.LENS);
+        try(var host=Robolectric.buildActivity(Activity.class).setup().visible()){
+            var a=host.get();
+            var request=OnlineImageSearch.start(a,picture,f.db.fileEpoch(),null,null,null,()->true);
+            try {
+                settleOnline(request);
+                var root=ShadowAlertDialog.getLatestAlertDialog().getWindow().getDecorView();
+                assertTrue(text(root,"未发送图片。").isShown());
+                assertTrue(text(root,SearchHandoff.NO_LENS).isShown());
+                assertNull(Shadows.shadowOf(a).getNextStartedActivity());
+                assertEquals(OnlineSearchSite.LENS,OnlineSearchSite.saved(a));
+            } finally {request.close();}
+        }
+    }
+
     @Test public void unavailableLensNeverSwitchesToAnotherProviderByItself() throws Exception {
         browser();
         OnlineSearchSite.remember(f.context,OnlineSearchSite.LENS);

@@ -608,18 +608,30 @@ public class InteractionEnhancementsTest {
             FileJobsActivity a = host.get();
 
             ImageView liveThumb = findImageByDesc(a.body, live.name);
-            ImageView deletedThumb = findImageByDesc(a.body, deleted.name);
             assertNotNull("Live file item must show left thumbnail", liveThumb);
+            assertNull("A removed filename must not leak into accessibility text", findImageByDesc(a.body, deleted.name));
+            assertFalse(containsExactText(a.body, deleted.name));
+            ImageView deletedThumb = null;
+            for (int i = 0; i < a.body.getChildCount(); i++) {
+                if (a.body.getChildAt(i) instanceof ViewGroup row && containsExactText(row, "不可见或已移除的媒体")) {
+                    for (int j = 0; j < row.getChildCount(); j++) {
+                        if (row.getChildAt(j) instanceof ImageView thumb) deletedThumb = thumb;
+                    }
+                }
+            }
             assertNotNull("Deleted file item must still show left thumbnail placeholder", deletedThumb);
+            assertNull(deletedThumb.getContentDescription());
             assertEquals(Color.BLACK, ((ColorDrawable) deletedThumb.getBackground()).getColor());
             assertFalse("Deleted media thumbnail must not open viewer", deletedThumb.isClickable());
             assertTrue("Live media thumbnail must be clickable", liveThumb.isClickable());
 
             assertTrue(liveThumb.performClick());
+            ActivitySmokeTest.drain(); // openTaskMedia rechecks visibility on the read queue.
             Intent started = Shadows.shadowOf(a).getNextStartedActivity();
             assertNotNull(started);
             assertEquals(ViewerActivity.class.getName(), started.getComponent().getClassName());
             assertEquals(liveId, started.getLongExtra("selectedId", 0));
+            assertArrayEquals(new long[]{liveId}, started.getLongArrayExtra("ids"));
         } finally {
             assertTrue(liveFile.delete() || !liveFile.exists());
         }

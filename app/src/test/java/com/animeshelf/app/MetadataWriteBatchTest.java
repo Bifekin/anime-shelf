@@ -54,8 +54,13 @@ public class MetadataWriteBatchTest {
         MetadataWriteBatch.Run run=new MetadataWriteBatch.Run();
         run.status="COMPLETED";run.saved=run.total=5;
         assertEquals("元数据已保存",MetadataWriteService.outcome(run));
-        run.saved=3;run.failed=1;
+        run.processed=5;run.saved=3;run.failed=1;
+        assertEquals("部分保存 3/5 张，失败 1 张，跳过 1 张",MetadataWriteService.outcome(run));
+        assertTrue(MetadataWriteService.progressText(run).contains("跳过 1 张 · 失败 1 张"));
+        run.failed=2;
         assertEquals("部分保存 3/5 张，失败 2 张",MetadataWriteService.outcome(run));
+        run.saved=run.failed=0;
+        assertEquals("元数据保存 · 全部跳过 5 张",MetadataWriteService.outcome(run));
         run.status="PAUSED";
         assertEquals("元数据保存已暂停",MetadataWriteService.outcome(run));
     }

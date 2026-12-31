@@ -41,18 +41,16 @@ final class ModelRecommendationBrowser extends GridView implements AbsListViewSe
                     @Override public void setPinned(List<String> keys,boolean pin){
                         List<String> ids=engineIdsFromKeys(keys);
                         if(ids.isEmpty())return;
-                        TaskUi.notice(activity,pin?"置顶":"取消置顶",p->{
-                            CategoryCovers.pinModels(AppDatabase.get(activity),ids,pin);
-                            return pin?"已置顶":"已取消置顶";
-                        },ModelRecommendationBrowser.this::reload);
+                        TaskUi.update(activity,pin?"置顶":"取消置顶",
+                                ()->CategoryCovers.pinModels(AppDatabase.get(activity),ids,pin),
+                                ModelRecommendationBrowser.this::reload);
                     }
                     @Override public void resetCovers(List<String> keys){
                         List<String> ids=engineIdsFromKeys(keys);
                         if(ids.isEmpty())return;
-                        TaskUi.notice(activity,"恢复默认缩略图",p->{
+                        TaskUi.update(activity,"恢复默认缩略图",()->{
                             AppDatabase db=AppDatabase.get(activity);
                             for(String id:ids)CategoryCovers.modelCover(db,id,0);
-                            return "已恢复默认缩略图";
                         },ModelRecommendationBrowser.this::reload);
                     }
                 });

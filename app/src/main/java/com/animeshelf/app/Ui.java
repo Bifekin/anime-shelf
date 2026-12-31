@@ -12,7 +12,6 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -310,7 +309,7 @@ public final class Ui {
     }
 
     public static void toast(Context c, String s) {
-        Toast.makeText(c, s, Toast.LENGTH_SHORT).show();
+        TaskFeedback.toast(c,s);
     }
 
     public static void confirm(Activity a, String title, String message, Runnable yes) {

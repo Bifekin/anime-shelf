@@ -324,7 +324,7 @@ public final class BatchWorkbench {
         result=null;
         if(done.changed())refresh.run();
         var undo=done.undo();
-        if(undo==null)Ui.toast(a,done.message());
+        if(undo==null)TaskFeedback.confirmation(a,done.message());
         else ActionSnackbar.show(a,done.message(),"撤销",3000,()->TaskUi.worker.execute(()->{
             try{
                 new SimilarReview(app).undoStack(undo.stack(),undo.members(),source);

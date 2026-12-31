@@ -324,16 +324,10 @@ public final class TagBrowser extends LinearLayout {
         menu.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 0:
-                    TaskUi.notice(activity, "恢复默认缩略图", p -> {
-                        TagCatalog.resetCovers(db, ids);
-                        return "已恢复默认缩略图";
-                    }, this::reload);
+                    TaskUi.update(activity, "恢复默认缩略图", () -> TagCatalog.resetCovers(db, ids), this::reload);
                     break;
                 case 1:
-                    TaskUi.notice(activity, "标签置顶", p -> {
-                        CategoryOrderEditor.pinTags(db, ids, !unpin);
-                        return unpin ? "已取消置顶" : "已置顶";
-                    }, this::reload);
+                    TaskUi.update(activity, "标签置顶", () -> CategoryOrderEditor.pinTags(db, ids, !unpin), this::reload);
                     break;
                 case 3:
                     Bookmarks.add(activity, () -> {

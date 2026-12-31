@@ -17,6 +17,13 @@ import static org.junit.Assert.*;
 @Config(sdk={29,34})
 public class TaskFeedbackTest {
     private final Context app=RuntimeEnvironment.getApplication();
+    private org.robolectric.android.controller.ActivityController<android.app.Activity> host;
+
+    @org.junit.Before public void showApp(){
+        host=org.robolectric.Robolectric.buildActivity(android.app.Activity.class).setup().visible();
+    }
+
+    @org.junit.After public void closeApp(){host.close();}
 
     @Test public void fastResultsCancelTheirOwnProgressAndReceiveAFullDisplayWindow(){
         TaskFeedback.started(app,"move","正在移动");

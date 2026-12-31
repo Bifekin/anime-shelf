@@ -625,6 +625,6 @@ final class AssistPending {
             flow.memory.shortcuts.remove(key);
         }
         flow.changed();
-        Ui.toast(a,"已加入待应用 · "+proposal.tags()+" 个标签，"+proposal.links()+" 条关联");
+        TaskFeedback.confirmation(a,"已加入待应用 · "+proposal.tags()+" 个标签，"+proposal.links()+" 条关联");
     }
 }

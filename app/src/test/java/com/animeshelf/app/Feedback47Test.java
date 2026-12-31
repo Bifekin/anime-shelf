@@ -72,6 +72,25 @@ public class Feedback47Test {
   Models.MediaItem m=media("rotate.jpg");CountDownLatch entered=new CountDownLatch(1),release=new CountDownLatch(1);TaskUi.worker.execute(()->{entered.countDown();try{release.await(10,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}});assertTrue(entered.await(10,TimeUnit.SECONDS));int[] callbacks={0};try(ActivityController<Activity> h=Robolectric.buildActivity(Activity.class).setup()){Activity original=h.get();FileWorkUi.submit(original,"删除",()->FileJobs.get(f.c).create("TRASH",Collections.singletonList(m.id),null),()->callbacks[0]++);h.recreate();release.countDown();settle();stay(h.get());assertEquals(1,FileJobs.get(f.c).list().size());assertEquals(0,callbacks[0]);run(latest());assertFalse(new File(m.path).exists());assertEquals("删除成功",ShadowToast.getTextOfLatestToast());}finally{release.countDown();}
  }
  @Test public void fileConflictReportsFailureWithoutNavigationOrOverwritingTheDestination()throws Exception{
-  Models.MediaItem m=media("conflict.jpg");File target=new File(f.c.getFilesDir(),"conflict-"+UUID.randomUUID());assertTrue(target.mkdir());File destination=new File(target,m.name);Files.write(destination.toPath(),new byte[]{9});try(ActivityController<Activity> h=Robolectric.buildActivity(Activity.class).setup()){Activity a=h.get();FileActionUi.submit(a,Collections.singletonList(m.id),"copy",new StorageAccess.Ref(null,target));settle();stay(a);run(latest());stay(a);assertEquals("复制失败",ShadowToast.getTextOfLatestToast());assertArrayEquals(new byte[]{9},Files.readAllBytes(destination.toPath()));assertTrue(new File(m.path).isFile());assertEquals("FAILED",FileJobs.get(f.c).items(latest()).get(0).status);}
+  Models.MediaItem m=media("conflict.jpg");
+  File target=new File(f.c.getFilesDir(),"conflict-"+UUID.randomUUID());
+  assertTrue(target.mkdir());
+  File destination=new File(target,m.name);Files.write(destination.toPath(),new byte[]{9});
+  try(ActivityController<Activity> h=Robolectric.buildActivity(Activity.class).setup().visible()){
+   Activity a=h.get();
+   FileActionUi.submit(a,Collections.singletonList(m.id),"copy",new StorageAccess.Ref(null,target));
+   settle();stay(a);
+   String task=latest();run(task);stay(a);
+   View root=a.findViewById(android.R.id.content);
+   assertNull(ShadowToast.getTextOfLatestToast());
+   assertNotNull(ActivitySmokeTest.text(root,"复制失败"));
+   assertArrayEquals(new byte[]{9},Files.readAllBytes(destination.toPath()));
+   assertTrue(new File(m.path).isFile());
+   assertEquals("FAILED",FileJobs.get(f.c).items(task).get(0).status);
+   assertTrue(ActivitySmokeTest.text(root,"查看").performClick());
+   Intent opened=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedActivity();
+   assertEquals(FileJobsActivity.class.getName(),opened.getComponent().getClassName());
+   assertEquals(task,opened.getStringExtra("task"));
+  }
  }
 }

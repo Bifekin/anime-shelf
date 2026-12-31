@@ -100,6 +100,16 @@ public final class MediaScanner {
     String metadataSummary(){return "XMP 更新 "+metadata.getOrDefault(SidecarManager.ScanImport.IMPORTED,0)+" · 无变化 "+metadata.getOrDefault(SidecarManager.ScanImport.UNCHANGED,0)+" · 未找到 "+metadata.getOrDefault(SidecarManager.ScanImport.NO_FILE,0)+" · 冲突 "+metadata.getOrDefault(SidecarManager.ScanImport.CONFLICT,0)+" · 失败 "+metadata.getOrDefault(SidecarManager.ScanImport.FAILED,0)
             +(deferredChecks==0?"":"\n离线核验暂缓 "+deferredChecks+" 次，请恢复访问后重新检查");}
 
+    String metadataIssues(){
+        int conflicts=metadata.getOrDefault(SidecarManager.ScanImport.CONFLICT,0);
+        int failed=metadata.getOrDefault(SidecarManager.ScanImport.FAILED,0);
+        StringJoiner issues=new StringJoiner(" · ");
+        if(conflicts>0)issues.add("XMP 冲突 "+conflicts+" 项");
+        if(failed>0)issues.add("XMP 失败 "+failed+" 项");
+        if(deferredChecks>0)issues.add("离线核验暂缓 "+deferredChecks+" 次");
+        return issues.toString();
+    }
+
     public MediaScanner(Context c,AppDatabase d){context=c.getApplicationContext();db=d;transfers=new TransferVisibility(d);}
     void check()throws InterruptedIOException{if(cancelled||Thread.currentThread().isInterrupted())throw new InterruptedIOException("扫描已暂停，已有进度已保存");}
     static boolean canRead(Context c,boolean video){

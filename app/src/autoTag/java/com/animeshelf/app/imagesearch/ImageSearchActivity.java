@@ -68,7 +68,14 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.function.Consumer;
 
-public final class ImageSearchActivity extends BaseGalleryActivity {
+public final class ImageSearchActivity extends BaseGalleryActivity implements com.animeshelf.app.TaskFeedback.Detail {
+    private String displayedIndexToken;
+
+    @Override public boolean showingTask(String token,boolean needsReview) {
+        return !needsReview && active && scopeReady && !onlineOnly && !pickingOnline
+                && token.equals(displayedIndexToken) && (indexProgress.isShown() || indexStatus.isShown());
+    }
+
     private static final int PICK=311, IMPORT_DINO=312, IMPORT_SSCD=313, PICK_ONLINE=314;
     private Button onlineButton,localButton;
     private LinearLayout previewErrorActions;
@@ -594,6 +601,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         ++generation;
         interruptSearch();
         scopeReady=savingScope=canScan=wasIndexing=false;
+        displayedIndexToken=null;
         scopeProblem=SidecarManager.message(error);
         lastReady=lastTotal=-1;
         searchStatus=null;
@@ -703,6 +711,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         scopeName=label;
         lastReady=lastTotal=-1;
         canScan=wasIndexing=false;
+        displayedIndexToken=null;
 
         indexStatus.setVisibility(View.VISIBLE);
         indexStatus.setText(R.string.image_search_index);
@@ -979,6 +988,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     boolean running=task!=null&&task.token.equals(ImageSearchService.liveToken);
                     boolean finished=!running&&(wasIndexing||lastReady>=0&&(lastReady!=count.ready()||needsModels&&missing==null));
                     wasIndexing=running;
+                    displayedIndexToken=task==null?null:task.token;
                     needsModels=missing!=null;
                     lastReady=count.ready();
                     lastTotal=count.total();
@@ -1169,7 +1179,6 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                         searchStatus=null;
                     }
                     render(deep?null:anchor);
-                    if (deep)Ui.toast(this,"深入查找完成");
                     restoreComparison();
                 });
             } catch (InterruptedException ignored) {

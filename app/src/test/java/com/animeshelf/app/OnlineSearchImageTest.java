@@ -311,6 +311,38 @@ public class OnlineSearchImageTest {
         }
     }
 
+    @Test public void sauceHandoffDoesNotSendAfterLeaving() throws Exception {
+        verifyPageEvents(OnlineSearchSite.SAUCE);
+    }
+
+    @Test public void iqdbHandoffDoesNotSendAfterLeaving() throws Exception {
+        verifyPageEvents(OnlineSearchSite.IQDB);
+    }
+
+    private void verifyPageEvents(OnlineSearchSite site) throws Exception {
+        var target=new SearchHandoff.Target(site,browser.name(),browser.uid());
+        ticket=SearchHandoff.issue(f.context,target,source,copy(),false);
+        var html=new ByteArrayOutputStream();
+        SearchHandoff.take(f.context,ticket,target.uid()).writeTo(html);
+        Process process;
+        try {
+            process=new ProcessBuilder("node","-").redirectErrorStream(true).start();
+        } catch (IOException missingNode) {
+            org.junit.Assume.assumeNoException("Install Node.js to execute the browser event harness",missingNode);
+            return;
+        }
+        try {
+            try(var input=process.getOutputStream();var harness=getClass().getResourceAsStream("/online-handoff.cjs")) {
+                assertNotNull(harness);
+                input.write(("const html=Buffer.from('"+Base64.getEncoder().encodeToString(html.toByteArray())
+                        +"','base64').toString();\n").getBytes(StandardCharsets.UTF_8));
+                harness.transferTo(input);
+            }
+            assertTrue(process.waitFor(15,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(new String(process.getInputStream().readAllBytes(),StandardCharsets.UTF_8),0,process.exitValue());
+        } finally {process.destroyForcibly();}
+    }
+
     @Test public void lensSharesOnlyAReadOnlyJpegWithTheExplicitRecipient() throws Exception {
         var copy=copy();
         var lens=new SearchHandoff.Target(OnlineSearchSite.LENS,"com.google.android.googlequicksearchbox",1720);

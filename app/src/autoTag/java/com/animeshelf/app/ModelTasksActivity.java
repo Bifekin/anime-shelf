@@ -13,7 +13,11 @@ import com.animeshelf.app.imagesearch.ImageSearchActivity;
 import com.animeshelf.app.imagesearch.ImageSearchModel;
 import com.animeshelf.app.imagesearch.ImageSearchService;
 
-public final class ModelTasksActivity extends BaseGalleryActivity {
+public final class ModelTasksActivity extends BaseGalleryActivity implements TaskFeedback.Detail {
+    private String displayedToken;
+    @Override public boolean showingTask(String tag,boolean needsReview){
+        return resumed&&selected!=0&&tag.equals(displayedToken);
+    }
     private static final int PAGE=30,IMPORT=197,IMPORT_DINO=198,IMPORT_SSCD=199;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private ModelTasks store;
@@ -63,7 +67,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
                         +"• 任务中断或暂停后，点进对应任务即可从上次位置继续，已完成的项目不会重复计算。\n\n"
                         +"• 颜色含义：绿色表示已完成，黄色表示已暂停或跳过，红色表示异常或部分失败，蓝色表示运行中。");
     }
-    private void go(long id,int next){selected=id;page=next;stamp="";scroll.scrollTo(0,0);load();}
+    private void go(long id,int next){selected=id;displayedToken=null;page=next;stamp="";scroll.scrollTo(0,0);load();}
     private record Entry(AutoTagStore.Scan task,String title,String scope,String status,boolean live,boolean pausing,String indexProgress) {
         String progress(){
             if(indexProgress!=null){
@@ -148,6 +152,7 @@ public final class ModelTasksActivity extends BaseGalleryActivity {
     }
     private void row(String title,String hint,Runnable click){body.addView(SettingsUi.compactRow(this,title,hint,0,false,click));SettingsUi.divider(body);}
     private void display(List<Entry> rows,Entry detail,int count){
+        displayedToken=detail==null?null:detail.task.token;
         if(moreMenu!=null)moreMenu.setVisibility(detail==null?View.VISIBLE:View.GONE);
         StringBuilder state=new StringBuilder().append(selected).append('/').append(page).append('/').append(unfinished).append('/').append(count);
         for(Entry e:detail==null?rows:List.of(detail))state.append(e.task.id).append(e.status).append(e.progress()).append(e.task.message).append(e.scope).append(e.task.updated);

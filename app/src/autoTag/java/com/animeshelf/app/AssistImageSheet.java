@@ -99,7 +99,7 @@ final class AssistImageSheet {
     private void showTitleHint(){
         String text=heading.getText().toString();
         if(heading.getLineCount()<2||!(body.getParent() instanceof FrameLayout content)){
-            Toast.makeText(activity,text,Toast.LENGTH_LONG).show();
+            TaskFeedback.toast(activity,text,Toast.LENGTH_LONG);
             return;
         }
         // A system toast can truncate the same long name. Overlay the dialog without

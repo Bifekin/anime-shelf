@@ -120,9 +120,8 @@ final class TagColors {
         AppDatabase db = AppDatabase.get(activity);
         Models.Tag tag = db.getTag(id);
         if (tag == null) { Ui.toast(activity, "标签已不存在"); return; }
-        choose(activity, tag.name, tag.color, value -> TaskUi.notice(activity, "保存标签颜色", progress -> {
+        choose(activity, tag.name, tag.color, value -> TaskUi.update(activity, "保存标签颜色", () -> {
             if (!save(db, id, value)) throw new IllegalArgumentException("标签已不存在");
-            return "标签颜色已更新";
         }, () -> saved.accept(value)));
     }
 

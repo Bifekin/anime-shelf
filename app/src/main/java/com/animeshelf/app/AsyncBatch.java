@@ -22,12 +22,12 @@ public final class AsyncBatch {
         });
     }
     private static void add(Activity a,long album,String create,List<Long> ids,FileTaskMedia.Stamp scope,Runnable done){
-        TaskUi.run(a,"加入相册",p->{
+        TaskUi.runBrief(a,"加入相册",p->{
             if(!scope.current(a))throw new IllegalStateException("图库或可见范围已变化，请重新选择");
             ShuffleGrant.require(a,ids);
             long target=create==null?album:AppDatabase.get(a).createAlbum(create,null,false,null);
             int count=new LibraryOps(a).addAlbum(target,ids,p);
-            return count==0?"所选图片已在相册中":"已加入 "+count+" 张，可撤销新增的相册关系。";
+            return count==0?"所选图片已在相册中":"已加入相册 · "+count+" 张";
         },done);
     }
 }

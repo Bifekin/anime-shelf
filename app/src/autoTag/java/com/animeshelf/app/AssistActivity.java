@@ -27,7 +27,11 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 /** Thin UI shell for assisted tagging review, delegating to AssistReviewController and AssistBatchPresenter. */
-public final class AssistActivity extends BaseGalleryActivity {
+public final class AssistActivity extends BaseGalleryActivity implements TaskFeedback.Detail {
+    @Override public boolean showingTask(String tag, boolean needsReview) {
+        return !needsReview && registered && status.isShown() && tag.equals(state.sessionTaskToken);
+    }
+
     static final int IMPORT = 195, REVIEW_VIEWER = 196, MAPPING = 197;
     static final String EXTRA_TAG_CREATED = "mappingTagCreated";
 

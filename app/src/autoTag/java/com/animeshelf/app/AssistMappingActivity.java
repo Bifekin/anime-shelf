@@ -312,7 +312,7 @@ public final class AssistMappingActivity extends BaseGalleryActivity {
         if(session.notice!=null){
             String msg=session.notice;
             session.notice=null;
-            if(session.undo.isEmpty())Ui.toast(this,msg);
+            if(session.undo.isEmpty())TaskFeedback.confirmation(this,msg);
             else {
                 var receipt=session.undo;
                 ActionSnackbar.showUndo(this,msg,()->{

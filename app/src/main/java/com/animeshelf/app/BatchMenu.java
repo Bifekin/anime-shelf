@@ -30,21 +30,21 @@ public final class BatchMenu {
             TaskUi.worker.execute(()->{
                 try{
                     var result=edit.run(new TaskUi.Progress(null,null));
-                    a.runOnUiThread(()->finish(a,title,result,done,true));
+                    a.runOnUiThread(()->finish(a,title,result,done));
                 }catch(Exception e){a.runOnUiThread(()->Ui.toast(a.getApplicationContext(),SidecarManager.message(e)));}
             });
-        }else TaskUi.result(a,title,edit,result->finish(a,title,result,done,false));
+        }else TaskUi.result(a,title,edit,result->finish(a,title,result,done));
     }
 
-    private static void finish(Activity a,String title,BulkMetadataEdit.ValueResult result,Runnable done,boolean quiet){
+    private static void finish(Activity a,String title,BulkMetadataEdit.ValueResult result,Runnable done){
         if(a.isDestroyed()||a.isFinishing())return;
         if(done!=null)done.run();
-        if(quiet&&result.complete()){
-            Ui.toast(a,result.message());
+        if(result.complete()){
+            TaskFeedback.confirmation(a,result.summary());
             return;
         }
         var dialog=new GalleryDialogBuilder(a).setTitle(title).setMessage(result.message()).setPositiveButton("关闭",null);
-        if(!result.complete()&&result.epoch()==FileJobs.epoch(a)){
+        if(result.epoch()==FileJobs.epoch(a)){
             dialog.setNegativeButton("重试未完成项",(d,which)->
                     run(a,result.remaining(),result.rating(),result.favorite(),result.epoch(),done));
         }

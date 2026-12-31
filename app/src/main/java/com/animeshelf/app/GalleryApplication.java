@@ -121,12 +121,20 @@ public class GalleryApplication extends Application implements androidx.work.Con
             @Override public void onActivityStarted(Activity activity) { startedActivities++; Haptics.install(activity); }
             @Override public void onActivityStopped(Activity activity) {
                 startedActivities = Math.max(0, startedActivities - 1);
-                if (startedActivities == 0 && !activity.isChangingConfigurations())
+                if (startedActivities == 0 && !activity.isChangingConfigurations()) {
+                    taskFeedback.background();
                     IntegritySession.background();
+                }
             }
             @Override public void onActivityCreated(Activity activity, Bundle savedInstanceState) {}
-            @Override public void onActivityResumed(Activity activity) { Haptics.install(activity); }
-            @Override public void onActivityPaused(Activity activity) {}
+            @Override public void onActivityResumed(Activity activity) {
+                Haptics.install(activity);
+            }
+            @Override public void onActivityPostResumed(Activity activity) {
+                // Detail hosts update their visible task after calling super.onResume().
+                taskFeedback.resume(activity);
+            }
+            @Override public void onActivityPaused(Activity activity) { taskFeedback.pause(activity); }
             @Override public void onActivitySaveInstanceState(Activity activity, Bundle outState) {}
             @Override public void onActivityDestroyed(Activity activity) {}
         });

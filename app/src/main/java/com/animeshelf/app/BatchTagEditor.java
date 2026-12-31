@@ -75,7 +75,7 @@ public final class BatchTagEditor {
                     Ui.confirm(a,"批量标签预览",preview,()->{dialog.dismiss();TaskUi.result(a,"批量编辑标签",p->{
                         LibraryOps ops=new LibraryOps(a);List<Long> addIds=new ArrayList<>(),removeIds=new ArrayList<>();for(String name:add)addIds.add(ops.resolveTag(name));
                         for(String name:remove)try(Cursor q=db.getReadableDatabase().rawQuery("SELECT id FROM tags WHERE name=?",new String[]{name})){if(q.moveToFirst())removeIds.add(q.getLong(0));}
-                        try{synchronized(SidecarManager.LOCK){BulkMetadataEdit.tags(db,ids,addIds,removeIds,p);}return "元数据已保存";}finally{MetadataQueue.changed(a);}
+                        try{synchronized(SidecarManager.LOCK){BulkMetadataEdit.tags(db,ids,addIds,removeIds,p);}return "标签已存入图库 · "+ids.size()+" 张";}finally{MetadataQueue.changed(a);}
                     },message->{if(refresh!=null)refresh.run();Ui.toast(a,message);});});
                     });
                 });

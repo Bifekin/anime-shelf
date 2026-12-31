@@ -20,6 +20,7 @@ final class MetadataWriteBatch {
         boolean merge(){return policy==CONFLICT_MERGE;}
         boolean restoring(){return policy==RESTORE_DISK;}
         boolean shuffled(){return policy==SHUFFLE_SAVE;}
+        int skipped(){return Math.max(0,processed-saved-failed);}
         boolean active(){return "READY".equals(status)||"RUNNING".equals(status)||"PAUSED".equals(status);}
     }
 

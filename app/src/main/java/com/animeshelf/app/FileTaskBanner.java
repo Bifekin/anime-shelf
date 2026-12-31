@@ -28,6 +28,34 @@ public final class FileTaskBanner {
     private static volatile String dismissedConflictKey = "";
     private static volatile long runningFirstSeenAt = Long.MIN_VALUE;
     private static final Map<ViewGroup, Runnable> pendingRechecks = new WeakHashMap<>();
+    private static final java.util.Set<ViewGroup> queuedReads =
+            java.util.Collections.newSetFromMap(new WeakHashMap<>());
+
+    private static final class Alert extends LinearLayout {
+        final String key;
+        FileJobs.BannerState snapshot;
+
+        Alert(Activity activity, String key, FileJobs.BannerState state) {
+            super(activity);
+            this.key = key;
+            this.snapshot = state;
+        }
+    }
+
+    static boolean supported(Activity a) {
+        return a instanceof MainActivity || a instanceof GalleryActivity
+                || a instanceof com.animeshelf.app.imagesearch.SimilarImagesActivity;
+    }
+
+    static boolean showingFailure(Activity a, String task) {
+        ViewGroup content = a.findViewById(android.R.id.content);
+        if (content == null || !(content.getChildAt(0) instanceof ViewGroup root)) return false;
+        for (int i=0; i<root.getChildCount(); i++) {
+            if (root.getChildAt(i) instanceof Alert alert && alert.isShown()
+                    && task.equals(alert.snapshot.firstConflictTaskId)) return true;
+        }
+        return false;
+    }
     static long testClockMs = -1L;
 
     private FileTaskBanner() {}
@@ -66,7 +94,10 @@ public final class FileTaskBanner {
 
     public static void refresh(Activity activity, ViewGroup container, int insertIndex) {
         if (activity == null || container == null || activity.isFinishing() || activity.isDestroyed()) return;
+        // A burst of FILES_CHANGED while the worker is busy only needs one fresh snapshot.
+        synchronized (queuedReads) { if (!queuedReads.add(container)) return; }
         TaskUi.worker.execute(() -> {
+            synchronized (queuedReads) { queuedReads.remove(container); }
             if (activity.isFinishing() || activity.isDestroyed()) return;
             var stamp=FileTaskMedia.stamp(activity);
             FileJobs.BannerState state;
@@ -150,8 +181,12 @@ public final class FileTaskBanner {
     private static LinearLayout showConflictBanner(Activity activity, ViewGroup container, int insertIndex,
                                                    View existing, FileJobs.BannerState state, String key,
                                                    Runnable onDelayedRecheck) {
+        if (existing instanceof Alert visible && key.equals(visible.key)) {
+            visible.snapshot = state;
+            return visible;
+        }
         if (existing != null) container.removeView(existing);
-        LinearLayout banner = new LinearLayout(activity);
+        Alert banner = new Alert(activity, key, state);
         banner.setTag(BANNER_TAG);
         banner.setOrientation(LinearLayout.HORIZONTAL);
         banner.setGravity(Gravity.CENTER_VERTICAL);
@@ -197,7 +232,7 @@ public final class FileTaskBanner {
         dismiss.setPadding(Ui.dp(activity, 10), Ui.dp(activity, 2), Ui.dp(activity, 8), Ui.dp(activity, 2));
         dismiss.setOnClickListener(v -> {
             dismissedConflictKey = key;
-            renderState(activity, container, insertIndex, state, onDelayedRecheck);
+            renderState(activity, container, insertIndex, banner.snapshot, onDelayedRecheck);
         });
         banner.addView(dismiss);
 
@@ -268,12 +303,10 @@ public final class FileTaskBanner {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
         if (label != null) {
-            if (state.runningTotal > 0) {
-                label.setText("后台文件任务进行中（" + state.runningDone + " / " + state.runningTotal + "）");
-            } else {
-                label.setText(activity.getString(R.string.file_banner_running,
-                        Ui.integer(Math.max(0, state.runningTaskCount))));
-            }
+            String text = state.runningTotal>0
+                    ? "后台文件任务进行中（" + state.runningDone + " / " + state.runningTotal + "）"
+                    : activity.getString(R.string.file_banner_running,Ui.integer(Math.max(0,state.runningTaskCount)));
+            if (!text.contentEquals(label.getText())) label.setText(text);
         }
         return banner;
     }

@@ -85,8 +85,6 @@ public final class OnlineSearchPanel {
     public static void settings(Activity a,Runnable changed) {
         var panel=new OnlineSearchPanel(a,null);
         var style=panel.style;
-        var selected=OnlineSearchSite.saved(a);
-        boolean lens=SearchHandoff.lens(a)!=null;
         var note=style.text("选择默认服务后，点「网络搜图」会直接向该第三方发送图片副本。外部分享和无法核实文件信息的图片仍会先预览。",
                 14,style.ink,false);
         note.setPadding(0,style.dp(10),0,style.dp(12));
@@ -98,18 +96,32 @@ public final class OnlineSearchPanel {
             if (changed!=null) changed.run();
             panel.dialog.dismiss();
         };
-        boolean lensMissing=selected==OnlineSearchSite.LENS && !lens;
-        style.tool(style.action(row,"每次询问",()->choose.accept(null)),null,selected==null || lensMissing);
-        for (var site:OnlineSearchSite.values()) {
-            if (site==OnlineSearchSite.LENS && !lens) continue;
-            style.tool(style.action(row,site.label,()->choose.accept(site)),null,site==selected);
-        }
-        if (lensMissing) {
-            var message=style.text("Google Lens 当前不可用，发送前会重新询问。",13,style.muted,false);
-            message.setPadding(0,style.dp(8),0,0);
-            panel.body.addView(message);
-        }
+        var message=style.text("Google Lens 暂不可用，使用时询问。偏好已保留，恢复可用后继续默认使用。",13,style.muted,false);
+        message.setPadding(0,style.dp(8),0,0);
+        panel.body.addView(message);
+        Runnable bind=()->{
+            var saved=OnlineSearchSite.saved(a);
+            boolean lens=SearchHandoff.lens(a)!=null;
+            var selected=OnlineSearchSite.effective(saved,lens);
+            row.removeAllViews();
+            style.tool(style.action(row,"每次询问",()->choose.accept(null)),null,selected==null);
+            for (var site:OnlineSearchSite.values()) {
+                if (site==OnlineSearchSite.LENS && !lens) continue;
+                style.tool(style.action(row,site.label,()->choose.accept(site)),null,site==selected);
+            }
+            message.setVisibility(saved==selected?android.view.View.GONE:android.view.View.VISIBLE);
+        };
+        bind.run();
         style.footerAction(panel.footer(null),"关闭",false,panel.dialog::dismiss);
         panel.show();
+        // System settings can disable or restore the receiver while this dialog stays open.
+        var observer=row.getViewTreeObserver();
+        boolean[] lostFocus={false};
+        android.view.ViewTreeObserver.OnWindowFocusChangeListener focus=focused->{
+            if(focused&&lostFocus[0]&&panel.dialog.isShowing())bind.run();
+            lostFocus[0]=!focused;
+        };
+        observer.addOnWindowFocusChangeListener(focus);
+        panel.dialog.setOnDismissListener(d->{if(observer.isAlive())observer.removeOnWindowFocusChangeListener(focus);});
     }
 }

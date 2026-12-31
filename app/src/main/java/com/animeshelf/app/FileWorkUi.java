@@ -39,7 +39,11 @@ public final class FileWorkUi {
         WeakReference<Activity> owner=new WeakReference<>(a);
         Handler main=new Handler(Looper.getMainLooper());
         String feedback=UUID.randomUUID().toString();
-        Runnable showStart=()->TaskFeedback.started(app,feedback,"正在"+label);
+        Runnable showStart=()->{
+            Activity current=owner.get();
+            if(current!=null&&!current.isFinishing()&&!current.isDestroyed())
+                TaskFeedback.started(app,feedback,"正在"+label);
+        };
         if(notice==StartNotice.PREPARING)main.postDelayed(showStart,300);
         Runnable finishSubmitting=()->{
             main.removeCallbacks(showStart);
@@ -66,13 +70,12 @@ public final class FileWorkUi {
                         return;
                     }
                     Activity activity=owner.get();
-                    if(notice!=StartNotice.NONE)showStart.run();
                     if(activity!=null&&!activity.isFinishing()&&!activity.isDestroyed()){
                         if(accepted!=null)accepted.run();
-                        if(activity instanceof MainActivity||activity instanceof GalleryActivity){
+                        if(FileTaskBanner.supported(activity)){
                             android.view.View root=((android.view.ViewGroup)activity.findViewById(android.R.id.content)).getChildAt(0);
                             if(root instanceof android.view.ViewGroup)FileTaskBanner.refresh(activity,(android.view.ViewGroup)root,1);
-                        }
+                        }else if(notice==StartNotice.SUBMITTED)showStart.run();
                     }
                 });
             }catch(Exception error){
@@ -99,9 +102,13 @@ public final class FileWorkUi {
             if(selectedItemIds!=null&&!selectedItemIds.isEmpty()){
                 intent.putExtra("selectedItems",selectedItemIds.toArray(new String[0]));
             }
-            a.startForegroundService(intent);
-            TaskFeedback.started(a,feedback,"正在重试");
+            if(a.startForegroundService(intent)==null)throw new IllegalStateException("无法启动文件任务");
+            FileJobService.retrying(a,task);
+            if(!(a instanceof FileJobsActivity))TaskFeedback.started(a,feedback,"正在重试");
         }
-        catch(RuntimeException error){TaskUi.worker.execute(()->FileJobService.resultNotice(a,task,feedback,SidecarManager.message(error)));}
+        catch(RuntimeException error){
+            // A refused retry has no new task state to display. Keep the existing receipt intact.
+            TaskFeedback.toast(a,"文件任务重试未启动 · "+SidecarManager.message(error),Toast.LENGTH_LONG);
+        }
     }
 }

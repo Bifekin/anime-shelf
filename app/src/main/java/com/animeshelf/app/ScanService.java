@@ -82,7 +82,6 @@ public class ScanService extends Service {
                 if(folder!=null)pendingFolders.add(folder);
             }else if(report&&!showResult){
                 showResult=true;
-                TaskFeedback.started(this,feedback,"正在刷新图库");
             }
             return START_NOT_STICKY;
         }
@@ -98,33 +97,55 @@ public class ScanService extends Service {
         NotificationManager nm=getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel("scan","图库扫描",NotificationManager.IMPORTANCE_LOW));
         status=gps?"正在读取 GPS 有无状态":full?"正在全量扫描图库":"正在快速刷新图库";
-        startForeground(18,notification(status,true),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        if(showResult)TaskFeedback.started(this,feedback,gps?"正在检查 GPS":full?"正在全量扫描":"正在刷新图库");
+        startForeground(18,progressNotice(status),ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         MediaScanner task=new MediaScanner(this,AppDatabase.get(this));scanner=task;
+        var updates=new TaskFeedback.Updates();
         worker.execute(()->{MediaScanner.Callback callback=new MediaScanner.Callback(){
-            public void onProgress(int done,int total){String progress=(gps?"GPS 已检查 ":task.phase+" ")+done+" / "+total;main.post(()->{if(destroyed||scanner!=task)return;status=progress;TaskFeedback.post(ScanService.this,null,18,notification(status,true));});}
-            public void onDone(int n){main.post(()->{if(destroyed||scanner!=task)return;status=gps?"GPS 检查完成：确认 "+n+" 个，其他来源保持未知":label+"完成："+n+" 个媒体\n"+task.metadataSummary();sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));finishScan(label+"完成",false);});}
-            public void onError(String s){main.post(()->{if(!destroyed&&scanner==task){status=s;finishScan(label+(task.cancelled?"已暂停":"失败"),!task.cancelled);}});}
+            public void onProgress(int done,int total){
+                String progress=(gps?"GPS 已检查 ":task.phase+" ")+done+" / "+total;
+                if(!updates.due(progress))return;
+                main.post(()->{
+                    if(destroyed||scanner!=task)return;
+                    status=progress;
+                    TaskFeedback.post(ScanService.this,null,18,progressNotice(status));
+                });
+            }
+            public void onDone(int n){main.post(()->{
+                if(destroyed||scanner!=task)return;
+                String issue=gps?"":task.metadataIssues();
+                String summary=gps?"GPS 检查完成 · 确认 "+n+" 个":label+(issue.isEmpty()?"完成":"")+" · 发现 "+n+" 项媒体";
+                String brief=issue.isEmpty()?summary:label+" · "+issue;
+                status=gps?summary+"，其他来源保持未知":summary+"\n"+task.metadataSummary();
+                sendBroadcast(new Intent(getPackageName()+".FILES_CHANGED").setPackage(getPackageName()));
+                finishScan(brief,!issue.isEmpty());
+            });}
+            public void onError(String s){main.post(()->{
+                if(destroyed||scanner!=task)return;
+                status=task.cancelled?label+"已暂停":label+"失败 · "+s;
+                finishScan(status,!task.cancelled);
+            });}
         };
             try(var budget=PerformanceBudget.batch(this)){
                 if(gps)task.scanGps(callback);else task.scan(full,folders,callback);
             }
         });
     }
-    private Notification notification(String text,boolean active){
+    private Notification.Builder notice(String text){
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this,"scan").setSmallIcon(android.R.drawable.ic_menu_gallery)
+                .setContentTitle("次元相册 · 图库扫描").setContentText(text).setContentIntent(open).setOnlyAlertOnce(true);
+    }
+    private Notification progressNotice(String text){
         PendingIntent pause=PendingIntent.getService(this,1,new Intent(this,ScanService.class).setAction("pause"),PendingIntent.FLAG_IMMUTABLE);
-        Notification.Builder notice=new Notification.Builder(this,"scan").setSmallIcon(android.R.drawable.ic_menu_gallery)
-                .setContentTitle("次元相册 · 图库扫描").setContentText(text).setContentIntent(open).setOnlyAlertOnce(true)
-                .setOngoing(active).setAutoCancel(!active);
-        if(active)notice.addAction(new Notification.Action.Builder(null,"暂停",pause).build());
-        else notice.setStyle(new Notification.BigTextStyle().bigText(text));
-        return notice.build();
+        return notice(text).setOngoing(true)
+                .addAction(new Notification.Action.Builder(null,"暂停",pause).build()).build();
     }
     private void finishScan(String message,boolean failed){
         if(showResult||failed){
-            TaskFeedback.finished(this,feedback,message);
-            TaskFeedback.post(this,running,19,notification(status,false));
+            // Repeated automatic scan warnings share one slot. Explicit requests have their own receipt.
+            Notification result=notice(message).setAutoCancel(true)
+                    .setStyle(new Notification.BigTextStyle().bigText(status)).build();
+            TaskFeedback.result(this,feedback,showResult?feedback:running,19,message,result,false);
         }
         scanner=null;
         if(pendingFull){

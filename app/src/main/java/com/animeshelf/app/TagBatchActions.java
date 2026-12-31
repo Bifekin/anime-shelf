@@ -64,7 +64,7 @@ final class TagBatchActions {
                 if (!db.renameTag(tagId, value, keepAlias)) {
                     throw new IllegalArgumentException("名称已被标签或别名使用，或记录已变化");
                 }
-                return "已重命名标签";
+                return onRenamed==null?"已重命名标签":null;
             }, () -> {
                 if (onRenamed != null) onRenamed.accept(value);
             });
@@ -328,7 +328,7 @@ final class TagBatchActions {
             int resolved = value == 0 ? TagColors.randomColor() : value;
             TaskUi.notice(activity, "批量修改标签颜色", p -> {
                 int count = TagColors.saveBatch(db, list, resolved);
-                return "已更新 " + count + " 个标签颜色";
+                return count==list.size()&&onSaved!=null?null:"已更新 " + count + " / " + list.size() + " 个标签颜色";
             }, () -> {
                 if (onSaved != null) onSaved.accept(resolved);
             });

@@ -130,8 +130,12 @@ public final class OnlineImageSearch {
                 var image=OnlineSearchImage.prepare(activity,source,crop);
                 boolean lens=SearchHandoff.lens(activity)!=null;
                 boolean web=SearchHandoff.webAvailable(activity);
-                if (!web && !lens) { error(SearchHandoff.NO_BROWSER); return; }
-                boolean direct=preferred!=null && image.verified() && (preferred==OnlineSearchSite.LENS?lens:web);
+                if (!web && !lens) {
+                    error(preferred==OnlineSearchSite.LENS?SearchHandoff.NO_LENS:SearchHandoff.NO_BROWSER);
+                    return;
+                }
+                var effective=OnlineSearchSite.effective(preferred,lens);
+                boolean direct=effective!=null && image.verified() && (effective==OnlineSearchSite.LENS || web);
                 OnlineSearchImage.checkCancelled();
                 Bitmap preview=direct?null:thumbnail(image,edge);
                 if (!direct && preview==null) throw new IOException();

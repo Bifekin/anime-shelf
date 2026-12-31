@@ -140,7 +140,7 @@ final class AssistReviewController {
             activity.render();
             activity.refresh();
             int removed=before-state.staged.values().stream().mapToInt(c->c.images.size()).sum();
-            Ui.toast(activity, "已全局忽略「" + rule.label() + "」"+(removed>0?"，移出 "+removed+" 张待应用标注":""));
+            TaskFeedback.confirmation(activity, "已全局忽略「" + rule.label() + "」"+(removed>0?"，移出 "+removed+" 张待应用标注":""));
         });
     }
 
@@ -161,7 +161,7 @@ final class AssistReviewController {
                 .action("重新加入候选", () -> {
                     state.ignored.remove(row.key());
                     activity.render();
-                    Ui.toast(activity, "已取消本次忽略");
+                    TaskFeedback.confirmation(activity, "已取消本次忽略");
                 }).show();
     }
 
@@ -215,7 +215,7 @@ final class AssistReviewController {
                 .details("缩略图为本批识别缓存中的匹配图片。取消全局忽略会恢复整个图库的推荐资格，仍按识别门槛和不符合记录筛选。")
                 .action("取消全局忽略", () -> activity.work(() -> { currentStore.ignore(rule, false); return true; }, done -> {
                     activity.refresh();
-                    Ui.toast(activity, "已取消全局忽略");
+                    TaskFeedback.confirmation(activity, "已取消全局忽略");
                 })).show());
     }
 
@@ -266,7 +266,7 @@ final class AssistReviewController {
             if (chosen.isEmpty()) return;
             activity.work(() -> currentStore.reject(rejection.feature(), rejection.tag(), chosen, true).size(), count -> {
                 activity.refresh();
-                Ui.toast(activity, "已恢复 " + count + " 张的候选资格");
+                TaskFeedback.confirmation(activity, "已恢复 " + count + " 张的候选资格");
             });
         }).show();
     }

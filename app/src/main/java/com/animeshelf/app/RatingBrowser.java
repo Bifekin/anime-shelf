@@ -38,18 +38,15 @@ final class RatingBrowser extends GridView implements AbsListViewSelectionDrag.T
          @Override public void setPinned(List<String> keys,boolean pin){
              List<Integer> buckets=bucketsFromKeys(keys);
              if(buckets.isEmpty())return;
-             TaskUi.notice(a,pin?"置顶":"取消置顶",p->{
-                 CategoryCovers.pinRatings(AppDatabase.get(a),buckets,pin);
-                 return pin?"已置顶":"已取消置顶";
-             },RatingBrowser.this::reload);
+             TaskUi.update(a,pin?"置顶":"取消置顶",()->CategoryCovers.pinRatings(AppDatabase.get(a),buckets,pin),
+                     RatingBrowser.this::reload);
          }
          @Override public void resetCovers(List<String> keys){
              List<Integer> buckets=bucketsFromKeys(keys);
              if(buckets.isEmpty())return;
-             TaskUi.notice(a,"恢复默认缩略图",p->{
+             TaskUi.update(a,"恢复默认缩略图",()->{
                  AppDatabase db=AppDatabase.get(a);
                  for(int bucket:buckets)CategoryCovers.rating(db,bucket,0);
-                 return "已恢复默认缩略图";
              },RatingBrowser.this::reload);
          }
      });

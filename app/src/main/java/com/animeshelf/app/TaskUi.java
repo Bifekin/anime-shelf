@@ -56,9 +56,24 @@ public final class TaskUi {
     static ExecutorService serial(String name){
         return Executors.newSingleThreadExecutor(task->new Thread(task,"AnimeShelf-"+name));
     }
-    static void notice(Activity a,String title,Work work,Runnable refresh){worker.execute(()->{try{
-        String result=work.run(new Progress(null,null));a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed()&&refresh!=null)refresh.run();Ui.toast(a.getApplicationContext(),result);});
-    }catch(Exception e){a.runOnUiThread(()->{if(!a.isFinishing()&&!a.isDestroyed())android.widget.Toast.makeText(a,title+"失败："+SidecarManager.message(e),android.widget.Toast.LENGTH_LONG).show();});}});}
+    // For edits whose result is already visible on the refreshed row, only surface errors.
+    static void update(Activity a,String title,Runnable work,Runnable refresh){
+        notice(a,title,p->{work.run();return null;},refresh);
+    }
+
+    static void notice(Activity a,String title,Work work,Runnable refresh){
+        worker.execute(()->{
+            try{
+                String result=work.run(new Progress(null,null));
+                a.runOnUiThread(()->{
+                    if(!a.isFinishing()&&!a.isDestroyed()&&refresh!=null)refresh.run();
+                    if(result!=null)TaskFeedback.confirmation(a,result);
+                });
+            }catch(Exception e){
+                TaskFeedback.toast(a,title+"失败："+SidecarManager.message(e),android.widget.Toast.LENGTH_LONG);
+            }
+        });
+    }
     public interface Work{String run(Progress p)throws Exception;}
     public interface ResultWork<T>{T run(Progress p)throws Exception;}
     public static <T> void result(Activity a,String title,ResultWork<T> work,java.util.function.Consumer<T> completed){
@@ -104,21 +119,49 @@ public final class TaskUi {
         Progress(Activity a,ProgressDialog d){activity=a;dialog=d;listener=null;}
         Progress(java.util.function.Consumer<String> listener){this.listener=listener;activity=null;dialog=null;}
         public void check()throws Exception{if(cancelled)throw new Exception("操作已取消，已完成的部分已保留");}
-        public void set(String text){if(listener!=null)listener.accept(text);else if(activity!=null)activity.runOnUiThread(()->{if(!cancelled&&!activity.isFinishing()&&dialog!=null&&dialog.isShowing())dialog.setMessage(text);});}
+        // Coalesce UI work only. Listeners may also track cancellation or committed units.
+        private String latest;
+        private boolean posted;
+        public void set(String text){
+            if(listener!=null){listener.accept(text);return;}
+            if(activity==null||dialog==null||cancelled)return;
+            synchronized(this){
+                if(java.util.Objects.equals(text,latest))return;
+                latest=text;
+                if(posted)return;
+                posted=true;
+            }
+            activity.runOnUiThread(()->{
+                String value;
+                synchronized(this){value=latest;posted=false;}
+                if(!cancelled&&!activity.isFinishing()&&!activity.isDestroyed()&&dialog.isShowing())dialog.setMessage(value);
+            });
+        }
     }
     public static void run(Activity a,String title,Work work,Runnable refresh){
         run(a,title,work,refresh,null);
     }
     public static void run(Activity a,String title,Work work,Runnable refresh,Runnable closed){
+        run(a,title,work,refresh,closed,false);
+    }
+
+    static void runBrief(Activity a,String title,Work work,Runnable refresh){
+        run(a,title,work,refresh,null,true);
+    }
+
+    private static void run(Activity a,String title,Work work,Runnable refresh,Runnable closed,boolean briefSuccess){
         Progress p=stoppable(a,title,"取消","正在安全停止…");
         ProgressDialog dialog=p.dialog;
         worker.execute(()->{
             String result;
-            try{result=work.run(p);}catch(Exception e){result=SidecarManager.message(e);}
+            boolean success;
+            try{result=work.run(p);success=true;}catch(Exception e){result=SidecarManager.message(e);success=false;}
             String finalResult=result;
+            boolean brief=briefSuccess&&success;
             a.runOnUiThread(()->{
                 if(a.isFinishing()||a.isDestroyed())return;
                 dialog.dismiss();if(refresh!=null)refresh.run();
+                if(brief){TaskFeedback.confirmation(a,finalResult);return;}
                 AlertDialog resultDialog=new GalleryDialogBuilder(a).setTitle(title).setMessage(finalResult).setPositiveButton("关闭",null).create();
                 if(closed!=null)resultDialog.setOnDismissListener(d->closed.run());resultDialog.show();
             });

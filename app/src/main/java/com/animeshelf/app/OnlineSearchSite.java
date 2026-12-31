@@ -26,8 +26,16 @@ enum OnlineSearchSite {
         c.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit().putString(KEY,site==null?null:site.label).apply();
     }
 
+    // A missing receiver suspends its default. Only an explicit selection changes the preference.
+    static OnlineSearchSite effective(OnlineSearchSite saved,boolean lensAvailable) {
+        return saved==LENS && !lensAvailable?null:saved;
+    }
+
     static String summary(Context c) {
         var site=saved(c);
-        return "网络搜图 · "+(site==null?"每次询问":site.label);
+        if (site==null) return "网络搜图 · 每次询问";
+        if (effective(site,site!=LENS || SearchHandoff.lens(c)!=null)==null)
+            return site.label+" 暂不可用 · 每次询问";
+        return "网络搜图 · "+site.label;
     }
 }

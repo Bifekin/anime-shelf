@@ -58,7 +58,14 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 
 /** Shows the published similar-image groups with unified media browsing and multi-selection. */
-public final class SimilarImagesActivity extends BaseGalleryActivity {
+public final class SimilarImagesActivity extends BaseGalleryActivity implements com.animeshelf.app.TaskFeedback.Detail {
+    private String displayedIndexToken,displayedIndexScope;
+
+    @Override public boolean showingTask(String token,boolean needsReview) {
+        return !needsReview && active && scopeLoaded && token.equals(displayedIndexToken)
+                && displayedIndexScope.equals(scope.json()) && status.isShown();
+    }
+
     private static final int IMPORT_DINO = 701, IMPORT_SSCD = 702;
     private static final String CHANGED = SimilarReview.CHANGED, PATHS = "showSimilarPaths";
     private static final ExecutorService searchWorker = Executors.newSingleThreadExecutor();
@@ -585,7 +592,11 @@ public final class SimilarImagesActivity extends BaseGalleryActivity {
         var current = progress;
         ImageSearchService.Progress indexing = ImageSearchService.progress();
         String detail;
-        if (indexing != null && indexing.scope().equals(scope.json())) detail = indexing.summary(this);
+        if (indexing != null && indexing.scope().equals(scope.json())) {
+            displayedIndexToken=indexing.token();
+            displayedIndexScope=indexing.scope();
+            detail=indexing.summary(this);
+        }
         else detail = saved == null ? "正在读取索引…" : "已索引 " + saved.coverage().ready() + " / " + saved.coverage().total() + " 张";
         if(needsRefresh)detail+=" · 待刷新";
         else if(resultsLoaded&&scopeLoaded&&resultError==null)detail+=" · "+(similarReviewMode?"整理 · ":"")

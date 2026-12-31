@@ -120,6 +120,8 @@ public class FileTaskBannerTest {
         assertNotNull(label);
         assertTrue(label.getText().toString().contains("2 项冲突/失败"));
         assertFalse("Conflict banner must not contain spinner", conflictBanner.getChildAt(0) instanceof ProgressBar);
+        assertSame("Unchanged conflict must keep focus and controls", conflictBanner,
+                FileTaskBanner.renderState(activity, container, 0, both, null));
 
         // Clicking dismiss hides the conflict banner for the same conflict key.
         View dismiss = conflictBanner.findViewWithTag("dismiss");
@@ -138,6 +140,35 @@ public class FileTaskBannerTest {
         FileJobs.BannerState clear = new FileJobs.BannerState();
         assertNull(FileTaskBanner.renderState(activity, container, 0, clear, null));
         assertNull(container.findViewWithTag(FileTaskBanner.BANNER_TAG));
+    }
+
+    @Test
+    public void matchingConflictUsesExistingGalleryBannerWhileAnotherTaskKeepsItsOwnAction() {
+        try(var host=Robolectric.buildActivity(GalleryActivity.class).setup().visible()){
+            GalleryActivity activity=host.get();
+            ActivitySmokeTest.drain();
+            var root=(android.view.ViewGroup)((android.view.ViewGroup)activity.findViewById(android.R.id.content)).getChildAt(0);
+            var state=new FileJobs.BannerState();
+            state.firstConflictTaskId="failed-1";
+            state.fileFailedItemCount=state.fileConflictTaskCount=1;
+            var manager=activity.getSystemService(android.app.NotificationManager.class);
+            manager.createNotificationChannel(new android.app.NotificationChannel("files","文件任务",
+                    android.app.NotificationManager.IMPORTANCE_LOW));
+            var open=android.app.PendingIntent.getActivity(activity,1,
+                    new android.content.Intent(activity,FileJobsActivity.class),android.app.PendingIntent.FLAG_IMMUTABLE);
+            var notice=new android.app.Notification.Builder(activity,"files").setContentIntent(open)
+                    .setSmallIcon(android.R.drawable.ic_menu_gallery).setContentText("移动失败").build();
+            var main=org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper());
+            TaskFeedback.result(activity,"a","failed-1",FileJobService.RESULT_NOTIFICATION,"移动失败",notice,true);
+            FileTaskBanner.renderState(activity,root,1,state,null);
+            main.idleFor(java.time.Duration.ofMillis(400));
+            assertTrue(FileTaskBanner.showingFailure(activity,"failed-1"));
+            assertFalse(ActionSnackbar.active(activity));
+            TaskFeedback.result(activity,"b","failed-2",FileJobService.RESULT_NOTIFICATION,"复制失败",notice,true);
+            main.idleFor(java.time.Duration.ofMillis(400));
+            assertTrue(ActionSnackbar.active(activity));
+            assertNotNull(ActivitySmokeTest.text(activity.findViewById(android.R.id.content),"复制失败"));
+        }
     }
 
     @Test

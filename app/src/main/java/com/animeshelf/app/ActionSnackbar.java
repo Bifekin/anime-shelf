@@ -62,6 +62,8 @@ public final class ActionSnackbar {
         text.setTextColor(activity.getColor(R.color.snackbar_text));
         text.setTextSize(14);
         text.setMaxLines(2);
+        text.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        text.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         bar.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final Runnable[] dismissTask = new Runnable[1];
@@ -94,6 +96,8 @@ public final class ActionSnackbar {
             @Override public void onViewAttachedToWindow(View v) {}
             @Override public void onViewDetachedFromWindow(View v) {
                 if (dismissTask[0] != null) MAIN.removeCallbacks(dismissTask[0]);
+                // A task may have finished during Undo. Wait until removal/replacement is complete.
+                if(activity.getApplication() instanceof GalleryApplication app) MAIN.post(app.taskFeedback::drain);
             }
         });
         return bar;
@@ -154,6 +158,13 @@ public final class ActionSnackbar {
             return insets.getInsets(WindowInsets.Type.navigationBars() | WindowInsets.Type.ime()).bottom;
         }
         return insets.getSystemWindowInsetBottom();
+    }
+
+    static boolean active(Activity activity) {
+        ViewGroup content=activity.findViewById(android.R.id.content);
+        if(content!=null)for(int i=content.getChildCount()-1;i>=0;i--)
+            if(BAR_TAG.equals(content.getChildAt(i).getTag()))return true;
+        return false;
     }
 
     public static void dismiss(Activity activity) {
