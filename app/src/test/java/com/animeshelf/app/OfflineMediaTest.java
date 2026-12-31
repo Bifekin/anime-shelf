@@ -51,9 +51,13 @@ public class OfflineMediaTest {
    a.setContentView(bar);
    for(int expected:new int[]{android.view.View.GONE,android.view.View.VISIBLE}){
     SelectionUi.updateScope(top,picked,bar);SelectionUi.enabled(bar,true);
+    // SelectionUi coalesces changes with postOnAnimation. Drain that frame before the worker.
+    assertFalse(bar.findViewById(R.id.btnViewerSave).isEnabled());
+    Shadows.shadowOf(Looper.getMainLooper()).idleFor(40,java.util.concurrent.TimeUnit.MILLISECONDS);
     TaskUi.worker.submit(()->{}).get(10,java.util.concurrent.TimeUnit.SECONDS);
     Shadows.shadowOf(Looper.getMainLooper()).idle();
     assertEquals(expected,bar.findViewById(R.id.btnViewerSave).getVisibility());
+    assertEquals(expected==android.view.View.VISIBLE,bar.findViewById(R.id.btnViewerSave).isEnabled());
     assertEquals(expected,top.findViewById(R.id.btnDelete).getVisibility());
     assertEquals(expected,top.findViewById(R.id.btnShare).getVisibility());
     picked.remove(f.first);

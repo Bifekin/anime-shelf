@@ -368,8 +368,8 @@ public class Plan24FeatureTest {
                 Menu m = popup.getMenu();
                 assertNull("customOrder must be hidden in " + mode, m.findItem(2));
                 assertNull("cover must be hidden in " + mode, m.findItem(6));
-                assertFalse("showInFolder disabled for multi", m.findItem(8).isEnabled());
-                assertFalse("crop disabled for multi", m.findItem(9).isEnabled());
+                for(int id:new int[]{8,9,11,15})
+                    assertNull("single-only action in "+mode,m.findItem(id));
                 assertTrue("rotate available for multi", m.findItem(14).isEnabled());
                 assertEquals(1, m.findItem(7).getGroupId());
                 assertEquals(2, m.findItem(1).getGroupId());

@@ -927,7 +927,7 @@ public class ImageSearchFlowTest {
         }
     }
 
-    private static View findByContentDescription(View root,String desc) {
+    static View findByContentDescription(View root,String desc) {
         if (root==null) return null;
         if (desc.equals(root.getContentDescription())) return root;
         if (root instanceof android.view.ViewGroup group) {
@@ -1217,7 +1217,8 @@ public class ImageSearchFlowTest {
             View more=bar.findViewById(R.id.btnMoreViewer);
             assertTrue(more.performClick());
             var menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
-            assertFalse(AssistNavigationTest.item(menu.getMenu(),"以图搜图").isEnabled());
+            for(int id:new int[]{6,8,9,11,15})assertNull("single-only action "+id,menu.getMenu().findItem(id));
+            assertTrue(menu.getMenu().findItem(14).isEnabled());
             menu.dismiss();
             assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
 
@@ -1228,6 +1229,7 @@ public class ImageSearchFlowTest {
             // Since 3.3.7, an offline selection has a dedicated, restricted menu.
             assertTrue(AssistNavigationTest.item(menu.getMenu(),"重新检查所选媒体").isEnabled());
             assertNull(menu.getMenu().findItem(11));
+            assertNull(menu.getMenu().findItem(15));
             for(int i=0;i<menu.getMenu().size();i++)
                 assertNotEquals("以图搜图",menu.getMenu().getItem(i).getTitle().toString());
             assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
@@ -1238,6 +1240,7 @@ public class ImageSearchFlowTest {
             assertTrue(more.performClick());
             menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
             var search=AssistNavigationTest.item(menu.getMenu(),"以图搜图");
+            assertEquals("网络搜图 ↗",menu.getMenu().getItem(1).getTitle().toString());
             assertTrue(search.isEnabled());
             assertTrue(menu.getMenu().performIdentifierAction(search.getItemId(),0));
             Intent opened=Shadows.shadowOf(activity).getNextStartedActivity();

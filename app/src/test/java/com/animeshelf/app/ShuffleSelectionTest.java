@@ -20,6 +20,43 @@ public class ShuffleSelectionTest {
     @Before public void setup()throws Exception{fixture.init();}
     @After public void close(){fixture.cleanup();}
 
+    private static android.widget.PopupMenu more(ShuffleGridActivity a) throws Exception {
+        var previous=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+        assertTrue(a.findViewById(R.id.btnMoreViewer).performClick());
+        await(()->org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu()!=previous);
+        return org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+    }
+
+    @Test public void onlineSearchFollowsOneVerifiedShufflePickAndIgnoresStaleMenu() throws Exception {
+        for(int n=1;n<=3;n++){
+            long id=fixture.make(n,false);
+            var file=new java.io.File(fixture.f.db.getMedia(id).path);
+            fixture.f.db.getWritableDatabase().execSQL("UPDATE media SET size=?,date_modified=? WHERE id=?",
+                    new Object[]{file.length(),file.lastModified(),id});
+        }
+        try(var owner=fixture.grid(false)){
+            var a=owner.get();var controller=a.controller;
+            controller.tap(0,true);
+            var first=more(a);
+            assertEquals(OnlineImageSearch.LABEL,first.getMenu().findItem(15).getTitle());
+            assertTrue(first.getMenu().performIdentifierAction(15,0));
+            first.dismiss();
+            await(()->org.robolectric.util.ReflectionHelpers.getField(a,"online")!=null);
+            a.closeOnline();
+            assertTrue(controller.selecting());
+            var stale=more(a);
+            controller.selection.toggleAll();
+            assertEquals(3,controller.selection.size());
+            stale.getMenu().performIdentifierAction(15,0);
+            stale.dismiss();
+            var all=more(a);
+            for(int id:new int[]{6,8,9,11,15})assertNull(all.getMenu().findItem(id));
+            assertNotNull(all.getMenu().findItem(14));
+            assertNull(org.robolectric.util.ReflectionHelpers.getField(a,"online"));
+            all.dismiss();
+        }
+    }
+
     @Test public void compactAllAndRangeSelectionSpanWindowsAndSurviveRecreation()throws Exception{
         for(int i=1;i<=205;i++)fixture.make(i,false);
         try(var owner=fixture.grid(false)){

@@ -84,9 +84,9 @@ final class ShuffleActions {
                 .putExtra("selection","shuffle").putExtra("slideshow",true),ids)));
     }
 
-    void action(ShuffleGrant ids,int action,StackRepository.MemberTarget target){
+    private void checkedMenu(ShuffleGrant ids,boolean bookmarks,Consumer<ShuffleGrant> apply){
         if(!consume(ids))return;
-        var explicit=action==PictureBookmarks.MENU?selection.picked.explicit():null;
+        var explicit=bookmarks?selection.picked.explicit():null;
         // Never re-resolve a whole-stack preference or substitute a new representative.
         // A menu can outlive its first inspection; only its frozen IDs may be used.
         TaskUi.loadRead(host,"核对所选图片",()->{
@@ -101,7 +101,18 @@ final class ShuffleActions {
             }
             return ids;
         },valid->{
-            if(valid.menuGeneration+1!=menuGeneration||!current(valid))return;
+            if(valid.menuGeneration+1==menuGeneration&&current(valid))apply.accept(valid);
+        });
+    }
+
+    void online(ShuffleGrant ids,Models.MediaItem image,long epoch){
+        if(ids.size()!=1 || !ids.allows(image))return;
+        checkedMenu(ids,false,valid->OnlineImageSearch.start(host,image,epoch,null,null,null,
+                ()->valid.menuGeneration+1==menuGeneration&&current(valid)));
+    }
+
+    void action(ShuffleGrant ids,int action,StackRepository.MemberTarget target){
+        checkedMenu(ids,action==PictureBookmarks.MENU,valid->{
             switch(action){
                 case PictureBookmarks.MENU -> PictureBookmarks.submit(host,PictureBookmarks.scope(host),valid,null,true,null);
                 case 11 -> host.startActivity(new Intent(host,com.animeshelf.app.imagesearch.ImageSearchActivity.class)

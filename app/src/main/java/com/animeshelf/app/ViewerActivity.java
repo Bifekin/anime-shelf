@@ -53,7 +53,6 @@ public class ViewerActivity extends BaseGalleryActivity {
     private android.widget.ImageButton reviewBookmark;
     private volatile int bookmarkGeneration;
     private long viewerEpoch;
-    private OnlineImageSearch online;
     private boolean writingRating;
     private int foregroundCycle;
     private String reviewSelection;
@@ -328,7 +327,6 @@ public class ViewerActivity extends BaseGalleryActivity {
 
     @Override
     protected void onDestroy() {
-        closeOnline();
         bookmarkGeneration++;
         if(shuffle!=null)shuffle.close();
         super.onDestroy();
@@ -1052,7 +1050,6 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(!media.video&&!media.offline)items.add(1,14,1,"以图搜图");
         if (OnlineImageSearch.eligible(media) && !"trash".equals(source.filter)) {
             items.add(1,22,2,OnlineImageSearch.LABEL);
-            if (OnlineImageSearch.direct(this)) items.add(1,23,3,"网络搜图设置");
         }
         items.add(6,1,4,"移动");
         items.add(6,0,5,"复制");
@@ -1092,13 +1089,12 @@ public class ViewerActivity extends BaseGalleryActivity {
                             addBookmark,result->{if(!addBookmark&&PictureBookmarks.page(source))refreshFiles(true);});
                 }
                 break;
-            case 22:case 23:
+            case 22:
                 if (media==menuTarget && !readOnly()) {
                     slideshow=false;
                     slideHandler.removeCallbacks(advance);
-                    closeOnline();
-                    online=OnlineImageSearch.start(this,menuTarget,viewerEpoch,null,null,null,
-                            item.getItemId()==23,()->!stopped && media==menuTarget && !readOnly());
+                    OnlineImageSearch.start(this,menuTarget,viewerEpoch,null,null,null,
+                            ()->!stopped && media==menuTarget && !readOnly());
                 }
                 break;
             case 21:shuffle.settings();break;
@@ -1512,20 +1508,14 @@ public class ViewerActivity extends BaseGalleryActivity {
         if(pendingFull!=null)upgrade.run();
         else if(decodeRequest!=null){slideHandler.removeCallbacks(decodeRequest);slideHandler.postDelayed(decodeRequest,160);}
     }
-    private void closeOnline(){
-        if (online!=null){online.close();online=null;}
-    }
-
     @Override protected void onResume(){
         super.onResume();
-        closeOnline();
         if(reviewBookmark!=null&&media!=null&&!isFinishing())bindReviewBookmark(media);
         if(shuffle!=null&&!isFinishing())shuffle.resume();
         if(videoPlayer!=null&&!isFinishing())videoPlayer.onResume();
     }
     @Override protected void onPause(){
         foregroundCycle++;
-        if (online!=null) online.cancel();
         if(shuffle!=null)shuffle.pause();
         if(videoPlayer!=null)videoPlayer.onPause();
         super.onPause();

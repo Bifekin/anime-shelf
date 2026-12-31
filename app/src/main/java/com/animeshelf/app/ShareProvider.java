@@ -49,7 +49,7 @@ public final class ShareProvider extends ContentProvider {
         return uri.getPath()!=null && uri.getPath().startsWith("/online/");
     }
     @Override public String getType(Uri uri){
-        if (online(uri)) return "text/html";
+        if (online(uri)) return SearchHandoff.type(uri);
         try{return item(uri).mime;}catch(FileNotFoundException error){return null;}
     }
     @Override public Cursor query(Uri uri,String[] projection,String selection,String[] args,String sort){

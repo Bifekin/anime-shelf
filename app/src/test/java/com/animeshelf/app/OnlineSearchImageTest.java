@@ -6,7 +6,6 @@ import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.RectF;
 import android.net.Uri;
-import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import androidx.exifinterface.media.ExifInterface;
 import java.io.ByteArrayInputStream;
@@ -36,7 +35,7 @@ import static org.junit.Assert.*;
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class OnlineSearchImageTest {
     private final LibraryDatabaseTest f=new LibraryDatabaseTest();
-    private final SearchHandoff.Browser browser=new SearchHandoff.Browser("example.browser",8716);
+    private final SearchHandoff.Target browser=new SearchHandoff.Target(OnlineSearchSite.SAUCE,"example.browser",8716);
     private OnlineSearchImage.Source source;
     private Models.MediaItem item;
     private File file;
@@ -143,7 +142,7 @@ public class OnlineSearchImageTest {
     }
 
     @Test public void pendingHideOrReplacementBeforeBrowserOpenRevokesAccess() throws Exception {
-        ticket=SearchHandoff.issue(f.context,browser,source,copy());
+        ticket=SearchHandoff.issue(f.context,browser,source,copy(),false);
         f.db.getWritableDatabase().execSQL("INSERT INTO hidden_records(media_id,orig_uri,orig_path,orig_dir,orig_name,hidden_path,"
                 +"hidden_sidecar_path,volume_key,hidden_at,state,image_key) VALUES(?, 'a','b','c','d','e','f','primary',1,0,'g')",new Object[]{item.id});
         assertThrows(FileNotFoundException.class,()->SearchHandoff.open(f.context,ticket,browser.uid()));
@@ -154,32 +153,76 @@ public class OnlineSearchImageTest {
     @Test public void aLostContentGrantStopsEvenAnAlreadyPreparedHandoff() throws Exception {
         var image=copy();
         Uri uri=Uri.parse("content://lab383.images/1");
-        boolean[] available={true};
-        var provider=new android.content.ContentProvider(){
-            @Override public boolean onCreate(){return true;}
-            @Override public ParcelFileDescriptor openFile(Uri ignored,String mode)throws FileNotFoundException{
-                assertEquals("r",mode);
-                if(!available[0])throw new FileNotFoundException();
-                return ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY);
-            }
-            @Override public String getType(Uri u){return "image/jpeg";}
-            @Override public android.database.Cursor query(Uri u,String[] p,String s,String[] a,String o){throw new AssertionError();}
-            @Override public Uri insert(Uri u,android.content.ContentValues v){throw new AssertionError();}
-            @Override public int delete(Uri u,String s,String[] a){throw new AssertionError();}
-            @Override public int update(Uri u,android.content.ContentValues v,String s,String[] a){throw new AssertionError();}
-        };
-        var info=new android.content.pm.ProviderInfo();
-        info.authority=uri.getAuthority();
-        provider.attachInfo(f.context,info);
-        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal(info.authority,provider);
-        f.db.getWritableDatabase().execSQL("UPDATE media SET uri=? WHERE id=?",new Object[]{uri.toString(),item.id});
-        var content=OnlineSearchImage.Source.media(f.db.fileEpoch(),f.db.getMedia(item.id));
+        var provider=new OnlineDocumentFixture(f.context,uri,file);
+        var content=document(uri);
         content.requireTransferable(f.context);
-        ticket=SearchHandoff.issue(f.context,browser,content,image);
-        available[0]=false;
+        ticket=SearchHandoff.issue(f.context,browser,content,image,false);
+        provider.available=false;
         assertThrows(IOException.class,()->SearchHandoff.take(f.context,ticket,browser.uid()));
-        available[0]=true;
+        provider.available=true;
         assertThrows(FileNotFoundException.class,()->SearchHandoff.take(f.context,ticket,browser.uid()));
+    }
+
+    @Test public void changedDocumentIsBlockedAtPreparationSubmissionAndFinalRead() throws Exception {
+        Uri uri=Uri.parse("content://lab384.photos/tree/primary%3APictures/document/primary%3APictures%2Fa.jpg");
+        var provider=new OnlineDocumentFixture(f.context,uri,file);
+        var document=document(uri);
+        assertTrue(document.requireTransferable(f.context));
+        provider.modified+=10;
+        assertThrows(IOException.class,()->OnlineSearchImage.prepare(f.context,document,null));
+        assertEquals("Reject the replacement before decoding",1,provider.opens);
+        provider.modified-=10;
+        var prepared=OnlineSearchImage.prepare(f.context,document,null);
+        assertTrue(prepared.verified());
+        provider.bytes++;
+        assertThrows(IOException.class,()->document.requireTransferable(f.context));
+        provider.bytes--;
+        ticket=SearchHandoff.issue(f.context,browser,document,prepared,true);
+        provider.modified+=1000;
+        assertThrows(IOException.class,()->SearchHandoff.take(f.context,ticket,browser.uid()));
+        provider.modified-=1000;
+        assertThrows(FileNotFoundException.class,()->SearchHandoff.take(f.context,ticket,browser.uid()));
+    }
+
+    @Test public void incompleteProofDisallowsDirectReadButNotTheApprovedJpeg() throws Exception {
+        Uri uri=Uri.parse("content://lab384.photos/document/primary%3APictures%2Fa.jpg");
+        var provider=new OnlineDocumentFixture(f.context,uri,file);
+        var document=document(uri);
+        var checked=OnlineSearchImage.prepare(f.context,document,null);
+        ticket=SearchHandoff.issue(f.context,browser,document,checked,true);
+        provider.partial=true;
+        assertFalse(document.requireTransferable(f.context));
+        assertThrows(IOException.class,()->SearchHandoff.take(f.context,ticket,browser.uid()));
+        var manual=OnlineSearchImage.prepare(f.context,document,null);
+        assertFalse(manual.verified());
+        assertThrows(IllegalArgumentException.class,()->SearchHandoff.issue(f.context,browser,document,manual,true));
+        ticket=SearchHandoff.issue(f.context,browser,document,manual,false);
+        assertArrayEquals(manual.jpeg(),SearchHandoff.take(f.context,ticket,browser.uid()).jpeg());
+        provider.unsupported=true;
+        assertFalse(document.requireTransferable(f.context));
+        provider.available=false;
+        assertThrows(IOException.class,()->SearchHandoff.take(f.context,ticket,browser.uid()));
+    }
+
+    @Test public void mediaStoreUsesSecondsAndRejectsTrashPendingOrHiddenLocations() throws Exception {
+        Uri uri=Uri.parse("content://media/external_primary/images/media/34");
+        var provider=new OnlineDocumentFixture(f.context,uri,file);
+        var document=document(uri);
+        assertTrue(document.requireTransferable(f.context));
+        provider.modified+=2000;
+        assertThrows(IOException.class,()->document.requireTransferable(f.context));
+        provider.modified-=2000;
+        provider.pending=true;
+        assertThrows(IOException.class,()->document.requireTransferable(f.context));
+        provider.pending=false;provider.trashed=true;
+        assertThrows(IOException.class,()->document.requireTransferable(f.context));
+        provider.trashed=false;provider.directory="Pictures/.AnimeShelfHidden/private/";
+        assertThrows(IOException.class,()->document.requireTransferable(f.context));
+    }
+
+    private OnlineSearchImage.Source document(Uri uri) {
+        f.db.getWritableDatabase().execSQL("UPDATE media SET uri=? WHERE id=?",new Object[]{uri.toString(),item.id});
+        return OnlineSearchImage.Source.media(f.db.fileEpoch(),f.db.getMedia(item.id));
     }
 
     @Test public void sharedImageMustBeImportedAndCannotAliasPrivateContent() throws Exception {
@@ -203,8 +246,8 @@ public class OnlineSearchImageTest {
 
     @Test public void oneBrowserNavigationMayOpenTwiceWithoutExposingOriginal() throws Exception {
         var copy=copy();
-        ticket=SearchHandoff.issue(f.context,browser,source,copy);
-        Intent request=SearchHandoff.view(ticket,browser);
+        ticket=SearchHandoff.issue(f.context,browser,source,copy,false);
+        Intent request=browser.intent(ticket);
         assertEquals(Intent.ACTION_VIEW,request.getAction());
         assertEquals(browser.name(),request.getPackage());
         assertEquals("text/html",request.getType());
@@ -246,18 +289,67 @@ public class OnlineSearchImageTest {
         assertFalse(Arrays.stream(f.context.getCacheDir().list()).anyMatch(s->s.startsWith("search-") && s.endsWith(".tmp")));
     }
 
+    @Test public void iqdbPostHasOnlyItsOwnServiceParametersAndBrowser() throws Exception {
+        var image=copy();
+        var web=new SearchHandoff.Target(OnlineSearchSite.IQDB,browser.name(),browser.uid());
+        ticket=SearchHandoff.issue(f.context,web,source,image,false);
+        assertEquals("text/html",SearchHandoff.type(ticket));
+        var intent=web.intent(ticket);
+        assertEquals(Intent.ACTION_VIEW,intent.getAction());
+        assertEquals(web.name(),intent.getPackage());
+        try(var out=new ByteArrayOutputStream()){
+            SearchHandoff.take(f.context,ticket,web.uid()).writeTo(out);
+            String page=out.toString(StandardCharsets.UTF_8.name());
+            assertTrue(page.contains("action=\"https://iqdb.org/\""));
+            assertTrue(page.contains("form-action https://iqdb.org/"));
+            assertTrue(page.contains("MAX_FILE_SIZE"));
+            assertEquals(8,page.split("name=\"service\\[\\]\"").length-1);
+            assertFalse(page.contains("saucenao.com")||page.contains("SITE_")||page.contains(item.path));
+            assertFalse(page.contains("name=db") || page.contains("name=hide"));
+            String data=page.split("atob\\('")[1].split("'\\)")[0];
+            assertArrayEquals(image.jpeg(),Base64.getDecoder().decode(data));
+        }
+    }
+
+    @Test public void lensSharesOnlyAReadOnlyJpegWithTheExplicitRecipient() throws Exception {
+        var copy=copy();
+        var lens=new SearchHandoff.Target(OnlineSearchSite.LENS,"com.google.android.googlequicksearchbox",1720);
+        ticket=SearchHandoff.issue(f.context,lens,source,copy,true);
+        var intent=lens.intent(ticket);
+        assertEquals("image/jpeg",SearchHandoff.type(ticket));
+        assertEquals(Intent.ACTION_SEND,intent.getAction());
+        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION,intent.getFlags());
+        assertEquals(lens.name(),intent.getComponent().getPackageName());
+        assertEquals("com.google.android.apps.search.lens.LensShareEntryPointActivity",intent.getComponent().getClassName());
+        assertEquals(ticket,intent.getParcelableExtra(Intent.EXTRA_STREAM,Uri.class));
+        assertEquals(ticket,intent.getClipData().getItemAt(0).getUri());
+        assertFalse(ticket.toString().contains(item.name));
+        assertNull(SearchHandoff.describe(ticket,9,null));
+        try(var cursor=SearchHandoff.describe(ticket,lens.uid(),null)){
+            assertTrue(cursor.moveToFirst());
+            assertEquals("query.jpg",cursor.getString(0));
+            assertEquals(copy.jpeg().length,cursor.getLong(1));
+        }
+        assertThrows(FileNotFoundException.class,()->SearchHandoff.take(f.context,ticket,browser.uid()));
+        try(var out=new ByteArrayOutputStream()){
+            SearchHandoff.take(f.context,ticket,lens.uid()).writeTo(out);
+            assertArrayEquals(copy.jpeg(),out.toByteArray());
+        }
+        assertThrows(FileNotFoundException.class,()->SearchHandoff.take(f.context,ticket,lens.uid()));
+    }
+
     @Test public void reopenIsBriefRechecksVisibilityAndStopsOnReturn() throws Exception {
         var image=copy();
-        ticket=SearchHandoff.issue(f.context,browser,source,image);
+        ticket=SearchHandoff.issue(f.context,browser,source,image,false);
         SearchHandoff.take(f.context,ticket,browser.uid());
         ShadowSystemClock.advanceBy(Duration.ofMillis(SearchHandoff.REOPEN_WINDOW+1));
         assertThrows(FileNotFoundException.class,()->SearchHandoff.take(f.context,ticket,browser.uid()));
         SearchHandoff.revoke(f.context,ticket);
-        ticket=SearchHandoff.issue(f.context,browser,source,image);
+        ticket=SearchHandoff.issue(f.context,browser,source,image,false);
         SearchHandoff.take(f.context,ticket,browser.uid());
         SearchHandoff.revoke(f.context,ticket);
         assertThrows(FileNotFoundException.class,()->SearchHandoff.take(f.context,ticket,browser.uid()));
-        ticket=SearchHandoff.issue(f.context,browser,source,image);
+        ticket=SearchHandoff.issue(f.context,browser,source,image,false);
         SearchHandoff.take(f.context,ticket,browser.uid());
         f.db.getWritableDatabase().execSQL("UPDATE media SET offline=1 WHERE id="+item.id);
         assertThrows(IOException.class,()->SearchHandoff.take(f.context,ticket,browser.uid()));
@@ -267,11 +359,11 @@ public class OnlineSearchImageTest {
 
     @Test public void cancellationExpiryAndConcurrentHandoffAreFailClosed() throws Exception {
         var image=copy();
-        ticket=SearchHandoff.issue(f.context,browser,source,image);
-        assertThrows(IllegalStateException.class,()->SearchHandoff.issue(f.context,browser,source,image));
+        ticket=SearchHandoff.issue(f.context,browser,source,image,false);
+        assertThrows(IllegalStateException.class,()->SearchHandoff.issue(f.context,browser,source,image,false));
         SearchHandoff.revoke(f.context,ticket);
         assertThrows(FileNotFoundException.class,()->SearchHandoff.open(f.context,ticket,browser.uid()));
-        ticket=SearchHandoff.issue(f.context,browser,source,image);
+        ticket=SearchHandoff.issue(f.context,browser,source,image,false);
         ShadowSystemClock.advanceBy(Duration.ofMillis(SearchHandoff.TTL+1));
         assertThrows(FileNotFoundException.class,()->SearchHandoff.open(f.context,ticket,browser.uid()));
     }

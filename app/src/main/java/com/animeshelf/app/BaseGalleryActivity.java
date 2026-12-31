@@ -14,6 +14,7 @@ import com.animeshelf.app.security.AppLockManager;
 /** Apply resource configuration before Activity creation can touch theme resources. */
 public abstract class BaseGalleryActivity extends Activity {
     private String appliedTheme,appliedAccent,appliedTone;
+    private OnlineImageSearch online;
     private long appearanceRevision;
     private ThemeSpec appearanceSnapshot;
     private long snapshotRevision;
@@ -178,7 +179,21 @@ public abstract class BaseGalleryActivity extends Activity {
             if(drawerArt!=null)drawerArt.clear();
         }
     }
+    // Thumbnail menus, the viewer and the image query page share one foreground handoff.
+    final void trackOnlineSearch(OnlineImageSearch request){
+        closeOnline();
+        online=request;
+    }
+    protected final void closeOnline(){
+        if(online!=null){online.close();online=null;}
+    }
+    @Override protected void onDestroy(){
+        closeOnline();
+        super.onDestroy();
+    }
+
     @Override protected void onPause(){
+        if(online!=null)online.cancel();
         // A paused window can still be visible during a transition or in split screen.
         // Keep observing privacy until stop. Never leave a locked or private snapshot.
         if(appearanceActive&&(!themeImagesAllowed()
@@ -226,6 +241,7 @@ public abstract class BaseGalleryActivity extends Activity {
     }
     @Override protected void onResume(){
         super.onResume();
+        closeOnline();
         refreshScreenProtection();
         if(themeRestarting)return;
         String mode=getSharedPreferences("display",0).getString("theme","dark");

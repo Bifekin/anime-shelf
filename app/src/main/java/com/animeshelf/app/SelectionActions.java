@@ -137,21 +137,32 @@ final class SelectionActions {
         if(canHide)menu.add(4,12,31,"隐藏所选媒体");
         if(canRestore)menu.add(4,13,32,"取消隐藏（恢复外部可见）");
         boolean groupedMode="duplicates".equals(q.mode)||"similarClusters".equals(q.mode);
-        boolean hasCover=!groupedMode&&CategoryCovers.currentAction(q)!=null;
+        // A folded selection is a single visible image for search. Never expand its members.
         Models.MediaItem image=options.image;
-        menu.add(1,11,1,"以图搜图").setEnabled(image!=null).setOnMenuItemClickListener(item->{
-            if (image==null) return false;
-            if (shuffle!=null){shuffle.action((ShuffleGrant)ids,11,options.target);return true;}
-            a.startActivity(new Intent(a,com.animeshelf.app.imagesearch.ImageSearchActivity.class)
-                    .putExtra("imageSearchSource",image.id));
-            return true;
-        });
+        if(single && image!=null) {
+            menu.add(1,11,0,"以图搜图").setOnMenuItemClickListener(item->{
+                if(shuffle!=null)shuffle.action((ShuffleGrant)ids,11,options.target);
+                else a.startActivity(new Intent(a,com.animeshelf.app.imagesearch.ImageSearchActivity.class)
+                        .putExtra("imageSearchSource",image.id));
+                return true;
+            });
+            if(OnlineImageSearch.eligible(image) && !"hidden".equals(q.filter) && !"trash".equals(q.filter)) {
+                long epoch=library.fileEpoch();
+                long visibility=com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision();
+                menu.add(1,15,1,OnlineImageSearch.LABEL).setOnMenuItemClickListener(item->{
+                    if(shuffle!=null)shuffle.online((ShuffleGrant)ids,image,epoch);
+                    else OnlineImageSearch.start(a,image,epoch,null,null,null,
+                            ()->visibility==com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision());
+                    return true;
+                });
+            }
+        }
         menu.add(1,7,2,"详情").setEnabled(hasAny);
-        menu.add(1,8,3,"在文件夹中显示").setEnabled(single);
+        if(single)menu.add(1,8,3,"在文件夹中显示");
         menu.add(2,1,10,"移动").setEnabled(hasAny);
         menu.add(2,0,11,"复制").setEnabled(hasAny);
-        menu.add(2,9,12,"裁剪").setEnabled(single&&canEdit);
-        menu.add(2,14,13,"旋转").setEnabled(canEdit);
+        if(single&&canEdit)menu.add(2,9,12,"裁剪");
+        if(canEdit)menu.add(2,14,13,"旋转");
         if(canEdit&&!"hidden".equals(q.filter)&&!"trash".equals(q.filter)&&!"offline".equals(q.filter))
             menu.add(3,48,19,R.string.origin_set);
         menu.add(6,5,49,"还原磁盘上的元数据").setEnabled(hasAny);
@@ -160,7 +171,7 @@ final class SelectionActions {
             menu.add(3,PictureBookmarks.MENU,21,PictureBookmarks.page(q)?"移除图片书签":"添加到图片书签");
         if("album".equals(q.mode))menu.add(6,44,48,"移出当前相册");
         if(!groupedMode&&shuffle==null)menu.add(3,2,22,"设置自定义排序").setEnabled(hasAny);
-        if(hasCover)menu.add(3,6,23,coverLabel(q)).setEnabled(single);
+        if(single&&!groupedMode&&CategoryCovers.currentAction(q)!=null)menu.add(3,6,23,coverLabel(q));
         if(!"offline".equals(q.filter)&&!"trash".equals(q.filter)&&!"videos".equals(q.filter)){
             menu.add(4,10,30,"移入加密保险箱").setEnabled(hasAny);
         }
@@ -169,7 +180,7 @@ final class SelectionActions {
         long viewedStack=0;
         if(single&&ids instanceof ShuffleGrant grant)viewedStack=grant.stack(ids.get(0));
         else if(single&&!stackGrid&&q.canFoldStacks()){
-            Models.MediaItem selected=library.getMedia(ids.get(0));
+            Models.MediaItem selected=image!=null?image:library.getMedia(ids.get(0));
             if(selected!=null)viewedStack=selected.stackId;
         }
         if(stackGrid){

@@ -35,6 +35,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import com.animeshelf.app.AssistActivity;
 import com.animeshelf.app.AutoTagStore;
+import com.animeshelf.app.FileJobs;
 import com.animeshelf.app.BaseGalleryActivity;
 import com.animeshelf.app.GalleryActivity;
 import com.animeshelf.app.ImageSearchIndex;
@@ -47,7 +48,7 @@ import com.animeshelf.app.ModelTasks;
 import com.animeshelf.app.ModelTasksActivity;
 import com.animeshelf.app.Models;
 import com.animeshelf.app.OnlineImageSearch;
-import com.animeshelf.app.FileJobs;
+import com.animeshelf.app.OnlineSearchPanel;
 import com.animeshelf.app.R;
 import com.animeshelf.app.SelectionUi;
 import com.animeshelf.app.SearchWrap;
@@ -69,8 +70,12 @@ import java.util.function.Consumer;
 
 public final class ImageSearchActivity extends BaseGalleryActivity {
     private static final int PICK=311, IMPORT_DINO=312, IMPORT_SSCD=313, PICK_ONLINE=314;
-    private OnlineImageSearch online;
-    private Button onlineButton;
+    private Button onlineButton,localButton;
+    private LinearLayout previewErrorActions;
+    // A network pick owns the query card but never requests a local search, even after rotation.
+    private boolean onlineOnly,pickingOnline,resumed;
+    private int foregroundCycle;
+    private AlertDialog cropDialog;
     private LinearLayout primaryActions;
     private Uri sharedFrom;
     private long queryEpoch;
@@ -150,6 +155,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         }
         pendingShare=saved==null?null:saved.getParcelable("pendingShare");
         sharedFrom=saved==null?null:saved.getParcelable("onlineOrigin");
+        onlineOnly=saved!=null && saved.getBoolean("onlineOnly");
+        pickingOnline=saved!=null && saved.getBoolean("pickingOnline");
         crop=saved==null?null:saved.getParcelable("crop");
         if (saved!=null) {
             scopeName=saved.getString("scopeName");
@@ -198,6 +205,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         queryRow.addView(actions,new LinearLayout.LayoutParams(0,-2,1));
         primaryActions=new SearchWrap(this);
         addButton(primaryActions,"选图",this::pick);
+        localButton=addButton(primaryActions,"本地查找",this::startLocal);
         scopeButton=addButton(primaryActions,"",this::chooseScope);
         scopeButton.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         updateScopeButton();
@@ -206,10 +214,10 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         addButton(queryActions,"框选区域",this::editCrop);
         deepButton=addButton(queryActions,"深入查找",this::toggleDeepSearch);
         deepButton.setTooltipText("在当前范围复查全部已索引向量，继续核对同大小文件");
-        resetCrop=addButton(queryActions,"恢复整图",()->{crop=null;showPreview();search(false);});
-        onlineButton=addButton(queryActions,OnlineImageSearch.LABEL,()->online(false));
-        onlineButton.setTooltipText("长按选择网站或取消默认设置");
-        onlineButton.setOnLongClickListener(v->{online(true);return true;});
+        resetCrop=addButton(queryActions,"恢复整图",()->{crop=null;showPreview();if (!onlineOnly) search(false);});
+        onlineButton=addButton(queryActions,OnlineImageSearch.LABEL,()->online(crop));
+        onlineButton.setTooltipText("长按设置默认搜图服务");
+        onlineButton.setOnLongClickListener(v->{OnlineSearchPanel.settings(this,null);return true;});
         LinearLayout.LayoutParams regionActions=new LinearLayout.LayoutParams(-1,-2);
         regionActions.topMargin=dp(6);
         actions.addView(queryActions,regionActions);
@@ -379,25 +387,24 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         String permission=getPackageName()+".permission.LIBRARY_EVENTS";
         if (Build.VERSION.SDK_INT>=33) registerReceiver(changes,filter,permission,null,Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(changes,filter,permission,null);
-        if(scopeProblem!=null)readScope(false);
-        else updateCoverage();
+        if (!onlineOnly && !pickingOnline) {
+            if(scopeProblem!=null)readScope(false);
+            else updateCoverage();
+        }
         if(!resetVisibility())validateResults();
         restoreComparison();
         grid.refreshPresentation();
     }
 
     @Override protected void onPause() {
-        if (online!=null) online.cancel();
+        resumed=false;
+        foregroundCycle++;
         super.onPause();
     }
 
     @Override protected void onResume() {
         super.onResume();
-        closeOnline();
-    }
-
-    private void closeOnline() {
-        if (online!=null) { online.close(); online=null; }
+        resumed=true;
     }
 
     @Override protected void onStop() {
@@ -415,7 +422,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     }
 
     @Override protected void onDestroy() {
-        closeOnline();
+        closeCrop();
         generation++;
         previewGeneration++;
         if (comparisonDialog!=null) comparisonDialog.dismiss();
@@ -436,6 +443,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         out.putParcelable("source",source);
         out.putParcelable("pendingShare",pendingShare);
         out.putParcelable("onlineOrigin",sharedFrom);
+        out.putBoolean("onlineOnly",onlineOnly);
+        out.putBoolean("pickingOnline",pickingOnline);
         out.putString("scope",scopeRequest);
         out.putString("scopeName",scopeName);
         out.putParcelable("crop",crop);
@@ -446,6 +455,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     }
 
     @Override protected void onFilesChanged() {
+        closeCrop();
+        closeOnline();
         if(scopeProblem!=null)readScope(false);
         else updateCoverage();
         if (resetVisibility()||pendingShare!=null) return;
@@ -456,6 +467,8 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         long current=HiddenPrefs.visibilityRevision();
         if(visibility==current)return false;
         visibility=current;
+        closeCrop();
+        closeOnline();
         explicitHiddenQuery=0;
         ++generation;
         interruptSearch();
@@ -495,6 +508,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
 
     private void importShare(Uri shared) {
         closeOnline();
+        closeCrop();
         pendingShare=shared;
         int request=++previewGeneration;
         interruptSearch();
@@ -520,6 +534,9 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     explicitHiddenQuery=0;
                     source=local;
                     sharedFrom=shared;
+                    boolean resumeCoverage=onlineOnly;
+                    onlineOnly=false;
+                    if (resumeCoverage) updateCoverage();
                     queryEpoch=epoch;
                     sourceMedia=null;
                     crop=null;
@@ -563,7 +580,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     scopeReady=true;
                     updateScopeButton();
                     updateCoverage();
-                    if(preview!=null)search(false);
+                    if(preview!=null && !onlineOnly)search(false);
                 });
             } catch(RuntimeException error) {
                 runOnUiThread(()->{
@@ -595,7 +612,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
             scopeButton.setContentDescription(message);
             com.animeshelf.app.ActionStyle.choice(scopeButton,scopeProblem!=null);
             indexProgress.setText(scopeProblem);
-            indexProgress.setVisibility(scopeProblem==null?View.GONE:View.VISIBLE);
+            indexProgress.setVisibility(scopeProblem==null || onlineOnly?View.GONE:View.VISIBLE);
             return;
         }
         boolean global="filter".equals(scope.mode)&&scope.stackScope.isEmpty();
@@ -615,7 +632,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         String path="filter".equals(scope.mode)&&scope.stackScope.isEmpty()?"":scopeButton.getContentDescription().toString();
         String status=progress.isEmpty()?path:path.isEmpty()?progress:path+"\n"+progress;
         indexProgress.setText(status);
-        indexProgress.setVisibility(status.isEmpty()?View.GONE:View.VISIBLE);
+        indexProgress.setVisibility(status.isEmpty() || onlineOnly?View.GONE:View.VISIBLE);
     }
 
     private static LibraryQuery folderScope(String key,boolean descendants) {
@@ -697,18 +714,31 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         readScope(true);
     }
 
-    private void online(boolean choose) {
+    private void startLocal() {
+        if (preview==null || !active || pendingShare!=null || resetVisibility()) return;
+        boolean resumeCoverage=onlineOnly;
+        onlineOnly=false;
+        showPreview();
+        if (!scopeReady) {
+            if (scopeProblem!=null) chooseScope();
+            return;
+        }
+        if (resumeCoverage) updateCoverage();
+        search(false);
+    }
+
+    private void online(RectF selected) {
         if (pendingShare!=null) { Ui.toast(this,"正在读取分享图片"); return; }
         if (preview==null || source==null) {
+            pickingOnline=true;
             startActivityForResult(new Intent(this,ImageSearchPickerActivity.class),PICK_ONLINE);
             return;
         }
-        closeOnline();
         int request=previewGeneration;
         Bitmap picture=preview;
         RectF region=crop;
-        online=OnlineImageSearch.start(this,sourceMedia,queryEpoch,source,sharedFrom,region,choose,
-                ()->active && pendingShare==null && request==previewGeneration && preview==picture
+        OnlineImageSearch.start(this,sourceMedia,queryEpoch,source,sharedFrom,selected,
+                ()->active && resumed && pendingShare==null && request==previewGeneration && preview==picture
                         && crop==region && visibility==HiddenPrefs.visibilityRevision());
     }
 
@@ -718,6 +748,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
 
     @Override public void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
+        if (request==PICK_ONLINE) pickingOnline=false;
         if (request==IMPORT_DINO || request==IMPORT_SSCD) {
             boolean pending=importingModel;
             importingModel=false;
@@ -729,6 +760,9 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
             if (picked<=0) return;
             pendingShare=null;
             sourceId=picked;
+            boolean resumeCoverage=onlineOnly && request==PICK;
+            onlineOnly=request==PICK_ONLINE;
+            if (resumeCoverage) updateCoverage();
             sharedFrom=null;
             explicitHiddenQuery=0;
             source=null;
@@ -747,6 +781,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private void loadPreview() { loadPreview(false); }
 
     private void loadPreview(boolean offerOnline) {
+        int cycle=foregroundCycle;
         long id=sourceId;
         boolean explicitlyHidden=explicitHiddenQuery==id;
         Uri external=source;
@@ -775,17 +810,21 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                     if(item==null||!item.hidden)explicitHiddenQuery=0;
                     if(wasRestricted!=themeArtRestricted())recheckThemeArt();
                     showPreview();
-                    search(true);
-                    if (offerOnline && active) online(true);
+                    if (onlineOnly) {
+                        searchStatus=null;
+                        render(null);
+                        if (offerOnline && active && resumed && cycle==foregroundCycle) online(null);
+                    } else search(true);
                 });
-            } catch (Exception error) {
+            } catch (Exception | OutOfMemoryError error) {
                 runOnUiThread(()->{
                     if (request!=previewGeneration || isDestroyed()) return;
                     preview=null;
                     sourceMedia=null;
                     showPreview();
                     results=java.util.Collections.emptyList();
-                    searchStatus=SidecarManager.message(error);
+                    searchStatus=!onlineOnly && error instanceof Exception exception?SidecarManager.message(exception)
+                            :"无法读取查询图，请检查图片和读取权限。";
                     render(null);
                 });
             }
@@ -804,45 +843,75 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         }
 
         if (crop!=null) onlyCopies=false;
-        deepButton.setVisibility(crop==null?View.VISIBLE:View.GONE);
+        if (onlineOnly) indexProgress.setVisibility(View.GONE);
+        else if (scopeButton.getVisibility()==View.GONE) updateScopeButton();
+        scopeButton.setVisibility(onlineOnly?View.GONE:View.VISIBLE);
+        localButton.setVisibility(onlineOnly && hasImage?View.VISIBLE:View.GONE);
+        deepButton.setVisibility(!onlineOnly && crop==null?View.VISIBLE:View.GONE);
         resetCrop.setVisibility(crop==null?View.GONE:View.VISIBLE);
         queryPreview.setContentDescription(getString(sourceId>0?R.string.image_search_open_original
                 :R.string.image_search_share_preview_title));
     }
 
+    private void closeCrop() {
+        if (cropDialog!=null) cropDialog.dismiss();
+        cropDialog=null;
+    }
+
     private void editCrop() {
-        if (preview==null) return;
+        if (preview==null || pendingShare!=null) return;
+        Bitmap original=preview;
         ImageSearchPreview selector=new ImageSearchPreview(this);
         selector.setContentDescription(getString(R.string.image_crop_hint));
-        selector.show(preview,crop,true);
+        selector.show(original,crop,true);
+        LinearLayout heading=new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        heading.setPadding(dp(16),dp(10),dp(12),dp(8));
+        heading.addView(Ui.title(this,"框选区域",18),new LinearLayout.LayoutParams(0,-2,1));
+        heading.addView(button(getString(R.string.image_crop_redraw),()->selector.show(original,null,true)));
         LinearLayout content=TagUi.column(this);
-        content.setPadding(0,dp(8),0,dp(4));
         LinearLayout.LayoutParams imageParams=new LinearLayout.LayoutParams(-2,-2);
         imageParams.gravity=Gravity.CENTER_HORIZONTAL;
         content.addView(selector,imageParams);
-        AlertDialog dialog=new com.animeshelf.app.GalleryDialogBuilder(this).setTitle("框选区域").setView(content)
-                .setNeutralButton(R.string.image_crop_redraw,null)
-                .setNegativeButton("取消",null).setPositiveButton("搜索此区域",null).create();
+        AlertDialog dialog=new com.animeshelf.app.GalleryDialogBuilder(this).setCustomTitle(heading).setView(content)
+                .setNeutralButton(OnlineImageSearch.LABEL,null)
+                .setNegativeButton("取消",null).setPositiveButton("本地查找",null).create();
+        cropDialog=dialog;
+        dialog.setOnDismissListener(ignored->{if(cropDialog==dialog)cropDialog=null;});
         dialog.setOnShowListener(ignored->{
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->selector.show(preview,null,true));
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view->{
+            Button web=dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+            View.OnClickListener apply=view->{
+                if (original!=preview || pendingShare!=null || resetVisibility()) { dialog.dismiss(); return; }
                 RectF selected=selector.region();
-                if (selected==null || selected.width()*preview.getWidth()<20 || selected.height()*preview.getHeight()<20
+                if (selected==null || selected.width()*original.getWidth()<20 || selected.height()*original.getHeight()<20
                         || Math.max(selected.width(),selected.height())<.055f) {
                     Ui.toast(this,"选框太小，请扩大范围");
                     return;
                 }
-                crop=selected;
-                showPreview();
-                dialog.dismiss();
-                search(false);
-            });
+                if (view==web) {
+                    // An online crop from local results is temporary. Keep the editor and
+                    // previous query intact so Back returns to the same region and results.
+                    if (onlineOnly) {
+                        crop=selected;
+                        showPreview();
+                        dialog.dismiss();
+                    }
+                    online(selected);
+                } else {
+                    crop=selected;
+                    dialog.dismiss();
+                    startLocal();
+                }
+            };
+            web.setOnClickListener(apply);
+            if (sourceMedia!=null && !OnlineImageSearch.eligible(sourceMedia)) web.setVisibility(View.GONE);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(apply);
         });
         dialog.show();
         if (dialog.getWindow()!=null) {
             int available=dp(getResources().getConfiguration().screenWidthDp)-dp(16);
             int fittedWidth=Math.round(selector.cropHeightLimit()*(preview.getWidth()/(float)preview.getHeight()));
-            int width=Math.max(dp(320),Math.min(dp(640),fittedWidth+dp(32)));
+            int width=Math.max(dp(346),Math.min(dp(640),fittedWidth+dp(32)));
             dialog.getWindow().setLayout(Math.min(available,width),LinearLayout.LayoutParams.WRAP_CONTENT);
         }
     }
@@ -874,7 +943,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     }
 
     private void updateCoverage() {
-        if (!active || isDestroyed() || !scopeReady) return;
+        if (!active || isDestroyed() || !scopeReady || onlineOnly || pickingOnline) return;
         main.removeCallbacks(refreshCoverage);
         if (coverageRunning) { coveragePending=true; return; }
         coverageRunning=true;
@@ -885,7 +954,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                 if(!java.util.Objects.equals(valid.rule,requested.rule)){
                     runOnUiThread(()->{
                         coverageComplete();
-                        if(isDestroyed()||!active||requested!=scope||!scopeReady)return;
+                        if(isDestroyed()||!active||requested!=scope||!scopeReady||onlineOnly||pickingOnline)return;
                         scope=valid;
                         scopeRequest=valid.json();
                         if(grid.images.isSelectionMode())endResultSelection();
@@ -902,7 +971,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
                 ImageSearchIndex.Coverage count=tracked?snapshot.coverage():engine.index.coverage(requested);
                 runOnUiThread(()->{
                     coverageComplete();
-                    if (isDestroyed() || !active || requested!=scope || !scopeReady) return;
+                    if (isDestroyed() || !active || requested!=scope || !scopeReady || onlineOnly || pickingOnline) return;
                     if (!label.equals(scopeName)) {
                         scopeName=label;
                         updateScopeButton();
@@ -937,7 +1006,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
             } catch (Exception error) {
                 runOnUiThread(()->{
                     coverageComplete();
-                    if (isDestroyed() || !active || requested!=scope || !scopeReady) return;
+                    if (isDestroyed() || !active || requested!=scope || !scopeReady || onlineOnly || pickingOnline) return;
                     if(error instanceof IllegalArgumentException invalid){
                         scopeUnavailable(invalid);
                         return;
@@ -1042,7 +1111,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
     private void search(boolean keepAnchor){search(keepAnchor,false);}
 
     private void search(boolean keepAnchor,boolean deep) {
-        if(!scopeReady)return;
+        if(!scopeReady || onlineOnly || pickingOnline)return;
         interruptSearch();
         int request=++generation;
         long expectedVisibility=visibility;
@@ -1148,7 +1217,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         copiesButton.setSelected(onlyCopies);
         com.animeshelf.app.ActionStyle.choice(similarButton,!onlyCopies);
         com.animeshelf.app.ActionStyle.choice(copiesButton,onlyCopies);
-        tabs.setVisibility(preview!=null?View.VISIBLE:View.GONE);
+        tabs.setVisibility(preview!=null && !onlineOnly?View.VISIBLE:View.GONE);
         grid.images.setBadgeLabels(badges);
         if(grid.images.isSelectionMode()){
             java.util.Set<Long> current=new java.util.HashSet<>();
@@ -1173,7 +1242,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         resultSelection.setVisibility(visibility);
         resultSelectionCount.setVisibility(visibility);
         int selected=grid.images.getSelected().size();
-        indexStatus.setVisibility(selecting||wasIndexing?View.GONE:View.VISIBLE);
+        indexStatus.setVisibility(selecting||wasIndexing||onlineOnly?View.GONE:View.VISIBLE);
         resultSelectionCount.setText(selected+" / "+visible.size());
         resultSelectionCount.setContentDescription(getString(R.string.image_selection_total,selected,visible.size()));
         SelectionUi.enabled(resultSelection,selected>0);
@@ -1192,7 +1261,7 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
 
     private void updateSearchStatus() {
         String message=searchStatus;
-        if (message==null) {
+        if (message==null && !onlineOnly) {
             if (lastTotal==0) {
                 message=getString(R.string.image_search_empty_library);
             } else if (preview!=null&&visible.isEmpty()) {
@@ -1215,6 +1284,31 @@ public final class ImageSearchActivity extends BaseGalleryActivity {
         if(message==null && onlyCopies && !visible.isEmpty())message="相同为文件摘要一致，疑似需核对画面";
         resultsStatus.setText(message);
         resultsStatus.setVisibility(message==null?View.GONE:View.VISIBLE);
+        boolean failed=onlineOnly && preview==null && sourceId>0 && searchStatus!=null;
+        if (failed && previewErrorActions==null) {
+            var root=(LinearLayout)resultsStatus.getParent();
+            previewErrorActions=new LinearLayout(this);
+            previewErrorActions.setGravity(Gravity.CENTER);
+            addButton(previewErrorActions,"重试",()->{
+                searchStatus=null;
+                updateSearchStatus();
+                loadPreview(); // Restore the card only. Retry is not permission to send.
+            });
+            var close=addButton(previewErrorActions,"关闭",()->{
+                ++previewGeneration;
+                onlineOnly=false;
+                sourceId=0;
+                source=null;
+                crop=null;
+                searchStatus=null;
+                showPreview();
+                render(null);
+                updateCoverage();
+            });
+            ((LinearLayout.LayoutParams)close.getLayoutParams()).setMarginStart(dp(8));
+            root.addView(previewErrorActions,root.indexOfChild(resultsStatus)+1);
+        }
+        if (previewErrorActions!=null) previewErrorActions.setVisibility(failed?View.VISIBLE:View.GONE);
     }
 
     private void restoreComparison() {

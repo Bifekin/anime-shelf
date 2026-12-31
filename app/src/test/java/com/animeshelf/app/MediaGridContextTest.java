@@ -68,6 +68,7 @@ public class MediaGridContextTest {
                 PopupMenu menu=ShadowPopupMenu.getLatestPopupMenu();
                 assertNotNull(menu);
                 assertTrue(menu.getMenu().findItem(8).isEnabled());
+                assertEquals(OnlineImageSearch.LABEL,menu.getMenu().findItem(15).getTitle());
                 menu.dismiss();
                 assertEquals(Set.of(fixture.first),adapter.getSelected());
                 secondary(grid,second);
@@ -77,7 +78,8 @@ public class MediaGridContextTest {
                 secondary(grid,first);
                 assertEquals(Set.of(fixture.first,fixture.second),adapter.getSelected());
                 PopupMenu batch=ShadowPopupMenu.getLatestPopupMenu();
-                assertFalse(batch.getMenu().findItem(8).isEnabled());
+                for(int id:new int[]{8,9,11,15})assertNull(batch.getMenu().findItem(id));
+                assertTrue(batch.getMenu().findItem(14).isEnabled());
                 batch.dismiss();
                 assertEquals(List.of(1,1),changes);
                 assertFalse(drag.isActive());assertEquals(fixture.first,drag.anchor);

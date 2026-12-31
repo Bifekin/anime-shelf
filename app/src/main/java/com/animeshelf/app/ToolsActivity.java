@@ -25,7 +25,7 @@ public class ToolsActivity extends BaseGalleryActivity {
     }
     Page page=Page.HOME;
     private final Bundle positions=new Bundle();
-    private SettingsRows.Nav appearanceRow,performanceRow,alertRow,storageRow;
+    private SettingsRows.Nav appearanceRow,performanceRow,alertRow,storageRow,onlineRow;
     private TextView modelDetail,diagnosisDetail,permissionDetail,startupDetail;
     private int generation,detailsRequest;
     private volatile int modelRequest,summaryRequest;
@@ -58,7 +58,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         backupStats=null;
         modelRow=null;
         modelDetail=diagnosisDetail=permissionDetail=startupDetail=null;
-        appearanceRow=performanceRow=alertRow=storageRow=null;
+        appearanceRow=performanceRow=alertRow=storageRow=onlineRow=null;
         page=next;
         generation++;
         modelRequest++;
@@ -165,6 +165,7 @@ public class ToolsActivity extends BaseGalleryActivity {
         if(page==Page.MODEL)refreshModelSummary();
         if(page==Page.HOME||page==Page.HELP)refreshDiagnostics();
         if(storageRow!=null)storageRow.value(storageHint());
+        if(onlineRow!=null)onlineRow.value(OnlineSearchSite.summary(this));
         if(permissionDetail!=null)updateHint(permissionDetail,permissionHint());
     }
     @Override void onAppearanceChanged(){
@@ -282,6 +283,10 @@ public class ToolsActivity extends BaseGalleryActivity {
         storageRow=nav("storage",Page.STORAGE.title,storageHint(),"next",()->open(Page.STORAGE));
         group("organize",Page.ORGANIZE);
         nav("model",Page.MODEL.title,"Haruka","next",()->open(Page.MODEL));
+        onlineRow=nav("imageSearch","以图搜图",OnlineSearchSite.summary(this),"down",
+                ()->OnlineSearchPanel.settings(this,()->{
+                    if (onlineRow!=null) onlineRow.value(OnlineSearchSite.summary(this));
+                }));
         section("数据与安全");
         nav("backup","备份与还原","","next",this::backupHome);
         nav("security",Page.PRIVACY.title,AppLockManager.isEnabled(this)?"应用锁已开启":"应用锁已关闭",

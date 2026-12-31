@@ -150,7 +150,11 @@ public class CategoryCoversTest {
         try(ActivityController<Activity> host=Robolectric.buildActivity(Activity.class).setup()){
             android.widget.Button anchor=new android.widget.Button(host.get());host.get().setContentView(anchor);LibraryQuery q=new LibraryQuery();q.mode="tag";q.id=tag;
             android.widget.PopupMenu menu=SelectionActions.show(host.get(),anchor,Collections.singletonList(b.id),q,()->{});assertEquals("设置为标签的缩略图",menu.getMenu().findItem(6).getTitle());assertEquals("隐藏所选媒体",menu.getMenu().findItem(12).getTitle());assertEquals(host.get().getString(R.string.origin_set),menu.getMenu().findItem(48).getTitle());
-            assertEquals(14,menu.getMenu().size());menu.getMenu().performIdentifierAction(6,0);menu.dismiss();assertEquals(b.uri,TagCatalog.load(db,TagGroups.ALL,"标签","name",true,false).get(0).coverUri);assertEquals(a.uri,folderCover("primary|Pictures/Test"));assertEquals(a.uri,db.getAlbumCoverUri(album));
+            assertEquals(OnlineImageSearch.LABEL,menu.getMenu().findItem(15).getTitle());
+            List<Integer> commands=new ArrayList<>();
+            for(int i=0;i<menu.getMenu().size();i++)commands.add(menu.getMenu().getItem(i).getItemId());
+            assertEquals(List.of(11,15,7,8,1,0,9,14,48,R.id.btnRating,PictureBookmarks.MENU,2,6,10,12,5),commands);
+            menu.getMenu().performIdentifierAction(6,0);menu.dismiss();assertEquals(b.uri,TagCatalog.load(db,TagGroups.ALL,"标签","name",true,false).get(0).coverUri);assertEquals(a.uri,folderCover("primary|Pictures/Test"));assertEquals(a.uri,db.getAlbumCoverUri(album));
             q.mode="album";q.id=album;menu=SelectionActions.show(host.get(),anchor,Collections.singletonList(b.id),q,()->{});assertEquals("设置为相册的缩略图",menu.getMenu().findItem(6).getTitle());menu.getMenu().performIdentifierAction(6,0);menu.dismiss();assertEquals(b.uri,db.getAlbumCoverUri(album));assertEquals(a.uri,folderCover("primary|Pictures/Test"));
             q=CategoryCovers.folderQuery("primary|Pictures/Test");menu=SelectionActions.show(host.get(),anchor,Collections.singletonList(b.id),q,()->{});assertEquals("设置为文件夹的缩略图",menu.getMenu().findItem(6).getTitle());menu.getMenu().performIdentifierAction(6,0);menu.dismiss();assertEquals(b.uri,folderCover("primary|Pictures/Test"));
             q.mode="smart";q.id=album;assertEquals("设置为相册的缩略图",SelectionActions.coverLabel(q));

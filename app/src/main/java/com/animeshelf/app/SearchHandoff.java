@@ -1,5 +1,6 @@
 package com.animeshelf.app;
 
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -24,61 +25,102 @@ import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** A user-initiated browser POST. No listener, remote script, public image URL or second query. */
+/** A user-initiated form POST or an explicit Lens share. No server, public URL or generic chooser. */
 final class SearchHandoff {
-    static final String SITE="SauceNAO";
+    private static final String GOOGLE="com.google.android.googlequicksearchbox";
+    private static final String LENS_ENTRY="com.google.android.apps.search.lens.LensShareEntryPointActivity";
     static final long TTL=60_000, REOPEN_WINDOW=8_000;
-    static final String NO_BROWSER="找不到能打开搜图副本的浏览器。请将 Chrome 等兼容浏览器设为默认。";
+    static final String NO_BROWSER="无法使用当前默认浏览器。请将 Chrome 等支持本地网页的浏览器设为默认。";
+    static final String NO_LENS="未找到兼容的 Google Lens。请检查 Google 应用，或重新选择搜图服务。";
     private static final AtomicReference<Ticket> ACTIVE=new AtomicReference<>();
 
-    record Browser(String name,int uid) {}
-    record Ticket(Uri uri,int uid,long expires,OnlineSearchImage.Source source,byte[] jpeg,byte[] tail,
-                  boolean lastRead) {
+    record Target(OnlineSearchSite site,String name,int uid) {
+        Intent intent(Uri uri) {
+            if (site==OnlineSearchSite.LENS) {
+                Intent share=new Intent(Intent.ACTION_SEND).setType("image/jpeg")
+                        .setClassName(GOOGLE,LENS_ENTRY).putExtra(Intent.EXTRA_STREAM,uri);
+                share.setClipData(ClipData.newRawUri("image",uri));
+                return share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            }
+            return new Intent(Intent.ACTION_VIEW).setDataAndType(uri,"text/html")
+                    .setPackage(name).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        }
+    }
+
+    record Ticket(Uri uri,int uid,long expires,OnlineSearchImage.Source source,byte[] jpeg,byte[] head,
+                  byte[] tail,boolean automatic,boolean lastRead) {
         long length() {
-            return HEAD.getBytes(StandardCharsets.UTF_8).length + 4L*((jpeg.length+2)/3)
-                    + tail.length;
+            return head==null?jpeg.length:head.length+4L*((jpeg.length+2)/3)+tail.length;
         }
 
         void writeTo(OutputStream out) throws IOException {
-            out.write(HEAD.getBytes(StandardCharsets.UTF_8));
-            try (var encoded=new Base64OutputStream(out,Base64.NO_WRAP|Base64.NO_CLOSE)) {
-                encoded.write(jpeg);
-            }
-            long remaining=expires-SystemClock.elapsedRealtime();
-            if (remaining<=0) throw new IOException("副本已过期");
-            out.write(tail);
+            if (head!=null) {
+                out.write(head);
+                try (var encoded=new Base64OutputStream(out,Base64.NO_WRAP|Base64.NO_CLOSE)) {
+                    encoded.write(jpeg);
+                }
+                out.write(tail);
+            } else out.write(jpeg);
+            if (expires<=SystemClock.elapsedRealtime()) throw new IOException("副本已过期");
         }
     }
 
-    static Intent view(Uri uri,Browser target) {
-        return new Intent(Intent.ACTION_VIEW).setDataAndType(uri,"text/html")
-                .setPackage(target.name()).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    // Restrict discovery and delivery to the tested Google entry. Never fall back to sharing
+    // with another app or passing an external target supplied in a preference or intent.
+    static Target lens(Context c) {
+        Intent share=new Intent(Intent.ACTION_SEND).setType("image/jpeg").setPackage(GOOGLE);
+        try {
+            for (ResolveInfo match:c.getPackageManager().queryIntentActivities(share,0)) {
+                var info=match.activityInfo;
+                if (info!=null && info.exported && info.enabled && info.applicationInfo!=null
+                        && GOOGLE.equals(info.packageName) && LENS_ENTRY.equals(info.name))
+                    return new Target(OnlineSearchSite.LENS,GOOGLE,info.applicationInfo.uid);
+            }
+        } catch (RuntimeException unavailable) { /* Optional app absent or inaccessible. */ }
+        return null;
     }
 
-    static Browser browser(Context c) throws IOException {
+    static boolean webAvailable(Context c) {
+        try { resolve(c,OnlineSearchSite.SAUCE); return true; }
+        catch (IOException | RuntimeException unavailable) { return false; }
+    }
+
+    static Target resolve(Context c,OnlineSearchSite site) throws IOException {
+        if (site==OnlineSearchSite.LENS) {
+            var target=lens(c);
+            if (target==null) throw new IOException(NO_LENS);
+            return target;
+        }
         PackageManager pm=c.getPackageManager();
         Intent web=new Intent(Intent.ACTION_VIEW,Uri.parse("https://example.invalid/"))
                 .addCategory(Intent.CATEGORY_BROWSABLE);
         ResolveInfo app=pm.resolveActivity(web,PackageManager.MATCH_DEFAULT_ONLY);
-        // Resolve a reserved, non-routable web address to exclude site-specific app links.
-        // No connection is made. Never hand a query to the system HTML viewer or a chooser.
+        // This is a package lookup, not a network request. Exclude site-specific app links.
         if (app==null || app.activityInfo==null || "android".equals(app.activityInfo.packageName))
             throw new IOException(NO_BROWSER);
-        Browser target=new Browser(app.activityInfo.packageName,app.activityInfo.applicationInfo.uid);
-        if (view(uri(c),target).resolveActivity(pm)==null) throw new IOException(NO_BROWSER);
+        Target target=new Target(site,app.activityInfo.packageName,app.activityInfo.applicationInfo.uid);
+        if (target.intent(uri(c,site)).resolveActivity(pm)==null) throw new IOException(NO_BROWSER);
         return target;
     }
 
-    private static Uri uri(Context c) {
+    private static Uri uri(Context c,OnlineSearchSite site) {
         return new Uri.Builder().scheme("content").authority(c.getPackageName()+".share")
-                .appendPath("online").appendPath(UUID.randomUUID()+".html").build();
+                .appendPath("online").appendPath(UUID.randomUUID()+(site==OnlineSearchSite.LENS?".jpg":".html")).build();
     }
 
-    static Uri issue(Context c,Browser target,OnlineSearchImage.Source source,OnlineSearchImage.Copy copy) {
-        Uri uri=uri(c);
-        byte[] tail=TAIL.replace("EXPIRY",Long.toString(System.currentTimeMillis()+TTL)).getBytes(StandardCharsets.UTF_8);
-        Ticket ticket=new Ticket(uri,target.uid(),SystemClock.elapsedRealtime()+TTL,source,copy.jpeg(),tail,false);
-        if (!ACTIVE.compareAndSet(null,ticket)) throw new IllegalStateException("已有副本正在交给浏览器");
+    static String type(Uri uri) {
+        return uri.getLastPathSegment().endsWith(".jpg")?"image/jpeg":"text/html";
+    }
+
+    static Uri issue(Context c,Target target,OnlineSearchImage.Source source,OnlineSearchImage.Copy copy,boolean automatic) {
+        if (automatic && (!copy.verified() || source.id()<=0)) throw new IllegalArgumentException("请先确认图片副本");
+        OnlineSearchSite site=target.site();
+        Uri uri=uri(c,site);
+        boolean lens=site==OnlineSearchSite.LENS;
+        byte[] head=lens?null:form(site);
+        byte[] tail=lens?null:TAIL.replace("EXPIRY",Long.toString(System.currentTimeMillis()+TTL)).getBytes(StandardCharsets.UTF_8);
+        Ticket ticket=new Ticket(uri,target.uid(),SystemClock.elapsedRealtime()+TTL,source,copy.jpeg(),head,tail,automatic,lens);
+        if (!ACTIVE.compareAndSet(null,ticket)) throw new IllegalStateException("已有搜图副本正在交接");
         Context app=c.getApplicationContext();
         new Handler(Looper.getMainLooper()).postDelayed(()->revoke(app,uri),TTL);
         return uri;
@@ -101,7 +143,7 @@ final class SearchHandoff {
         MatrixCursor result=new MatrixCursor(columns);
         var row=result.newRow();
         for (String col:columns) {
-            if (OpenableColumns.DISPLAY_NAME.equals(col)) row.add("search.html");
+            if (OpenableColumns.DISPLAY_NAME.equals(col)) row.add(t.head==null?"query.jpg":"search.html");
             else if (OpenableColumns.SIZE.equals(col)) row.add(t.length());
             else row.add(null);
         }
@@ -114,14 +156,14 @@ final class SearchHandoff {
         Ticket ticket=valid(uri,uid);
         if (ticket==null) throw new FileNotFoundException("搜图副本已失效");
         try {
-            ticket.source.requireTransferable(c);
+            if (!ticket.source.requireTransferable(c) && ticket.automatic) throw new IOException("无法核对文件");
         } catch (IOException | RuntimeException stale) {
             ACTIVE.compareAndSet(ticket,null);
             throw stale;
         }
         long now=SystemClock.elapsedRealtime();
         Ticket next=ticket.lastRead?null:new Ticket(uri,uid,Math.min(ticket.expires,now+REOPEN_WINDOW),
-                ticket.source,ticket.jpeg,ticket.tail,true);
+                ticket.source,ticket.jpeg,ticket.head,ticket.tail,ticket.automatic,true);
         if (now>=ticket.expires || !ACTIVE.compareAndSet(ticket,next))
             throw new FileNotFoundException("搜图副本已失效");
         return ticket;
@@ -138,7 +180,7 @@ final class SearchHandoff {
         }
     }
 
-    // Unlink while empty. The browser gets only a read-only descriptor, even if the app is killed.
+    // Unlink while empty. The receiver gets only a read-only descriptor, even if the app is killed.
     private static ParcelFileDescriptor document(Context c,Ticket ticket) throws IOException {
         File temp=File.createTempFile("search-",".tmp",c.getCacheDir());
         ParcelFileDescriptor fd=null;
@@ -157,19 +199,35 @@ final class SearchHandoff {
         }
     }
 
-    // Only a Base64 JPEG and a numeric deadline vary. The browser submits its own form directly.
+    // All field names, parameters and destinations are fixed. The selected page contains
+    // exactly one site and its own CSP, even when the other sites are available.
+    private static byte[] form(OnlineSearchSite site) {
+        String fields=switch(site) {
+            case SAUCE -> "<input type=hidden name=hide value=3><input type=hidden name=db value=999>";
+            case IQDB -> {
+                StringBuilder inputs=new StringBuilder("<input type=hidden name=MAX_FILE_SIZE value=8388608>");
+                for (int id:new int[]{1,2,3,4,5,6,11,13})
+                    inputs.append("<input type=hidden name=\"service[]\" value=").append(id).append('>');
+                yield inputs.toString();
+            }
+            case LENS -> throw new IllegalArgumentException();
+        };
+        return HEAD.replace("SITE_URL",site.endpoint).replace("SITE_NAME",site.label)
+                .replace("SITE_FIELDS",fields).getBytes(StandardCharsets.UTF_8);
+    }
+
     private static final String HEAD="""
             <!doctype html><html lang="zh-CN"><meta charset="utf-8">
             <meta name="viewport" content="width=device-width,initial-scale=1">
             <meta name="referrer" content="no-referrer">
-            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action https://saucenao.com/search.php; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action SITE_URL; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
             <title>次元相册 · 网络搜图</title>
             <style>:root{color-scheme:light dark;font:16px system-ui}body{margin:12vh auto;padding:24px;max-width:28em}
             progress{width:100%}button{font:inherit;margin-top:16px;padding:6px 16px}</style>
-            <strong>SauceNAO</strong><p id="status">浏览器无法提交此副本，请返回相册并使用支持本地网页的浏览器。</p>
+            <strong>SITE_NAME</strong><p id="status">浏览器无法提交此副本，请返回相册并使用支持本地网页的浏览器。</p>
             <progress hidden></progress><br><button hidden>停止</button>
-            <form method="post" enctype="multipart/form-data" action="https://saucenao.com/search.php">
-            <input type="hidden" name="hide" value="3"><input type="hidden" name="db" value="999"></form>
+            <form method="post" enctype="multipart/form-data" action="SITE_URL">
+            SITE_FIELDS</form>
             <script>
             (()=>{const msg=document.getElementById('status'), progress=document.querySelector('progress'),
             stop=document.querySelector('button'), form=document.forms[0];

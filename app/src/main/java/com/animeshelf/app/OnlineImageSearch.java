@@ -1,21 +1,16 @@
 package com.animeshelf.app;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.content.Context;
-import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.RectF;
 import android.net.Uri;
-import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import com.animeshelf.app.imagesearch.ImageSearchPixels;
 import java.io.IOException;
@@ -25,158 +20,147 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
-/** Explicit, single-picture action shared by the local query card and the full-screen viewer. */
+/** Single-picture action shared by the query card and viewer. Only an explicit tap may start it. */
 public final class OnlineImageSearch {
     public static final String LABEL="网络搜图 ↗";
-    private static final String KEY="defaultSite";
-    private static final String HELP="浏览器会把去除位置、文件名和其他元数据的 JPEG 副本发送到 SauceNAO。"
-            +"最长边 1600 像素，透明处用白底。网站可能暂存副本。返回或停止等待不能撤回已发送的内容。"
-            +"\n\n长按「网络搜图」或从大图更多菜单的「网络搜图设置」恢复每次询问。";
+    private static final String HELP="浏览器将副本直接发给所选网站，Google Lens 使用本机 Google 应用。"
+            +"只提供去除文件名、位置和其他元数据的 JPEG，最长边 1600 像素，透明处填白。画面文字仍可见。"
+            +"第三方可能暂存图片，已发内容无法撤回。"
+            +"\n\n长按「网络搜图」或在「设置 → 以图搜图」更改默认服务。";
     private static final ThreadPoolExecutor WORK=new ThreadPoolExecutor(0,1,2,TimeUnit.SECONDS,
             new LinkedBlockingQueue<>());
     private final Activity activity;
     private final OnlineSearchImage.Source source;
     private final RectF crop;
     private final BooleanSupplier current;
-    private final boolean quick;
-    private final SearchStyle style;
-    private AlertDialog dialog;
-    private ImageView thumb;
-    private TextView status;
-    private CheckBox remember;
-    private Button send;
-    private ProgressBar progress;
+    private final OnlineSearchPanel panel;
+    private final ImageView thumb;
+    private final TextView status,warning;
+    private final LinearLayout choices;
+    private final CheckBox remember;
+    private final ProgressBar progress;
+    private final Button retry,dismiss;
     private Future<?> work;
     private OnlineSearchImage.Copy copy;
-    private SearchHandoff.Browser browser;
     private Uri handoff;
     private boolean sending,closed;
-
-    private static SharedPreferences prefs(Context c) {
-        return c.getSharedPreferences("onlineImageSearch",Context.MODE_PRIVATE);
-    }
-
-    public static boolean direct(Context c) {
-        return SearchHandoff.SITE.equals(prefs(c).getString(KEY,""));
-    }
 
     public static boolean eligible(Models.MediaItem m) {
         return m!=null && m.id>0 && !m.video && !m.offline && !m.hidden && m.trashedAt<=0;
     }
 
     public static OnlineImageSearch start(Activity a,Models.MediaItem item,long epoch,Uri local,Uri sharedFrom,
-            RectF crop,boolean choose,BooleanSupplier current) {
+            RectF crop,BooleanSupplier current) {
         if (item==null ? local==null || sharedFrom==null : !eligible(item)) {
-            Ui.toast(a,"仅支持可访问的普通静态图片");
+            new GalleryDialogBuilder(a).setTitle("网络搜图").setMessage("仅支持可访问的普通静态图片。")
+                    .setNegativeButton("关闭",null).show();
             return null;
         }
         var source=item!=null?OnlineSearchImage.Source.media(epoch,item)
                 :new OnlineSearchImage.Source(epoch,0,local,sharedFrom,0,0);
-        var request=new OnlineImageSearch(a,source,crop,!choose && item!=null && direct(a),current);
-        request.show();
-        return request;
+        var action=new OnlineImageSearch(a,source,crop,current);
+        if (a instanceof BaseGalleryActivity host) host.trackOnlineSearch(action);
+        action.panel.show();
+        action.prepare(item==null?null:OnlineSearchSite.saved(a));
+        return action;
     }
 
-    private OnlineImageSearch(Activity a,OnlineSearchImage.Source source,RectF region,boolean quick,BooleanSupplier current) {
-        this.activity=a;
+    private OnlineImageSearch(Activity a,OnlineSearchImage.Source source,RectF region,BooleanSupplier current) {
+        activity=a;
         this.source=source;
-        this.crop=region==null?null:new RectF(region);
-        this.quick=quick;
+        crop=region==null?null:new RectF(region);
         this.current=current;
-        style=new SearchStyle(a);
-    }
-
-    private void show() {
-        var root=TagUi.column(activity);
-        int pad=style.dp(16);
-        root.setPadding(pad,style.dp(12),pad,style.dp(12));
-        var title=style.row();
-        title.addView(style.text("网络搜图",19,style.ink,true));
-        title.addView(ContextHelp.tip(activity,"网络搜图",HELP));
-        root.addView(title);
+        panel=new OnlineSearchPanel(a,HELP);
+        panel.dialog.setOnDismissListener(d->release());
+        var style=panel.style;
         var summary=style.row();
-        summary.setPadding(0,style.dp(10),0,style.dp(10));
-        thumb=new ImageView(activity);
+        summary.setPadding(0,style.dp(panel.shortWindow?5:10),0,style.dp(panel.shortWindow?2:7));
+        thumb=new ImageView(a);
         thumb.setScaleType(ImageView.ScaleType.FIT_CENTER);
         thumb.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         style.surface(thumb,style.tone,5,style.rule);
-        if (!quick) {
-            var layout=new LinearLayout.LayoutParams(style.dp(64),style.dp(64));
-            layout.setMarginEnd(style.dp(12));
-            summary.addView(thumb,layout);
-        }
-        var info=TagUi.column(activity);
+        int size=style.dp(panel.shortWindow?46:60);
+        var layout=new LinearLayout.LayoutParams(size,size);
+        layout.setMarginEnd(style.dp(12));
+        summary.addView(thumb,layout);
+        var info=TagUi.column(a);
         info.addView(style.text(crop!=null?"仅框选区域":source.id()==0?"分享的图片":"当前图片",15,style.ink,true));
-        status=style.text(quick?"准备交给浏览器…":"正在生成副本…",13,style.muted,false);
-        status.setPadding(0,style.dp(5),0,0);
+        status=style.text("",13,style.muted,false);
+        status.setPadding(0,style.dp(4),0,0);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         info.addView(status);
         summary.addView(info,new LinearLayout.LayoutParams(0,-2,1));
-        root.addView(summary);
-        progress=new ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal);
+        panel.body.addView(summary);
+        progress=new ProgressBar(a,null,android.R.attr.progressBarStyleHorizontal);
         progress.setIndeterminate(true);
-        root.addView(progress,new LinearLayout.LayoutParams(-1,style.dp(4)));
-        var warning=style.text(quick?"浏览器将向第三方网站 SauceNAO 发送副本。"
-                :"点选后，浏览器会向第三方发送副本。",13,style.ink,false);
-        warning.setPadding(0,style.dp(4),0,style.dp(10));
-        root.addView(warning);
-        if (!quick) {
-            var sites=new SearchWrap(activity);
-            send=style.action(sites,SearchHandoff.SITE+" ↗",this::submit);
-            ActionStyle.primary(send);
-            send.setContentDescription("向 SauceNAO 发送副本，查找插画来源");
-            send.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
-            send.setEnabled(false);
-            root.addView(sites);
-            if (source.id()>0) {
-                remember=new CheckBox(activity);
-                remember.setText(R.string.online_search_remember);
-                ActionStyle.toggle(remember);
-                remember.setChecked(direct(activity));
-                remember.setOnCheckedChangeListener((v,value)->{
-                    if (!value) prefs(activity).edit().remove(KEY).apply();
-                });
-                var param=new LinearLayout.LayoutParams(-2,-2);
-                param.topMargin=style.dp(6);
-                root.addView(remember,param);
-            }
-        }
-        var bottom=new SearchWrap(activity,Gravity.END);
-        bottom.setPadding(0,style.dp(5),0,0);
-        style.footerAction(bottom,"取消",false,this::cancel);
-        root.addView(bottom);
-        var scroll=new ScrollView(activity);
-        scroll.addView(root);
-        dialog=new GalleryDialogBuilder(activity).setView(scroll).create();
-        dialog.setOnDismissListener(d->release());
-        dialog.show();
-        style.centeredPanel(dialog);
-        dialog.getWindow().setLayout(Math.min(style.dp(420),activity.getResources().getDisplayMetrics().widthPixels),-2);
-        work=WORK.submit(this::prepare);
+        panel.body.addView(progress,new LinearLayout.LayoutParams(-1,style.dp(4)));
+        choices=TagUi.column(a);
+        panel.body.addView(choices);
+        remember=new CheckBox(a);
+        remember.setText(R.string.online_search_remember);
+        ActionStyle.toggle(remember);
+        var param=new LinearLayout.LayoutParams(-2,-2);
+        param.topMargin=style.dp(6);
+        if (source.id()>0) panel.body.addView(remember,param);
+        warning=style.text("",13,style.ink,false);
+        warning.setPadding(0,style.dp(5),0,0);
+        var bottom=panel.footer(warning);
+        retry=style.footerAction(bottom,"重试",true,()->prepare(null));
+        dismiss=style.footerAction(bottom,"取消",false,this::cancel);
     }
 
-    private void prepare() {
-        try {
-            var prepared=OnlineSearchImage.prepare(activity,source,crop);
-            var target=SearchHandoff.browser(activity);
-            OnlineSearchImage.checkCancelled();
-            Bitmap image=quick?null:thumbnail(prepared,style.dp(80));
-            activity.runOnUiThread(()->{
-                if (!valid()) { if(image!=null)image.recycle(); return; }
-                copy=prepared;
-                browser=target;
-                if (quick) { submit(); return; }
-                thumb.setImageBitmap(image);
-                status.setText(activity.getString(R.string.online_search_copy,copy.width(),copy.height(),(copy.jpeg().length+999)/1000));
-                progress.setVisibility(View.GONE);
-                send.setEnabled(true);
-            });
-        } catch (ImageSearchPixels.Animated e) {
-            error("网络搜图仅支持静态图片");
-        } catch (IOException | RuntimeException | OutOfMemoryError e) {
-            error(SearchHandoff.NO_BROWSER.equals(e.getMessage())?SearchHandoff.NO_BROWSER:
-                    OnlineSearchImage.UNAVAILABLE.equals(e.getMessage())?OnlineSearchImage.UNAVAILABLE:"无法生成搜图副本，未发送图片");
-        }
+    // Retry always returns to the picker, never resends an earlier choice.
+    private void prepare(OnlineSearchSite preferred) {
+        if (!valid()) return;
+        sending=false;
+        retry.setVisibility(View.GONE);
+        dismiss.setText(R.string.common_cancel);
+        remember.setEnabled(true);
+        choices.removeAllViews();
+        remember.setVisibility(View.GONE);
+        remember.setChecked(false);
+        thumb.setVisibility(preferred==null?View.VISIBLE:View.GONE);
+        status.setText(R.string.online_search_preparing);
+        progress.setVisibility(View.VISIBLE);
+        warning.setText(preferred==null?activity.getString(R.string.online_search_notice,"")
+                :activity.getString(R.string.online_search_direct,preferred.label));
+        int edge=panel.style.dp(80);
+        work=WORK.submit(()->{
+            try {
+                var image=OnlineSearchImage.prepare(activity,source,crop);
+                boolean lens=SearchHandoff.lens(activity)!=null;
+                boolean web=SearchHandoff.webAvailable(activity);
+                if (!web && !lens) { error(SearchHandoff.NO_BROWSER); return; }
+                boolean direct=preferred!=null && image.verified() && (preferred==OnlineSearchSite.LENS?lens:web);
+                OnlineSearchImage.checkCancelled();
+                Bitmap preview=direct?null:thumbnail(image,edge);
+                if (!direct && preview==null) throw new IOException();
+                activity.runOnUiThread(()->{
+                    if (!valid()) { if (preview!=null) preview.recycle(); return; }
+                    copy=image;
+                    if (direct) submit(preferred,true);
+                    else choose(preview,web,lens,preferred);
+                });
+            } catch (ImageSearchPixels.Animated e) {
+                error("网络搜图仅支持静态图片。");
+            } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                error(OnlineSearchImage.UNAVAILABLE.equals(e.getMessage())?OnlineSearchImage.UNAVAILABLE:
+                        "无法生成图片副本。请检查原图及读取权限。");
+            }
+        });
+    }
+
+    private void choose(Bitmap preview,boolean web,boolean lens,OnlineSearchSite preferred) {
+        progress.setVisibility(View.GONE);
+        thumb.setVisibility(View.VISIBLE);
+        thumb.setImageBitmap(preview);
+        status.setText(activity.getString(R.string.online_search_copy,copy.width(),copy.height(),(copy.jpeg().length+999)/1000));
+        if (web) panel.group(choices,"二次元插画",site->submit(site,false),OnlineSearchSite.SAUCE,OnlineSearchSite.IQDB);
+        if (lens) panel.group(choices,"综合搜索",site->submit(site,false),OnlineSearchSite.LENS);
+        remember.setVisibility(source.id()>0 && copy.verified()?View.VISIBLE:View.GONE);
+        String reason=source.id()>0 && !copy.verified()?"无法核实完整文件信息，请核对预览。\n"
+                :preferred!=null?"默认服务不可用，请重新选择。\n":"";
+        warning.setText(activity.getString(R.string.online_search_notice,reason));
     }
 
     static Bitmap thumbnail(OnlineSearchImage.Copy copy,int edge) {
@@ -186,38 +170,50 @@ public final class OnlineImageSearch {
         return BitmapFactory.decodeByteArray(copy.jpeg(),0,copy.jpeg().length,options);
     }
 
-    private void submit() {
+    private void submit(OnlineSearchSite site,boolean automatic) {
         if (sending || !valid() || copy==null) return;
         sending=true;
-        if (send!=null) send.setEnabled(false);
-        if (remember!=null) remember.setEnabled(false);
+        remember.setEnabled(false);
+        for (int i=0;i<choices.getChildCount();i++) {
+            if (choices.getChildAt(i) instanceof SearchWrap group)
+                for (int j=0;j<group.getChildCount();j++) group.getChildAt(j).setEnabled(false);
+        }
         status.setText(R.string.online_search_recheck);
         progress.setVisibility(View.VISIBLE);
         work=WORK.submit(()->{
             try {
-                source.requireTransferable(activity);
-                activity.runOnUiThread(this::launch);
+                var target=SearchHandoff.resolve(activity,site);
+                if (!source.requireTransferable(activity) && automatic) {
+                    activity.runOnUiThread(()->prepare(null));
+                    return;
+                }
+                OnlineSearchImage.checkCancelled();
+                activity.runOnUiThread(()->launch(target,automatic));
             } catch (IOException | RuntimeException e) {
-                error(OnlineSearchImage.UNAVAILABLE);
+                String detail=e.getMessage();
+                error(SearchHandoff.NO_BROWSER.equals(detail)||SearchHandoff.NO_LENS.equals(detail)
+                        ?detail:OnlineSearchImage.UNAVAILABLE);
             }
         });
     }
 
-    private void launch() {
+    private void launch(SearchHandoff.Target target,boolean automatic) {
         if (!valid()) return;
+        if (automatic && target.site()!=OnlineSearchSite.saved(activity)) { prepare(null); return; }
         try {
-            handoff=SearchHandoff.issue(activity,browser,source,copy);
-            activity.startActivity(SearchHandoff.view(handoff,browser));
-            if (remember!=null && remember.isChecked()) prefs(activity).edit().putString(KEY,SearchHandoff.SITE).apply();
-            cancel();
+            handoff=SearchHandoff.issue(activity,target,source,copy,automatic);
+            activity.startActivity(target.intent(handoff));
         } catch (RuntimeException failure) {
-            close();
-            Ui.toast(activity,"无法交给浏览器，请检查默认浏览器或稍后重试");
+            revoke();
+            error("无法打开所选服务。请检查应用是否可用。");
+            return;
         }
+        if (!automatic && remember.isChecked()) OnlineSearchSite.remember(activity,target.site());
+        cancel();
     }
 
     private boolean valid() {
-        if (closed || !dialog.isShowing()) return false;
+        if (closed || !panel.dialog.isShowing()) return false;
         if (!activity.isFinishing() && !activity.isDestroyed() && current.getAsBoolean()) return true;
         cancel();
         return false;
@@ -225,7 +221,18 @@ public final class OnlineImageSearch {
 
     private void error(String message) {
         activity.runOnUiThread(()->{
-            if (valid()) {cancel();Ui.toast(activity,message);}
+            if (!valid()) return;
+            copy=null;
+            sending=false;
+            thumb.setImageDrawable(null);
+            thumb.setVisibility(View.GONE);
+            choices.removeAllViews();
+            remember.setVisibility(View.GONE);
+            progress.setVisibility(View.GONE);
+            status.setText(message);
+            warning.setText(R.string.online_search_not_sent);
+            dismiss.setText(R.string.common_close);
+            retry.setVisibility(View.VISIBLE);
         });
     }
 
@@ -239,14 +246,18 @@ public final class OnlineImageSearch {
 
     public void cancel() {
         release();
-        if (dialog.isShowing()) dialog.dismiss();
+        if (panel.dialog.isShowing()) panel.dialog.dismiss();
     }
 
-    public void close() {
-        cancel();
+    private void revoke() {
         if (handoff!=null) {
             SearchHandoff.revoke(activity,handoff);
             handoff=null;
         }
+    }
+
+    public void close() {
+        cancel();
+        revoke();
     }
 }

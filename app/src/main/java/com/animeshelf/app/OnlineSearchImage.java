@@ -1,6 +1,7 @@
 package com.animeshelf.app;
 
 import android.content.Context;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -8,6 +9,10 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.net.Uri;
+import android.os.Build;
+import android.provider.DocumentsContract;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import com.animeshelf.app.hidden.HiddenSql;
 import com.animeshelf.app.hidden.HiddenStorage;
 import com.animeshelf.app.imagesearch.ImageSearchPixels;
@@ -36,15 +41,55 @@ final class OnlineSearchImage {
                     || HiddenStorage.isHiddenLocation(new StorageAccess.Ref(uri,null));
         }
 
-        // A revoked document grant or detached volume may not have reached the scanner yet.
-        // Reopen read-only, without decoding, only when handing an existing copy to the browser.
-        void requireTransferable(Context c) throws IOException {
+        private static long number(Cursor row,String name) {
+            int index=row.getColumnIndex(name);
+            return index<0 || row.isNull(index)?-1:row.getLong(index);
+        }
+
+        // Unknown attributes require seeing this exact JPEG. A positive mismatch always blocks
+        // delivery, even if the user already saw a preview. Never query providers while browsing.
+        private boolean matchesProvider(Context c) throws IOException {
+            if (sharedFrom!=null) return false;
+            if ("file".equals(local.getScheme())) return bytes>0 && modified>0;
+            boolean media=MediaStore.AUTHORITY.equals(local.getAuthority());
+            String time=media?MediaStore.MediaColumns.DATE_MODIFIED:DocumentsContract.Document.COLUMN_LAST_MODIFIED;
+            String[] columns=!media?new String[]{OpenableColumns.SIZE,time}
+                    :Build.VERSION.SDK_INT>=30?new String[]{OpenableColumns.SIZE,time,MediaStore.MediaColumns.IS_PENDING,
+                        MediaStore.MediaColumns.RELATIVE_PATH,MediaStore.MediaColumns.IS_TRASHED}
+                    :new String[]{OpenableColumns.SIZE,time,MediaStore.MediaColumns.IS_PENDING,MediaStore.MediaColumns.RELATIVE_PATH};
+            try (Cursor row=c.getContentResolver().query(local,columns,null,null,null)) {
+                if (row==null) return false;
+                if (!row.moveToFirst()) throw new IOException(UNAVAILABLE);
+                if (media) {
+                    int path=row.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH);
+                    if (number(row,MediaStore.MediaColumns.IS_PENDING)>0
+                            || Build.VERSION.SDK_INT>=30 && number(row,MediaStore.MediaColumns.IS_TRASHED)>0
+                            || path>=0 && HiddenStorage.isHiddenRelativePath(row.getString(path))) throw new IOException(UNAVAILABLE);
+                }
+                long size=number(row,OpenableColumns.SIZE), stamp=number(row,time);
+                // The library stores milliseconds. MediaStore returns seconds, documents use millis.
+                long expected=media?modified/1000:modified;
+                if (size==0 || size>0 && bytes>0 && size!=bytes || stamp>0 && expected>0 && stamp!=expected)
+                    throw new IOException(UNAVAILABLE);
+                return size>0 && bytes>0 && stamp>0 && expected>0;
+            } catch (SecurityException revoked) {
+                throw new IOException(UNAVAILABLE,revoked);
+            } catch (RuntimeException unsupported) {
+                // Some providers expose a readable stream without supporting all requested columns.
+                return false;
+            }
+        }
+
+        boolean requireTransferable(Context c) throws IOException {
             requireLive(c);
             if (id>0 && "content".equals(local.getScheme())) {
                 try (var fd=c.getContentResolver().openAssetFileDescriptor(local,"r")) {
-                    if (fd==null || fd.getLength()==0) throw new IOException(UNAVAILABLE);
+                    if (fd==null) throw new IOException(UNAVAILABLE);
+                    long length=fd.getLength();
+                    if (length==0 || length>0 && bytes>0 && length!=bytes) throw new IOException(UNAVAILABLE);
                 }
             }
+            return matchesProvider(c);
         }
 
         void requireLive(Context c) throws IOException {
@@ -83,23 +128,27 @@ final class OnlineSearchImage {
         }
     }
 
-    record Copy(byte[] jpeg,int width,int height) {}
+    record Copy(byte[] jpeg,int width,int height,boolean verified) {}
 
     static Copy prepare(Context context,Source source,RectF crop) throws IOException {
         source.requireLive(context);
         if (crop!=null && !(crop.left>=0 && crop.top>=0 && crop.right<=1 && crop.bottom<=1
                 && crop.left<crop.right && crop.top<crop.bottom))
             throw new IOException("框选区域无效，请重新框选");
+        boolean verified=source.matchesProvider(context);
+        checkCancelled();
         Bitmap decoded=ImageSearchPixels.decode(context,source.local(),EDGE,crop);
         try {
-            return encode(decoded);
+            return encode(decoded,verified);
         } finally {
             decoded.recycle();
         }
     }
 
     // A fresh, opaque sRGB canvas drops alpha, EXIF, XMP, gain maps and source profiles.
-    static Copy encode(Bitmap image) throws IOException {
+    static Copy encode(Bitmap image) throws IOException { return encode(image,false); }
+
+    private static Copy encode(Bitmap image,boolean verified) throws IOException {
         int edge=EDGE;
         while (edge>=640) {
             checkCancelled();
@@ -116,7 +165,7 @@ final class OnlineSearchImage {
                     buffer.reset();
                     if (!clean.compress(Bitmap.CompressFormat.JPEG,quality,buffer) || buffer.size()==0)
                         throw new IOException("生成搜图副本失败");
-                    if (buffer.size()<=LIMIT) return new Copy(buffer.toByteArray(),w,h);
+                    if (buffer.size()<=LIMIT) return new Copy(buffer.toByteArray(),w,h,verified);
                 }
             } finally {
                 clean.recycle();

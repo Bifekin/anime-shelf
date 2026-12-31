@@ -21,14 +21,14 @@ public class SettingsRenderTest {
         SettingsLayoutTest.settle();View root=((ViewGroup)a.findViewById(android.R.id.content)).getChildAt(0);root.measure(View.MeasureSpec.makeMeasureSpec(360,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(800,View.MeasureSpec.EXACTLY));root.layout(0,0,360,800);SettingsLayoutTest.settle();
         Bitmap bitmap=Bitmap.createBitmap(360,800,Bitmap.Config.ARGB_8888);root.draw(new Canvas(bitmap));File dir=new File("build/reports/settings42-previews");dir.mkdirs();try(FileOutputStream out=new FileOutputStream(new File(dir,name+".png"))){bitmap.compress(Bitmap.CompressFormat.PNG,100,out);}bitmap.recycle();
     }
-    @Test public void settingsInDarkAndLightThemesHaveTenRowsAndSevenBrowseSwitches()throws Exception{
+    @Test public void settingsInDarkAndLightThemesHaveElevenRowsAndSevenBrowseSwitches()throws Exception{
         for(String theme:new String[]{"dark","light"}){
             theme(theme);
             try(ActivityController<ToolsActivity> host=Robolectric.buildActivity(ToolsActivity.class).setup()){
                 ToolsActivity a=host.get();
                 draw(a,"settings-"+theme);
-                assertEquals(20,SettingsLayoutTest.images(a.body));
-                assertEquals(10,SettingsLayoutTest.actions(a.body).size());
+                assertEquals(22,SettingsLayoutTest.images(a.body));
+                assertEquals(11,SettingsLayoutTest.actions(a.body).size());
                 ScrollView scroll=(ScrollView)a.body.getParent();
                 scroll.fullScroll(View.FOCUS_DOWN);
                 draw(a,"settings-"+theme+"-bottom");
