@@ -38,7 +38,7 @@ public final class TaskFeedback {
     }
 
     private record Key(String tag,int id){}
-    private record Result(Key key,Notification notice,boolean review,long bannerDeadline){}
+    private record Result(Key key,Notification notice,boolean review,PendingIntent reviewAction,long bannerDeadline){}
     private record Message(String task,String text,boolean progress,int duration,Result result){}
     private record Receipt(String attempt,int summaryHash,int detailHash,boolean review){}
 
@@ -135,8 +135,14 @@ public final class TaskFeedback {
     /** The attempt pairs a start and its result. The tag identifies the resumable task. */
     public static void result(Context context,String attempt,String tag,int id,String message,
                               Notification notice,boolean review) {
+        result(context,attempt,tag,id,message,notice,review,review?notice.contentIntent:null);
+    }
+
+    // An issue keeps its place in the queue even when there is no detail page to open.
+    static void result(Context context,String attempt,String tag,int id,String message,
+                       Notification notice,boolean review,PendingIntent reviewAction) {
         long deadline=review&&id==FileJobService.RESULT_NOTIFICATION?SystemClock.uptimeMillis()+350:0;
-        var result=new Result(new Key(tag,id),notice,review,deadline);
+        var result=new Result(new Key(tag,id),notice,review,reviewAction,deadline);
         queue(context).submit(new Message(attempt==null?tag:attempt,message,false,Toast.LENGTH_SHORT,result));
     }
 
@@ -247,7 +253,7 @@ public final class TaskFeedback {
             }
         }
         if(result!=null&&host.get()==null&&!switching&&publish(message))return;
-        // Notification permission may stay off for a long time. Prefer actionable receipts
+        // Notification permission may stay off for a long time. Prefer results needing review
         // and summarize overflow instead of retaining an unbounded list of PendingIntents.
         if(result!=null&&waiting.size()>=MAX_WAITING_RESULTS){
             Message oldest=null;
@@ -297,8 +303,8 @@ public final class TaskFeedback {
                         return;
                     }
                 }
-                PendingIntent open=next.result.notice.contentIntent;
-                if(next.result.review&&open!=null){
+                PendingIntent open=next.result.reviewAction;
+                if(open!=null){
                     waiting.remove(0);
                     ActionSnackbar.show(activity,next.text,"查看",ActionSnackbar.DEFAULT_DURATION_MS,()->{
                         try{open.send();}

@@ -145,7 +145,8 @@ public class ScanService extends Service {
             // Repeated automatic scan warnings share one slot. Explicit requests have their own receipt.
             Notification result=notice(message).setAutoCancel(true)
                     .setStyle(new Notification.BigTextStyle().bigText(status)).build();
-            TaskFeedback.result(this,feedback,showResult?feedback:running,19,message,result,false);
+            // The notification opens the gallery, not a dedicated scan issue page.
+            TaskFeedback.result(this,feedback,showResult?feedback:running,19,message,result,failed,null);
         }
         scanner=null;
         if(pendingFull){

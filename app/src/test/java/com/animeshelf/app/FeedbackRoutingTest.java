@@ -11,9 +11,12 @@ import android.content.Intent;
 import android.os.Looper;
 import android.view.View;
 import com.animeshelf.app.imagesearch.ImageSearchService;
+import java.nio.file.Files;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -365,6 +368,113 @@ public class FeedbackRoutingTest {
         }
     }
 
+    private String runScan(String action) throws Exception {
+        var controller=Robolectric.buildService(ScanService.class).create();
+        String before=ScanService.status;
+        try{
+            var service=controller.get();
+            service.onStartCommand(new Intent(app,ScanService.class).setAction(action),0,1);
+            // Wait for the real scanner, then deliver its posted progress and completion callbacks.
+            ExecutorService worker=ReflectionHelpers.getField(service,"worker");
+            worker.submit(()->{}).get(15,TimeUnit.SECONDS);
+            advance(1);
+            assertFalse(ScanService.libraryRunning());
+            return ScanService.status;
+        }finally{controller.destroy();ScanService.status=before;}
+    }
+
+    private void unreadableSidecar() throws Exception {
+        var library=new LibraryDatabaseTest();
+        library.setup();
+        library.media("broken.png");
+        Files.write(library.directory.toPath().resolve("broken.xmp"),"<broken>".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private void assertScanSurvivesSuccesses(String warning){
+        for(int n=0;n<8;n++)finish("other-"+n,"成功 "+n,false);
+        assertNull(ShadowToast.getLatestToast());
+        assertEquals(0,notices.getActiveNotifications().length);
+        try(var screen=Robolectric.buildActivity(Activity.class).setup().visible()){
+            assertEquals(warning,ShadowToast.getTextOfLatestToast());
+            assertFalse(ActionSnackbar.active(screen.get()));
+            advance(20000);
+            assertFalse(ShadowToast.showedToast("成功 0"));
+            for(int n=1;n<8;n++)assertTrue(ShadowToast.showedToast("成功 "+n));
+            assertEquals("另有 1 项任务已结束",ShadowToast.getTextOfLatestToast());
+            assertEquals(9,ShadowToast.shownToastCount());
+            screen.pause().stop().restart().resume();
+            advance(20000);
+            assertEquals(9,ShadowToast.shownToastCount());
+        }
+    }
+
+    @Test @Config(sdk=34) public void scanBacklogKeepsXmpFailureWhenNotificationsAreOff() throws Exception {
+        Shadows.shadowOf(notices).setNotificationsEnabled(false);
+        unreadableSidecar();
+        String status=runScan("full");
+        assertTrue(status,status.contains("冲突 0 · 失败 1"));
+        assertScanSurvivesSuccesses("全量扫描 · XMP 失败 1 项");
+    }
+
+    @Test @Config(sdk=34) public void scanBacklogKeepsXmpConflictWhenPermissionIsDenied() throws Exception {
+        Shadows.shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS);
+        var library=new LibraryDatabaseTest();
+        library.setup();
+        library.media("both.png");
+        Files.write(library.directory.toPath().resolve("both.xmp"),XmpCodec.write(null,java.util.List.of("a"),1,false));
+        Files.write(library.directory.toPath().resolve("both.png.xmp"),XmpCodec.write(null,java.util.List.of("b"),2,false));
+        String status=runScan("full");
+        assertTrue(status,status.contains("冲突 1 · 失败 0"));
+        assertScanSurvivesSuccesses("全量扫描 · XMP 冲突 1 项");
+    }
+
+    @Test @Config(sdk=34) public void scanBacklogCountsOverflowingWarningsWithoutAnEmptyViewAction() throws Exception {
+        Shadows.shadowOf(notices).setNotificationsEnabled(false);
+        unreadableSidecar();
+        for(int n=0;n<9;n++)assertTrue(runScan("full").contains("失败 1"));
+        try(var screen=Robolectric.buildActivity(Activity.class).setup().visible()){
+            assertEquals("全量扫描 · XMP 失败 1 项",ShadowToast.getTextOfLatestToast());
+            assertFalse(ActionSnackbar.active(screen.get()));
+            advance(20000);
+            assertEquals(9,ShadowToast.shownToastCount());
+            assertEquals("另有 1 项任务已结束，其中 1 项需核对",ShadowToast.getTextOfLatestToast());
+            screen.recreate();
+            advance(20000);
+            assertEquals(9,ShadowToast.shownToastCount());
+        }
+    }
+
+    @Test @Config(sdk=34) public void scanBacklogSkipsAutomaticSuccessAndDoesNotPromoteManualSuccess() throws Exception {
+        Shadows.shadowOf(notices).setNotificationsEnabled(false);
+        var library=new LibraryDatabaseTest();
+        library.setup();
+        assertTrue(runScan("quick").startsWith("快速刷新完成"));
+        assertTrue(runScan("full").startsWith("全量扫描完成"));
+        for(int n=0;n<8;n++)finish("other-"+n,"成功 "+n,false);
+        try(var screen=Robolectric.buildActivity(Activity.class).setup().visible()){
+            assertEquals("成功 0",ShadowToast.getTextOfLatestToast());
+            advance(20000);
+            assertEquals(9,ShadowToast.shownToastCount());
+            assertEquals("另有 1 项任务已结束",ShadowToast.getTextOfLatestToast());
+        }
+    }
+
+    @Test @Config(sdk=34) public void scanBacklogDoesNotDisplaceUndoOrOfferAHomeShortcut() throws Exception {
+        unreadableSidecar();
+        try(var screen=Robolectric.buildActivity(Activity.class).setup().visible()){
+            var activity=screen.get();
+            ActionSnackbar.showUndo(activity,"已忽略",()->{});
+            assertTrue(runScan("full").contains("失败 1"));
+            advance(4900);
+            assertTrue(ActionSnackbar.active(activity));
+            assertNull(ShadowToast.getLatestToast());
+            advance(100);
+            assertFalse(ActionSnackbar.active(activity));
+            assertEquals("全量扫描 · XMP 失败 1 项",ShadowToast.getTextOfLatestToast());
+            assertEquals(0,notices.getActiveNotifications().length);
+        }
+    }
+
     @Test @Config(sdk=34) public void collapsedScanNotificationKeepsTheWarningAndExpandedCounts(){
         var controller=Robolectric.buildService(ScanService.class).create();
         String before=ScanService.status;
@@ -381,8 +491,16 @@ public class FeedbackRoutingTest {
             Notification notice=active[0].getNotification();
             assertEquals(brief,notice.extras.getCharSequence(Notification.EXTRA_TEXT));
             assertEquals(ScanService.status,notice.extras.getCharSequence(Notification.EXTRA_BIG_TEXT));
+            assertEquals(MainActivity.class.getName(),Shadows.shadowOf(notice.contentIntent)
+                    .getSavedIntent().getComponent().getClassName());
             assertFalse(active[0].isOngoing());
             assertNull(ShadowToast.getLatestToast());
+            try(var screen=Robolectric.buildActivity(Activity.class).setup().visible()){
+                advance(2500);
+                assertNull(ShadowToast.getLatestToast());
+                assertFalse(ActionSnackbar.active(screen.get()));
+                assertEquals(1,notices.getActiveNotifications().length);
+            }
         }finally{controller.destroy();ScanService.status=before;}
     }
 
