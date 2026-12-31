@@ -128,6 +128,109 @@ public class GalleryWorkflowTest {
         }
     }
 
+    // The old UI left only 3 dp above the nav in a 62 dp viewport. Check the actual hit
+    // surface of the overlay, since the grid nodes still exist behind it when occluded.
+    private static void keyboard(MainActivity a,int bottom,int available){
+        int ime=android.view.WindowInsets.Type.ime();
+        int bars=android.view.WindowInsets.Type.navigationBars();
+        var insets=new android.view.WindowInsets.Builder()
+                .setVisible(ime,bottom>0).setInsets(ime,android.graphics.Insets.of(0,0,0,bottom))
+                .setInsets(bars,android.graphics.Insets.of(0,0,0,24)).build();
+        // Flush pending Activity layouts before setting the IME-resized viewport.
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        a.findViewById(android.R.id.content).dispatchApplyWindowInsets(insets);
+        View body=a.findViewById(R.id.mainBody);
+        body.measure(View.MeasureSpec.makeMeasureSpec(844,View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(available,View.MeasureSpec.EXACTLY));
+        body.layout(0,0,844,available);
+        assertEquals(available,a.findViewById(R.id.content).getHeight());
+    }
+
+    @Test @Config(qualifiers="zh-rCN-w844dp-h390dp-land-mdpi")
+    public void homeKeyboardYieldsShortBodyOnlyAndKeepsAutoHideAndSelection()throws Exception{
+        var photo=f.media("flow21.png");
+        try(var host=Robolectric.buildActivity(MainActivity.class,home()).setup().visible()){
+            var a=host.get();var page=settle(a);
+            var bar=a.findViewById(R.id.bottomNavContainer);
+            var tab=a.findViewById(R.id.navTabFolders);
+            var input=search(a).input;
+            a.findViewById(R.id.btnSearch).performClick();
+            input.setText("flow21");
+            assertEquals(List.of(photo.id),settle(a).searchOrder());
+            keyboard(a,0,62);
+            assertTrue("No keyboard",tab.isShown());
+            keyboard(a,16,62);
+            assertTrue("IME within the system inset",tab.isShown());
+            keyboard(a,248,310);
+            assertTrue("Enough room for the results",tab.isShown());
+            keyboard(a,248,62);
+            assertFalse("Short result area must not have a touchable bottom bar",tab.isShown());
+            assertEquals(View.INVISIBLE,bar.getVisibility());
+            assertFalse(a.isBottomNavAutoHidden());
+            keyboard(a,0,310);
+            assertTrue(tab.isShown());
+            assertEquals("flow21",input.getText().toString());
+            a.setBottomNavAutoHidden(true,false);
+            keyboard(a,248,62);
+            assertFalse(tab.isShown());
+            input.onEditorAction(EditorInfo.IME_ACTION_DONE);
+            keyboard(a,0,310);
+            assertTrue(a.isBottomNavAutoHidden());
+            assertTrue(bar.getTranslationY()>=bar.getHeight());
+            assertEquals("flow21",input.getText().toString());
+            a.setBottomNavAutoHidden(false,false);
+            input.requestFocus();
+            keyboard(a,248,62);
+            page.adapter.setSelectionMode(true);
+            page.adapter.toggle(photo.id);
+            ReflectionHelpers.callInstanceMethod(a,"updateSelectionBar");
+            keyboard(a,0,310);
+            assertEquals(Set.of(photo.id),Set.copyOf(page.adapter.getSelected()));
+            assertTrue(a.isBottomNavAutoHidden());
+            assertEquals(View.VISIBLE,a.findViewById(R.id.selectionBar).getVisibility());
+        }
+    }
+
+    @Test @Config(qualifiers="zh-rCN-w844dp-h390dp-land-mdpi")
+    public void closingSearchOrLeavingHomeRestoresShortcutsWithoutWaitingForKeyboard()throws Exception{
+        try(var host=Robolectric.buildActivity(MainActivity.class,home()).setup().visible()){
+            var a=host.get();settle(a);
+            var tab=a.findViewById(R.id.navTabFolders);
+            var toggle=a.findViewById(R.id.btnSearch);
+            assertFalse(search(a).expanded());
+            toggle.performClick();
+            keyboard(a,248,62);
+            assertFalse(tab.isShown());
+            toggle.performClick();
+            assertTrue(tab.isShown());
+            toggle.performClick();
+            keyboard(a,248,62);
+            assertFalse(tab.isShown());
+            a.showSection(3);
+            assertTrue(tab.isShown());
+            a.getSharedPreferences("display",0).edit().putBoolean("hideHomeShortcuts",true).commit();
+            host.pause().resume();
+            a.showSection(0);
+            if(!search(a).expanded())toggle.performClick();
+            keyboard(a,248,62);
+            keyboard(a,0,310);
+            assertFalse(tab.isShown());
+        }finally{
+            app.getSharedPreferences("display",0).edit().remove("hideHomeShortcuts").commit();
+        }
+    }
+
+    @Test @Config(qualifiers="zh-rCN-w960dp-h640dp-land-mdpi")
+    public void sideRailIsNotABottomOverlay()throws Exception{
+        try(var host=Robolectric.buildActivity(MainActivity.class,home()).setup().visible()){
+            var a=host.get();settle(a);
+            a.findViewById(R.id.btnSearch).performClick();
+            keyboard(a,480,100);
+            assertTrue(a.findViewById(R.id.navTabAll).isShown());
+            assertTrue(a.findViewById(R.id.content).getLeft()>0);
+        }
+    }
+
     @Test public void revokingAccessExcludesPublicFilesButKeepsPrivateAndGrantedTree()throws Exception{
         var internal=f.media("private.png");
         var db=f.db.getWritableDatabase();

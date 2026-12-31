@@ -88,6 +88,7 @@ public class MainActivity extends BaseGalleryActivity {
     private View bottomNavContainer;
     private StudioNavigation shortcuts;
     private boolean bottomNavAutoHidden;
+    private boolean keyboardRaised;
     private float bottomNavAnimationTarget = Float.NaN;
     private boolean bottomNavDragging;
     private int bottomNavLastDy;
@@ -127,6 +128,7 @@ public class MainActivity extends BaseGalleryActivity {
         toolbarIcon(R.id.btnAlbumAdd,"add",getString(R.string.action_new_album),()->{if(albumBrowser!=null)albumBrowser.createMenu();});
         shortcuts=new StudioNavigation(this,()->navigate(NavigationMenu.SEARCH));
         bindBottomNav();
+        observeFilenameKeyboard();
         findViewById(R.id.btnSearch).setOnLongClickListener(v->{
             if(shuffle!=null||recoveringStartup||isPhotoSelectionMode())return false;
             navigate(NavigationMenu.SEARCH);
@@ -560,10 +562,40 @@ public class MainActivity extends BaseGalleryActivity {
         applyBottomChromePadding();
     }
 
+    // Observe the host before fitsSystemWindows consumes the IME insets on the page root.
+    // Leave the existing system-bar handling, grid padding and scroll animation alone.
+    private void observeFilenameKeyboard(){
+        if(shortcuts.rail)return;
+        View host=findViewById(android.R.id.content);
+        host.setOnApplyWindowInsetsListener((v,insets)->{
+            if(Build.VERSION.SDK_INT>=30){
+                int ime=android.view.WindowInsets.Type.ime();
+                keyboardRaised=insets.isVisible(ime)&&insets.getInsets(ime).bottom>
+                        insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom;
+            }else keyboardRaised=insets.getSystemWindowInsetBottom()>insets.getStableInsetBottom();
+            updateFilenameNavigation();
+            return v.onApplyWindowInsets(insets);
+        });
+        content.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            if(keyboardRaised&&b-t!=ob-ot)updateFilenameNavigation();
+        });
+    }
+
+    private void updateFilenameNavigation(){
+        if(shortcuts.rail||isPhotoSelectionMode())return;
+        // Reserve space for a date header and a useful part of the first row in short windows.
+        boolean makeRoom=keyboardRaised&&tab==0&&!lastHideHomeShortcuts&&browseUi!=null
+                &&browseUi.expanded()&&search.hasFocus()
+                &&content.getHeight()<bottomNavHideDistance()+Ui.dp(this,120);
+        // INVISIBLE removes touch and accessibility targets but keeps the bar measured.
+        bottomNavContainer.setVisibility(makeRoom?View.INVISIBLE:View.VISIBLE);
+    }
+
     private void applyBottomChromePadding(){
         if(content==null)return;
         boolean navEnabled=!hideHomeShortcuts();
         shortcuts.present(navEnabled);
+        updateFilenameNavigation();
         if(shortcuts.rail)navEnabled=false;
         int nonPhotoBottom=navEnabled&&tab!=0&&tab!=SHUFFLE?Ui.dp(this,59):0;
         content.setPadding(0,0,0,nonPhotoBottom);
@@ -729,6 +761,7 @@ public class MainActivity extends BaseGalleryActivity {
 
         browseUi=new MediaBrowseUi(this,title,findViewById(R.id.btnSearch),query,mediaFilterExpanded||!query.isEmpty(),value->{query=value;filterPhotos();});
         search=browseUi.input;
+        search.setOnFocusChangeListener((v,focused)->updateFilenameNavigation());
 
         PullScanLayout frame = new PullScanLayout(this);
 
@@ -857,6 +890,7 @@ public class MainActivity extends BaseGalleryActivity {
         }else{
             SlideChrome.vertical(selectionBar,false,1);
             if(modeChanged&&!hideHomeShortcuts())setBottomNavAutoHidden(true,false);
+            if(modeChanged)updateFilenameNavigation();
         }
         boolean active=mode&&!photosAdapter.getSelected().isEmpty();
         if(photoSelectionTop!=null){
