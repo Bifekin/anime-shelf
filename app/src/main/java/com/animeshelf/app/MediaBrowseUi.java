@@ -69,7 +69,9 @@ public final class MediaBrowseUi {
         input.setPaddingRelative(Ui.dp(a,10),0,Ui.dp(a,10),0);
         input.setMinimumWidth(0);
         input.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                |android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
+                |android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         input.setText(value);
         return input;
     }

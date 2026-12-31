@@ -10,6 +10,8 @@ import android.os.OperationCanceledException;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 
+import com.animeshelf.app.security.AppLockManager;
+
 import java.io.File;
 import java.util.*;
 
@@ -19,6 +21,7 @@ import java.util.*;
  * checks that set again, including for already displayed results and file picker rows.
  */
 final class IntegrityLibraryAccess {
+    private static final int GRANT_PAGE=256;
     private final Context context;
     private final boolean all, images, videos, selected;
     private final String privateRoot;
@@ -145,6 +148,55 @@ final class IntegrityLibraryAccess {
                 && StorageAccess.containsDocument(root, document)
                 && !document.contains("/../") && !document.endsWith("/..")
                 && uri.equals(DocumentsContract.buildDocumentUriUsingTree(tree, document));
+    }
+
+    /** Compile the grant boundary once per index. Only exceptional URI forms cross the cursor. */
+    static String scope(AppDatabase db,String scope,List<String> args,CancellationSignal stop,boolean gallery){
+        if(stop==null)stop=new CancellationSignal();
+        stop.throwIfCanceled();
+        if(AppLockManager.needsUnlock(db.appContext()))return "0";
+        var access=new IntegrityLibraryAccess(db.appContext());
+        String direct=access.directMediaSql();
+        if(gallery){
+            // MediaStore grants do not control independent document/content providers. Tree grants
+            // and local files still require a positive check. With no selection, never enumerate
+            // every denied MediaStore row in Java.
+            String exceptional="(m.uri LIKE 'file:%' OR m.uri GLOB 'content://*/tree/*')";
+            if(!access.selected&&!access.fullMediaGrant()){
+                String readable=access.images?"m.is_video=0":access.videos?"m.is_video=1":"0";
+                scope="("+scope+") AND ("+exceptional+" OR "+readable+")";
+            }
+            direct="("+direct+" OR (m.uri LIKE 'content://%' AND m.uri NOT LIKE 'content://media/%'"
+                    +" AND m.uri NOT LIKE 'content://%@media/%' AND NOT "+exceptional+"))";
+        }
+        var allowed=new FeatureSearch.Ids();
+        var page=new HashMap<Long,Boolean>();
+        String test="SELECT m.id,m.uri,m.is_video FROM media m NOT INDEXED WHERE m.id>? AND ("+scope+")"
+                +" AND m.is_video IN(0,1) AND NOT "+direct+" ORDER BY m.id LIMIT "+GRANT_PAGE;
+        String[] bindings=new String[args.size()+1];
+        for(int i=0;i<args.size();i++)bindings[i+1]=args.get(i);
+        long after=0;
+        int read;
+        do{
+            stop.throwIfCanceled();
+            bindings[0]=Long.toString(after);
+            read=0;
+            try(var rows=db.getReadableDatabase().rawQuery(test,bindings,stop)){
+                while(rows.moveToNext()){
+                    stop.throwIfCanceled();
+                    after=rows.getLong(0);
+                    if(access.accept(after,rows.getString(1),rows.getInt(2)==1))page.put(after,true);
+                    read++;
+                }
+            }
+            access.filter(page,stop);
+            if(access.selectionUnavailable())throw new IllegalStateException("暂时无法核实已授权的照片");
+            for(long id:page.keySet())allowed.add(id);
+            page.clear();
+        }while(read==GRANT_PAGE);
+        if(!access.rootsCurrent()||access.grantFlags()!=new IntegrityLibraryAccess(db.appContext()).grantFlags())
+            throw new IllegalStateException("媒体访问权限已变化");
+        return allowed.n==0?direct:"("+direct+" OR m.id IN("+allowed.rows(args)+"))";
     }
 
     boolean hasDeferredChecks() { return limited != null && !limited.isEmpty(); }

@@ -224,6 +224,7 @@ public class GalleryActivity extends BaseGalleryActivity {
         });
         if(duplicateResults())openDuplicateResults();
         else load();
+        if(pager!=null)pager.restoreFilenameAnchor(savedInstanceState);
     }
 
     @Override
@@ -241,7 +242,10 @@ public class GalleryActivity extends BaseGalleryActivity {
         boolean showHeaders=DisplayOptions.showGroupHeaders(this);
         boolean headerPrefChanged=showHeaders!=lastShowGroupHeaders;
         lastShowGroupHeaders=showHeaders;
-        if(!firstResume)refreshGallery(headerPrefChanged&&!duplicateResults());
+        if(!firstResume){
+            if(pager!=null)pager.onGalleryResume();
+            refreshGallery(headerPrefChanged&&!duplicateResults());
+        }
         firstResume=false;
     }
     @Override protected void clearSubmittedSelection(java.util.Set<Long> ids){
@@ -735,6 +739,7 @@ public class GalleryActivity extends BaseGalleryActivity {
                 }
                 updateSelection();
             });
+            pager.onGalleryResume();
             if(duplicateResults())pager.onLoadError(error->duplicateStatus("无法读取查找结果",SidecarManager.message(error)));
             if(insights())pager.onLoadError(error->{
                 concealResults();
@@ -932,6 +937,7 @@ public class GalleryActivity extends BaseGalleryActivity {
     private void export(List<Long> ids) {MetadataQueue.changed(this);}
 
     @Override protected void onSaveInstanceState(Bundle out){
+        if(pager!=null)pager.saveFilenameAnchor(out);
         if(guardedEpoch!=null)out.putLong("bookmarkEpoch",guardedEpoch);
         if(!managing() && grid!=null && grid.isMasonry() && pager!=null){
             PagedGrid.Position pos=pager.position();

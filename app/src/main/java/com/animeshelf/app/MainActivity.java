@@ -257,6 +257,7 @@ public class MainActivity extends BaseGalleryActivity {
             startupGallery=startup==StartupView.LAST?StartupView.lastGallery(this):null;
             navigate(startup==StartupView.LAST?StartupView.lastHome(this):startup);
         }
+        if(tab==0&&photosPager!=null)photosPager.restoreFilenameAnchor(savedInstanceState);
     }
 
     @Override protected boolean allowsAutoScan(){return !recoveringStartup;}
@@ -308,7 +309,8 @@ public class MainActivity extends BaseGalleryActivity {
             try{MetadataQueue.changed(app);}
             catch(Exception error){android.util.Log.w("AnimeShelf","Cannot refresh pending metadata",error);}
         });
-        String before=searchRevision;
+        boolean verifyGallery=!firstResume&&tab==0&&photosPager!=null&&photosPager.onGalleryResume();
+        String before=verifyGallery?null:searchRevision;
         searchRevision=null;
         if(firstResume)com.animeshelf.app.hidden.HiddenRecovery.request(AppDatabase.get(app));
         else if(shuffle==null&&reloadPhotoOptions)filterPhotos();
@@ -830,6 +832,7 @@ public class MainActivity extends BaseGalleryActivity {
                 photoTotal=count;
                 photosGrid.setVisibility(count==0?View.GONE:View.VISIBLE);updateSelectionBar();
             });
+            photosPager.onGalleryResume();
         }
         LibraryQuery q=photosQuery();
         DisplayOptions.applyMedia(this,q);
@@ -1055,6 +1058,7 @@ public class MainActivity extends BaseGalleryActivity {
 
     @Override protected void onSaveInstanceState(Bundle out){
         if(tab==0&&photosPager!=null){
+            photosPager.saveFilenameAnchor(out);
             PagedGrid.Position position=photosPager.position();
             if(position!=null&&position.ids().length>0){
                 out.putLongArray("homeAnchor",position.ids());

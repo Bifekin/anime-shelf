@@ -705,6 +705,32 @@ final class StackRepository {
                 "SELECT COUNT(*) FROM media_stack_items WHERE stack_id=?",new String[]{Long.toString(stack)});
     }
 
+    // Removing all but one releases the last member via a trigger. Use the same check for
+    // the confirmation and again in the transaction, as the last member may have changed.
+    void checkRemainder(Set<Long> picked,LibraryQuery query,MemberTarget target)throws IOException{
+        if(target.size!=picked.size()+1)return;
+        long last=0;
+        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT media_id FROM media_stack_items WHERE stack_id=?",
+                new String[]{Long.toString(target.stack)})){
+            if(c.getCount()!=target.size)throw BatchStore.changed();
+            while(c.moveToNext()){
+                long id=c.getLong(0);
+                if(picked.contains(id))continue;
+                if(last!=0)throw BatchStore.changed();
+                last=id;
+            }
+        }
+        if(last==0)throw BatchStore.changed();
+        if(LibraryInsights.MODE.equals(query.mode)&&selected(List.of(last),query).isEmpty())
+            throw new IOException("剩余成员不在当前统计范围，请回到原堆叠处理");
+        if(query.checkMediaGrants){
+            var member=db.getMedia(last);
+            if(member==null||!LibraryInsights.readablePage(db,List.of(member),new android.os.CancellationSignal()))
+                throw new IOException("剩余成员没有访问权限，请重新授权后再处理");
+        }
+        if(FileJobs.get(db.context()).busy(List.of(last),target.epoch))throw new IOException("剩余成员已有文件任务");
+    }
+
     // The visible selection is authoritative, never expand it via the whole-stack preference.
     void removeMembers(List<Long> ids,LibraryQuery query,MemberTarget target)throws Exception{
         synchronized(SidecarManager.LOCK){
@@ -730,19 +756,7 @@ final class StackRepository {
                         ||android.database.DatabaseUtils.longForQuery(sql,
                         "SELECT COUNT(*) FROM review_claim WHERE resource=?",new String[]{"stack:"+target.stack})!=0)
                     throw BatchStore.changed();
-                // Removing all but one also releases the final member via the stack trigger.
-                if(target.size==ids.size()+1){
-                    try(Cursor c=sql.rawQuery("SELECT media_id FROM media_stack_items WHERE stack_id=?",
-                            new String[]{Long.toString(target.stack)})){
-                        while(c.moveToNext()){
-                            long id=c.getLong(0);
-                            if(picked.contains(id))continue;
-                            if(jobs.busy(List.of(id),target.epoch))throw new IOException("剩余成员已有文件任务");
-                            if(LibraryInsights.MODE.equals(query.mode)&&selected(List.of(id),query).isEmpty())
-                                throw new IOException("剩余成员不在当前统计范围，请回到原堆叠处理");
-                        }
-                    }
-                }
+                checkRemainder(picked,query,target);
                 // Recheck the displayed subset once, before the first delete can change its status.
                 boolean insights=LibraryInsights.MODE.equals(query.mode);
                 var scope=insights?null:similar?query.where(db):query.whereForIds(db);

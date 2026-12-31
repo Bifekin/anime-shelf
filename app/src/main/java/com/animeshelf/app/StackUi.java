@@ -273,10 +273,15 @@ public final class StackUi {
             Ui.toast(a,a.getString(R.string.similar_removed,count));
             if(done!=null)done.run();
         });
-        if(target.size()-ids.size()<2){
-            Ui.confirm(a,a.getString(R.string.similar_unstack),
-                    a.getString(R.string.similar_break_stack,ids.size(),target.size()),apply);
-        }else apply.run();
+        if(target.size()-ids.size()>=2){apply.run();return;}
+        String title=a.getString(R.string.similar_unstack);
+        Runnable confirm=()->Ui.confirm(a,title,a.getString(R.string.similar_break_stack,ids.size(),target.size()),apply);
+        if((LibraryInsights.MODE.equals(query.mode)||query.checkMediaGrants)&&target.size()==ids.size()+1){
+            TaskUi.loadRead(a,title,()->{
+                new StackRepository(AppDatabase.get(a)).checkRemainder(new java.util.HashSet<>(ids),query,target);
+                return null;
+            },ignored->confirm.run());
+        }else confirm.run();
     }
 
     static void remove(Activity a, List<Long> ids, LibraryQuery query, Runnable done) {

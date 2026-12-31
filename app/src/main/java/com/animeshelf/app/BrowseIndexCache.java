@@ -83,7 +83,7 @@ final class BrowseIndexCache {
     // Restrict reuse to scopes fully invalidated by library_rev and stack_rev. In particular,
     // smart rules can depend on time, and tag group edits and search snapshots have separate lifetimes.
     private static boolean skip(LibraryQuery spec) {
-        return !spec.foldStacks || !MODES.contains(spec.mode) || !FILTERS.contains(spec.filter)
+        return spec.checkMediaGrants || !spec.foldStacks || !MODES.contains(spec.mode) || !FILTERS.contains(spec.filter)
                 || !SORTS.contains(spec.sort) || !TextUtils.isEmpty(spec.text) || !TextUtils.isEmpty(spec.filename)
                 || !TextUtils.isEmpty(spec.rule) || spec.onlyPendingSimilar || HiddenPrefs.showHiddenInApp();
     }

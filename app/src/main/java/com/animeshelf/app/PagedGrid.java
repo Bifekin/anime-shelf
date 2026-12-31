@@ -50,6 +50,8 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     private final Map<Long,Long> selectedInlineCovers=new HashMap<>();
     private LibraryQuery pendingQuery;
     private Position pendingPosition;
+    private Position beforeFilename;
+    private Long beforeFilenameEpoch;
     private Position masonryViewer;
     private java.text.SimpleDateFormat dateLabel;
     private final Date scratchDate=new Date();
@@ -661,13 +663,29 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     boolean hasSearchId(long id){return index.position(id)>=0;}
     String searchRevision(){return index.browseRevision;}
 
+    private boolean restrictedGallery, recheckAccess;
+
+    // Gallery hosts call this on entry and when resuming. A changed selected-photos set need
+    // not change either the permission bits or the library revision.
+    boolean onGalleryResume(){
+        boolean previous=restrictedGallery;
+        restrictedGallery=!new IntegrityLibraryAccess(activity).fullMediaGrant();
+        recheckAccess=restrictedGallery;
+        return previous||restrictedGallery;
+    }
+
     public void load(LibraryQuery source){load(source,null);}
 
     void load(LibraryQuery source,Position position){load(source,position,false);}
     void load(LibraryQuery source,Position position,boolean inline){
         if(closed)return;
-        initialized=false;total=0;selectionToken=null;selectionCount=-1;selectionHash=0L;
         initialStackView(source,inline);
+        resetWindow(source);
+        reload(query,position);
+    }
+
+    private void resetWindow(LibraryQuery source){
+        initialized=false;total=0;selectionToken=null;selectionCount=-1;selectionHash=0L;
         clearInline();
         baseWindow=List.of();
         grid.setInlineStacks(null,Map.of());
@@ -677,7 +695,6 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         adapter.setSelectionMode(false);
         adapter.setItems(Collections.emptyList());
         changed.accept(0);
-        reload(query,position);
     }
 
     private long[] pendingSelection;
@@ -692,6 +709,27 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     void reorder(LibraryQuery source){
         if(!closed)reload(source,pendingQuery!=null?pendingPosition:position());
     }
+    // Retain only the nearby IDs and the row offset. Never keep an old selection or result list.
+    void saveFilenameAnchor(android.os.Bundle state){
+        if(beforeFilename==null||beforeFilenameEpoch==null||activeQuery().filename.isEmpty())return;
+        var pos=beforeFilename;
+        state.putLongArray("filenameAnchor",pos.ids);
+        state.putInt("filenameIndex",pos.index);
+        state.putInt("filenameOffset",pos.offset);
+        state.putLong("filenameStack",pos.stack);
+        state.putInt("filenameHeight",pos.height);
+        state.putLong("filenameEpoch",beforeFilenameEpoch);
+    }
+
+    void restoreFilenameAnchor(android.os.Bundle state){
+        if(state==null||activeQuery().filename.isEmpty())return;
+        long[] ids=state.getLongArray("filenameAnchor");
+        if(ids==null||ids.length==0)return;
+        beforeFilename=new Position(ids,state.getInt("filenameIndex"),-1,state.getInt("filenameOffset"),
+                state.getLong("filenameStack"),state.getInt("filenameHeight"));
+        beforeFilenameEpoch=state.getLong("filenameEpoch");
+    }
+
     public void filter(LibraryQuery source){
         if(closed)return;
         if(!hasLoadedOrPending()&&adapter.getCount()==0){load(source);return;}
@@ -700,9 +738,25 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         LibraryQuery previous=activeQuery();
         LibraryQuery comparison=LibraryQuery.parse(source.json());
         comparison.foldStacks=previous.foldStacks;
+        comparison.checkMediaGrants=previous.checkMediaGrants;
         boolean same=previous.json().equals(comparison.json());
         Position anchor=!same?null:pendingQuery!=null?pendingPosition:position();
-        if(!same)initialStackView(source,false);
+        if(!same){
+            // FolderPosition already owns folder history. Dedicated result managers have their own order.
+            if(("filter".equals(source.mode)||LibraryInsights.MODE.equals(source.mode))
+                    &&source.mode.equals(previous.mode)&&source.filter.equals(previous.filter)
+                    &&source.rule.equals(previous.rule)){
+                if(previous.filename.isEmpty()&&!source.filename.isEmpty()){
+                    beforeFilename=pendingQuery!=null?pendingPosition:position();
+                    beforeFilenameEpoch=db.cachedFileEpoch();
+                }else if(!previous.filename.isEmpty()&&source.filename.isEmpty()
+                        &&java.util.Objects.equals(beforeFilenameEpoch,db.cachedFileEpoch())){
+                    anchor=beforeFilename;
+                }
+            }
+            if(source.filename.isEmpty()){beforeFilename=null;beforeFilenameEpoch=null;}
+            initialStackView(source,false);
+        }
         reload(source,anchor);
     }
 
@@ -713,7 +767,7 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
     void refreshAt(Position anchor){
         if(closed)return;
         if(pendingQuery!=null)reload(pendingQuery,pendingPosition);
-        else if(initialized)reload(query,anchor);
+        else if(initialized||queryFailed&&query.ordinaryGallery())reload(query,anchor);
     }
 
     public boolean ready(){return initialized;}
@@ -1119,12 +1173,23 @@ public final class PagedGrid implements AutoCloseable, MediaFastScroll.Target {
         int token=++generation;
         boolean hadInline=!expandedStacks.isEmpty();
         LibraryQuery spec=LibraryQuery.parse(source.json());
+        spec.checkMediaGrants=restrictedGallery&&spec.ordinaryGallery();
+        if(recheckAccess){
+            recheckAccess=false;
+            if(spec.checkMediaGrants&&adapter.getCount()!=0){
+                // Keep only IDs for revalidation. No cached thumbnails or actions during the read.
+                if(!adapter.getSelected().isEmpty())
+                    pendingSelection=adapter.getSelected().stream().mapToLong(Long::longValue).toArray();
+                resetWindow(spec);
+                hadInline=false;
+            }
+        }
         boolean live="globalSearch".equals(spec.mode)&&spec.rule.startsWith("live:");
         if(searchSignal!=null)searchSignal.cancel();
         boolean protectedSelection=FeatureSearch.fixed(spec);
         final android.os.CancellationSignal grants=protectedSelection
                 ?(searchSignal=new android.os.CancellationSignal()):null;
-        if(live||"smart".equals(spec.mode)||LibraryInsights.MODE.equals(spec.mode)){
+        if(live||spec.checkMediaGrants||"smart".equals(spec.mode)||LibraryInsights.MODE.equals(spec.mode)){
             searchSignal=spec.searchSignal=new android.os.CancellationSignal();
         }
         // A second gallery may have changed the shared preference while this one
