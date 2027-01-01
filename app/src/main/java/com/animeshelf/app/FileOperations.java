@@ -29,6 +29,7 @@ public class FileOperations {
     private static final Checkpoint NOOP_CHECKPOINT=(point,job)->{};
     Checkpoint checkpoint=NOOP_CHECKPOINT;
     String taskItem="",expectedSource;
+    BatchMerge.Verification batchVerification;
     String stackCopyTask;
     final Set<Long> movingStacks=new HashSet<>();
     private static final int BUFFER_SIZE=256*1024;
@@ -1009,6 +1010,9 @@ public class FileOperations {
                 "SELECT COUNT(*) FROM file_journal WHERE "+RECOVERABLE,null);
     }
     int recoverFor(long mediaId,TaskUi.Progress p)throws Exception{
+        return recoverFor(mediaId,p,null);
+    }
+    int recoverFor(long mediaId,TaskUi.Progress p,String taskItemId)throws Exception{
         synchronized(SidecarManager.LOCK){
         int recovered=0;List<Object[]> jobs=new ArrayList<>();
         try(Cursor c=db.getReadableDatabase().rawQuery("SELECT id,operation,status,payload,media_id FROM file_journal WHERE "+RECOVERABLE+(mediaId==0?"":" AND media_id=?")+" ORDER BY id",mediaId==0?null:new String[]{""+mediaId})){
@@ -1018,6 +1022,8 @@ public class FileOperations {
         for(Object[] row:jobs){
             if(p!=null)p.check();
             String status=(String)row[2],operation=(String)row[1];
+            if(taskItemId!=null&&(!("MOVE".equals(operation)||"TRASH".equals(operation))
+                    ||!taskItemId.equals(new JSONObject((String)row[3]).optString("taskItem"))))continue;
             if("PURGE".equals(operation)&&"PURGING".equals(status)){
                 try{new TrashPurger(context).purge((Long)row[4],p);recovered++;}
                 catch(Exception blocked){

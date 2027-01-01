@@ -285,6 +285,10 @@ public final class MediaMetadataMerger {
     }
 
     static StorageAccess.Ref checkXmp(FileOperations files, Models.MediaItem item) throws Exception {
+        return checkXmp(files,item,null);
+    }
+
+    static StorageAccess.Ref checkXmp(FileOperations files, Models.MediaItem item, String approved) throws Exception {
         StorageAccess access = files.storage;
         StorageAccess.Ref dir = access.resolved(access.directory(item));
         String canonical = SidecarManager.canonicalName(item), legacy = SidecarManager.legacyName(item);
@@ -302,6 +306,7 @@ public final class MediaMetadataMerger {
         String actual = xmp == null ? null : files.proof(xmp).getString("sha256");
         SidecarManager.Job job = new SidecarManager(files.context, files.db).job(item.id);
         if (!Objects.equals(actual, job.baseline)) throw new IOException("外部 XMP 已变化，请先核对元数据");
+        if (approved!=null&&!approved.equals(actual==null?"":actual))throw new IOException("XMP 与确认时不一致，请重新核对");
         return xmp;
     }
 

@@ -78,7 +78,8 @@ public final class FileJobService extends Service {
                     return;
                 }
                 FileJobs.Summary queuedTask=jobs.summary(task);
-                if(queuedTask==null||queuedTask.epoch!=FileJobs.epoch(this))return;
+                // A quick-stack request is resumed in the foreground by its owning batch.
+                if(queuedTask==null||queuedTask.epoch!=FileJobs.epoch(this)||queuedTask.batchProtected)return;
                 String action=FileJobs.action(queuedTask.operation);
                 progressNotice(task,"正在"+action,vault);
                 jobs.runQueued(task,text->{

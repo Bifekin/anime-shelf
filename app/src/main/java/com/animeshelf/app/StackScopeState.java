@@ -62,14 +62,49 @@ public final class StackScopeState {
 
     private record Check(SQLiteDatabase db,String run,long revision,boolean matches){}
     private static volatile Check moved;
+
+    // A verified recycle moves the file to a private directory. Retire just that derived
+    // result, never the feature, the frozen selection, the stack or the merge receipt.
+    // Ordinary moves and unrelated trash operations must still invalidate the scope.
+    static void recycled(SQLiteDatabase db,String request,long media){
+        String definition;
+        try(var c=db.rawQuery("SELECT definition FROM similar_scope_state WHERE id=1 AND run="
+                +ImageSearchIndex.SIMILAR_RUN+" AND definition<>''",null)){
+            if(!c.moveToFirst())return;
+            definition=c.getString(0);
+        }
+        var query=ImageScope.decode(definition,true);
+        if(query.stackScope.isEmpty())return;
+        var args=new java.util.ArrayList<String>();
+        args.add(Long.toString(media));args.add(request);
+        String where=DirectoryScope.condition(db,query.stackScope,ImageScope.definition(query.stackScope),args);
+        db.beginTransactionNonExclusive();
+        try{
+            int removed=db.delete("similar_image_members","media_id=? AND run="+ImageSearchIndex.SIMILAR_RUN
+                    +" AND EXISTS(SELECT 1 FROM review_action a JOIN review_scope s ON s.batch=a.batch AND s.leader=a.leader"
+                    +" JOIN merge_receipt r ON r.unit=a.request AND r.donor=s.media JOIN media m ON m.id=s.media"
+                    +" WHERE a.request=? AND s.run=similar_image_members.run AND s.leader=similar_image_members.leader"
+                    +" AND s.media=similar_image_members.media_id AND m.deleted=1 AND NOT ("+where+"))",args.toArray(new String[0]));
+            // RC7 may already have cached a negative check for this exact revision.
+            if(removed!=0)db.execSQL("UPDATE library_settings SET value=CAST(value AS INTEGER)+1 WHERE key='"+REV+"'");
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+    }
+
     static boolean current(SQLiteDatabase db){
+        return current(db,-1);
+    }
+    static boolean current(SQLiteDatabase db,long expectedGeneration){
         String run,raw;
         long revision;
         try(var c=db.rawQuery("SELECT s.run,s.definition,s.hidden,s.revision,s.unsafe,"
                 +"COALESCE((SELECT COALESCE(value,'invalid') FROM library_settings WHERE key='"+KEY+"'),''),"
-                +"(SELECT value FROM library_settings WHERE key='"+REV+"') FROM similar_scope_state s"
+                +"(SELECT value FROM library_settings WHERE key='"+REV+"')"
+                +(expectedGeneration>=0?",(SELECT value FROM library_settings WHERE key='"+GENERATION+"')":"")
+                +" FROM similar_scope_state s"
                 +" WHERE s.id=1 AND s.run="+ImageSearchIndex.SIMILAR_RUN,null)){
             if(!c.moveToFirst())return true; // no published run
+            if(expectedGeneration>=0&&c.getLong(7)!=expectedGeneration)return false;
             raw=c.getString(1);
             if(c.getInt(4)!=0||(c.getInt(2)!=0)!=HiddenPrefs.showHiddenInApp()||!raw.equals(c.getString(5)))return false;
             revision=c.getLong(6);

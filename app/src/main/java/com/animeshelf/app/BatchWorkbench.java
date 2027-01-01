@@ -312,7 +312,7 @@ public final class BatchWorkbench {
             keepScreen(false);
             QuickStack q=work;
             busy=false;work=null;bulk=false;question=null;confirmation=null;
-            if(q==null||q.error!=null||stopped)checkRecovery();
+            if(!(a instanceof FileJobsActivity)&&(q==null||q.error!=null||q.stop||stopped))checkRecovery();
             if(closed)return;
             result=new Result(text,q==null?null:q.undo,q==null||q.stacked+q.trashed+q.moved>0||q.error!=null);
             if(alive())showResult();
@@ -352,12 +352,13 @@ public final class BatchWorkbench {
                 var s=new BatchStore(app);
                 try(Cursor c=s.sql.rawQuery("SELECT b.id,b.created,COUNT(*),SUM(g.trash),SUM(g.moves),b.state,b.revision "
                         +"FROM review_batch b JOIN review_group g ON b.id=g.batch "
-                        +"WHERE b.epoch=? AND b.rule=? AND b.state IN ('RUNNING','PARTIAL','PAUSED') "
+                        +"WHERE b.epoch=? AND b.rule=? AND b.state IN ('RUNNING','PARTIAL','PAUSED','ABANDONING') "
                         +"AND g.state IN ('READY','CLAIMED','FAILED','QUEUED','RUNNING') GROUP BY b.id ORDER BY b.created DESC",
                         new String[]{""+s.epoch,BatchStore.QUICK_RULE})){
-                    while(c.moveToNext())list.add(new Pending(new BatchStore.Batch(c.getString(0),c.getString(5),c.getInt(6)),
+                    while(c.moveToNext())if(!BatchRunner.busy(c.getString(0)))list.add(new Pending(new BatchStore.Batch(c.getString(0),c.getString(5),c.getInt(6)),
                             android.text.format.DateFormat.format("MM-dd HH:mm",c.getLong(1))+" · "+c.getInt(2)
-                                    +" 组 · 原计划回收 "+c.getInt(3)+" 张，移动 "+c.getInt(4)+" 张"));
+                                    +" 组 · "+(BatchRecovery.REVOKED.equals(c.getString(5))?"待清理任务记录":
+                                    "原计划回收 "+c.getInt(3)+" 张，移动 "+c.getInt(4)+" 张")));
                 }
             }catch(android.database.SQLException unavailable){
                 android.util.Log.w("BatchWorkbench","Cannot list pending file tasks",unavailable);
@@ -379,11 +380,61 @@ public final class BatchWorkbench {
                 .setNegativeButton("取消",null).show();
     }
 
+    // File history opens the same foreground confirmation and runner as the stacking page.
+    void fileTask(String request,boolean discard){
+        inspect(request,null,discard);
+    }
+    private void inspect(String request,BatchStore.Batch expected,boolean discard){
+        if(!alive()||busy)return;
+        int token=++recoveryGeneration;
+        recoveryQueued=false;
+        BatchRunner.lane.execute(()->{
+            try{
+                var store=new BatchStore(app);
+                var owner=request==null?expected:BatchRecovery.owner(store,request);
+                if(owner==null)throw new java.io.IOException("找不到当前图库的快速堆叠批次，请刷新文件任务");
+                String id=owner.id();
+                if(BatchRunner.busy(id))throw new java.io.IOException(BatchRecovery.BUSY);
+                var ticket=BatchRecovery.inspect(store,id);
+                if(!owner.equals(ticket.batch())||(request!=null&&!ticket.tasks().containsKey(request)))
+                    throw new java.io.IOException("文件任务已变化，请刷新后重试");
+                main.post(()->{
+                    if(token!=recoveryGeneration||!alive()||busy)return;
+                    if(request!=null&&a instanceof FileJobsActivity history&&!history.showingTask(request,true))return;
+                    if(discard||ticket.revoked())confirmDiscard(ticket);
+                    else confirm(new Pending(ticket.batch(),ticket.summary()));
+                });
+            }catch(Exception e){main.post(()->{
+                if(token==recoveryGeneration&&alive()){Ui.toast(a,SidecarManager.message(e));refresh.run();}
+            });}
+        });
+    }
+
+    private void confirmDiscard(BatchRecovery.Ticket ticket){
+        dialog=new GalleryDialogBuilder(a,true).setTitle(ticket.revoked()?"继续清理任务记录？":"放弃剩余任务？")
+                .setMessage("本批次 · "+ticket.summary()+"\n\n将释放本批占用的图片，删除关联的未完成任务。已合并的标注、已回收或移动的图片保持现状。未处理的图片、其他批次和已完成的历史记录不受影响。")
+                .setNegativeButton("取消",null).setPositiveButton(ticket.revoked()?"继续清理":"放弃并删除",(d,i)->{
+                    if(!alive()||busy||dialog!=d)return;
+                    busy=true;stopped=false;
+                    dismiss();
+                    BatchRunner.lane.execute(()->{
+                        try{
+                            BatchRecovery.abandon(new BatchStore(app),ticket);
+                            complete("已放弃剩余任务，可重新整理图片");
+                        }catch(Exception e){complete(SidecarManager.message(e));}
+                        finally{StackRepository.changed(app,source);}
+                    });
+                }).show();
+        ui.dialog(dialog);
+    }
+
     private void confirm(Pending record){
+        if(BatchRecovery.REVOKED.equals(record.decision().state())){inspect(null,record.decision(),true);return;}
         dialog=new GalleryDialogBuilder(a).setTitle("继续已确认的操作？")
-                .setMessage(record.label()+"\n仅继续已确认的跨目录移动或完全同图合并。文件和标注会再次核对。")
+                .setMessage("快速堆叠 · "+record.label()+"\n将继续本批所有已确认的合并与移动。跳过已完成项，重新核对剩余文件和标注。")
+                .setNeutralButton("放弃…",(d,i)->inspect(null,record.decision(),true))
                 .setNegativeButton("取消",null).setPositiveButton("继续",(d,i)->{
-                    if(busy||!alive()||!pending.contains(record))return;
+                    if(busy||!alive()||dialog!=d)return;
                     busy=true;bulk=true;stopped=false;latest=null;
                     dismiss();
                     keepScreen(true);
@@ -392,12 +443,12 @@ public final class BatchWorkbench {
                         try{
                             BatchStore s=new BatchStore(app);
                             String id=record.decision().id();
-                            var runner=new BatchRunner(s,id,v->{});
-                            runner.execute(record.decision(),()->stopped);
+                            var runner=new BatchRunner(s,id,v->progress(new QuickStack.Progress(0,0,0,0,0,0,v)));
+                            String summary=runner.execute(record.decision(),()->stopped);
                             boolean done="DONE".equals(s.get(id).state());
                             if(done)s.sql.delete("review_batch","id=? AND state='DONE' AND rule=?",
                                     new String[]{id,BatchStore.QUICK_RULE});
-                            complete(done?"文件任务已完成":stopped?"已停止，未完成的任务可继续":"部分任务未完成，请核对文件");
+                            complete(summary);
                         }catch(Exception e){complete(SidecarManager.message(e));}
                         finally{StackRepository.changed(app,source);}
                     });

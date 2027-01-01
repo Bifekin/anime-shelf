@@ -200,7 +200,22 @@ public class ReliabilityRegressionTest {
         }
     }
     @Test public void libraryReplacementDisablesOldDurableTasks()throws Exception{
-        Models.MediaItem m=media("old-library.png");File target=new File(dir,"new-dest");assertTrue(target.mkdir());context.deleteDatabase("file_tasks.db");try(FileJobs jobs=new FileJobs(context)){String id=jobs.create("MOVE",Collections.singletonList(m.id),new StorageAccess.Ref(null,target));FileJobs.invalidateLibrary(context);try{jobs.run(id,text->{});fail();}catch(IOException expected){}assertEquals("LIBRARY_CHANGED",jobs.list().get(0).status);assertTrue(new File(m.path).exists());assertEquals(0,Objects.requireNonNull(target.list()).length);}
+        Models.MediaItem m=media("old-library.png");
+        File target=new File(dir,"new-dest");
+        assertTrue(target.mkdir());
+        context.deleteDatabase("file_tasks.db");
+        try(FileJobs jobs=new FileJobs(context)){
+            String id=jobs.create("MOVE",Collections.singletonList(m.id),new StorageAccess.Ref(null,target));
+            FileJobs.invalidateLibrary(context);
+            try{jobs.run(id,text->{});fail();}catch(IOException expected){}
+            assertEquals("LIBRARY_CHANGED",jobs.summary(id).status);
+            assertTrue(jobs.list().isEmpty());
+            assertEquals(0,jobs.countLogs(true));
+            assertEquals(0,jobs.countLogs(false));
+            assertFalse(jobs.busy(Collections.singletonList(m.id),FileJobs.epoch(context)));
+            assertTrue(new File(m.path).exists());
+            assertEquals(0,Objects.requireNonNull(target.list()).length);
+        }
     }
     @Test public void partialStagingWithoutVerifiedBytesStaysUntouched()throws Exception{
         Models.MediaItem m=media("partial.png");File target=new File(dir,"partial-dest");assertTrue(target.mkdir());FileOperations files=new StreamedMove();files.checkpoint=(p,id)->{if(p.equals("IMAGE_CREATED"))throw new Death();};try{files.transfer(m,new StorageAccess.Ref(null,target),m.name,true,false,null);fail();}catch(Death expected){}

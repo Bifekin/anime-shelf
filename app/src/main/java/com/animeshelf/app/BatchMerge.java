@@ -64,8 +64,7 @@ final class BatchMerge {
             files.directories.clear();
             for(var m:rows){
                 match(files,m,plan.members.get(m.id));
-                var ref=MediaMetadataMerger.checkXmp(files,m);
-                check(plan.members.get(m.id).getString("xmp").equals(ref==null?"":files.digest(ref)));
+                MediaMetadataMerger.checkXmp(files,m,plan.members.get(m.id).getString("xmp"));
             }
             db.beginTransactionNonExclusive();
             try{
@@ -100,56 +99,90 @@ final class BatchMerge {
         }
     }
     static void requireClaim(BatchStore s,Group g,BatchPlan p)throws Exception{
-        check(s.get(g.batch()).state().equals("RUNNING"));
+        if(!s.get(g.batch()).state().equals("RUNNING"))throw new IOException("请从快速堆叠批次继续任务");
         Group current=s.group(g.batch(),g.leader());
-        check(current.revision()==g.revision()&&current.plan().toString().equals(p.doc.toString()));
-        check(DatabaseUtils.longForQuery(s.sql,"SELECT count(*) FROM review_claim WHERE batch=? AND leader=?",
-                new String[]{g.batch(),""+g.leader()})==p.resources().size());
+        if(current.revision()!=g.revision()||!current.plan().toString().equals(p.doc.toString()))
+            throw new IOException("堆叠决定已变化，请重新核对");
+        if(DatabaseUtils.longForQuery(s.sql,"SELECT count(*) FROM review_claim WHERE batch=? AND leader=?",
+                new String[]{g.batch(),""+g.leader()})!=p.resources().size())
+            throw new IOException("文件或堆叠占用已变化，请重新核对");
     }
     static void enqueue(SQLiteDatabase db,Group g,String request,String payload){
         db.execSQL("INSERT INTO review_action VALUES(?,?,?,'OUTBOX',?,'',?)",new Object[]{g.batch(),g.leader(),request,payload,g.revision()});
     }
+    // One immutable decode per request, scoped to the FileOperations of this attempt.
+    // Do not memoize any disk identity, digest, eligibility, live owner or receipt.
+    record Verification(BatchStore store,String request,String payload,Group group,String rawPlan,
+                        BatchPlan plan,int claims,JSONObject proofs,long keeper,Set<Long> ids){}
+
+    private static Verification load(FileOperations files,String request)throws Exception{
+        BatchStore s=new BatchStore(files.context);
+        try(Cursor c=s.sql.rawQuery("SELECT batch,leader,payload,revision FROM review_action WHERE request=?",
+                new String[]{request})){
+            if(!c.moveToFirst())throw new IOException("快速堆叠授权已失效，请重新核对");
+            Group g=s.group(c.getString(0),c.getLong(1));
+            check(c.getInt(3)==g.revision());
+            BatchPlan p=new BatchPlan(g.plan());
+            String raw=c.getString(2);
+            JSONObject payload=new JSONObject(raw);
+            int index=payload.getInt("index");
+            check(payload.getLong("epoch")==s.epoch&&BatchRunner.request(g,index).equals(request));
+            JSONObject unit=p.units.get(index);
+            check(unit.toString().equals(payload.getJSONObject("unit").toString()));
+            check(BatchPlan.EXACT.equals(unit.getString("mode")));
+            return new Verification(s,request,raw,g,g.plan().toString(),p,p.resources().size(),
+                    payload.getJSONObject("proofs"),unit.getLong("keep"),new HashSet<>(ids(unit.getJSONArray("ids"))));
+        }
+    }
+
     static void verifyTask(FileOperations files,Models.MediaItem donor,JSONObject proof)throws Exception{
         String request=proof.getString("batchUnit");
         check(proof.getInt("version")==1);
         long keep=proof.getLong("dedupKeepId");
-        BatchStore s=new BatchStore(files.context);
-        try(Cursor c=s.sql.rawQuery("SELECT batch,leader,payload,revision FROM review_action WHERE request=? AND state IN ('OUTBOX','QUEUED','RUNNING','FAILED')",
-                new String[]{request})){
-            check(c.moveToFirst());
-            Group g=s.group(c.getString(0),c.getLong(1));
-            check(c.getInt(3)==g.revision());
-            BatchPlan p=new BatchPlan(g.plan());
-            requireClaim(s,g,p);
-            JSONObject payload=new JSONObject(c.getString(2));
-            check(payload.getLong("epoch")==s.epoch&&payload.getJSONObject("proofs").getString(""+donor.id).equals(proof.toString()));
-            check(BatchRunner.request(g,payload.getInt("index")).equals(request));
-            JSONObject unit=p.units.get(payload.getInt("index"));
-            check(unit.toString().equals(payload.getJSONObject("unit").toString()));
-            String mode=proof.getString("dedupMode");
-            check(mode.equals(unit.getString("mode"))&&keep==unit.getLong("keep")&&keep!=donor.id&&ids(unit.getJSONArray("ids")).contains(donor.id));
-            check(BatchPlan.EXACT.equals(mode)&&proof.getString("dedupHash").equals(proof.getString("keeperHash")));
-            s.checkScope(g,List.of(keep,donor.id));
-            var rows=MediaMetadataMerger.ordinaryRows(files.db,List.of(keep,donor.id));
-            check(rows.size()==2);
-            rows.sort(Comparator.comparingInt(m->m.id==keep?1:0));
-            Set<String> owners=new HashSet<>();
-            for(var m:rows){
-                var frozen=p.members.get(m.id);
+        Verification v=files.batchVerification;
+        if(v==null||!v.request.equals(request))files.batchVerification=v=load(files,request);
+        BatchStore s=v.store;
+        Group g=v.group;
+        if(!s.get(g.batch()).state().equals("RUNNING"))throw new IOException("请从快速堆叠批次继续任务");
+        // Match the exact plan and payload on every donor, including changes made
+        // without incrementing the revision. The original worker still owns every key.
+        try(var c=s.sql.rawQuery("SELECT a.revision,g.revision,"
+                +"(SELECT COUNT(*) FROM review_claim r JOIN review_resource w ON w.resource=r.resource"
+                +" AND w.batch=r.batch AND w.leader=r.leader WHERE r.batch=g.batch AND r.leader=g.leader)"
+                +" FROM review_action a JOIN review_group g ON g.batch=a.batch AND g.leader=a.leader"
+                +" WHERE a.request=? AND a.batch=? AND a.leader=? AND a.state IN ('OUTBOX','QUEUED','RUNNING','FAILED')"
+                +" AND a.payload=? AND g.[plan]=?",
+                new String[]{request,g.batch(),Long.toString(g.leader()),v.payload,v.rawPlan})){
+            if(!c.moveToFirst()||c.getInt(0)!=g.revision()||c.getInt(1)!=g.revision())
+                throw new IOException("堆叠决定或文件任务已变化，请重新核对");
+            if(c.getInt(2)!=v.claims)throw new IOException("文件或堆叠占用已变化，请重新核对");
+        }
+        check(v.proofs.getString(""+donor.id).equals(proof.toString())&&keep==v.keeper&&keep!=donor.id&&v.ids.contains(donor.id));
+        check(BatchPlan.EXACT.equals(proof.getString("dedupMode"))&&proof.getString("dedupHash").equals(proof.getString("keeperHash")));
+        s.checkScope(g,List.of(keep,donor.id));
+        var rows=MediaMetadataMerger.ordinaryRows(files.db,List.of(keep,donor.id));
+        if(rows.size()!=2)throw new IOException("保留图或副本已不可用，请重新核对");
+        rows.sort(Comparator.comparingInt(m->m.id==keep?1:0));
+        Set<String> owners=new HashSet<>();
+        for(var m:rows){
+            var frozen=v.plan.members.get(m.id);
+            String hash=frozen.getString("sha");
+            try{
                 match(files,m,frozen);
                 check(m.stackId==0||m.stackId==frozen.getLong("oldStack"));
-                String hash=frozen.getString("sha");
                 check(hash.equals(proof.getString(m.id==keep?"keeperHash":"dedupHash")));
                 MediaMetadataMerger.verifyImage(files,m,owners,hash);
-                var ref=MediaMetadataMerger.checkXmp(files,m);
-                if(m.id!=keep){
-                    check(frozen.getString("xmp").equals(ref==null?"":files.digest(ref)));
-                    JSONObject receipt=MergeArchive.verified(s.sql,request,keep,m.id);
-                    check(receipt.getString("sha256").equals(hash));
-                    check(receipt.getJSONObject("annotations").toString().equals(MergeArchive.annotations(s.sql,m.id).toString()));
-                }
+            }catch(IOException changed){
+                throw new IOException((m.id==keep?"保留图片":"待回收副本")+"已变化或无法读取，请重新核对",changed);
             }
-            MediaMetadataMerger.requireCoverage(files,donor.id,keep);
+            MediaMetadataMerger.checkXmp(files,m,m.id==keep?null:frozen.getString("xmp"));
+            if(m.id!=keep){
+                JSONObject receipt=MergeArchive.verified(s.sql,request,keep,m.id);
+                check(receipt.getString("sha256").equals(hash));
+                if(!receipt.getJSONObject("annotations").toString().equals(MergeArchive.annotations(s.sql,m.id).toString()))
+                    throw new IOException("副本标注已变化，请重新核对");
+            }
         }
+        MediaMetadataMerger.requireCoverage(files,donor.id,keep);
     }
 }

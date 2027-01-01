@@ -172,12 +172,15 @@ final class BatchStore {
         return ids;
     }
     void checkScope(Group g,Collection<Long> ids)throws Exception{
-        check(epoch==FileJobs.epoch(context)&&!ids.isEmpty()&&ImageScope.current(sql));
+        if(epoch!=FileJobs.epoch(context))throw new IOException("图库已更换，请重新选择图片");
+        // Older decisions still carry the original published definition and run.
+        if(ids.isEmpty()||!StackScopeState.current(sql,g.plan().optLong("scopeGeneration",-1)))
+            throw new IOException("图片范围或可见性已变化，请重新核对");
         String list=android.text.TextUtils.join(",",ids);
         long valid=DatabaseUtils.longForQuery(sql,"SELECT count(*) FROM review_scope s JOIN similar_image_members p ON p.media_id=s.media AND p.leader=s.leader "
                 +"WHERE s.batch=? AND s.leader=? AND s.media IN ("+list+") AND p.run=s.run AND p.run="+ImageSearchIndex.SIMILAR_RUN
                 +" AND NOT "+SimilarIgnoreState.ignored("p.run","p.leader"),new String[]{g.batch,""+g.leader});
-        check(valid==ids.size());
+        if(valid!=ids.size())throw new IOException("相似组已变化或已忽略，请重新核对");
     }
     // Only called before the first mutation. Approved moves and trash operations
     // subsequently change these exact stamps and have their own recovery proofs.

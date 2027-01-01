@@ -55,7 +55,8 @@ final class BatchProgressView {
             bar.setMax(p.total());
             bar.setProgress(p.completed());
         }
-        count.setText(known?(compact?"":"已处理 ")+p.completed()+" / "+p.total()+" 组":"正在核对整理范围…");
+        count.setText(known?(compact?"":"已处理 ")+p.completed()+" / "+p.total()+" 组":
+                p!=null&&!p.detail().isEmpty()?p.detail():"正在核对整理范围…");
         line(percent,known?(100L*p.completed()/p.total())+"%":"");
         line(groups,!known?"":"已堆叠 "+p.stacked()+" 组"+(p.skipped()>0?"  ·  跳过 "+p.skipped()+" 组":""));
         String moved=known&&p.moved()>0?"已移动 "+p.moved()+" 张":"";

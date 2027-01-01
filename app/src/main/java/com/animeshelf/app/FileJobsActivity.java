@@ -25,6 +25,7 @@ public final class FileJobsActivity extends BaseGalleryActivity implements TaskF
     String itemFilter="all";
     boolean unfinished,loading,resumed;
     private boolean privateTask;
+    private BatchWorkbench batches;
 
     @Override protected boolean themeArtRestricted(){
         return super.themeArtRestricted()||privateTask;
@@ -90,8 +91,27 @@ public final class FileJobsActivity extends BaseGalleryActivity implements TaskF
         scroll.addView(body,new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         setContentView(root);SettingsUi.chrome(this,root);
+        if(getLastNonConfigurationInstance() instanceof BatchWorkbench retained)batches=retained;
     }
 
+    @Override protected void onStart(){
+        super.onStart();
+        if(batches!=null)batches.attach(this,this::render);
+    }
+    @Override protected void onStop(){
+        if(batches!=null)batches.detach(isChangingConfigurations());
+        super.onStop();
+    }
+    @Override public Object onRetainNonConfigurationInstance(){return batches;}
+    @Override protected void onDestroy(){
+        if(batches!=null&&!isChangingConfigurations())batches.close();
+        super.onDestroy();
+    }
+    private void quickTask(String id,boolean discard){
+        if(!resumed||!id.equals(selected)||history==null||!history.current(this))return;
+        if(batches==null)batches=new BatchWorkbench(this,0,this::render);
+        batches.fileTask(id,discard);
+    }
     @Override protected void onResume(){super.onResume();resumed=true;handler.post(poll);}
 
     private void clearCompleted(){
@@ -114,7 +134,10 @@ public final class FileJobsActivity extends BaseGalleryActivity implements TaskF
         if(history!=null&&!history.current(this))clearHistory();
         if(resumed)render();
     }
-    @Override public void onBackPressed(){if(selected!=null){selected=null;selectedItemIds.clear();page=0;itemFilter="all";render();}else super.onBackPressed();}
+    @Override public void onBackPressed(){
+        if(batches!=null&&batches.stopForeground())return;
+        if(selected!=null){selected=null;selectedItemIds.clear();page=0;itemFilter="all";render();}else super.onBackPressed();
+    }
     @Override protected void onSaveInstanceState(Bundle out){
         out.putString("task",selected);
         out.putString("itemFilter",itemFilter);
@@ -157,17 +180,22 @@ public final class FileJobsActivity extends BaseGalleryActivity implements TaskF
             String latestKey=requested==null?store.newestKey():"";
             FileJobs.Summary row=requested==null?null:store.summary(requested);
             FileJobs.Summary task=row!=null&&row.epoch==stamp.epoch()?row:null;
+            if(task!=null&&task.batchProtected){
+                var batch=BatchRecovery.owner(new BatchStore(this),task.id);
+                task.batchBusy=batch!=null&&BatchRunner.busy(batch.id());
+                task.batchRevoked=batch!=null&&BatchRecovery.REVOKED.equals(batch.state());
+            }
             int totalPages=requested==null?Math.max(1,(store.countLogs(requestedUnfinished)+requestedSize-1)/requestedSize):1;
             List<FileJobs.Summary> tasks=requested==null?store.list(requestedUnfinished,requestedListPage*requestedSize,requestedSize+1):Collections.emptyList();
             int currentPage=task==null?0:Math.min(requestedPage,detailPages(task,requestedFilter)-1);
             List<FileJobs.Item> details=task==null||VaultMoveJobs.OPERATION.equals(task.operation)
                     ?Collections.emptyList()
                     :store.itemsByFilter(requested,requestedFilter,currentPage*DETAIL_PAGE_SIZE,DETAIL_PAGE_SIZE+1);
-            boolean allRemainingConflicts=task!=null&&TransferConflictResolver.supportsConflictBatch(task.operation)
+            boolean allRemainingConflicts=task!=null&&!task.batchProtected&&TransferConflictResolver.supportsConflictBatch(task.operation)
                     &&"PARTIAL".equals(task.status)&&store.onlyConflicts(task);
             Map<Long,Models.MediaItem> liveMedia=new HashMap<>();
             for(var item:details)if(item.preview!=null)liveMedia.put(item.media,item.preview);
-            boolean watch=store.isWorking();
+            boolean watch=store.isWorking()||task!=null&&task.batchBusy;
             boolean running=requested!=null&&(store.running(requested)||VaultMoveJobs.session(requested)!=null);
             int recoverable=requested==null?FileOperations.recoverableCount(this):0;
             runOnUiThread(()->{
@@ -221,7 +249,8 @@ public final class FileJobsActivity extends BaseGalleryActivity implements TaskF
                 .append(itemFilter).append(running).append(stopPending).append(listPage).append(pageSize)
                 .append(unfinished).append(totalPages).append('/').append(recoverable)
                 .append(':').append(selectedItemIds.size()).append(':').append(allRemainingConflicts);
-        if(task!=null)stamp.append(task.id).append(task.status).append(task.done).append('/').append(task.skipped).append('/').append(task.failed).append(task.updated).append(task.postResult);
+        if(task!=null)stamp.append(task.id).append(task.status).append(task.done).append('/').append(task.skipped).append('/').append(task.failed).append(task.updated).append(task.postResult)
+                .append(task.batchProtected).append(task.batchBusy).append(task.batchRevoked);
         for(FileJobs.Summary s:tasks)stamp.append(s.id).append(s.status).append(s.done).append('/').append(s.skipped).append('/').append(s.failed).append(s.updated);
         for(FileJobs.Item i:details)stamp.append(i.id).append(i.status).append(i.error).append(i.target).append(liveMedia.containsKey(i.media)?'1':'0').append(selectedItemIds.contains(i.id)?'s':'n');
         if(rendered.equals(stamp.toString()))return;
@@ -243,7 +272,7 @@ public final class FileJobsActivity extends BaseGalleryActivity implements TaskF
         if(task==null){selected=null;selectedItemIds.clear();rendered="";render();return;}
 
         title.setText(task.postPending||task.postResult!=null?StackConvergeCoordinator.TITLE:FileJobs.label(task.operation));
-        body.addView(SettingsUi.section(this,"任务状态"));
+        body.addView(SettingsUi.section(this,task.batchProtected?"快速堆叠 · 任务状态":"任务状态"));
         String summaryLine=task.allSkipped()?task.skippedMessage():status(task.status)+" · 完成 "+task.done+" / "+task.total
                 +(task.skipped>0?" · 已跳过 "+task.skipped:"")
                 +(task.failed>0?" · 冲突/失败 "+task.failed:"");
@@ -255,13 +284,13 @@ public final class FileJobsActivity extends BaseGalleryActivity implements TaskF
         String id=task.id;
         if(task.postResult!=null||task.retryStack()){
             body.addView(SettingsUi.note(this,task.postResult==null?"文件已移动，堆叠待重试":task.postResult));
-            if(task.retryStack()&&!running)
+            if(task.retryStack()&&!running&&!task.batchProtected)
                 row("重试堆叠","使用目标目录内已移动的图片",()->TaskUi.notice(this,"汇聚堆叠",progress->{
                     return FileJobs.get(this).retryStack(id);
                 },this::render));
         }
         boolean unfinishedTask=!"COMPLETE".equals(task.status)&&!"LIBRARY_CHANGED".equals(task.status);
-        boolean supportsBatchConflict=!running&&!vaultMove&&"PARTIAL".equals(task.status)
+        boolean supportsBatchConflict=!running&&!vaultMove&&!task.batchProtected&&"PARTIAL".equals(task.status)
                 &&task.conflicts()>0&&TransferConflictResolver.supportsConflictBatch(task.operation);
 
         // The extra row is a pagination sentinel, never a selectable task item.
@@ -274,7 +303,16 @@ public final class FileJobsActivity extends BaseGalleryActivity implements TaskF
             selectedItemIds.clear();
         }
 
-        if(!running)row("删除任务",unfinishedTask?"放弃剩余操作并移出列表":"从文件任务列表移除",()->confirmDeleteTask(id,unfinishedTask));
+        if(!running){
+            if(task.batchBusy){
+                body.addView(SettingsUi.note(this,"快速堆叠正在处理此批任务…"));
+            }else if(task.batchRevoked){
+                row("继续清理任务记录","已放弃本批，不再移动或回收图片",()->quickTask(id,true));
+            }else if(task.batchProtected){
+                row("继续未完成项目","重新核对本批已确认的操作，跳过已完成项",()->quickTask(id,false));
+                row("删除任务","核对并放弃本批剩余操作，释放占用的图片",()->quickTask(id,true));
+            }else row("删除任务",unfinishedTask?"放弃剩余操作并移出列表":"从文件任务列表移除",()->confirmDeleteTask(id,unfinishedTask));
+        }
         if(running&&stopPending){
             body.addView(SettingsUi.note(this,"正在安全停止…"));
         }else if(running){
@@ -287,7 +325,7 @@ public final class FileJobsActivity extends BaseGalleryActivity implements TaskF
                 });
                 render();
             });
-        }else if(unfinishedTask&&!task.retryStack()&&!(supportsBatchConflict&&allRemainingConflicts)){
+        }else if(!task.batchProtected&&unfinishedTask&&!task.retryStack()&&!(supportsBatchConflict&&allRemainingConflicts)){
             row("继续未完成项目",vaultMove?"解锁原保险箱后继续移入":"保留已完成的结果，按任务中的名称重试其余文件",()->{
                 if(vaultMove)startActivity(new Intent(this,VaultActivity.class).putExtra(VaultMoveJobs.EXTRA,id));
                 else {FileWorkUi.restart(this,id,false);watchRestart();}
@@ -805,7 +843,7 @@ public final class FileJobsActivity extends BaseGalleryActivity implements TaskF
                 .setNegativeButton("取消",null).setPositiveButton("删除任务",(dialog,button)->TaskUi.notice(this,"删除任务",p->{
                     FileJobs store=FileJobs.get(this);
                     if(!store.deleteTask(id)&&store.summary(id)!=null)
-                        throw new IllegalStateException("任务正在处理，请先安全停止");
+                        throw new IllegalStateException(store.running(id)?"任务正在处理，请先安全停止":"任务保护状态已变化，请刷新后重试");
                     return "已删除任务";
                 },()->{selected=null;selectedItemIds.clear();listPage=0;render();})).show();
     }

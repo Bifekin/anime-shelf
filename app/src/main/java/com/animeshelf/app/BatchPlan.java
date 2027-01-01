@@ -42,7 +42,8 @@ final class BatchPlan {
         check(rows.size()==list.size());
         rows.sort(Comparator.comparingLong(m->m.id));
         FileOperations files=new FileOperations(store.context);
-        JSONObject doc=new JSONObject().put("merge",!copies.isEmpty()).put("stack",true).put("quick",true);
+        JSONObject doc=new JSONObject().put("merge",!copies.isEmpty()).put("stack",true).put("quick",true)
+                .put("scopeGeneration",StackScopeState.capture(store.sql).generation());
         long cover=StackRepository.appendTarget(store.sql,rows);
         if(cover>0)doc.put("appendCover",cover);
         JSONArray images=new JSONArray();doc.put("images",images);

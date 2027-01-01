@@ -171,7 +171,7 @@ public final class FileJobs extends SQLiteOpenHelper {
         int conflicts(){return failed-otherFailures;}
         boolean retryStack(){return postPending&&pending()==0&&failed==0&&"PARTIAL".equals(status);}
         long updated,epoch;
-        boolean postPending;
+        boolean postPending,batchProtected,batchBusy,batchRevoked;
         boolean allSkipped(){return "COMPLETE".equals(status)&&total>0&&skipped==total;}
 
         String skippedMessage(){
@@ -549,6 +549,7 @@ public final class FileJobs extends SQLiteOpenHelper {
         String sql="SELECT t.id,t.operation,t.status,"+itemCount("")+","+itemCount("DONE")+","
                 +itemCount("FAILED")+","+itemCount("SKIPPED")+",t.updated,t.epoch,t.post_result,t.post_action IS NOT NULL"
                 +",(SELECT COUNT(*) FROM items WHERE task_id=t.id AND status='FAILED' AND other_failure=1)"
+                +",EXISTS(SELECT 1 FROM task_bindings b WHERE b.task=t.id AND b.protected=1)"
                 +" FROM tasks t "+filter+order+" LIMIT ? OFFSET ?";
         try(Cursor c=getReadableDatabase().rawQuery(sql,args)){
             while(c.moveToNext()){
@@ -557,6 +558,7 @@ public final class FileJobs extends SQLiteOpenHelper {
                 summary.total=c.getInt(3);summary.done=c.getInt(4);summary.failed=c.getInt(5);summary.skipped=c.getInt(6);
                 summary.updated=c.getLong(7);summary.epoch=c.getLong(8);
                 summary.postResult=c.getString(9);summary.postPending=c.getInt(10)!=0;summary.otherFailures=c.getInt(11);
+                summary.batchProtected=c.getInt(12)!=0;
                 result.add(summary);
             }
         }
@@ -565,6 +567,22 @@ public final class FileJobs extends SQLiteOpenHelper {
     synchronized boolean deleteTask(String task){
         if(running(task))return false;
         return getWritableDatabase().delete("tasks","id=? AND id NOT IN (SELECT task FROM task_bindings WHERE protected=1)",new String[]{task})==1;
+    }
+
+    // Only after revoking the approved batch. Never delete a different binding or acknowledged history.
+    synchronized void deleteRevoked(long epoch,Map<String,String> bindings)throws IOException{
+        SQLiteDatabase db=getWritableDatabase();
+        db.beginTransactionNonExclusive();
+        try{
+            for(var entry:bindings.entrySet()){
+                String task=entry.getKey();
+                if(running(task)||db.delete("tasks","id=? AND epoch=? AND EXISTS(SELECT 1 FROM task_bindings b"
+                        +" WHERE b.task=tasks.id AND b.protected=1 AND b.payload=?)",
+                        new String[]{task,Long.toString(epoch),entry.getValue()})!=1)
+                    throw new IOException("文件任务状态已变化，请刷新后重试");
+            }
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
     }
     synchronized int deleteCompleted(){
         String where="((status='COMPLETE' AND post_action IS NULL AND id NOT IN "
@@ -622,7 +640,7 @@ public final class FileJobs extends SQLiteOpenHelper {
             return new File(StoragePaths.root(volume),relative).getPath();
         }catch(IllegalArgumentException ignored){return null;}
     }
-    boolean schedule(String id){return scheduled.putIfAbsent(id,false)==null;}
+    synchronized boolean schedule(String id){return scheduled.putIfAbsent(id,false)==null;}
     void unschedule(String id){scheduled.remove(id);}
     boolean requestStop(String id){return scheduled.computeIfPresent(id,(key,stopping)->true)!=null;}
     boolean stopRequested(String id){return Boolean.TRUE.equals(scheduled.get(id));}
@@ -706,7 +724,7 @@ public final class FileJobs extends SQLiteOpenHelper {
         try{
             synchronized(SidecarManager.LOCK){
                 Summary s=summary(task);
-                if(s==null||s.epoch!=epoch(context)||!s.retryStack())throw new IOException("任务状态已变化，请刷新");
+                if(s==null||s.epoch!=epoch(context)||s.batchProtected||!s.retryStack())throw new IOException("任务状态已变化，请刷新");
                 finishConverge(task);
                 return convergeResult(task);
             }
@@ -716,7 +734,8 @@ public final class FileJobs extends SQLiteOpenHelper {
     void recoverConvergences(){
         List<String> ready=new ArrayList<>();
         try(Cursor rows=getReadableDatabase().rawQuery("SELECT id FROM tasks WHERE status IN ('COMPLETE','PARTIAL')"
-                +" AND epoch=? AND post_action IS NOT NULL",new String[]{Long.toString(epoch(context))})){
+                +" AND epoch=? AND post_action IS NOT NULL AND NOT EXISTS(SELECT 1 FROM task_bindings b"
+                +" WHERE b.task=tasks.id AND b.protected=1)",new String[]{Long.toString(epoch(context))})){
             while(rows.moveToNext())ready.add(rows.getString(0));
         }
         for(String task:ready)if(!running(task))finishConverge(task);
@@ -784,6 +803,10 @@ public final class FileJobs extends SQLiteOpenHelper {
         runQueued(task,changed,numberConflicts,null);
     }
     void runQueued(String task,java.util.function.Consumer<String> changed,boolean numberConflicts,Set<String> onlyItemIds)throws Exception{
+        runQueued(task,changed,numberConflicts,onlyItemIds,null);
+    }
+    void runQueued(String task,java.util.function.Consumer<String> changed,boolean numberConflicts,Set<String> onlyItemIds,
+                   java.util.function.BooleanSupplier leaving)throws Exception{
         String operation,initialStatus;long taskEpoch;
         boolean convergence;
         boolean numberedRetry=numberConflicts;
@@ -899,6 +922,8 @@ public final class FileJobs extends SQLiteOpenHelper {
                     for(Item item:page){
                         if(p.cancelled||stopRequested(task)||taskEpoch!=epoch(context))break;
                         if(isTerminal(item.status))continue;
+                        // Foreground quick-stack stop is a boundary between complete media/XMP pairs.
+                        if(leaving!=null&&leaving.getAsBoolean()){p.cancelled=true;break;}
                         changed.accept((++attempt)+" / "+total);
                         if(!bulk)itemState(item.id,"RUNNING","");
                         try{
@@ -1010,9 +1035,13 @@ public final class FileJobs extends SQLiteOpenHelper {
                     transferItem(files,media,item,operation,numberConflicts,progress);break;
                 case "TRASH":
                     files.requireSourceSnapshot(media,item.sourceProof);
-                    if(new JSONObject(item.sourceProof).has("dedupKeepId"))
+                    JSONObject proof=new JSONObject(item.sourceProof);
+                    if(proof.has("dedupKeepId"))
                         MediaMetadataMerger.verifyTaskItem(files,media,item.sourceProof);
-                    files.trash(media,progress);break;
+                    files.trash(media,progress);
+                    if(proof.has("batchUnit")&&proof.has("dedupKeepId"))
+                        StackScopeState.recycled(files.db.getWritableDatabase(),proof.getString("batchUnit"),media.id);
+                    break;
                 case "RESTORE":
                     files.requireSourceSnapshot(media,item.sourceProof);
                     restoreItem(files,media,item,numberConflicts,progress);break;

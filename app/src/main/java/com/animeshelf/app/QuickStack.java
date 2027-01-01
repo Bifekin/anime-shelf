@@ -25,7 +25,7 @@ final class QuickStack {
     private final BatchRunner runner;
     private final Consumer<Progress> progress;
     private final String run;
-    private final long visibility;
+    private final long visibility,scopeGeneration;
     final int total,members,singletons;
     private final boolean multiple;
     private final ArrayDeque<Long> page=new ArrayDeque<>();
@@ -45,6 +45,7 @@ final class QuickStack {
     volatile boolean stop;
     int stacked,moved,trashed,skipped;
     String error;
+    private boolean fileCountsReported;
     Undo undo;
 
     QuickStack(BatchStore s,LibraryQuery query,String run,Long leader,List<Long> selection,
@@ -54,6 +55,7 @@ final class QuickStack {
         this.progress=progress;
         this.run=run;
         visibility=visibilityRevision();
+        scopeGeneration=StackScopeState.capture(s.sql).generation();
         String id=s.freeze(query,selection,leader,run);
         runner=new BatchRunner(s,id,this::report);
         try(var c=s.sql.rawQuery("SELECT COUNT(*),SUM(count),SUM(CASE WHEN count<2 THEN 1 ELSE 0 END) "
@@ -64,6 +66,7 @@ final class QuickStack {
             singletons=c.getInt(2);
         }
         multiple=leader==null&&total>1;
+        BatchRunner.enter(id);
     }
 
     // The mode applies only to this frozen selection. Opting in enables checks, not recycling.
@@ -115,7 +118,7 @@ final class QuickStack {
 
     private void checkLibrary()throws IOException{
         if(visibility!=visibilityRevision()||store.epoch!=FileJobs.epoch(store.context)||!run.equals(run(store.sql))
-                ||!ImageScope.current(store.sql))
+                ||!StackScopeState.current(store.sql,scopeGeneration))
             throw new IOException("图库或相似索引已变化，请重新选择");
     }
 
@@ -322,6 +325,7 @@ final class QuickStack {
                     checkLibrary();
                     store.save(current,plan);
                     if(!runner.executeGroup(store.group(runner.batch,last),()->stop)){
+                        stop=true;
                         countPartialFiles();
                         break;
                     }
@@ -332,7 +336,10 @@ final class QuickStack {
             }catch(Exception failure){
                 if(stop&&plan==null)break;
                 skipped++;
-                if(error==null)error=SidecarManager.message(failure);
+                if(error==null){
+                    error=SidecarManager.message(failure);
+                    fileCountsReported=failure instanceof BatchRunner.UnfinishedFiles;
+                }
                 if(plan!=null)countPartialFiles();
             }
             settled(1);
@@ -379,6 +386,10 @@ final class QuickStack {
     void finish(long source){
         mergeDefault=null;
         moveDefault=false;
+        try{finishBatch();}finally{BatchRunner.leave(runner.batch);}
+        if(stacked>0||trashed>0||error!=null)StackRepository.changed(store.context,source);
+    }
+    private void finishBatch(){
         String[] arg={runner.batch};
         // Keep only interrupted, already approved requests recoverable. NEW rows carry no decisions.
         store.sql.beginTransactionNonExclusive();
@@ -392,10 +403,10 @@ final class QuickStack {
             }else store.sql.delete("review_batch","id=?",arg);
             store.sql.setTransactionSuccessful();
         }finally{store.sql.endTransaction();}
-        if(stacked>0||trashed>0||error!=null)StackRepository.changed(store.context,source);
     }
 
     String summary(){
+        if(total==1&&fileCountsReported)return error;
         return (stop?"已停止 · ":"")+"已堆叠 "+stacked+" 组"+(moved>0?"，移动 "+moved+" 张":"")
                 +(trashed>0?"，回收 "+trashed+" 张":"")+(skipped>0?"，跳过 "+skipped+" 组":"")
                 +(error==null?"":"\n"+error);
