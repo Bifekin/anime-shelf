@@ -51,8 +51,11 @@ public class ShuffleSelectionTest {
             controller.selection.toggleAll();
             assertEquals(3,controller.selection.size());
             assertTrue(stale.getMenu().performIdentifierAction(R.id.btnAddAlbum,0));
-            assertFalse(shortcut.isShown());
+            assertFalse(shortcut.isEnabled());
+            assertFalse(shortcut.isClickable());
+            assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO,shortcut.getImportantForAccessibility());
             shortcut.performClick();
+            await(()->!shortcut.isShown());
             stale.dismiss();
             var all=more(a);
             for(int id:new int[]{6,8,9,11,15})assertNull(all.getMenu().findItem(id));

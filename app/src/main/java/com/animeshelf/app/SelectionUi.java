@@ -68,6 +68,7 @@ public final class SelectionUi {
     /** Sized from the parent's content width, including in split windows and floating panels. */
     private static final class SelectionBar extends LinearLayout {
         private final int cell,edge;
+        private final SelectionMotion motion;
         final java.util.function.Supplier<List<Long>> ids;
         final java.util.function.Supplier<LibraryQuery> query;
         volatile long readGeneration;
@@ -105,6 +106,10 @@ public final class SelectionUi {
             cell=Ui.dp(a,48);
             edge=Ui.dp(a,4);
             setOrientation(HORIZONTAL);
+            // Consume taps in the closing gap instead of opening a thumbnail behind it.
+            setClickable(true);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            setFocusable(false);
             setGravity(Gravity.CENTER);
             setBaselineAligned(false);
             setPadding(edge,0,edge,0);
@@ -114,11 +119,21 @@ public final class SelectionUi {
             setBackground(background);
             setElevation(Ui.dp(a,4));
             setClipToOutline(true);
+            motion=new SelectionMotion(this,Ui.dp(a,8));
+        }
+        @Override protected void onVisibilityChanged(View changed,int visibility){
+            super.onVisibilityChanged(changed,visibility);
+            if(visibility!=VISIBLE&&motion!=null)motion.finish();
         }
         @Override protected void onDetachedFromWindow(){
             ++readGeneration;
             cancelPreview();
+            motion.reset();
             super.onDetachedFromWindow();
+        }
+        @Override protected void onLayout(boolean changed,int l,int t,int r,int b){
+            super.onLayout(changed,l,t,r,b);
+            motion.layout();
         }
         @Override protected void onMeasure(int widthSpec,int heightSpec){
             int available=MeasureSpec.getMode(widthSpec)==MeasureSpec.UNSPECIFIED?Integer.MAX_VALUE:
@@ -131,11 +146,13 @@ public final class SelectionUi {
             boolean labels=true;
             for(int i=0;i<count;i++){
                 ViewerButton item=(ViewerButton)getChildAt(i);
-                if(item.getVisibility()==GONE)continue;
+                // Keep one caption policy across both states, even near the wide breakpoint.
+                if(item.getVisibility()==GONE&&item.getId()!=R.id.btnOnlineSearch)continue;
                 needed+=item.labelledWidth();
                 if(item.getLineHeight()>cell-edge*2)labels=false;
             }
             labels&=available>=Math.max(Ui.dp(getContext(),480),needed);
+            motion.compactCell=labels?0:Math.min(cell,available/Math.max(1,visible-1));
             for(int i=0;i<count;i++){
                 ViewerButton item=(ViewerButton)getChildAt(i);
                 item.labelVisible(labels);
@@ -150,7 +167,7 @@ public final class SelectionUi {
     }
     static LinearLayout bar(Activity a,java.util.function.Supplier<List<Long>> ids,
                             java.util.function.Supplier<LibraryQuery> query,Runnable changed,ShuffleActions shuffle){
-        LinearLayout row=new SelectionBar(a,ids,query);
+        SelectionBar row=new SelectionBar(a,ids,query);
         int[] keys={R.id.btnFileTools,R.id.btnViewerSave,R.id.btnTag,R.id.btnFav,R.id.btnOnlineSearch,R.id.btnMoreViewer};
         String[] icons={"rename","metadataUpdate","tag","favoriteAction","onlineSearch","more"};
         String[] labels={"重命名","保存元数据","编辑标签","收藏所选图片","网络搜图","更多操作"};
@@ -175,7 +192,7 @@ public final class SelectionUi {
                 if(chosen.isEmpty())return;
                 if(n==4){
                     if(chosen.size()==1)SelectionActions.online(a,button,chosen,current,
-                            ()->button.isShown()&&ids.get().equals(chosen));
+                            ()->button.isShown()&&button.isEnabled()&&ids.get().equals(chosen));
                     return;
                 }
                 LibraryQuery scope=LibraryQuery.parse(current.json());
@@ -200,7 +217,9 @@ public final class SelectionUi {
                     });
                 }else apply.run();
             });
-        }return row;
+        }
+        row.motion.bind(row.findViewById(R.id.btnOnlineSearch));
+        return row;
     }
     static boolean allFavorite(AppDatabase db,List<Long> ids){
         return allFavorite(db,ids,()->true);
@@ -442,14 +461,13 @@ public final class SelectionUi {
         }
     }
 
-    private static void bindFavorite(ViewerButton button,Boolean selected){
-        boolean remove=Boolean.TRUE.equals(selected);
+    private static void bindFavorite(ViewerButton button,boolean remove){
+        String action=remove?"取消收藏所选图片":"收藏所选图片";
+        if(action.contentEquals(button.getContentDescription()))return;
         button.glyph("favoriteAction",remove);
         button.caption(remove?"取消收藏":"收藏");
-        String action=selected==null?"切换所选图片的收藏状态":remove?"取消收藏所选图片":"收藏所选图片";
         button.setContentDescription(action);
         button.setTooltipText(action);
-        button.requestLayout();
     }
 
     private record SmartState(boolean favorite,int offline,boolean searchable) {}
@@ -483,10 +501,12 @@ public final class SelectionUi {
         if(!(row instanceof SelectionBar bar))return;
         long token=++bar.readGeneration;
         ViewerButton heart=bar.findViewById(R.id.btnFav);
-        bar.findViewById(R.id.btnOnlineSearch).setVisibility(View.GONE);
-        if(!enabled){bar.cancelPreview();bindFavorite(heart,false);return;}
+        // Revoke the action immediately, but keep the last glyph until the read resolves.
+        bar.motion.authorize(false);
+        if(!enabled){bar.cancelPreview();bar.motion.exit();return;}
         LibraryQuery scopeQuery=bar.query.get();
         boolean smart=scopeQuery!=null&&"smart".equals(scopeQuery.mode);
+        if(bar.selection!=null&&bar.selection.size()!=1)bar.motion.show(false);
         if(scopeQuery!=null&&"offline".equals(scopeQuery.filter))bar.files(true,true);
         else if(smart&&bar.top!=null){
             // Stale actions must not submit a file operation while the selection changes.
@@ -499,13 +519,11 @@ public final class SelectionUi {
             bar.smartPreview=smart;
             if(!bar.previewQueued){
                 bar.previewQueued=true;
-                bindFavorite(heart,null);
                 bar.postOnAnimation(bar.preview);
             }
             return;
         }
         bar.cancelPreview();
-        bindFavorite(heart,null);
         readFavorite(bar,token,smart,frozen);
     }
 
@@ -514,10 +532,11 @@ public final class SelectionUi {
         // All-favorite reads do not need to sort the selection in visual order.
         List<Long> chosen=frozen?bar.ids.get():bar.selection==null?snapshot(bar.ids.get()):
                 bar.selection.snapshot(new ArrayList<>(bar.selection));
-        if(chosen.isEmpty()){bindFavorite(heart,false);return;}
+        if(chosen.isEmpty()){bar.motion.show(false);bindFavorite(heart,false);return;}
         StackSelection.Targets cards=StackUi.targets(chosen);
         String filter=bar.query.get().filter;
         boolean online=chosen.size()==1&&SelectionActions.onlineScope(filter);
+        if(!online)bar.motion.show(false);
         String scope=cards!=null&&StackUi.wholeGroupEnabled(bar.getContext())?bar.query.get().json():null;
         Context app=bar.getContext().getApplicationContext();
         TaskUi.worker.execute(()->{
@@ -534,23 +553,31 @@ public final class SelectionUi {
                         OnlineImageSearch.eligible(new ImageSearchIndex(db).media(chosen.get(0))));
                 if(current.getAsBoolean())heart.post(()->{
                     if(!current.getAsBoolean())return;
-                    if(searchable)bar.findViewById(R.id.btnOnlineSearch).setVisibility(View.VISIBLE);
                     if(smart&&state!=null){
                         boolean only=state.offline>0&&state.offline==targets.size();
                         bar.files(state.offline>0,only);
                         for(int key:new int[]{R.id.btnFileTools,R.id.btnViewerSave})bar.findViewById(key).setEnabled(state.offline==0);
                         if(bar.top!=null)buttonsEnabled(bar.top,true);
                     }
+                    bar.motion.show(searchable);
                     bindFavorite(heart,all);
                 });
             }catch(RuntimeException unavailable){
-                // Keep the neutral action. A tap still rechecks the current selection on the worker.
+                if(current.getAsBoolean())heart.post(()->{
+                    if(!current.getAsBoolean())return;
+                    bar.motion.show(false);
+                    heart.setContentDescription("切换所选图片的收藏状态");
+                    heart.setTooltipText(heart.getContentDescription());
+                });
                 android.util.Log.w("SelectionUi","Unable to resolve favorite state",unavailable);
             }
         });
     }
     static void buttonsEnabled(LinearLayout row,boolean enabled){
-        for(int i=0;i<row.getChildCount();i++)row.getChildAt(i).setEnabled(enabled);
+        for(int i=0;i<row.getChildCount();i++){
+            View child=row.getChildAt(i);
+            if(child.getId()!=R.id.btnOnlineSearch)child.setEnabled(enabled);
+        }
     }
     static void share(Activity a,List<Long> ids){
         if(ids.isEmpty())return;

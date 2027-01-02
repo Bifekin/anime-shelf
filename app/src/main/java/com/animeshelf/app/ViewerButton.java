@@ -37,7 +37,8 @@ public final class ViewerButton extends Button {
         if(icon==null)icon=new Glyph(kind,false);
         int side=Ui.dp(getContext(),showCaption?20:kind.startsWith("quick")?30:kind.equals("favoriteAction")?22:24);
         int x=(getWidth()-side)/2,y=(getHeight()-side)/2;
-        int alpha=isEnabled()?255:90;
+        // The network shortcut fades as one layer, even when a pending read revokes input.
+        int alpha=isEnabled()||"onlineSearch".equals(kind)?255:90;
         if(showCaption){
             int gap=Ui.dp(getContext(),6);
             int start=(getWidth()-side-captionWidth-gap)/2;
