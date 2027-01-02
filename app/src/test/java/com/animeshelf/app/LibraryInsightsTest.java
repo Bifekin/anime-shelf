@@ -120,6 +120,33 @@ public class LibraryInsightsTest {
         assertTrue(db.getTagsForMedia(photo.id).isEmpty());
     }
 
+    @Test public void annualCountsRespectLocalNewYearVisibilityAndTheRefreshInstant(){
+        long jan=Instant.parse("2026-12-31T16:00:00Z").toEpochMilli();
+        long earliest=Instant.parse("2017-12-31T16:00:00Z").toEpochMilli();
+        long[] dates={earliest-1,earliest,jan-1,jan,NOW.toEpochMilli(),NOW.toEpochMilli()+1,0,jan};
+        for(int i=0;i<dates.length;i++)add(i+1,false,1,dates[i]);
+        sql.execSQL("UPDATE media SET hidden=1 WHERE id=8");
+        for(var span:LibraryInsights.Span.values()){
+            if(!span.annual())continue;
+            var report=LibraryInsights.read(db,NOW,ZONE,new CancellationSignal(),span);
+            assertEquals(span.bins,report.periods.size());
+            for(var entry:report.periods){
+                Set<Long> expected=switch(entry.month().getYear()){
+                    case 2018 -> Set.of(2L);
+                    case 2026 -> Set.of(3L);
+                    case 2027 -> Set.of(4L,5L);
+                    default -> Set.of();
+                };
+                assertEquals(expected.size(),entry.count());
+                assertEquals(expected,new HashSet<>(LibraryQuery.parse(report.query(entry).json()).ids(db)));
+            }
+            matches(report,TIME_UNKNOWN,7L);
+        }
+        var west=LibraryInsights.read(db,NOW,ZoneId.of("America/Los_Angeles"),new CancellationSignal(),LibraryInsights.Span.THREE);
+        assertEquals(2,west.periods.get(1).count());
+        assertEquals(1,west.periods.get(2).count());
+    }
+
     @Test public void twelveLocalMonthsAreHalfOpenAndNeverClampHistoryOrFuture(){
         long jan=Instant.parse("2026-12-31T16:00:00Z").toEpochMilli();
         long start=Instant.parse("2026-01-31T16:00:00Z").toEpochMilli();
@@ -127,11 +154,11 @@ public class LibraryInsightsTest {
         long[] dates={start-1,start,jan-1,jan,now,now+1,now+40L*86400000,0,-1,LibrarySchema.MAX_MEDIA_TIME+1};
         for(int i=0;i<dates.length;i++)add(i+1,false,1,dates[i]);
         var data=read();
-        assertEquals(12,data.months.size());
-        assertEquals(YearMonth.of(2026,2),data.months.get(0).month());
-        assertEquals(YearMonth.of(2027,1),data.months.get(11).month());
+        assertEquals(12,data.periods.size());
+        assertEquals(YearMonth.of(2026,2),data.periods.get(0).month());
+        assertEquals(YearMonth.of(2027,1),data.periods.get(11).month());
         for(int i=0;i<12;i++){
-            var m=data.months.get(i);
+            var m=data.periods.get(i);
             Set<Long> expected=switch(i){
                 case 0->Set.of(2L);case 10->Set.of(3L);case 11->Set.of(4L,5L);default->Set.of();
             };
@@ -141,9 +168,9 @@ public class LibraryInsightsTest {
         matches(data,TIME_UNKNOWN,8L,9L,10L);
         assertEquals(10,data.count(ALL));
         var west=LibraryInsights.read(db,NOW,ZoneId.of("America/Los_Angeles"),new CancellationSignal());
-        assertEquals(1,west.months.get(11).count());
-        assertEquals(2,west.months.get(10).count());
-        assertEquals(Set.of(3L,4L),new HashSet<>(west.query(west.months.get(10)).ids(db)));
+        assertEquals(1,west.periods.get(11).count());
+        assertEquals(2,west.periods.get(10).count());
+        assertEquals(Set.of(3L,4L),new HashSet<>(west.query(west.periods.get(10)).ids(db)));
     }
 
     @Test public void filtersEveryMemberBeforeCountingStacksAndNeverRevealsPrivateItems(){
@@ -324,7 +351,7 @@ public class LibraryInsightsTest {
         var empty=read();
         assertEquals(0,empty.count(ALL));
         assertEquals(0,empty.bytes());
-        assertEquals(12,empty.months.size());
+        assertEquals(12,empty.periods.size());
         add(1,false,300,0);
         matches(read(),UNTAGGED,1L);
         db.addTagToMedia(1,"sea","MANUAL",1);

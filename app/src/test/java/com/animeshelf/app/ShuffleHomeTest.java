@@ -264,7 +264,8 @@ public class ShuffleHomeTest {
             c.tap(0,true);
             c.tap(2,false);
             ShufflePanelTest.draw(root,"selection-"+width,width,height);
-            for(int id:new int[]{R.id.btnFileTools,R.id.btnViewerSave,R.id.btnTag,R.id.btnFav,R.id.btnAddAlbum,R.id.btnMoreViewer}){
+            assertFalse(a.findViewById(R.id.btnOnlineSearch).isShown());
+            for(int id:new int[]{R.id.btnFileTools,R.id.btnViewerSave,R.id.btnTag,R.id.btnFav,R.id.btnMoreViewer}){
                 var action=a.findViewById(id);
                 assertTrue(action.isShown());
                 assertTrue(action.getWidth()>0);

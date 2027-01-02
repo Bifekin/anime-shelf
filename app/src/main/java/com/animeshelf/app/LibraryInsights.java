@@ -16,7 +16,13 @@ import java.util.Map;
 final class LibraryInsights {
     private LibraryInsights() {}
     static final String MODE="insights";
-    static final int MONTHS=12;
+    enum Span {
+        MONTHS("近12个月",12), THREE("近3年",3), FIVE("近5年",5), TEN("近10年",10);
+        final String label;
+        final int bins;
+        Span(String label,int bins){this.label=label;this.bins=bins;}
+        boolean annual(){return this!=MONTHS;}
+    }
     static final int PAGE=256;
 
     enum Bucket {
@@ -41,9 +47,9 @@ final class LibraryInsights {
         }
     }
 
-    record Month(YearMonth month,long start,long end,long count) {
-        String label(){return month.getYear()+"年"+month.getMonthValue()+"月";}
-        String rule(){return "month:"+start+":"+end;}
+    record Period(YearMonth month,long start,long end,long count,boolean annual) {
+        String label(){return month.getYear()+"年"+(annual?"":month.getMonthValue()+"月");}
+        String rule(){return (annual?"year:":"month:")+start+":"+end;}
     }
 
     record Gate(long epoch,long visibility,boolean hidden,int grants) {
@@ -65,19 +71,19 @@ final class LibraryInsights {
         final Gate gate;
         private final long[] counts;
         final long imageBytes,videoBytes,stacks;
-        final List<Month> months;
+        final List<Period> periods;
 
-        Snapshot(Gate gate,long[] counts,long imageBytes,long videoBytes,long stacks,List<Month> months){
+        Snapshot(Gate gate,long[] counts,long imageBytes,long videoBytes,long stacks,List<Period> periods){
             this.gate=gate;this.counts=counts;
             this.imageBytes=imageBytes;this.videoBytes=videoBytes;this.stacks=stacks;
-            this.months=List.copyOf(months);
+            this.periods=List.copyOf(periods);
         }
 
         long count(Bucket bucket){return counts[bucket.ordinal()];}
         long bytes(){return Math.addExact(imageBytes,videoBytes);}
 
         LibraryQuery query(Bucket bucket){return query(bucket.name());}
-        LibraryQuery query(Month month){return query(month.rule());}
+        LibraryQuery query(Period period){return query(period.rule());}
         private LibraryQuery query(String key){
             LibraryQuery q=new LibraryQuery();
             q.mode=MODE;
@@ -94,16 +100,16 @@ final class LibraryInsights {
         if(!ordinary&&!rule.startsWith("visible:"))throw new IllegalArgumentException("统计范围已失效");
         String key=rule.substring(rule.indexOf(':')+1);
         String where;
-        if(key.startsWith("month:")){
+        if(key.startsWith("month:")||key.startsWith("year:")){
             String[] dates=key.split(":",-1);
-            if(dates.length!=3)throw new IllegalArgumentException("月份已失效");
+            if(dates.length!=3)throw new IllegalArgumentException("收录时段已失效");
             where=interval(Long.parseLong(dates[1]),Long.parseLong(dates[2]));
         }else where=Bucket.valueOf(key).predicate();
         return (ordinary?"m.hidden=0 AND ":"")+"("+where+")";
     }
 
     private static String interval(long from,long until){
-        if(from<1||from>=until||until>LibrarySchema.MAX_MEDIA_TIME+1)throw new IllegalArgumentException("月份超出范围");
+        if(from<1||from>=until||until>LibrarySchema.MAX_MEDIA_TIME+1)throw new IllegalArgumentException("收录时段超出范围");
         return "m.date_collected>="+from+" AND m.date_collected<"+until;
     }
 
@@ -137,43 +143,49 @@ final class LibraryInsights {
     }
 
     static Snapshot read(AppDatabase db,Instant now,ZoneId zone,CancellationSignal stop){
+        return read(db,now,zone,stop,Span.MONTHS);
+    }
+
+    static Snapshot read(AppDatabase db,Instant now,ZoneId zone,CancellationSignal stop,Span span){
         stop.throwIfCanceled();
         Gate gate=Gate.capture(db);
         var sql=db.getReadableDatabase();
         for(int attempt=0;attempt<2;attempt++){
             if(!gate.current(db))break;
             var revision=CatalogRevision.browse(sql);
-            Snapshot snapshot=aggregate(db,gate,now,zone,stop);
+            Snapshot snapshot=aggregate(db,gate,now,zone,stop,span);
             stop.throwIfCanceled();
             if(revision.equals(CatalogRevision.browse(sql))&&gate.current(db))return snapshot;
         }
         throw new IllegalStateException("图库或访问范围已变化，请刷新");
     }
 
-    private static Snapshot aggregate(AppDatabase db,Gate gate,Instant now,ZoneId zone,CancellationSignal stop){
+    private static Snapshot aggregate(AppDatabase db,Gate gate,Instant now,ZoneId zone,CancellationSignal stop,Span span){
         var scope=new LibraryQuery().where(db);
         List<String> args=new ArrayList<>(scope.args);
         var permissions=new IntegrityLibraryAccess(db.appContext());
-        YearMonth first=YearMonth.from(now.atZone(zone)).minusMonths(MONTHS-1);
-        long[] bounds=new long[MONTHS+1];
-        for(int i=0;i<MONTHS;i++)
-            bounds[i]=first.plusMonths(i).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli();
-        // Never count a future timestamp as part of the current month.
-        bounds[MONTHS]=now.toEpochMilli()+1;
+        var current=YearMonth.from(now.atZone(zone));
+        var first=span.annual()?current.withMonth(1).minusYears(span.bins-1):current.minusMonths(span.bins-1);
+        long[] bounds=new long[span.bins+1];
+        for(int i=0;i<span.bins;i++){
+            var start=span.annual()?first.plusYears(i):first.plusMonths(i);
+            bounds[i]=start.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli();
+        }
+        bounds[span.bins]=now.toEpochMilli()+1;
         // With full grants the usual case needs just one pass. The outer WHERE rejects the entire
         // row inside SQLite if even one URI needs an individual SAF/path check.
         if(permissions.fullMediaGrant()){
             String query=summarySql(scope.where,permissions.directMediaSql(),bounds,true);
-            Snapshot ready=summary(db,gate,stop,first,bounds,query,args);
+            Snapshot ready=summary(db,gate,stop,span,first,bounds,query,args);
             if(ready!=null)return ready;
         }
         String guard=IntegrityLibraryAccess.scope(db,scope.where,args,stop,false);
-        Snapshot result=summary(db,gate,stop,first,bounds,summarySql(scope.where,guard,bounds,false),args);
+        Snapshot result=summary(db,gate,stop,span,first,bounds,summarySql(scope.where,guard,bounds,false),args);
         if(result==null)throw new IllegalStateException("无法读取统计");
         return result;
     }
 
-    private static Snapshot summary(AppDatabase db,Gate gate,CancellationSignal stop,YearMonth first,
+    private static Snapshot summary(AppDatabase db,Gate gate,CancellationSignal stop,Span span,YearMonth first,
                                     long[] bounds,String query,List<String> args){
         try(var row=db.getReadableDatabase().rawQuery(query,args.toArray(new String[0]),stop)){
             if(!row.moveToFirst())return null;
@@ -181,10 +193,12 @@ final class LibraryInsights {
             int col=0;
             for(Bucket bucket:Bucket.values())counts[bucket.ordinal()]=row.getLong(col++);
             long images=row.getLong(col++),videos=row.getLong(col++),stacks=row.getLong(col++);
-            var months=new ArrayList<Month>(MONTHS);
-            for(int i=0;i<MONTHS;i++)
-                months.add(new Month(first.plusMonths(i),bounds[i],bounds[i+1],row.getLong(col++)));
-            return new Snapshot(gate,counts,images,videos,stacks,months);
+            var periods=new ArrayList<Period>(span.bins);
+            for(int i=0;i<span.bins;i++){
+                var date=span.annual()?first.plusYears(i):first.plusMonths(i);
+                periods.add(new Period(date,bounds[i],bounds[i+1],row.getLong(col++),span.annual()));
+            }
+            return new Snapshot(gate,counts,images,videos,stacks,periods);
         }
     }
 
@@ -197,7 +211,7 @@ final class LibraryInsights {
         sql.append(",SUM(CASE WHEN m.size>0 AND m.is_video=0 THEN m.size ELSE 0 END)")
                 .append(",SUM(CASE WHEN m.size>0 AND m.is_video=1 THEN m.size ELSE 0 END)")
                 .append(",COUNT(DISTINCT s.id)");
-        for(int i=0;i<MONTHS;i++)sql.append(",SUM(").append(interval(bounds[i],bounds[i+1])).append(')');
+        for(int i=0;i<bounds.length-1;i++)sql.append(",SUM(").append(interval(bounds[i],bounds[i+1])).append(')');
         if(proveAll)sql.append(",COUNT(*)=COUNT(CASE WHEN ").append(guard).append(" THEN 1 END) AS verified");
         // Both joins are on unique keys. A single visible member still represents one live stack.
         sql.append(" FROM media m NOT INDEXED LEFT JOIN sidecar_jobs j ON j.media_id=m.id")

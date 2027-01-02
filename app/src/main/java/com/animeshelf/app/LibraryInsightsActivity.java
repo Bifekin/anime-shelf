@@ -18,7 +18,7 @@ import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneId;
 
-/** A visit owns its numbers. Only the month and scroll offset survive a window change. */
+/** A visit owns its numbers. Only the interval, selection and scroll offset survive a window change. */
 public final class LibraryInsightsActivity extends BaseGalleryActivity {
     private final Handler main=new Handler(Looper.getMainLooper());
     private final Runnable start=this::read;
@@ -33,6 +33,7 @@ public final class LibraryInsightsActivity extends BaseGalleryActivity {
     private long visibility;
     private int offset;
     private YearMonth selected;
+    private LibraryInsights.Span span=LibraryInsights.Span.MONTHS;
 
     @Override protected boolean themeArtRestricted(){return true;}
 
@@ -41,6 +42,7 @@ public final class LibraryInsightsActivity extends BaseGalleryActivity {
         super.onCreate(state);
         if(state!=null){
             offset=state.getInt("offset");
+            span=LibraryInsights.Span.valueOf(state.getString("span",span.name()));
             if(state.containsKey("month"))selected=YearMonth.parse(state.getString("month"));
         }
         ui=new SearchStyle(this);
@@ -69,7 +71,7 @@ public final class LibraryInsightsActivity extends BaseGalleryActivity {
     private void help(){
         ContextHelp.explain(this,"图库统计",
                 "按「全部媒体」中当前可访问的文件统计。堆叠内逐张计数，只有一张可见的堆叠也计一组。显示隐藏媒体时，统计随之更新。\n\n"
-                +"大小来自图库记录，未知大小不计入合计。近 12 个月按本地收录时间统计，本月截至刷新时刻。点月份或带箭头的数字查看平铺列表。\n\n"
+                +"大小来自图库记录，未知大小不计入合计。收录趋势可切换近 12 个月或近 3、5、10 年，按本地自然月或自然年统计，包含当月或当年，截至刷新时刻。点有数据的柱或带箭头的数字查看平铺列表。\n\n"
                 +"已标注指至少有一个正式标签，模型候选不算。XMP 待处理包含待保存、冲突和失败，等待文件任务的项目计入待保存。",
                 AppGuideActivity.Topic.LIBRARY);
     }
@@ -87,6 +89,7 @@ public final class LibraryInsightsActivity extends BaseGalleryActivity {
     }
 
     @Override protected void onSaveInstanceState(Bundle state){
+        state.putString("span",span.name());
         state.putInt("offset",current==null?offset:scroll.getScrollY());
         if(selected!=null)state.putString("month",selected.toString());
         super.onSaveInstanceState(state);
@@ -126,11 +129,12 @@ public final class LibraryInsightsActivity extends BaseGalleryActivity {
 
     private void read(){
         if(!active())return;
+        var requested=span;
         CancellationSignal stop=reading=new CancellationSignal();
         TaskUi.albumReadWorker.execute(()->{
             if(stop.isCanceled())return;
             try{
-                var report=LibraryInsights.read(db,Instant.now(),ZoneId.systemDefault(),stop);
+                var report=LibraryInsights.read(db,Instant.now(),ZoneId.systemDefault(),stop,requested);
                 if(!stop.isCanceled())main.post(()->publish(stop,report));
             }catch(RuntimeException failure){
                 if(!stop.isCanceled())main.post(()->publish(stop,null));
@@ -143,6 +147,8 @@ public final class LibraryInsightsActivity extends BaseGalleryActivity {
         reading=null;
         refresh.setEnabled(true);
         refresh.setAlpha(1f);
+        if(current!=null)offset=scroll.getScrollY();
+        current=null;
         body.removeAllViews();
         if(report==null||!report.gate.current(db)){
             status("暂时无法统计图库","请检查媒体访问权限，或在图库更新后重试。",true);
@@ -154,7 +160,7 @@ public final class LibraryInsightsActivity extends BaseGalleryActivity {
             status("当前没有可统计的媒体","请检查照片或目录的读取权限，扫描图库后刷新。",false);
             return;
         }
-        var months=report.months;
+        var months=report.periods;
         if(selected==null||selected.isBefore(months.get(0).month())||selected.isAfter(months.get(months.size()-1).month()))
             selected=months.get(months.size()-1).month();
         new InsightsReport(this,ui,report).show(body,selected);
@@ -185,6 +191,21 @@ public final class LibraryInsightsActivity extends BaseGalleryActivity {
             button.setOnClickListener(v->reload(false));
             body.addView(button,Ui.lp(-2,-2));
         }
+    }
+
+    LibraryInsights.Span span(){return span;}
+
+    boolean changeSpan(LibraryInsights.Span next){
+        if(!active()||span==next||current==null)return false;
+        if(!current.gate.current(db)){reload(false);return false;}
+        // Keep the other sections and scroll position stable during a range change.
+        if(reading!=null)reading.cancel();
+        span=next;
+        selected=null;
+        refresh.setEnabled(false);
+        refresh.setAlpha(.45f);
+        read();
+        return true;
     }
 
     void choose(YearMonth month){selected=month;}

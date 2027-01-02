@@ -15,7 +15,7 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class) @Config(sdk={29,34},qualifiers="w800dp-h1000dp-mdpi")
 public class ActionBarsTest {
     MediaBrowseTest f;
-    final int[] order={R.id.btnFileTools,R.id.btnViewerSave,R.id.btnTag,R.id.btnFav,R.id.btnAddAlbum,R.id.btnMoreViewer};
+    final int[] order={R.id.btnFileTools,R.id.btnViewerSave,R.id.btnTag,R.id.btnFav,R.id.btnOnlineSearch,R.id.btnMoreViewer};
     @Before public void setup()throws Exception{f=new MediaBrowseTest();f.setup();}
     static void settle(){for(int n=0;n<4;n++)ActivitySmokeTest.drain();}
     void check(LinearLayout row,int width,int[] expected){
@@ -29,11 +29,14 @@ public class ActionBarsTest {
                 View.MeasureSpec.makeMeasureSpec(48,View.MeasureSpec.EXACTLY));
         row.layout(0,0,row.getMeasuredWidth(),row.getMeasuredHeight());
         assertTrue(row.getWidth()<=width);
-        int iconWidth=Math.min(48,(width-8)/order.length);
+        int visible=row.findViewById(R.id.btnOnlineSearch).getVisibility()==View.VISIBLE?6:5;
+        int iconWidth=Math.min(48,(width-8)/visible);
         assertEquals(order.length,row.getChildCount());
         int right=0;
         for(int i=0;i<row.getChildCount();i++){
             ViewerButton b=(ViewerButton)row.getChildAt(i);
+            assertEquals(order[i],b.getId());
+            if(i==4&&visible==5)continue;
             assertEquals(View.VISIBLE,b.getVisibility());
             assertTrue(b.getLeft()>=right);
             assertTrue(b.getRight()<=row.getWidth()-row.getPaddingRight());
@@ -41,7 +44,6 @@ public class ActionBarsTest {
             assertEquals("available="+width+" "+b.getContentDescription(),hasLabels?b.labelledWidth():iconWidth,b.getWidth());
             if(width>=296)assertTrue(b.getWidth()>=48);
             assertNotNull(b.getTooltipText());
-            assertEquals(order[i],b.getId());
             right=b.getRight();
         }
         assertNull(row.findViewById(R.id.btnRating));
@@ -58,6 +60,8 @@ public class ActionBarsTest {
             host.get().setContentView(row);
             row.findViewById(R.id.btnMoreViewer).performClick();PopupMenu menu=ShadowPopupMenu.getLatestPopupMenu();assertNull(menu.getMenu().findItem(4));
             assertNull(menu.getMenu().findItem(3));
+            assertEquals("加入普通相册",menu.getMenu().findItem(R.id.btnAddAlbum).getTitle());
+            assertNull(menu.getMenu().findItem(15));
             assertTrue(menu.getMenu().findItem(R.id.btnRating).hasSubMenu());
             for(int n=0;n<menu.getMenu().size();n++)assertFalse(List.of("重命名","保存元数据","编辑标签","添加到普通相册","收藏所选图片").contains(menu.getMenu().getItem(n).getTitle().toString()));
         }
@@ -65,6 +69,47 @@ public class ActionBarsTest {
             settle();ViewerActivity viewer=host.get();GalleryInteractionTest.layout(viewer.findViewById(android.R.id.content),800,1000);check(viewer.findViewById(R.id.viewerActionBar),800,new int[]{R.id.btnDelete,R.id.btnInfo,R.id.btnTag,R.id.btnRating,R.id.btnFav});
             assertNull(viewer.findViewById(R.id.btnFileTools));assertNull(viewer.findViewById(R.id.btnViewerSave));assertSame(viewer.findViewById(R.id.viewerToolbar),viewer.findViewById(R.id.btnMoreViewer).getParent());
             viewer.findViewById(R.id.btnMoreViewer).performClick();PopupMenu menu=ShadowPopupMenu.getLatestPopupMenu();assertNull(menu.getMenu().findItem(8));assertNull(menu.getMenu().findItem(11));assertNotNull(menu.getMenu().findItem(2));assertNotNull(menu.getMenu().findItem(5));
+        }
+    }
+    @Test @Config(sdk=34) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void singleImageUsesOnlineShortcutAndOtherSelectionsCloseTheGap()throws Exception{
+        try(var owner=Robolectric.buildActivity(Activity.class).setup().visible()){
+            var a=owner.get();
+            var ids=new ArrayList<>(List.of(f.first));
+            var row=SelectionUi.bar(a,()->ids,LibraryQuery::new,()->{});
+            a.setContentView(row);
+            var online=(ViewerButton)row.findViewById(R.id.btnOnlineSearch);
+            for(String scenario:List.of("one","two","video","hidden","offline","one-again")){
+                if(scenario.equals("two"))ids.add(f.second);
+                else if(!scenario.equals("one")){
+                    ids.clear();ids.add(f.second);
+                    f.db.getWritableDatabase().execSQL("UPDATE media SET is_video=?,hidden=?,offline=? WHERE id=?",
+                            new Object[]{scenario.equals("video")?1:0,scenario.equals("hidden")?1:0,scenario.equals("offline")?1:0,f.second});
+                }
+                SelectionUi.enabled(row,true,true);settle();
+                boolean single=scenario.startsWith("one");
+                assertEquals(scenario,single?View.VISIBLE:View.GONE,online.getVisibility());
+                assertEquals("onlineSearch",online.kind);
+                checkSelection(row,320,false);
+                assertEquals(single?296:248,row.getWidth());
+                var path=System.getProperty("reviewScreens");
+                if(path!=null){
+                    var bitmap=android.graphics.Bitmap.createBitmap(row.getWidth(),row.getHeight(),android.graphics.Bitmap.Config.ARGB_8888);
+                    row.draw(new android.graphics.Canvas(bitmap));
+                    new java.io.File(path).mkdirs();
+                    try(var out=new java.io.FileOutputStream(new java.io.File(path,"selection-"+scenario+".png"))){
+                        assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out));
+                    }finally{bitmap.recycle();}
+                }
+                checkSelection(row,800,true);
+                if(single){
+                    row.findViewById(R.id.btnMoreViewer).performClick();
+                    var menu=ShadowPopupMenu.getLatestPopupMenu();
+                    assertNull(menu.getMenu().findItem(15));
+                    assertNotNull(menu.getMenu().findItem(R.id.btnAddAlbum));
+                    menu.dismiss();
+                }
+            }
         }
     }
     @Test public void favoriteCompletesWithoutReadingDetachedSection(){

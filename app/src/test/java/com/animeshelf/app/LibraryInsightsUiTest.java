@@ -124,7 +124,7 @@ public class LibraryInsightsUiTest {
         if(view instanceof ViewGroup group)for(int n=0;n<group.getChildCount();n++)checkText(group.getChildAt(n));
     }
 
-    @Test public void navigationAddsOneUnnumberedToolAfterTheOriginalTiles() throws Exception {
+    @Test public void navigationPlacesInsightsBetweenScanAndHiddenAndMovesVaultToSettings() throws Exception {
         try(var home=Robolectric.buildActivity(MainActivity.class).setup().visible()){
             var page=home.get();
             SettingsLayoutTest.settle();
@@ -137,12 +137,49 @@ public class LibraryInsightsUiTest {
             assertEquals("图库统计",tile.getContentDescription());
             assertEquals(23,NavigationMenu.IMAGE_STACKS);
             assertEquals(24,NavigationMenu.INSIGHTS);
-            assertEquals(dialog.findViewById(R.id.navigationSettings).getWidth(),tile.getWidth());
-            assertTrue(tile.getTop()>((View)dialog.findViewById(R.id.navigationImport).getParent()).getBottom());
-            assertTrue(tile.getBottom()<((View)dialog.findViewById(R.id.navigationFileTasks).getParent()).getTop());
+            var scan=dialog.findViewById(R.id.navigationImport);
+            assertSame(scan.getParent(),tile.getParent());
+            assertSame(tile.getParent(),dialog.findViewById(R.id.navigationHidden).getParent());
+            assertEquals(scan.getWidth(),tile.getWidth(),1);
+            assertEquals(scan.getHeight(),tile.getHeight());
+            assertNull(dialog.findViewById(R.id.navigationProtection));
             assertTrue(tile.performClick());
             assertFalse(dialog.isShowing());
             assertEquals(LibraryInsightsActivity.class.getName(),Shadows.shadowOf(page).getNextStartedActivity().getComponent().getClassName());
+        }
+    }
+
+    @Test public void yearsHaveMatchingDestinationsAndSurviveReturnAndRecreate()throws Exception{
+        seed();
+        try(var host=Robolectric.buildActivity(LibraryInsightsActivity.class).setup().visible()){
+            var a=host.get();await();
+            for(var span:LibraryInsights.Span.values()){
+                assertTrue(SettingsLayoutTest.text(root(a),span.label).performClick());
+                await();
+                assertEquals(span.bins,data(a).periods.size());
+                assertTrue(SettingsLayoutTest.text(root(a),span.label).isSelected());
+                draw(root(a),"range-"+span.bins,390,820);
+                checkText(root(a));
+                var peak=data(a).periods.stream().max(java.util.Comparator.comparingLong(LibraryInsights.Period::count)).orElseThrow();
+                View column=find(root(a),peak.label()+"收录");
+                var chart=(View)column.getParent();
+                var sample=Bitmap.createBitmap(chart.getWidth(),chart.getHeight(),Bitmap.Config.ARGB_8888);
+                try{
+                    chart.draw(new Canvas(sample));
+                    int center=column.getLeft()+column.getWidth()/2;
+                    assertNotEquals("柱形应可见",sample.getPixel(center,3),sample.getPixel(center,40));
+                }finally{sample.recycle();}
+            }
+            var bucket=data(a).periods.get(8);
+            assertTrue(bucket.count()>0);
+            assertTrue(find(root(a),bucket.label()+"收录").performClick());
+            var intent=Shadows.shadowOf(a).getNextStartedActivity();
+            assertEquals(bucket.count(),LibraryQuery.parse(intent.getStringExtra("query")).count(f.db));
+            host.pause().stop().start().resume();await();
+            assertTrue(find(root(a),bucket.label()+"收录").isSelected());
+            host.recreate();await();
+            assertEquals(10,data(host.get()).periods.size());
+            assertTrue(find(root(host.get()),bucket.label()+"收录").isSelected());
         }
     }
 
@@ -159,11 +196,11 @@ public class LibraryInsightsUiTest {
             assertEquals(255,refresh.getImageAlpha());
             assertEquals(1f,refresh.getAlpha(),.001f);
             checkText(view);
-            var zero=data(a).months.get(3);
+            var zero=data(a).periods.get(3);
             assertTrue(find(view,zero.label()+"收录").performClick());
             assertTrue(find(view,zero.label()+"收录").isSelected());
             assertNull(Shadows.shadowOf(a).getNextStartedActivity());
-            var target=data(a).months.get(8);
+            var target=data(a).periods.get(8);
             var scroll=(ScrollView)ReflectionHelpers.getField(a,"scroll");
             scroll.scrollTo(0,80);
             int offset=scroll.getScrollY();
@@ -182,7 +219,7 @@ public class LibraryInsightsUiTest {
             await();
             draw(view,"returned",390,820);
             assertTrue(find(view,target.label()+"收录").isSelected());
-            assertEquals(0,data(a).months.get(8).count());
+            assertEquals(0,data(a).periods.get(8).count());
             assertEquals(offset,scroll.getScrollY());
             host.recreate();
             await();
@@ -202,7 +239,10 @@ public class LibraryInsightsUiTest {
             var view=root(a);
             draw(view,"narrow",320,640);
             checkText(view);
-            for(var month:data(a).months)assertTrue(find(view,month.label()+"收录").isFocusable());
+            for(var month:data(a).periods)assertTrue(find(view,month.label()+"收录").isFocusable());
+            SettingsLayoutTest.text(view,"近10年").performClick();await();
+            draw(view,"narrow-years",320,640);
+            checkText(view);
             var scroll=(ScrollView)ReflectionHelpers.getField(a,"scroll");
             scroll.scrollTo(0,scroll.getChildAt(0).getHeight());
             draw(view,"narrow-bottom",320,640);
@@ -348,7 +388,7 @@ public class LibraryInsightsUiTest {
             values[VIDEOS.ordinal()]=20000;values[SIZE_UNKNOWN.ordinal()]=121;
             values[TAGGED.ordinal()]=99999;values[UNTAGGED.ordinal()]=1;
             values[UNRATED.ordinal()]=100000;
-            var synthetic=new LibraryInsights.Snapshot(report.gate,values,413L<<30,175L<<30,0,report.months);
+            var synthetic=new LibraryInsights.Snapshot(report.gate,values,413L<<30,175L<<30,0,report.periods);
             var body=(android.widget.LinearLayout)ReflectionHelpers.getField(a,"body");
             body.removeAllViews();
             new InsightsReport(a,new SearchStyle(a),synthetic).show(body,YearMonth.now());

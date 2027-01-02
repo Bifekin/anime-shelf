@@ -289,6 +289,7 @@ public class ToolsActivity extends BaseGalleryActivity {
                 }));
         section("数据与安全");
         nav("backup","备份与还原","","next",this::backupHome);
+        nav("lock",getString(R.string.nav_dest_protection),"","next",()->startActivity(new Intent(this,VaultActivity.class)));
         nav("security",Page.PRIVACY.title,AppLockManager.isEnabled(this)?"应用锁已开启":"应用锁已关闭",
                 "next",()->open(Page.PRIVACY));
         section("应用");

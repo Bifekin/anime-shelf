@@ -38,16 +38,21 @@ public class ShuffleSelectionTest {
             var a=owner.get();var controller=a.controller;
             controller.tap(0,true);
             var first=more(a);
-            assertEquals(OnlineImageSearch.LABEL,first.getMenu().findItem(15).getTitle());
-            assertTrue(first.getMenu().performIdentifierAction(15,0));
+            assertNull(first.getMenu().findItem(15));
+            assertNotNull(first.getMenu().findItem(R.id.btnAddAlbum));
             first.dismiss();
+            var shortcut=a.findViewById(R.id.btnOnlineSearch);
+            await(shortcut::isShown);
+            assertTrue(shortcut.performClick());
             await(()->org.robolectric.util.ReflectionHelpers.getField(a,"online")!=null);
             a.closeOnline();
             assertTrue(controller.selecting());
             var stale=more(a);
             controller.selection.toggleAll();
             assertEquals(3,controller.selection.size());
-            stale.getMenu().performIdentifierAction(15,0);
+            assertTrue(stale.getMenu().performIdentifierAction(R.id.btnAddAlbum,0));
+            assertFalse(shortcut.isShown());
+            shortcut.performClick();
             stale.dismiss();
             var all=more(a);
             for(int id:new int[]{6,8,9,11,15})assertNull(all.getMenu().findItem(id));
@@ -65,7 +70,7 @@ public class ShuffleSelectionTest {
             var page=controller.pager;
             controller.tap(0,true);
             for(int id:new int[]{R.id.btnShare,R.id.btnSlideshow,R.id.btnDelete,R.id.btnTag,
-                    R.id.btnFileTools,R.id.btnViewerSave,R.id.btnFav,R.id.btnAddAlbum,R.id.btnMoreViewer})
+                    R.id.btnFileTools,R.id.btnViewerSave,R.id.btnFav,R.id.btnOnlineSearch,R.id.btnMoreViewer})
                 assertNotNull(activity.findViewById(id));
             assertNull(activity.findViewById(R.id.btnRating));
             assertTrue(activity.findViewById(R.id.title).performClick());

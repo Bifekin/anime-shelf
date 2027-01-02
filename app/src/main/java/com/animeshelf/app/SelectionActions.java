@@ -63,6 +63,30 @@ final class SelectionActions {
         return new Options(archived,offline,canHide,canRestore,sameDirectory,validImages,target,image,bookmarks);
     }
 
+    static boolean onlineScope(String filter){
+        return !"hidden".equals(filter)&&!"trash".equals(filter)&&!"offline".equals(filter);
+    }
+
+    // Search the actual representative only. Never expand a selected card for an external action.
+    static void online(Activity a,View button,List<Long> ids,LibraryQuery scope,java.util.function.BooleanSupplier current){
+        if(ids.size()!=1||!onlineScope(scope.filter))return;
+        long epoch=FileJobs.epoch(a);
+        long visibility=com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision();
+        java.util.function.BooleanSupplier valid=()->button.isAttachedToWindow()
+                &&visibility==com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision()&&current.getAsBoolean();
+        TaskUi.loadRead(a,"核对所选图片",()->{
+            ShuffleGrant.require(a,ids);
+            var image=new ImageSearchIndex(AppDatabase.get(a)).media(ids.get(0));
+            return ids instanceof ShuffleGrant grant&&!grant.allows(image)?null:image;
+        },image->{
+            if(!valid.getAsBoolean())return;
+            if(!OnlineImageSearch.eligible(image)||epoch!=FileJobs.epoch(a)){
+                Ui.toast(a,"图片已变化或不可用，请重新选择");return;
+            }
+            OnlineImageSearch.start(a,image,epoch,null,null,null,valid);
+        });
+    }
+
     static PopupMenu show(Activity a,View anchor,List<Long> selection,LibraryQuery source,Runnable done){
         LibraryQuery q=LibraryQuery.parse(source.json());
         List<Long> ids=SelectionUi.snapshot(selection);
@@ -70,7 +94,7 @@ final class SelectionActions {
         AppDatabase library=AppDatabase.get(a);
         SelectionUi.check(a,ids,()->inspect(library,ids,q,false),options->{
             if(ids.size()>=BulkMetadataEdit.PAGE&&!anchor.isAttachedToWindow())return;
-            populate(a,popup,library,ids,q,done,options,null);
+            populate(a,popup,library,ids,q,done,options,null,anchor.getId()!=R.id.btnMoreViewer);
         });
         return popup;
     }
@@ -84,7 +108,7 @@ final class SelectionActions {
                 var options=inspect(library,selection,query,true);
                 a.runOnUiThread(()->{
                     if(actions.ready(anchor,selection))
-                        populate(a,popup,library,selection,query,done,options,actions);
+                        populate(a,popup,library,selection,query,done,options,actions,anchor.getId()!=R.id.btnMoreViewer);
                 });
             }catch(RuntimeException error){
                 a.runOnUiThread(()->{if(actions.ready(anchor,selection))Ui.toast(a,SidecarManager.message(error));});
@@ -107,7 +131,7 @@ final class SelectionActions {
     }
 
     private static void populate(Activity a,PopupMenu popup,AppDatabase library,List<Long> ids,
-                                 LibraryQuery q,Runnable done,Options options,ShuffleActions shuffle){
+                                 LibraryQuery q,Runnable done,Options options,ShuffleActions shuffle,boolean contextSearch){
         Menu menu=popup.getMenu();
         menu.setGroupDividerEnabled(true);
         if(options.archived>0){
@@ -119,6 +143,13 @@ final class SelectionActions {
             menu.add(2,7,10,"详情").setOnMenuItemClickListener(item->{details(a,ids);return true;});
             popup.show();
             return;
+        }
+        if(!ids.isEmpty()&&!"trash".equals(q.filter)){
+            menu.add(3,R.id.btnAddAlbum,18,"加入普通相册").setOnMenuItemClickListener(item->{
+                if(shuffle!=null)shuffle.album((ShuffleGrant)ids);
+                else StackUi.withScope(a,ids,q,chosen->AsyncBatch.album(a,chosen,done));
+                return true;
+            });
         }
         if("offline".equals(q.filter)||options.offline){
             if(shuffle!=null){Ui.toast(a,"选区已变化，请重新选择");return;}
@@ -146,7 +177,7 @@ final class SelectionActions {
                         .putExtra("imageSearchSource",image.id));
                 return true;
             });
-            if(OnlineImageSearch.eligible(image) && !"hidden".equals(q.filter) && !"trash".equals(q.filter)) {
+            if(contextSearch && OnlineImageSearch.eligible(image) && onlineScope(q.filter)) {
                 long epoch=library.fileEpoch();
                 long visibility=com.animeshelf.app.hidden.HiddenPrefs.visibilityRevision();
                 menu.add(1,15,1,OnlineImageSearch.LABEL).setOnMenuItemClickListener(item->{

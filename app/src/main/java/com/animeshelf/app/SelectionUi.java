@@ -151,14 +151,15 @@ public final class SelectionUi {
     static LinearLayout bar(Activity a,java.util.function.Supplier<List<Long>> ids,
                             java.util.function.Supplier<LibraryQuery> query,Runnable changed,ShuffleActions shuffle){
         LinearLayout row=new SelectionBar(a,ids,query);
-        int[] keys={R.id.btnFileTools,R.id.btnViewerSave,R.id.btnTag,R.id.btnFav,R.id.btnAddAlbum,R.id.btnMoreViewer};
-        String[] icons={"rename","metadataUpdate","tag","favoriteAction","album","more"};
-        String[] labels={"重命名","保存元数据","编辑标签","收藏所选图片","添加到普通相册","更多操作"};
-        String[] shortLabels={"重命名","保存标注","标签","收藏","加入相册","更多"};
+        int[] keys={R.id.btnFileTools,R.id.btnViewerSave,R.id.btnTag,R.id.btnFav,R.id.btnOnlineSearch,R.id.btnMoreViewer};
+        String[] icons={"rename","metadataUpdate","tag","favoriteAction","onlineSearch","more"};
+        String[] labels={"重命名","保存元数据","编辑标签","收藏所选图片","网络搜图","更多操作"};
+        String[] shortLabels={"重命名","保存标注","标签","收藏","网络搜图","更多"};
         for(int i=0;i<keys.length;i++){
             final int n=i;
             ViewerButton button=button(a,icons[i],labels[i]);
             button.setId(keys[i]);
+            if(keys[i]==R.id.btnOnlineSearch)button.setVisibility(View.GONE);
             button.caption(shortLabels[i]);
             row.addView(button,new LinearLayout.LayoutParams(Ui.dp(a,48),Ui.dp(a,48)));
             button.setOnClickListener(v->{
@@ -172,6 +173,11 @@ public final class SelectionUi {
                 }
                 List<Long> chosen=snapshot(ids.get());
                 if(chosen.isEmpty())return;
+                if(n==4){
+                    if(chosen.size()==1)SelectionActions.online(a,button,chosen,current,
+                            ()->button.isShown()&&ids.get().equals(chosen));
+                    return;
+                }
                 LibraryQuery scope=LibraryQuery.parse(current.json());
                 Runnable apply=()->StackUi.withScope(a,chosen,scope,resolved->{
                     switch(n){
@@ -184,7 +190,6 @@ public final class SelectionUi {
                             enabled(row,!ids.get().isEmpty());
                             changed.run();
                         });break;
-                        case 4:AsyncBatch.album(a,resolved,changed);break;
                     }
                 });
                 if("smart".equals(scope.mode)){
@@ -447,9 +452,17 @@ public final class SelectionUi {
         button.requestLayout();
     }
 
-    private record SmartState(boolean favorite,int offline) {}
+    private record SmartState(boolean favorite,int offline,boolean searchable) {}
     // Read the availability bit with the favorite summary, never probe files on selection.
     private static SmartState smartState(AppDatabase db,List<Long> ids,java.util.function.BooleanSupplier current){
+        if(ids.size()==1){
+            try(var row=db.getReadableDatabase().rawQuery("SELECT favorite,offline,is_video=0 AND offline=0"
+                    +" AND hidden=0 AND excluded=0"+com.animeshelf.app.hidden.HiddenSql.notPending("m")
+                    +" FROM media m WHERE id=? AND deleted=0",new String[]{ids.get(0).toString()})){
+                return row.moveToFirst()?new SmartState(row.getInt(0)!=0,row.getInt(1),row.getInt(2)!=0)
+                        :new SmartState(false,0,false);
+            }
+        }
         int favorites=0,offline=0;
         for(int offset=0;offset<ids.size();offset+=400){
             if(!current.getAsBoolean())return null;
@@ -459,7 +472,7 @@ public final class SelectionUi {
                 if(c.moveToFirst()){favorites+=c.getInt(0);offline+=c.getInt(1);}
             }
         }
-        return new SmartState(favorites==ids.size(),offline);
+        return new SmartState(favorites==ids.size(),offline,false);
     }
 
     public static void enabled(LinearLayout row,boolean enabled){
@@ -470,6 +483,7 @@ public final class SelectionUi {
         if(!(row instanceof SelectionBar bar))return;
         long token=++bar.readGeneration;
         ViewerButton heart=bar.findViewById(R.id.btnFav);
+        bar.findViewById(R.id.btnOnlineSearch).setVisibility(View.GONE);
         if(!enabled){bar.cancelPreview();bindFavorite(heart,false);return;}
         LibraryQuery scopeQuery=bar.query.get();
         boolean smart=scopeQuery!=null&&"smart".equals(scopeQuery.mode);
@@ -502,6 +516,8 @@ public final class SelectionUi {
                 bar.selection.snapshot(new ArrayList<>(bar.selection));
         if(chosen.isEmpty()){bindFavorite(heart,false);return;}
         StackSelection.Targets cards=StackUi.targets(chosen);
+        String filter=bar.query.get().filter;
+        boolean online=chosen.size()==1&&SelectionActions.onlineScope(filter);
         String scope=cards!=null&&StackUi.wholeGroupEnabled(bar.getContext())?bar.query.get().json():null;
         Context app=bar.getContext().getApplicationContext();
         TaskUi.worker.execute(()->{
@@ -512,11 +528,14 @@ public final class SelectionUi {
                 AppDatabase db=AppDatabase.get(app);
                 List<Long> targets=scope==null?chosen:new StackRepository(db).expand(
                         chosen,cards.stacks,LibraryQuery.parse(scope),current);
-                SmartState state=smart?smartState(db,targets,current):null;
-                boolean all=smart?state!=null&&state.favorite:favoritePreview(db,targets,current);
+                SmartState state=smart||targets.size()==1?smartState(db,targets,current):null;
+                boolean all=state!=null?state.favorite:favoritePreview(db,targets,current);
+                boolean searchable=online&&(targets.size()==1?state!=null&&state.searchable:
+                        OnlineImageSearch.eligible(new ImageSearchIndex(db).media(chosen.get(0))));
                 if(current.getAsBoolean())heart.post(()->{
                     if(!current.getAsBoolean())return;
-                    if(state!=null){
+                    if(searchable)bar.findViewById(R.id.btnOnlineSearch).setVisibility(View.VISIBLE);
+                    if(smart&&state!=null){
                         boolean only=state.offline>0&&state.offline==targets.size();
                         bar.files(state.offline>0,only);
                         for(int key:new int[]{R.id.btnFileTools,R.id.btnViewerSave})bar.findViewById(key).setEnabled(state.offline==0);

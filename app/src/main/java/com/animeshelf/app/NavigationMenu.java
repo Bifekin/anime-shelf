@@ -34,7 +34,7 @@ public final class NavigationMenu {
     static final int TILE_LABEL_SP=12;
     private static final int[] COLLECTIONS=new int[]{ALBUMS,FOLDERS,TAGS,RATINGS,NESTED,MODEL_RECOMMENDATIONS};
     private static final int[] BROWSE={ALL,FAVORITES,PENDING,TRASH,OFFLINE,VIDEOS};
-    private static final int[] TOOLS=new int[]{SEARCH,IMAGE_SEARCH,IMAGE_STACKS,IMPORT,PROTECTION,HIDDEN,INSIGHTS};
+    private static final int[] TOOLS=new int[]{SEARCH,IMAGE_SEARCH,IMAGE_STACKS,IMPORT,INSIGHTS,HIDDEN};
     private static final int[] TASKS=new int[]{METADATA_TASKS,FILE_TASKS,MODEL_TASKS};
 
     public static void show(Activity activity,int selected,IntConsumer select){
@@ -217,10 +217,6 @@ public final class NavigationMenu {
         for(int offset=0;offset<destinations.length;offset+=columns){
             LinearLayout.LayoutParams rowSize=new LinearLayout.LayoutParams(-1,-2);
             if(offset>0)rowSize.topMargin=gap;
-            if(destinations[offset]==INSIGHTS&&offset+1==destinations.length){
-                root.addView(button(activity,INSIGHTS,selected,false,badges,open),rowSize);
-                continue;
-            }
             LinearLayout row=new LinearLayout(activity);
             root.addView(row,rowSize);
             for(int column=0;column<columns;column++){
@@ -299,7 +295,8 @@ public final class NavigationMenu {
         button.addView(label,labelSize);
 
         button.setOnClickListener(view->open.accept(index));
-        if(index==SETTINGS||index==INSIGHTS){
+        if(index==INSIGHTS)return button;
+        if(index==SETTINGS){
             ImageView arrow=new ImageView(activity);
             arrow.setImageDrawable(new ToolbarIcons.Icon("submenu",iconColor));
             if(activity.getResources().getConfiguration().getLayoutDirection()==View.LAYOUT_DIRECTION_RTL)arrow.setScaleX(-1f);

@@ -1240,7 +1240,8 @@ public class ImageSearchFlowTest {
             assertTrue(more.performClick());
             menu=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
             var search=AssistNavigationTest.item(menu.getMenu(),"以图搜图");
-            assertEquals("网络搜图 ↗",menu.getMenu().getItem(1).getTitle().toString());
+            assertNull(menu.getMenu().findItem(15));
+            assertEquals("加入普通相册",menu.getMenu().findItem(R.id.btnAddAlbum).getTitle().toString());
             assertTrue(search.isEnabled());
             assertTrue(menu.getMenu().performIdentifierAction(search.getItemId(),0));
             Intent opened=Shadows.shadowOf(activity).getNextStartedActivity();

@@ -89,8 +89,8 @@ public class LibraryInsightsScaleTest {
         Arrays.sort(times);
         System.out.println("insights median-us="+times[1]+" spread-us="+times[0]+".."+times[2]);
         long[] bounds=new long[13];
-        for(int i=0;i<12;i++)bounds[i]=data.months.get(i).start();
-        bounds[12]=data.months.get(11).end();
+        for(int i=0;i<12;i++)bounds[i]=data.periods.get(i).start();
+        bounds[12]=data.periods.get(11).end();
         String query=LibraryInsights.summarySql(scope.where,direct,bounds,true);
         var plan=new StringBuilder();
         try(var rows=db.getReadableDatabase().rawQuery("EXPLAIN QUERY PLAN "+query,null)){

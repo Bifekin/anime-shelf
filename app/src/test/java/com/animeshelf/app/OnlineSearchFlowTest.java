@@ -301,6 +301,32 @@ public class OnlineSearchFlowTest {
         }
     }
 
+    @Test public void thumbnailShortcutChecksCurrentChoiceBeforeOpeningAndPreservesSelection()throws Exception{
+        browser();
+        try(var host=Robolectric.buildActivity(ImageSearchActivity.class).setup().visible()){
+            var a=host.get();settle(a);
+            var selection=new java.util.ArrayList<>(java.util.List.of(picture.id));
+            var bar=SelectionUi.bar(a,()->selection,LibraryQuery::new,()->fail("changed"));
+            a.addContentView(bar,new android.view.ViewGroup.LayoutParams(-2,-2));
+            SelectionUi.enabled(bar,true,true);SettingsLayoutTest.settle();
+            var button=bar.findViewById(R.id.btnOnlineSearch);
+            assertTrue(button.isShown());
+            assertTrue(button.performClick());
+            selection.add(7654321L);
+            SettingsLayoutTest.settle();
+            assertNull(ReflectionHelpers.getField(a,"online"));
+            selection.remove(1);
+            assertTrue(button.performClick());
+            SettingsLayoutTest.settle();
+            OnlineImageSearch action=ReflectionHelpers.getField(a,"online");
+            assertNotNull(action);settleOnline(action);
+            assertTrue(text(ShadowAlertDialog.getLatestAlertDialog().getWindow().getDecorView(),"当前图片").isShown());
+            assertNull(Shadows.shadowOf(a).getNextStartedActivity());
+            assertEquals(java.util.List.of(picture.id),selection);
+            a.closeOnline();
+        }
+    }
+
     @Test public void thumbnailSendsOneRepresentativeAndRevokesOnReturnWithoutLocalQuery() throws Exception {
         browser();
         try(var host=Robolectric.buildActivity(ImageSearchActivity.class).setup().visible()){

@@ -59,7 +59,7 @@ public class Feedback52Test {
    LinearLayout bar=SelectionUi.bar(a,()->selected,()->RatingBrowser.query(0),()->{});
    a.setContentView(bar);
    assertEquals(6,bar.getChildCount());
-   assertNotNull(bar.findViewById(R.id.btnAddAlbum));
+   assertNotNull(bar.findViewById(R.id.btnOnlineSearch));
    assertNotNull(bar.findViewById(R.id.btnViewerSave));
    assertNull(bar.findViewById(R.id.btnRating));
    bar.findViewById(R.id.btnMoreViewer).performClick();

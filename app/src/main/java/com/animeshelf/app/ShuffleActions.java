@@ -49,7 +49,12 @@ final class ShuffleActions {
             case 1 -> checked(ids->SelectionActions.metadata(host,ids,false,done));
             case 2 -> selection.tags();
             case 3 -> selection.favorite();
-            case 4 -> selection.album();
+            case 4 -> checked(ids->{
+                if(ids.size()!=1)return;
+                ids.menuSerial=selection.picked.serial();
+                ids.menuGeneration=++menuGeneration;
+                SelectionActions.online(host,anchor,ids,source,()->ready(anchor,ids));
+            });
             case 5 -> context(anchor);
         }
     }
@@ -73,6 +78,9 @@ final class ShuffleActions {
         if(ids.menuGeneration!=menuGeneration||!current(ids))return false;
         menuGeneration++;
         return true;
+    }
+    void album(ShuffleGrant ids){
+        if(consume(ids))selection.album();
     }
     void rating(ShuffleGrant ids,int value){
         if(consume(ids))selection.rating(ids.batch(),value);

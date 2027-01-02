@@ -23,13 +23,14 @@ final class InsightsReport {
     private final int accent,muted,subtle;
     private final long total;
     private final boolean wide,large;
-    private final MonthButton[] columns=new MonthButton[LibraryInsights.MONTHS];
+    private final PeriodButton[] columns;
     private TextView selection;
 
     InsightsReport(LibraryInsightsActivity host,SearchStyle ui,LibraryInsights.Snapshot report){
         this.host=host;
         this.ui=ui;
         this.report=report;
+        columns=new PeriodButton[report.periods.size()];
         total=report.count(ALL);
         boolean light=Ui.isLight(host);
         accent=GalleryPalette.readable(ui.accent,ui.bg,light);
@@ -57,16 +58,14 @@ final class InsightsReport {
             body.addView(split,Ui.lp(-1,-2));
         }
         inventory(overview);
-        divider(overview);
         trend(overview,chosen);
-        if(!wide)divider(details);
         organize(details);
         LinearLayout collection=wide?overview:details;
-        divider(collection);
+
         heading(collection,"收藏与堆叠");
         item(collection,FAVORITES,FAVORITES.label,null);
         item(collection,STACKED,STACKED.label,Ui.integer(report.stacks)+" 组");
-        divider(details);
+
         heading(details,"评分分布");
         for(var key:new LibraryInsights.Bucket[]{FIVE,FOUR,THREE,TWO,ONE,UNRATED})rating(details,key);
     }
@@ -90,20 +89,19 @@ final class InsightsReport {
         return t;
     }
 
-    private void divider(LinearLayout parent){
-        var line=new View(host);
-        line.setBackgroundColor(ui.rule);
-        var lp=Ui.lp(-1,Math.max(1,dp(1)));
-        lp.topMargin=dp(10);
-        lp.bottomMargin=dp(10);
+    private TextView heading(LinearLayout parent,String label){
+        var title=text(label,16,accent,true);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setAccessibilityHeading(true);
+        var line=row();
+        line.setBackground(ui.shape(GalleryPalette.opaqueBlend(ui.bg,accent,.09f),5,0));
+        line.setPaddingRelative(dp(10),dp(6),dp(10),dp(6));
+        line.addView(title,Ui.lp(0,-2,1));
+        var lp=Ui.lp(-1,-2);
+        if(parent.getChildCount()>0)lp.topMargin=dp(14);
+        lp.bottomMargin=dp(4);
         parent.addView(line,lp);
-    }
-
-    private void heading(LinearLayout parent,String label){
-        var t=text(label,15,ui.ink,true);
-        t.setAccessibilityHeading(true);
-        t.setPadding(0,dp(5),0,dp(5));
-        parent.addView(t);
+        return title;
     }
 
     private static final View.AccessibilityDelegate BUTTON=new View.AccessibilityDelegate(){
@@ -143,6 +141,7 @@ final class InsightsReport {
     }
 
     private void inventory(LinearLayout parent){
+        heading(parent,"图库概览");
         var headers=row();
         headers.setMinimumHeight(dp(26));
         addCell(headers,report.gate.hidden()?"含隐藏项":"全部媒体",1,12,muted,false,false);
@@ -171,32 +170,51 @@ final class InsightsReport {
     }
 
     private void trend(LinearLayout parent,YearMonth chosen){
-        var top=row();
-        var title=text("近 12 个月收录",15,ui.ink,true);
-        title.setAccessibilityHeading(true);
-        selection=text("",14,accent,true);
+        var title=heading(parent,"收录趋势");
+        selection=text("",14,ui.ink,true);
         selection.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);
-        selection.setMinimumHeight(dp(36));
         selection.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         selection.setCompoundDrawablePadding(dp(2));
-        top.addView(title,Ui.lp(0,-2,1));
-        parent.addView(top,Ui.lp(-1,-2));
-        if(large)parent.addView(selection,Ui.lp(-1,-2));
-        else top.addView(selection,Ui.lp(-2,-2));
+        if(large){
+            selection.setMinimumHeight(dp(34));
+            parent.addView(selection,Ui.lp(-1,-2));
+        }else ((LinearLayout)title.getParent()).addView(selection,Ui.lp(-2,-2));
+        var options=new SearchWrap(host);
+        options.setPadding(0,dp(4),0,0);
+        for(var span:LibraryInsights.Span.values()){
+            var option=ui.action(options,span.label,()->{
+                if(!host.changeSpan(span))return;
+                for(int i=0;i<options.getChildCount();i++)
+                    rangeStyle((TextView)options.getChildAt(i),i==span.ordinal());
+                selection.setText("正在统计…");
+                selection.setContentDescription("正在统计"+span.label);
+                selection.setEnabled(false);
+                selection.setCompoundDrawables(null,null,null,null);
+                for(var column:columns)column.setEnabled(false);
+            });
+            rangeStyle(option,span==host.span());
+        }
+        parent.addView(options,Ui.lp(-1,-2));
         long peak=0;
-        for(var month:report.months)peak=Math.max(peak,month.count());
+        for(var month:report.periods)peak=Math.max(peak,month.count());
         var chart=row();
         parent.addView(chart,Ui.lp(-1,-2));
         for(int i=0;i<columns.length;i++){
-            var month=report.months.get(i);
-            var button=columns[i]=new MonthButton(month,peak);
+            var month=report.periods.get(i);
+            var button=columns[i]=new PeriodButton(month,peak);
             chart.addView(button,Ui.lp(0,-2,1));
         }
-        for(var month:report.months)if(month.month().equals(chosen))select(month);
+        for(var month:report.periods)if(month.month().equals(chosen))select(month);
         item(parent,TIME_UNKNOWN,TIME_UNKNOWN.label,null);
     }
 
-    private void select(LibraryInsights.Month month){
+    private void rangeStyle(TextView option,boolean selected){
+        ui.choice(option,selected);
+        int padding=dp(large?6:8);
+        option.setPaddingRelative(padding,0,padding,0);
+    }
+
+    private void select(LibraryInsights.Period month){
         host.choose(month.month());
         for(var button:columns){
             boolean active=month.equals(button.month);
@@ -204,7 +222,7 @@ final class InsightsReport {
             button.setTextColor(active?accent:muted);
             button.invalidate();
         }
-        String label=month.label()+"   "+Ui.integer(month.count())+" 个";
+        String label=month.label()+"  "+Ui.integer(month.count())+" 个";
         selection.setText(label);
         var arrow=ui.drawable("next",accent);
         arrow.setBounds(0,0,dp(14),dp(14));
@@ -218,16 +236,16 @@ final class InsightsReport {
         action(selection,label,month.count()==0?null:()->open(month));
     }
 
-    private void open(LibraryInsights.Month month){
+    private void open(LibraryInsights.Period month){
         host.open(report,report.query(month),month.label()+"收录");
     }
 
-    private final class MonthButton extends TextView {
-        final LibraryInsights.Month month;
+    private final class PeriodButton extends TextView {
+        final LibraryInsights.Period month;
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
         final float fraction;
 
-        MonthButton(LibraryInsights.Month entry,long peak){
+        PeriodButton(LibraryInsights.Period entry,long peak){
             super(InsightsReport.this.host);
             month=entry;
             fraction=peak==0?0:(float)entry.count()/peak;
@@ -235,7 +253,11 @@ final class InsightsReport {
             setIncludeFontPadding(false);
             setTextSize(12);
             setFontFeatureSettings("tnum");
-            setText(String.valueOf(entry.month().getMonthValue()));
+            int year=entry.month().getYear();
+            setText(!entry.annual()?String.valueOf(entry.month().getMonthValue()):
+                    columns.length<=5||!large?String.valueOf(year):String.format(Locale.ROOT,"%02d",year%100));
+            setMaxLines(1);
+            setAutoSizeTextTypeUniformWithConfiguration(9,12,1,android.util.TypedValue.COMPLEX_UNIT_SP);
             String label=entry.label()+"收录 "+Ui.integer(entry.count())+" 个";
             action(this,label,()->{
                 select(entry);

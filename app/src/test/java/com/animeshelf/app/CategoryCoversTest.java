@@ -153,7 +153,7 @@ public class CategoryCoversTest {
             assertEquals(OnlineImageSearch.LABEL,menu.getMenu().findItem(15).getTitle());
             List<Integer> commands=new ArrayList<>();
             for(int i=0;i<menu.getMenu().size();i++)commands.add(menu.getMenu().getItem(i).getItemId());
-            assertEquals(List.of(11,15,7,8,1,0,9,14,48,R.id.btnRating,PictureBookmarks.MENU,2,6,10,12,5),commands);
+            assertEquals(List.of(11,15,7,8,1,0,9,14,R.id.btnAddAlbum,48,R.id.btnRating,PictureBookmarks.MENU,2,6,10,12,5),commands);
             menu.getMenu().performIdentifierAction(6,0);menu.dismiss();assertEquals(b.uri,TagCatalog.load(db,TagGroups.ALL,"标签","name",true,false).get(0).coverUri);assertEquals(a.uri,folderCover("primary|Pictures/Test"));assertEquals(a.uri,db.getAlbumCoverUri(album));
             q.mode="album";q.id=album;menu=SelectionActions.show(host.get(),anchor,Collections.singletonList(b.id),q,()->{});assertEquals("设置为相册的缩略图",menu.getMenu().findItem(6).getTitle());menu.getMenu().performIdentifierAction(6,0);menu.dismiss();assertEquals(b.uri,db.getAlbumCoverUri(album));assertEquals(a.uri,folderCover("primary|Pictures/Test"));
             q=CategoryCovers.folderQuery("primary|Pictures/Test");menu=SelectionActions.show(host.get(),anchor,Collections.singletonList(b.id),q,()->{});assertEquals("设置为文件夹的缩略图",menu.getMenu().findItem(6).getTitle());menu.getMenu().performIdentifierAction(6,0);menu.dismiss();assertEquals(b.uri,folderCover("primary|Pictures/Test"));

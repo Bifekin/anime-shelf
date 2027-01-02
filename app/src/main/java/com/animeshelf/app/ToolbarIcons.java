@@ -65,6 +65,13 @@ public final class ToolbarIcons {
                 hills.lineTo(16,13.5f);hills.lineTo(20,18.5f);
                 canvas.drawPath(hills,p);
             }
+            else if("onlineSearch".equals(type)){
+                canvas.drawArc(2,2,18,18,90,270,false,p);
+                canvas.drawArc(6.5f,2,13.5f,18,102,250,false,p);
+                canvas.drawLine(2,10,10,10,p);
+                canvas.drawCircle(15.3f,15.3f,4.25f,p);
+                canvas.drawLine(18.4f,18.4f,22,22,p);
+            }
             else if("imageSearch".equals(type)){
                 Path frame=new Path();frame.moveTo(10,18);frame.lineTo(3,18);frame.lineTo(3,4);
                 frame.lineTo(20,4);frame.lineTo(20,9);canvas.drawPath(frame,p);

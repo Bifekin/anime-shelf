@@ -8,4 +8,6 @@
     <item type="id" name="orderHandle"/>
     <item type="id" name="navigationModelRecommendations"/>
     <item type="id" name="navigationInsights"/>
+    <item type="id" name="btnOnlineSearch"/>
+    <item type="id" name="btnAddAlbum"/>
 </resources>

@@ -662,7 +662,12 @@ public class ShuffleGridTest {
             assertEquals(5,f.db.getMedia(shown).rating);
             assertEquals(0,f.db.getMedia(shown==one?two:one).rating);
             a.controller.tap(0,true);
-            a.findViewById(R.id.btnAddAlbum).performClick();
+            var previous=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            a.findViewById(R.id.btnMoreViewer).performClick();
+            await(()->org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu()!=previous);
+            var popup=org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            assertTrue(popup.getMenu().performIdentifierAction(R.id.btnAddAlbum,0));
+            popup.dismiss();
             await(()->dialog()!=null&&dialog().isShowing()&&dialog().getListView()!=null
                     && dialog().getListView().getCount()==2);
             var albums=dialog().getListView();

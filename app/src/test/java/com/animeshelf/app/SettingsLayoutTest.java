@@ -38,9 +38,9 @@ public class SettingsLayoutTest {
 
     private static void checkHome(ToolsActivity a){
         String[] titles={"外观与主题","浏览与操作","性能模式","图库与存储","文件整理","模型与词典","以图搜图",
-                "备份与还原","安全与隐私","任务通知","帮助与诊断"};
+                "备份与还原","加密保险箱","安全与隐私","任务通知","帮助与诊断"};
         String[] icons={"appearance","browse","performance","storage","organize","model","imageSearch",
-                "backup","security","notifications","help"};
+                "backup","lock","security","notifications","help"};
         List<View> rows=actions(a.body);
         assertEquals(titles.length,rows.size());
         assertEquals(2*titles.length,images(a.body));
@@ -92,7 +92,7 @@ public class SettingsLayoutTest {
             ToolsActivity a=host.get();
             checkHome(a);
             // Includes the direct network preference panel. Category rows only navigate.
-            int total=5;
+            int total=6;
             total+=pageActions(a,"浏览与操作",ToolsActivity.Page.BROWSE,"启动画面","显示首页底部快捷栏",
                     "显示分组标题","原地展开堆叠高亮","记住浏览位置","评级后自动切换下一张","快速打标后自动切换下一张","触控震动");
             total+=pageActions(a,"图库与存储",ToolsActivity.Page.STORAGE,"统一文件授权","排除、包含文件夹","清理缩略图缓存");
@@ -102,7 +102,7 @@ public class SettingsLayoutTest {
             total+=pageActions(a,"帮助与诊断",ToolsActivity.Page.HELP,"APP 指南","诊断与崩溃日志");
             int privacy=pageActions(a,"安全与隐私",ToolsActivity.Page.PRIVACY,
                     a.getString(R.string.settings_app_lock),a.getString(R.string.settings_screen_protection));
-            assertEquals(27,total+privacy);
+            assertEquals(28,total+privacy);
             enter(a,"备份与还原",ToolsActivity.Page.BACKUP);
             assertNotNull(text(a.findViewById(android.R.id.content),"备份和还原"));
             assertRemoved(a);
@@ -115,10 +115,17 @@ public class SettingsLayoutTest {
                     a.getString(R.string.settings_app_lock),a.getString(R.string.settings_screen_protection),
                     a.getString(R.string.settings_app_lock_change_pin),a.getString(R.string.settings_app_lock_biometric),
                     a.getString(R.string.settings_app_lock_timeout));
-            assertEquals(30,total+locked);
+            assertEquals(31,total+locked);
         }finally{com.animeshelf.app.security.AppLockManager.disable(f.context);}
     }
 
+    @Test public void encryptedVaultOpensFromSettings(){
+        try(var host=Robolectric.buildActivity(ToolsActivity.class).setup()){
+            var settings=host.get();
+            assertTrue(action(settings,"加密保险箱").performClick());
+            assertEquals(VaultActivity.class.getName(),Shadows.shadowOf(settings).getNextStartedActivity().getComponent().getClassName());
+        }
+    }
     @Test public void openingTheBrowserKeepsOldValuesAndShortcutsInvertExactlyOnce(){
         SharedPreferences prefs=f.context.getSharedPreferences("display",0);
         for(Boolean hidden:new Boolean[]{null,false,true}){

@@ -197,7 +197,6 @@ public class GalleryActivity extends BaseGalleryActivity {
             });
         });getWindow().setStatusBarColor(GalleryPalette.toolbar(this));
 
-        findViewById(R.id.btnAddAlbum).setOnClickListener(v -> StackUi.withScope(this,adapter.getSelectedList(),pager.query,this::addToAlbum));
         findViewById(R.id.btnTag).setOnClickListener(v -> StackUi.withScope(this,adapter.getSelectedList(),pager.query,this::tagMedia));
         findViewById(R.id.btnDelete).setOnClickListener(v -> StackUi.withScope(this,adapter.getSelectedList(),pager.query,this::deleteMedia));
         findViewById(R.id.btnCancel).setOnClickListener(v -> {
@@ -924,7 +923,6 @@ public class GalleryActivity extends BaseGalleryActivity {
         if(transition!=null)startActivity(it,transition);else startActivity(it);
     }
 
-    private void addToAlbum(List<Long> ids) {AsyncBatch.album(this,ids,this::load);}
 
     private void tagMedia(List<Long> ids) {AsyncBatch.tag(this,ids,this::load);}
 
